@@ -7,6 +7,7 @@
             [doom.exploration-run :as run]
             [doom.retention :as retention]
             [holon.agent.env :as env]
+            [holon.agent.loop :as live]
             [holon.agent.policy :as policy]))
 
 (defn reflect [sector]
@@ -53,12 +54,12 @@
             (recur (retention/adjust next :decay (inc i) nil) (inc i))))))))
 
 (defn observer [p tape]
-  (let [shadow (agent/make-feature-fn (agent/make-space) true)
+  (let [shadow {:policy p :feature-fn (agent/make-feature-fn (agent/make-space) true)}
         sums (atom {:visible 0 :offside 0 :toward 0.0 :reflected 0.0})]
     [sums
      (fn [_ {:keys [obs actions probs]}]
        (swap! tape conj actions)
-       (let [phi (shadow {} (view :mirror obs))
+       (let [phi (live/encode-phi shadow (view :mirror obs) nil)
              side (get-in obs [:targets :health-sector])]
          (when side
            (swap! sums update :visible inc)

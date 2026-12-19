@@ -58,9 +58,9 @@
         choose (:choose intervention)
         initial (if choose
                   (assoc player :feature-fn
-                         (fn [a obs]
+                         (fn [a obs & focus]
                            (reset! current obs)
-                           ((:feature-fn player) a obs)))
+                           (apply (:feature-fn player) a obs focus)))
                   player)
         layout (if (= "health_gathering_supreme.cfg" (:cfg scenario))
                  (vec (sort (map (juxt :name :x :y) (:objects @(:latest-raw base)))))

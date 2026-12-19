@@ -227,6 +227,11 @@ count × action count × number of tracked delays.
 
 ## Reproduction and data
 
+The checked-in results use the agent and Doom defaults at commit
+`6ca3c0a`. Use that revision to reproduce the original comparison.
+Later changes on main to attention and learning rates can change the
+baseline and the trajectories used to train each skill.
+
 Use Jolt 0.8.35 on PATH and Python 3. The full run also uses the
 [Doom setup](../demos/doom/README.md) and ViZDoom 1.3.3. Run from
 the repository root. Each agent comparison gets an isolated Jolt

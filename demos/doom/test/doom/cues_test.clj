@@ -5,6 +5,7 @@
             [doom.cues :as cues]
             [doom.exploration-run :as run]
             [holon.agent.env :as env]
+            [holon.agent.loop :as live]
             [holon.agent.policy :as policy]))
 
 (def scenario (run/scenario-for :health_gathering :control))
@@ -59,7 +60,7 @@
   (let [space (agent/make-space)
         p (policy/make-policy [3 2] (:n space))
         obs (observed [left])
-        phi ((agent/make-feature-fn space true) {} obs)
+        phi (live/encode-phi {:policy p :feature-fn (agent/make-feature-fn space true)} obs nil)
         tape (atom [])
         [sums record!] (cues/observer p tape)
         record-left! #(record! 0 {:actions [0 1] :obs obs :probs (policy/probabilities p phi)})]
