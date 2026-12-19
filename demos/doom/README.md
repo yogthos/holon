@@ -83,6 +83,9 @@ toward visible health packs. See [results](results/cues/README.md).
 The [adaptive decay experiment](ADAPTIVE.md) tests whether bad feedback
 can tell the agent when to weaken its action preferences.
 See [the comparison with fixed decay](results/adaptive/README.md).
+The [alternative histories experiment](HISTORIES.md) replays one decision
+six ways and trains players from the different endings.
+See [the results on fresh games](results/histories/README.md).
 
 All commands run from `demos/doom` with `DOOM_PYTHON` set:
 

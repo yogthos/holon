@@ -1,0 +1,10 @@
+stage,arm,games,metric,average,rescue,spoiled,large,mean_gain,mean_loss,changed,reached
+calibrate,random,240,spread,48.18333333333333,19,12,53,25.633333333333333,22.55,,
+review,random,320,spread,49.6125,22,19,70,23.1625,26.45,,
+review,story,320,spread,26.8,8,16,42,8.025,18.775,,
+review,learned,320,spread,101.5625,32,61,129,34.15,67.4125,,
+review,timing,320,spread,103.025,31,66,133,33.1375,69.8875,,
+test,base,400,score,604.85,0,0,,,,0,359
+test,random,400,score,603.54,16,12,,,,278,363
+test,story,400,score,602.9,14,16,,,,320,357
+test,learned,400,score,597.84,8,13,,,,266,354

@@ -5,10 +5,32 @@
             [doom.actions]
             [doom.baselines :as baselines]
             [doom.env :as denv]
+            [doom.exploration-run :as exploration]
+            [doom.histories :as histories]
             [doom.run :as run]
             [doom.scenarios :as sc]
             [holon.agent.env :as env]))
 
+
+(deftest replay-matches-a-fresh-player-and-changes-only-the-chosen-decision
+  (let [scenario (exploration/scenario-for :health_gathering :place)
+        spawn 7937
+        [saved row] (exploration/with-trial scenario :control spawn
+                      (fn [a]
+                        (let [saved (exploration/snapshot a)]
+                          [saved (second (exploration/episode
+                                          (exploration/frozen a saved) scenario :control))])))
+        base (denv/sidecar-env scenario)
+        ctx {:scenario scenario :base base :resets (atom 0) :saved saved}]
+    (try
+      (let [a (histories/play ctx spawn nil)
+            move (mod (inc (get-in a [:trace 12 :action])) 6)
+            b (histories/play ctx spawn {:at 12 :move move})]
+        (is (= (dissoc row :ms) (:row a)))
+        (is (nil? (histories/verify a b 12)))
+        (is (= move (get-in b [:trace 12 :action])))
+        (is (= a (histories/play ctx spawn nil))))
+      (finally (denv/close-env! base)))))
 
 (deftest sidecar-seeding-paired-across-envs
   (let [scenario (sc/load-scenario :basic)

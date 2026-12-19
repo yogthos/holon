@@ -18,6 +18,7 @@
             [doom.retention-test]
             [doom.cues-test]
             [doom.adaptive-test]
+            [doom.histories-test]
             [doom.effectiveness-v3-test]
             [doom.effectiveness-v4-test]
             [doom.modular-test]
@@ -40,6 +41,7 @@
     doom.retention-test
     doom.cues-test
     doom.adaptive-test
+    doom.histories-test
     doom.effectiveness-v3-test
     doom.effectiveness-v4-test
     doom.modular-test

@@ -1,0 +1,11 @@
+stage,metric,arm,reference,delta,wins,lo,hi
+review,spread,story,random,-22.812,5,-35.9,-10.225
+review,spread,learned,random,51.95,19,39.112,65.412
+review,spread,learned,story,74.763,20,58.375,90.9
+review,spread,learned,timing,-1.462,10,-16.45,12.675
+test,score,story,random,-0.64,8,-10.62,10.41
+test,score,learned,random,-5.7,8,-14.98,3.71
+test,score,learned,story,-5.06,5,-13.33,3.84
+test,score,random,base,-1.31,11,-10.71,6.7
+test,score,story,base,-1.95,10,-10.04,5.8
+test,score,learned,base,-7.01,8,-15.41,0.53
