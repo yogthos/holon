@@ -14,13 +14,13 @@ CHECKPOINTS = (0, 3, 12, 30, 60)
 CANDIDATES = (12, 30, 60)
 
 
-def read_trial(path, arm, seed):
+def read_trial(path, arm, seed, *, selection=False):
     data = json.loads(path.read_text())
     if ((data["arm"], data["seed"]) != (arm, seed)
             or data["hash"] != "fnv1a32-e3db6126"
             or [r["episode"] for r in data["train"]] != list(range(60))):
         raise ValueError(f"Wrong or incomplete retention trial: {path}")
-    if arm == "select":
+    if selection or arm == "select":
         probes = [{"checkpoint": cp, "episodes": data[split][str(cp)]}
                   for split in ("validation", "test") for cp in CANDIDATES]
         best = max(CANDIDATES, key=lambda cp: (

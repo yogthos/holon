@@ -80,6 +80,9 @@ protects useful behavior.
 See [the retention results](results/retention/README.md).
 The [pack cue experiment](CUES.md) tests whether those agents steer
 toward visible health packs. See [results](results/cues/README.md).
+The [adaptive decay experiment](ADAPTIVE.md) tests whether bad feedback
+can tell the agent when to weaken its action preferences.
+See [the comparison with fixed decay](results/adaptive/README.md).
 
 All commands run from `demos/doom` with `DOOM_PYTHON` set:
 

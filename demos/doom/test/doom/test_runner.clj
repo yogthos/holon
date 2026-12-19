@@ -17,6 +17,7 @@
             [doom.exploration-test]
             [doom.retention-test]
             [doom.cues-test]
+            [doom.adaptive-test]
             [doom.effectiveness-v3-test]
             [doom.effectiveness-v4-test]
             [doom.modular-test]
@@ -38,6 +39,7 @@
     doom.exploration-test
     doom.retention-test
     doom.cues-test
+    doom.adaptive-test
     doom.effectiveness-v3-test
     doom.effectiveness-v4-test
     doom.modular-test

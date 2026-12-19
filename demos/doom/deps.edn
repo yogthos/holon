@@ -4,6 +4,7 @@
         :git/tag "v0.1.4"
         :git/sha "ef23763cd1f59437cbe26c2a628ebcba89842b14"}}
  :aliases {:run {:main-opts ["-m" "doom.run"]}
-           :test {:extra-paths ["test"]
+           :test {:extra-paths ["test" "../../test"]
                   :main-opts ["-m" "doom.test-runner"]}
+           :adaptive {:extra-paths ["test" "../../test"]}
            :doom {:extra-paths ["src" "test"]}}}
