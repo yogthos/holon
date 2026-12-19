@@ -1,0 +1,12 @@
+method,checkpoint,reference,reference_checkpoint,delta,wins,lo,hi
+control,60,control,12,-58.68,2,-115.08,-9.84
+control,60,control,0,-10.12,4,-75.12,58.04
+control,soft60,control,60,34.44,8,7.96,60.68
+control,soft60,control,0,24.32,4,-37.72,92.92
+place,60,place,12,-19.68,3,-55.32,5.48
+place,60,place,0,-16.84,4,-84.52,66.52
+place,soft60,place,60,55.24,9,23.72,101.8
+place,soft60,place,0,38.4,4,-46.2,134.12
+decay,60,decay,12,109.56,8,-25.2,223.64
+decay,60,decay,0,112.4,7,36.52,188.36
+decay,60,place,60,129.24,8,-4.76,239.52

@@ -35,6 +35,7 @@
   (let [start (System/nanoTime)]
     (loop [a a n 0 score 0.0 counts {}]
       (let [[a' info] (live/step! (configure a arm) false)
+            _ (when-let [observe! (:observe-decision! a)] (observe! n info))
             score (+ score (double (get-in info [:env-info :raw-reward])))
             n (inc n)
             counts (update counts (:actions info) (fnil inc 0))]
@@ -62,22 +63,24 @@
     (and (= (vec (:critic-weights saved)) (vec (:critic-weights after)))
          (= (mapv vec (:policy-weights saved)) (mapv vec (:policy-weights after))))))
 
-(defn probes [scenario seed saved checkpoint]
-  (with-trial scenario :control (+ 1000 seed)
-    (fn [a]
-      (let [initial (frozen a saved)]
-        (loop [a initial i 0 rows []]
-          (if (= i 10)
-            (do
-              (when-not (weights-equal? saved a)
-                (throw (ex-info "Frozen probe learned" {:seed seed})))
-              rows)
-            (let [[next row] (episode a scenario :control)]
-              ;; Keep the next spawn and RNG stream. Start each episode with
-              ;; fresh attention/credit. The adapter resets TM at episode-start.
-              (recur (assoc initial :obs (:obs next) :values (:need-values (:obs next))
-                            :policy (:policy next) :critic (:critic next))
-                     (inc i) (conj rows (assoc row :checkpoint checkpoint :episode i))))))))))
+(defn probes
+  ([scenario seed saved checkpoint] (probes scenario seed saved checkpoint nil))
+  ([scenario seed saved checkpoint observe!]
+   (with-trial scenario :control (+ 1000 seed)
+     (fn [a]
+       (let [initial (assoc (frozen a saved) :observe-decision! observe!)]
+         (loop [a initial i 0 rows []]
+           (if (= i 10)
+             (do
+               (when-not (weights-equal? saved a)
+                 (throw (ex-info "Frozen probe learned" {:seed seed})))
+               rows)
+             (let [[next row] (episode a scenario :control)]
+               ;; Keep the next spawn and RNG stream. Start each episode with
+               ;; fresh attention/credit. The adapter resets TM at episode-start.
+               (recur (assoc initial :obs (:obs next) :values (:need-values (:obs next))
+                             :policy (:policy next) :critic (:critic next))
+                      (inc i) (conj rows (assoc row :checkpoint checkpoint :episode i)))))))))))
 
 (defn trial [scenario-id arm seed]
   (let [scenario (scenario-for scenario-id arm)]

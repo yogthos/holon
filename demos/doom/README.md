@@ -74,6 +74,10 @@ p99 5 ms budget can be exceeded.
 The [exploration protocol](EXPLORATION.md) covers the health regression
 replay, stuck-action detection, curiosity rewards and frozen evaluation.
 See [results and limitations](results/exploration/README.md).
+The [retention study](RETENTION.md) checks when the agent starts repeating
+actions, tests weight decay and checks whether keeping an earlier copy
+protects useful behavior.
+See [the retention results](results/retention/README.md).
 
 All commands run from `demos/doom` with `DOOM_PYTHON` set:
 
