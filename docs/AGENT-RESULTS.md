@@ -5,6 +5,9 @@ Generic engine modules under `src/holon/agent/` (opt-in; core defaults unchanged
 `preference`, `attention`, `env`, `loop` and `state` (EDN/ModelStore agent
 persistence). Ports and licenses are recorded in `THIRD_PARTY_NOTICES.md`.
 
+The [weight decay experiment](WEIGHT-DECAY.md) tests retention and adaptation
+across these tasks and the competing-priorities environment.
+
 ## Pre-registered seek/avoid acceptance (T1-T8)
 
 Deterministic in-process toys (`test/holon/agent/toys.clj`), fixed seeds and
