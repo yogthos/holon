@@ -1,5 +1,7 @@
 # Does the Doom weight decay transfer to other agents?
 
+See the [adaptive follow-up](ADAPTIVE-DECAY.md) for decay triggered by poor outcomes.
+
 ## Plan fixed before comparing rates
 
 Run the existing T1–T8 and T6b acceptance checks at their published

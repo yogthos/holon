@@ -42,6 +42,7 @@
             [holon.agent.credit-test]
             [holon.agent.toys-test]
             [holon.agent.decay-report-test]
+            [holon.agent.adaptive-decay-test]
             [holon.agent.curves-test]
             [holon.agent.modulators-test]
             [holon.agent.goals-test]
@@ -112,6 +113,7 @@
     holon.agent.credit-test
     holon.agent.toys-test
     holon.agent.decay-report-test
+    holon.agent.adaptive-decay-test
     holon.agent.curves-test
     holon.agent.modulators-test
     holon.agent.goals-test
