@@ -1,5 +1,8 @@
 # Can feedback tell us when to weaken action preferences?
 
+The [short-term skills study](SHORT-TERM-SKILLS.md) compares fast
+adaptive decay with learning the outcomes of each move directly.
+
 ## Plan before running the adaptive policies
 
 Compare with the [fixed decay study](WEIGHT-DECAY.md) on the same

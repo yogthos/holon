@@ -19,6 +19,7 @@
             [doom.cues-test]
             [doom.adaptive-test]
             [doom.histories-test]
+            [doom.skill-report-test]
             [doom.effectiveness-v3-test]
             [doom.effectiveness-v4-test]
             [doom.modular-test]
@@ -42,6 +43,7 @@
     doom.cues-test
     doom.adaptive-test
     doom.histories-test
+    doom.skill-report-test
     doom.effectiveness-v3-test
     doom.effectiveness-v4-test
     doom.modular-test

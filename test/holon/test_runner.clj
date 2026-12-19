@@ -43,6 +43,7 @@
             [holon.agent.toys-test]
             [holon.agent.decay-report-test]
             [holon.agent.adaptive-decay-test]
+            [holon.agent.skill-test]
             [holon.agent.curves-test]
             [holon.agent.modulators-test]
             [holon.agent.goals-test]
@@ -114,6 +115,7 @@
     holon.agent.toys-test
     holon.agent.decay-report-test
     holon.agent.adaptive-decay-test
+    holon.agent.skill-test
     holon.agent.curves-test
     holon.agent.modulators-test
     holon.agent.goals-test
