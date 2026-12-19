@@ -14,6 +14,7 @@
             [doom.conv-test]
             [doom.scenarios-test]
             [doom.effectiveness-v2-test]
+            [doom.exploration-test]
             [doom.effectiveness-v3-test]
             [doom.effectiveness-v4-test]
             [doom.modular-test]
@@ -32,6 +33,7 @@
     doom.spatial-tracker-test
     doom.spatial-e4-test
     doom.effectiveness-v2-test
+    doom.exploration-test
     doom.effectiveness-v3-test
     doom.effectiveness-v4-test
     doom.modular-test

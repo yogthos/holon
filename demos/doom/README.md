@@ -71,6 +71,10 @@ p99 5 ms budget can be exceeded.
 
 ## Running experiments
 
+The [exploration protocol](EXPLORATION.md) covers the health regression
+replay, stuck-action detection, curiosity rewards and frozen evaluation.
+See [results and limitations](results/exploration/README.md).
+
 All commands run from `demos/doom` with `DOOM_PYTHON` set:
 
 ```bash
