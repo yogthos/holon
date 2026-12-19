@@ -78,6 +78,8 @@ The [retention study](RETENTION.md) checks when the agent starts repeating
 actions, tests weight decay and checks whether keeping an earlier copy
 protects useful behavior.
 See [the retention results](results/retention/README.md).
+The [pack cue experiment](CUES.md) tests whether those agents steer
+toward visible health packs. See [results](results/cues/README.md).
 
 All commands run from `demos/doom` with `DOOM_PYTHON` set:
 

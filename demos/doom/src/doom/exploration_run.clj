@@ -35,7 +35,7 @@
   (let [start (System/nanoTime)]
     (loop [a a n 0 score 0.0 counts {}]
       (let [[a' info] (live/step! (configure a arm) false)
-            _ (when-let [observe! (:observe-decision! a)] (observe! n info))
+            _ (when-let [observe! (:observe-decision! a)] (observe! n (assoc info :obs (:obs a))))
             score (+ score (double (get-in info [:env-info :raw-reward])))
             n (inc n)
             counts (update counts (:actions info) (fnil inc 0))]
