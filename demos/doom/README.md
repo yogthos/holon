@@ -86,6 +86,9 @@ See [the comparison with fixed decay](results/adaptive/README.md).
 The [alternative histories experiment](HISTORIES.md) replays one decision
 six ways and trains players from the different endings.
 See [the results on fresh games](results/histories/README.md).
+The [repeated futures study](FUTURES.md) tests which corrections work
+again when later decisions change. It also learns a steering policy
+from short stretches of ordinary play. See [results on two maps](results/futures/README.md).
 
 All commands run from `demos/doom` with `DOOM_PYTHON` set:
 

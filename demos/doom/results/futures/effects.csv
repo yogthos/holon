@@ -1,0 +1,17 @@
+study,arm,reference,delta,wins,lo,hi
+test,single,base,1.92,10,-4.29,7.71
+test,mean,base,-5.69,5,-13.56,2.4
+test,consistent,base,-1.52,5,-8.15,5.73
+test,skill,base,36.1,18,24.47,48.74
+test,mean,single,-7.61,6,-16.48,1.28
+test,consistent,single,-3.44,7,-11.39,4.47
+confirm,skill,base,68.32,17,47.0,90.76
+confirm,mirror,base,-157.38,1,-185.74,-125.42
+confirm,replay,base,42.6,15,20.32,65.7
+confirm,skill,mirror,225.7,20,206.58,244.46
+confirm,skill,replay,25.72,16,17.4,34.16
+supreme,skill,base,239.965,20,218.48,262.0
+supreme,mirror,base,-31.565,5,-50.655,-13.195
+supreme,replay,base,13.54,13,-13.135,40.505
+supreme,skill,mirror,271.53,20,251.17,290.07
+supreme,skill,replay,226.425,20,203.22,249.605

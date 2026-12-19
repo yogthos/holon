@@ -41,9 +41,9 @@ def simulate(folder, stage, seed, model=None):
     tmp.replace(output)
 
 
-def bases(folder):
+def bases(folder, seeds=SEEDS):
     result = []
-    for seed in SEEDS:
+    for seed in seeds:
         d = json.loads((folder / f"base-{seed}.json").read_text())
         v = d["validation"]
         cp = max(zip((12, 30, 60), v, strict=True), key=lambda x: (mean(x[1]), x[0]))[0]
@@ -97,10 +97,12 @@ def matrix(rows):
     return x
 
 
-def fit(games, selector=None):
+def fit(games, selector=None, *, labels=None):
     rows = [choice(g, selector or "random") for g in games]
     x = matrix(rows)
-    scores = np.array([[r["score"] for r in b["outcomes"]] for b in rows])
+    scores = (np.array([[r["score"] for r in b["outcomes"]] for b in rows])
+              if labels is None else np.asarray(labels))
+    require(scores.shape == (len(rows), 6), "Expected six scores per decision")
     y = (np.ptp(scores, axis=1, keepdims=True) if selector is None
          else scores - scores.mean(axis=1, keepdims=True))
     w = np.linalg.solve(x.T @ x + 20 * np.eye(WIDTH), x.T @ y)

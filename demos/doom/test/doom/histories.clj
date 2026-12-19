@@ -7,7 +7,8 @@
             [doom.exploration :as exploration]
             [doom.exploration-run :as run]
             [holon.agent.env :as env]
-            [holon.agent.policy :as policy]))
+            [holon.agent.policy :as policy]
+            [holon.rng :as rng]))
 
 (def actions (vec (for [turn (range 3) move (range 2)] [turn move])))
 (def index (zipmap actions (range)))
@@ -52,23 +53,39 @@
 (defn play [{:keys [scenario base resets saved]} spawn intervention]
   (let [pinned (->Pinned base resets spawn (:latest-raw base))
         e (exploration/instrument pinned :control)
-        initial (run/frozen (:agent (agent/make-agent e scenario {:seed spawn})) saved)
-        layout (cues/layout initial)
+        player (run/frozen (:agent (agent/make-agent e scenario {:seed spawn})) saved)
+        current (atom nil)
+        choose (:choose intervention)
+        initial (if choose
+                  (assoc player :feature-fn
+                         (fn [a obs]
+                           (reset! current obs)
+                           ((:feature-fn player) a obs)))
+                  player)
+        layout (if (= "health_gathering_supreme.cfg" (:cfg scenario))
+                 (vec (sort (map (juxt :name :x :y) (:objects @(:latest-raw base)))))
+                 (cues/layout initial))
         trace (atom [])
         changed (atom nil)
         act policy/act!
         ;; Frozen weights make policy traces inert. Always consume the original
         ;; random draw, including at the changed decision.
         act! (fn [p phi rng]
-               (let [[p2 out] (act p phi rng)
-                     n (count @trace)
+               (let [n (count @trace)
+                     ;; Pair all actions on the same future random stream.
+                     ;; Start it only after the decision being compared.
+                     _ (when (and (:continuation intervention)
+                                  (= n (inc (:at intervention))))
+                         (rng/set-state! rng (:continuation intervention)))
+                     [p2 out] (act p phi rng)
                      old (index (:actions out))
                      bits (features phi (:probs out) (:action (peek @trace) 6) n (:n-inputs p))
                      alt (cond
+                           choose (choose n @current old)
                            @changed nil
                            (:weights intervention) (preference intervention bits old)
                            (= n (:at intervention)) (:move intervention))]
-                 (when (and alt (not= old alt))
+                 (when (and (nil? @changed) alt (or (not= old alt) (:continuation intervention)))
                    (reset! changed {:at n :from old :to alt}))
                  (swap! trace conj {:bits bits :action (or alt old)})
                  [p2 (assoc out :actions (nth actions (or alt old)))]))

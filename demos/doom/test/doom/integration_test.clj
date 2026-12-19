@@ -6,6 +6,7 @@
             [doom.baselines :as baselines]
             [doom.env :as denv]
             [doom.exploration-run :as exploration]
+            [doom.futures :as futures]
             [doom.histories :as histories]
             [doom.run :as run]
             [doom.scenarios :as sc]
@@ -29,7 +30,23 @@
         (is (= (dissoc row :ms) (:row a)))
         (is (nil? (histories/verify a b 12)))
         (is (= move (get-in b [:trace 12 :action])))
-        (is (= a (histories/play ctx spawn nil))))
+        (is (= a (histories/play ctx spawn nil)))
+        (let [play #(histories/play ctx spawn {:at 12 :move move :continuation %})
+              c (play 12345)
+              d (play 67890)]
+          (is (= c (play 12345)))
+          (is (= (take 13 (:trace b)) (take 13 (:trace c)) (take 13 (:trace d))))
+          (is (not= (map :action (:trace c)) (map :action (:trace d)))))
+        (let [table {:left 5 :center 0 :right 2}
+              normal (histories/play ctx spawn {:choose (futures/use-skill table false)})
+              mirror (histories/play ctx spawn {:choose (futures/use-skill table true)})]
+          (doseq [[g expected] [[normal table] [mirror {:left 2 :center 0 :right 5}]]]
+            (is (some #(get-in % [:view :targets :health-sector]) (:trace g)))
+            (is (every? (fn [moment]
+                          (let [side (get-in moment [:view :targets :health-sector])]
+                            (or (nil? side) (= (expected side) (:action moment)))))
+                        (:trace g))))
+          (is (= 4 ((futures/use-skill table false) 0 {:targets {}} 4)))))
       (finally (denv/close-env! base)))))
 
 (deftest sidecar-seeding-paired-across-envs
