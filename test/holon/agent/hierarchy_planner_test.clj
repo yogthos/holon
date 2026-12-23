@@ -447,6 +447,29 @@
     (is (= reachAB (:option r1))
         "decayed risk restores preference for the reach option")))
 
+;; What damage does to the needs is in the outcomes, and what they are worth in
+;; the preferences. That is all expected free energy has to know about it.
+(deftest damage-counts-once-through-what-it-does-to-the-needs
+  (let [[stay reach] [(sm/stay-option-id A) (sm/reach-option-id A B)]
+        level (fn [cfg hurts]
+                (-> (make-pair-level (merge {:level-horizon 2 :forget 1.0} cfg))
+                    (update :semimarkov
+                            (fn [m]
+                              (-> m
+                                  (obs-n A stay A (if hurts 0 1) 10 1)
+                                  (obs-n A reach B 1 10 1)
+                                  (obs-n B (sm/stay-option-id B) B 1 10 1)
+                                  (assoc-in [:damage-totals [A stay]] (if hurts 10.0 0.0)))))))
+        select (fn [level] (planner/select-option level (ctx [-3.0 0.0 0.0] {}) (:config level)))
+        staying (fn [level] (get-in (select level) [:efe :candidate-scores 0 :terms]))
+        hurt (level {} true)]
+    (is (= reach (:option (select hurt))) "harm is avoided for what it does")
+    (is (= stay (:option (select (level {} false)))) "and not without harm")
+    (is (zero? (double (:risk-penalty (staying hurt)))))
+    (is (approx= (:total-efe (staying hurt))
+                 (:total-efe (staying (assoc-in hurt [:semimarkov :damage-totals [A stay]] 0.0))))
+        "the tally of damage itself changes nothing")))
+
 (deftest planner-risk-config-validation
   (doseq [bad [-1.0 Double/NaN Double/POSITIVE_INFINITY]]
     (is (thrown? Exception

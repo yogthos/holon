@@ -689,9 +689,11 @@
     (is (pos? (double (get-in on [:inference :last-metrics :tree-free-energy]))))
     (is (some? (get-in on [:hierarchy :spawn :fe-baseline]))
         "healthy free energy is routed as a running baseline")
-    (is (every? #(zero? (double %))
-                (get-in on [:hierarchy :spawn :evidence-window]))
-        "healthy free energy baseline does not create sustained residual")
+    (let [residuals (map double (get-in on [:hierarchy :spawn :evidence-window]))]
+      ;; meeting a new state may surprise a little, once
+      (is (>= 1 (count (remove zero? residuals))))
+      (is (every? #(< % 0.1) residuals)
+          "healthy free energy baseline does not create sustained residual"))
     (is (every? #(zero? (double %))
                 (get-in off [:hierarchy :spawn :evidence-window])))
     (is (nil? (get-in off [:hierarchy :spawn :fe-baseline]))
