@@ -946,21 +946,27 @@
 
 ;; ---------------------------------------------------------------- follow
 
+(defn- leads-elsewhere?
+  "Whether it is likelier that `odd` ways led somewhere else than that all
+  these places of the map, where something else was found, changed since they
+  were seen. Both are learned: how long places last here, and how many of the ways
+  taken so far needed a link."
+  [{:keys [places links now] :as tracker} odd clashing]
+  (let [ways (reduce + (for [ps (vals places) p (vals ps)] (count (:ways p))))
+        elsewhere (/ (+ 1.0 (count links)) (+ 20.0 (double ways)))
+        all (fn [f] (reduce * 1.0 (map #(double (f (lasts tracker % now))) clashing)))]
+    (< (double (all #(- 1.0 (double %)))) (* (double (all identity)) (Math/pow elsewhere odd)))))
+
 (defn- fits-no-map?
   "Whether the step just taken, which seems to lead to `at`, goes somewhere
   else: it was never taken before, and what is there is not what the map has.
-  Or the place changed since it was seen. Which of the two is likelier is
-  learned: from how long places last here, and how many of the ways taken so
-  far needed a link."
-  [{:keys [frame places now links] :as tracker} from action at sensed]
+  Or the place changed since it was seen, see `leads-elsewhere?`."
+  [{:keys [frame places] :as tracker} from action at sensed]
   (let [k (place-key at) known (get-in places [frame k]) start (get-in places [frame (place-key from)])]
     (boolean (and known start (not= k (place-key from))
                   (not (contains? (:ways start) action))
                   (not (fits? tracker (:sensed known) sensed))
-                  (let [same (lasts tracker known now)
-                        ways (reduce + (for [ps (vals places) p (vals ps)] (count (:ways p))))
-                        elsewhere (/ (+ 1.0 (count links)) (+ 20.0 (double ways)))]
-                    (< (- 1.0 same) (* same elsewhere)))))))
+                  (leads-elsewhere? tracker 1 [known])))))
 
 (defn- branch-off
   "Begins a frame where `action` led, and links it. Drawn on the same map, the
@@ -989,8 +995,10 @@
   is gone before that, the new frame is kept if it could be known again.
 
   Rooms can overlap when drawn on one map, so that some places are the same and
-  others clash. Then only what is the same goes to the old map. The rest stays
-  where it is, linked to it, and nothing is written over."
+  others clash. If that is likelier than that all of those changed, only what
+  is the same goes to the old map. The rest stays where it is, linked to it,
+  and nothing is written over. It takes two ways that lead elsewhere: the one
+  just taken, and one by which a part of that room came to be on the old map."
   [{:keys [branch frame learner places config now] :as tracker}]
   (let [{:keys [of at relation]} branch origin (place-key (displacement/origin learner))]
     (cond
@@ -1006,12 +1014,12 @@
       :else
       (let [mine (get places frame) there #(displacement/related learner relation %)
             odds (agreement tracker of (vals (dissoc mine origin)) relation)
-            clashing (for [[k {:keys [at sensed]}] (dissoc mine origin)
+            clashing (for [[_ {:keys [at sensed]}] mine
                            :let [known (get-in places [of (place-key (there at))])]
                            :when (and known (not (fits? tracker (:sensed known) sensed)))]
-                       k)]
+                       known)]
         (cond
-          (and (< (double (:sure config)) odds) (seq clashing))
+          (and (< (double (:sure config)) odds) (next clashing) (leads-elsewhere? tracker 2 clashing))
           (-> (fold tracker of relation (into {} (for [[k {:keys [at sensed]}] mine
                                                        :let [to (place-key (there at)) known (get-in places [of to])]
                                                        :when (and known (fits? tracker (:sensed known) sensed))]
