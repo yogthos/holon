@@ -75,6 +75,12 @@
     id
     (get-in reg [:redirects id] id)))
 
+(defn folded-ids
+  "The names of the states that were folded into id, latest first. What was
+  recorded under them is about id now."
+  [reg id]
+  (filterv #(= id (get-in reg [:redirects %])) (rseq (vec (:redirect-order reg [])))))
+
 (defn- redirect-state
   "Point retired, and everything already folded into it, at survivor. Only the
   most recent redirects are kept, in proportion to the registry's capacity."

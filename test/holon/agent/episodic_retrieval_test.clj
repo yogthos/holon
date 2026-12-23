@@ -149,3 +149,16 @@
                                   :cue-bits [] :active-basin :state-basin
                                   :active-option :move))]
       (is (= ["basin"] (mapv :ep-id (:entries result)))))))
+
+(deftest episodes-recorded-under-a-former-name-are-found
+  (let [inner (episodic/memory-episodic-store)
+        ask (fn [folded]
+              (map :ep-id (:entries (retrieval/retrieve-context
+                                     inner {} {:tick 10 :goal-frames [] :cue-bits []
+                                               :hot-evidence 0 :regime-epoch 1
+                                               :state-id :state-new :folded-ids folded}))))]
+    (store/append-episodes! inner [(episode "new" cell-a 5 1 [0])
+                                   (episode "old" cell-b 4 1 [0])
+                                   (episode "other" cell-b 4 2 [0])])
+    (is (= ["new"] (ask [])))
+    (is (= #{"new" "old"} (set (ask [:state-old]))))))

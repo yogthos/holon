@@ -2408,6 +2408,58 @@
     (is (= next (h/restore (h/snapshot next))))))
 
 
+(deftest a-full-spatial-map-does-not-stop-the-agent
+  (let [layout (online/make-map {:n-max 1 :L 1})
+        rooms [:scope/b :scope/a :scope/b]
+        r (rt/advance (rt/make-runtime (assoc (capacity-integration-opts {:rooms rooms})
+                                              :spatial-layout layout)) 3)]
+    (is (= 3 (:step r)))
+    (is (= 1 (count (online/tracked-ids (:spatial-layout r)))))))
+
+(defn- walk-opts
+  "Six rooms in turn for an agent with four state slots."
+  []
+  (let [walk (vec (take 60 (cycle [:a :b :c :d :e :f :b :a])))]
+    (-> (hierarchy-runtime-opts)
+        (assoc :env {:initial {:t 0}
+                     :observe (fn [{:keys [t]}]
+                                {:inputs {:cam (slice-frame :a)}
+                                 :state-id (nth walk t) :decision-state (nth walk t)
+                                 :needs {:energy 0.5} :drives {:drive 0.8}
+                                 :attention {:focus []}})
+                     :step (fn [{:keys [t] :as env} _]
+                             {:env (assoc env :t (inc t)) :reward 0.0
+                              :terminal? false :outcome 0
+                              :transition {:action 0 :outcome 0 :reward 0.0
+                                           :state-id (nth walk t)
+                                           :next-state-id (nth walk (inc t))}})})
+        (assoc-in [:config :consolidation] {:enabled? true}))))
+
+(deftest what-waits-to-be-saved-follows-merged-states
+  (doseq [r (take-nth 5 (take 30 (iterate rt/step (rt/make-runtime (walk-opts)))))
+          :let [registry (get-in r [:grounding :registry])
+                {:keys [pending baseline]} (:consolidation r)
+                steps (mapcat #(or (:steps %) [%]) (concat pending baseline))
+                counts (get-in r [:hierarchy :consolidation :partitioner :counts])]]
+    (doseq [step steps [id slot] [[:state-id :state-index] [:next-state-id :next-state-index]]]
+      (is (some? (get step slot)))
+      (is (= (get step id) (grounding/state-id registry (get step slot)))
+          "a slot given to another state is not credited with this step"))
+    (is (not-any? (set (keys (:redirects registry)))
+                  (concat (keys counts) (mapcat keys (vals counts))))
+        "basins are made of live states")
+    (when (< 10 (:step r)) (is (seq (:redirects registry))))))
+
+(deftest episodes-of-merged-states-are-asked-for
+  (let [asked (atom []) inner (episodic/memory-episodic-store)
+        store (reify store/EpisodicStore
+                (append-episodes! [_ es] (store/append-episodes! inner es))
+                (query-episodes [_ q] (swap! asked conj (:state-id q)) (store/query-episodes inner q))
+                (update-episode-stats! [_ u] (store/update-episode-stats! inner u))
+                (prune-episodes! [_ o] (store/prune-episodes! inner o)))
+        r (rt/advance (rt/make-runtime (assoc-in (walk-opts) [:config :episodic-store] store)) 24)]
+    (is (every? (set @asked) (keys (get-in r [:grounding :registry :redirects]))))))
+
 (deftest spatial-layout-reaches-apical-context-and-survives-snapshot
   (let [layout (online/make-map
                 {:n-max 4 :initial-features {:a {:u [1.0 0.0 0.0]}}})

@@ -288,6 +288,22 @@
        (disc/invalid! "transition weight must be positive finite" {:weight weight}))
      (maybe-consolidate (record-observation c prev-micro micro w) nil))))
 
+(defn rename-micros
+  "What was counted for a microstate counts for the one `rename` gives. The
+  partition follows with the next consolidation."
+  [c rename]
+  (let [changed? (fn [micro] (not= micro (rename micro)))]
+    (if-not (some (fn [[from row]] (or (changed? from) (some changed? (keys row))))
+                  (:counts c))
+      c
+      (assoc c :counts
+             (reduce-kv (fn [m from row]
+                          (reduce-kv (fn [m to w]
+                                       (update-in m [(rename from) (rename to)]
+                                                  (fnil + 0.0) w))
+                                     m row))
+                        {} (:counts c))))))
+
 (defn- partitioner-keys? [c]
   (and (map? c) (= schema-version (:schema-version c))
        (= :metastable-partitioner (:type c))

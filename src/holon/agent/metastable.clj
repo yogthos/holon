@@ -18,6 +18,7 @@
 (def consolidate cons/consolidate)
 (def maybe-consolidate cons/maybe-consolidate)
 (def observe-transition cons/observe-transition)
+(def rename-micros cons/rename-micros)
 (def validate-partitioner cons/validate-partitioner)
 (def snapshot cons/snapshot)
 (def restore cons/restore)
