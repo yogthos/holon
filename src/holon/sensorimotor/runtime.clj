@@ -832,7 +832,7 @@
              (fn [tm-state ctx]
                (tm/activate-step
                 tm-state
-                {:active-columns (or (:spatial-columns ctx) (:features ctx))
+                {:active-columns (or (:sequence-columns ctx) (:spatial-columns ctx) (:features ctx))
                  :action-sdr (when-let [pa (:prev-action ctx)]
                                (sm/encode-action-sdr action-space pa))
                  :learn? (learn? ctx)})))
@@ -1314,7 +1314,8 @@
         outcome (or (:outcome ctx) (:outcome grounded))
         reward (double (or (:reward ctx) 0.0))]
     {:provenance :realized :tick step-no
-     :active-columns (vec (or (:spatial-columns ctx) (:features ctx) []))
+     :active-columns (vec (or (:sequence-columns ctx) (:spatial-columns ctx)
+                              (:features ctx) []))
      :action action :action-sdr (vec (or (:action-sdr ctx) []))
      :outcome outcome
      :state-index (:state grounded) :next-state-index (:next-state grounded)
@@ -1634,12 +1635,30 @@
                 pending (context-split/observe
                          (assoc pending :result [(:outcome pending) state-id])))})))
 
+(defn- relevant-columns
+  "The active columns of the senses that matter, as far as that is known."
+  [runtime pooler columns]
+  (let [relevant (get-in runtime [:relevance :relevant])]
+    (if (and relevant (:senses pooler))
+      (filterv #(contains? relevant (regions/column-sense pooler %)) columns)
+      columns)))
+
+(defn- relevant-features
+  "[those of the senses that matter, the others]"
+  [runtime features]
+  (if-let [relevant (get-in runtime [:relevance :relevant])]
+    (let [parts (relevance/parts (get-in runtime [::config :feature-space]) features)
+          kept (into #{} (mapcat val) (select-keys parts relevant))]
+      [(filterv kept features) (into [] (remove kept) features)])
+    [features []]))
+
 (defn- fill-in-sensation
   "Lets what the sequence memory predicted stand in for a bad look."
-  [ecfg runtime features columns]
+  [ecfg runtime all-features columns]
   (when (:context-split? ecfg)
     (let [tm (:htm runtime)
           per-column (long (tm/get-cells-per-column tm))
+          [features others] (relevant-features runtime all-features)
           [state seen] (fill-in/perceive
                         (or (:fill-in runtime) (fill-in/make-state))
                         {:features features :columns columns
@@ -1648,7 +1667,10 @@
                          :action (:prev-action runtime)
                          :outcome (:outcome (:context-pending runtime))
                          :learn? (learning? ecfg)})]
-      (assoc seen :state state))))
+      (assoc seen :state state
+             :features (if (:filled? seen)
+                         (vec (sort (into (set (:features seen)) others)))
+                         all-features)))))
 
 (defn- close-context
   "Runtime keys for the step just taken: counted at once when the episode
@@ -1839,8 +1861,9 @@
                     :features features :prev-action action-vector})
         [sp' info] (stage-result ((require-collab collab :spatial-pooler)
                                   sp-state ctx))
-        ctx (assoc ctx :spatial-pooler sp'
-                   :spatial-columns (or (:active-columns info) features))]
+        columns (or (:active-columns info) features)
+        ctx (assoc ctx :spatial-pooler sp' :spatial-columns columns
+                   :sequence-columns (relevant-columns runtime sp' columns))]
     [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))]))
 
 (def ^:private learned-slots
@@ -1954,12 +1977,21 @@
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
         spatial-cols (or (:active-columns sp-info) features)
-        seen (fill-in-sensation ecfg runtime features spatial-cols)
+        ;; what follows upon what is learned from the senses that matter
+        sequence-cols (relevant-columns runtime sp' spatial-cols)
+        seen (fill-in-sensation ecfg runtime features sequence-cols)
         features (:features seen features)
-        spatial-cols (:columns seen spatial-cols)
+        spatial-cols (if (:filled? seen)
+                       (into (vec (:columns seen)) (remove (set sequence-cols)) spatial-cols)
+                       spatial-cols)
+        code-share (if (seq spatial-cols)
+                     (/ (double (count sequence-cols)) (double (count spatial-cols)))
+                     1.0)
+        sequence-cols (:columns seen sequence-cols)
         ctx0 (assoc ctx0 :features features)
         ctx1 (assoc ctx0 :spatial-pooler sp'
                     :spatial-columns spatial-cols
+                    :sequence-columns sequence-cols
                     :stage-info {:spatial-pooler sp-info})
         frame-tracker' (some-> (:frame-tracker runtime)
                                (frame-tracker/observe (:prev-action runtime) spatial-cols
@@ -1974,7 +2006,8 @@
                                      :frame-outcomes frame-outcomes'
                                      :reference-frame (:frame frame-tracker')))
         tm-fn (require-collab collab :temporal-memory)
-        tm' (result-state (tm-fn (:htm runtime) ctx1))
+        tm' (result-state (tm-fn (tm/with-code-share (:htm runtime) code-share)
+                                 ctx1))
         activation-burst (double (tm-burst-fraction tm'))
         ;; the share of the input the HTM failed to anticipate is the engine's
         ;; own surprise signal

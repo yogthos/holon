@@ -89,3 +89,6 @@
       (is (<= states 4))))
   (testing "both do: neither is dropped"
     (is (= 1.0 (:trained (learning/run-seed :both 710 {:train 60 :test 32}))))))
+
+(deftest a-sense-without-meaning-does-not-spoil-memory
+  (is (= 1.0 (:trained (learning/run-seed :touched-memory 730 {:train 60 :test 32})))))
