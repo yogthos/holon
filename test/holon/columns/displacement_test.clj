@@ -78,3 +78,51 @@
                 (map #(- (double %1) (* 2.0 (double %2)))
                      (displacement/displacement after :far-east) (displacement/displacement after :east)))
         "a new action is placed in the frame already in use")))
+
+;; ---------------------------------------------------------------- orientation
+
+(defn- experience
+  "What a learner makes of `steps` random `actions`. `looks` says what is sensed
+  in each state, `go` where an action leads."
+  [r looks go start actions steps]
+  (loop [i 0 state start l (displacement/observe (displacement/make-learner) nil (looks start))]
+    (if (= i steps)
+      l
+      (let [a (actions (rng/next-int! r (count actions))) state (go state a)]
+        (recur (inc i) state (displacement/observe l a (looks state)))))))
+
+(defn- opposite? [a b] (every? #(< (Math/abs (double %)) 1.0e-6) (map + a b)))
+
+(deftest what-turns-is-found-without-being-told
+  (doseq [seed [1 4 8]]
+    (let [r (rng/make-rng seed)
+          looks (into {} (for [x (range 8) y (range 8) h (range 4)] [[x y h] (rng/next-int! r 20)]))
+          go (fn [[x y h] a]
+               (case a
+                 :left [x y (mod (dec h) 4)]
+                 :right [x y (mod (inc h) 4)]
+                 :forward (let [[dx dy] ([[0 1] [1 0] [0 -1] [-1 0]] h) to [(+ x dx) (+ y dy) h]]
+                            (if (looks to) to [x y h]))))
+          l (experience r looks go [3 3 0] [:left :right :forward] 1100)
+          ahead (fn [h] (displacement/displacement l :forward h))]
+      (is (displacement/oriented? l))
+      (is (= [4 2] [(:headings l) (:dimensions l)]))
+      (is (zero? (mod (+ (displacement/turn l :left) (displacement/turn l :right)) 4)))
+      (is (zero? (displacement/turn l :forward)))
+      (is (opposite? (ahead 0) (ahead 2)))
+      (is (opposite? (ahead 1) (ahead 3)))
+      (is (not (opposite? (ahead 0) (ahead 1)))))))
+
+(deftest orientation-is-not-about-space
+  ;; reading along a chain of calls; :flip changes between callers and callees
+  (doseq [seed [1 2]]
+    (let [r (rng/make-rng seed)
+          looks (into {} (for [f (range 24) reading [0 1]] [[f reading] (rng/next-int! r 15)]))
+          go (fn [[f reading] a]
+               (case a
+                 :flip [f (- 1 reading)]
+                 :follow (let [to [(+ f (if (zero? reading) 1 -1)) reading]] (if (looks to) to [f reading]))))
+          l (experience r looks go [12 0] [:flip :follow :follow] 1100)]
+      (is (= {:flip 1} (:turns l)))
+      (is (= [2 1] [(:headings l) (:dimensions l)]))
+      (is (opposite? (displacement/displacement l :follow 0) (displacement/displacement l :follow 1))))))

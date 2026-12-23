@@ -32,7 +32,8 @@
 
   `imagine` says what an action would lead to, without changing anything.
 
-  Limit: a frame ends only where movement does not explain what is sensed, as
+  Limits: nothing is mapped if some actions change the orientation (see
+  `displacement`). A frame ends only where movement does not explain what is sensed, as
   after a jump. Two rooms joined by a door become one frame."
   (:require [holon.columns.column-pooler :as cp]
             [holon.columns.displacement :as displacement]
@@ -428,6 +429,8 @@
          tracker (assoc tracker :learner learner')]
      (cond
        (not (displacement/sure? learner')) (assoc tracker :sensed sensed)
+       ;; positions have no orientation yet: better no map than a wrong one
+       (displacement/oriented? learner') (assoc (blank tracker) :sensed sensed)
        (= (:revision learner) (:revision learner')) (place tracker action sensed learn?)
        ;; any places were stored under other displacements: map them again
        :else (reduce (fn [t [a s]] (place t a s true))
