@@ -800,14 +800,44 @@
 
 (defn- branch-off
   "Begins a frame where `action` led, and links it. Drawn on the same map, the
-  places there would lie on top of others. If it was the place that changed,
-  the new frame soon turns out to show the same as the old one, and they are
-  merged."
-  [{:keys [frame] :as tracker} from action sensed]
-  (let [tracker (start-frame tracker sensed)]
+  places there would lie on top of others. It may still have been the place
+  that changed, see `settle-branch`."
+  [{:keys [frame learner] :as tracker} from action sensed]
+  (let [tracker (start-frame tracker sensed)
+        at (displacement/after learner from action)
+        relation (displacement/relation learner (displacement/origin learner) at)]
     (cond-> tracker
       (contains? (:places tracker) frame)
-      (add-link [frame from] action [(:frame tracker) (displacement/origin (:learner tracker))]))))
+      (-> (add-link [frame from] action [(:frame tracker) (displacement/origin learner)])
+          (cond-> relation (assoc :branch {:frame (:frame tracker) :of frame :at at :relation relation}))))))
+
+(defn- forget-frame [tracker id]
+  (-> (reduce (fn [t k] (update t k dissoc id)) tracker [:frames :origins :places :extent])
+      (update :links (fn [links] (into {} (remove (fn [[[from] {[to] :to}]] (or (= id from) (= id to)))) links)))
+      (update :found-by (fn [by] (into {} (remove (fn [[[in] {[from] :from}]] (or (= id in) (= id from)))) by)))))
+
+(defn- settle-branch
+  "If only the place had changed, the new frame would lie on the old one in a
+  way that is known, and the places around would look as they do there. The
+  first that tell decide: then the two are merged, or stay apart. If the agent
+  is gone before that, there is nothing to keep."
+  [{:keys [branch frame learner places config now] :as tracker}]
+  (let [{:keys [of at relation]} branch origin (place-key (displacement/origin learner))]
+    (cond
+      (nil? branch) tracker
+      (not (contains? places of)) (dissoc tracker :branch)
+      ;; it may still find out that it is there
+      (nil? frame) tracker
+      (not= frame (:frame branch)) (dissoc (forget-frame tracker (:frame branch)) :branch)
+      :else
+      (let [odds (agreement tracker of (vals (dissoc (get places frame) origin)) relation)]
+        (cond
+          (< (double (:sure config)) odds)
+          (-> (witness tracker of (place-key at) now true)
+              (merge-frames of frame relation)
+              (dissoc :branch))
+          (< odds (- (double (:sure config)))) (dissoc tracker :branch)
+          :else tracker)))))
 
 (defn- follow
   "One step inside a known frame. What is noted on the way goes into the map.
@@ -883,7 +913,7 @@
     (-> (if (and (:frame tracker) action)
           (follow tracker action sensed learn?)
           (search (cond-> tracker (and learn? (:frame tracker)) leave-frame) action sensed learn?))
-        (cond-> learn? check-again)
+        (cond-> learn? (-> settle-branch check-again))
         (assoc :sensed sensed))))
 
 (defn observe
