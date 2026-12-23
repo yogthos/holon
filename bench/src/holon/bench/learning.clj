@@ -18,6 +18,7 @@
   (:require [holon.agent.features :as features]
             [holon.agent.goals :as goals]
             [holon.agent.habitual :as habitual]
+            [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.region.belief :as belief]
@@ -84,7 +85,18 @@
              {:state state :ended? true
               :energy (if (= cue (act a)) fed starved)}))})
 
-(def worlds {:cue cue-world :corridor corridor-world :memory memory-world})
+(defn- feel-world
+  "Sight shows any picture. Only a small second sense tells what to do."
+  [act]
+  {:actions 2 :max-steps 1
+   :start (fn [n] {:cue (mod n 2) :view (mod (quot n 2) 8)})
+   :picture :view
+   :feel :cue
+   :move (fn [{:keys [cue] :as state} a]
+           {:state state :ended? true
+            :energy (if (= cue (act a)) fed starved)})})
+
+(def worlds {:cue cue-world :corridor corridor-world :memory memory-world :feel feel-world})
 
 (defn- make-world [id seed]
   ((get worlds id) (shuffled (+ 17 (long seed)) 2)))
@@ -101,7 +113,8 @@
                 {:episode episode :t 0 :energy hungry
                  :state ((:start world) (draw seed episode 1024))})
         look (fn [state energy]
-               {:inputs {:frame (picture (nth pictures ((:picture world) state)))}
+               {:inputs (cond-> {:frame (picture (nth pictures ((:picture world) state)))}
+                          (:feel world) (assoc :skin ((:feel world) state)))
                 :need-values {:energy energy}})]
     {:initial (begin first-episode)
      :observe (fn [env] (look (:state env) (:energy env)))
@@ -120,21 +133,29 @@
 
 ;; --- agent -------------------------------------------------------------------
 
-(defn- adapters []
-  [{:id :frame :adapter (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
-                                         :active-bits 2 :event-threshold 1.0})}])
+(defn- adapters [world]
+  (cond-> [{:id :frame :adapter (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                                                 :active-bits 2 :event-threshold 1.0})}]
+    (:feel world)
+    (conj {:id :skin :adapter {:id :skin :modalities [:touch]
+                               :observe (fn [_ level]
+                                          {:blocks {:pressure {:modality :touch :width 4
+                                                               :bits [level (inc level)]}}})}})))
 
-(defn- agent-opts [world seed {:keys [predictions?] :or {predictions? true}}]
+(defn- probe-inputs [world i]
+  (cond-> {:frame (picture i)} (:feel world) (assoc :skin 0)))
+
+(defn- agent-opts [world seed {:keys [predictions? regions?] :or {predictions? true regions? true}}]
   (let [threshold (if predictions? context-threshold (inc (* columns 8)))
         actions (long (:actions world))
         aspace (sm/action-space [{:id :act :actions actions}])
         probe (second (sensory/pipeline-observe
-                       (sensory/make-pipeline (adapters)) {:frame (picture 0)}))
+                       (sensory/make-pipeline (adapters world)) (probe-inputs world 0)))
         space (features/make-space (sensory/observation->feature-blocks probe))
         bits (fn [i]
                (vec (sensory/observation->features
                      (second (sensory/pipeline-observe
-                              (sensory/make-pipeline (adapters)) {:frame (picture i)}))
+                              (sensory/make-pipeline (adapters world)) (probe-inputs world i)))
                      space)))
         descriptor (sm/feature-space-descriptor
                     (vec (concat [{:id :htm :width columns :modality :htm}
@@ -144,7 +165,7 @@
                                                           :threshold 0.05})
         binary {:channel-id :seen :type :binary :K 2 :prior {:alpha 1.0 :beta 1.0}
                 :support-bins [{:outcome 0} {:outcome 1}]}]
-    {:adapters (adapters)
+    {:adapters (adapters world)
      :action-space aspace :feature-space space :descriptor descriptor
      :initial
      {:htm (tm/sequence-memory
@@ -156,14 +177,16 @@
              :basal-predicted-segment-decrement 0.05
              :apical-input-size 0 :action-input-size (:n aspace)
              :seed (+ 42 (long seed))})
-      :spatial-pooler (sp/make-sp
-                       {:column-dimensions [columns] :input-size (:n space)
-                        :activation-level (/ (double active-columns) columns) :ff-potential-radius 1.0
-                        :ff-init-frac 0.5
-                        :proximal {:stimulus-threshold 2 :learn-threshold 2
-                                   ;; slow, so the sequence memory can rely
-                                   ;; on the codes from the first episodes
-                                   :perm-inc 0.004 :perm-dec 0.001}})
+      :spatial-pooler
+      (let [pooler {:ff-potential-radius 1.0 :ff-init-frac 0.5
+                    :proximal {:stimulus-threshold (if (:feel world) 1 2) :learn-threshold 2
+                               ;; slow, so the sequence memory can rely
+                               ;; on the codes from the first episodes
+                               :perm-inc 0.004 :perm-dec 0.001}}]
+        (if regions?
+          (regions/make-regions space {:columns columns :active active-columns :pooler pooler})
+          (sp/make-sp (assoc pooler :column-dimensions [columns] :input-size (:n space)
+                             :activation-level (/ (double active-columns) columns)))))
       :scope (srt/make-runtime
               {:n (:n space) :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
               {:channels 1 :decays [0.5 0.93] :forget 0.98
@@ -259,7 +282,8 @@
 
 (defn run
   "Results per world for :seeds, with :train and :test episodes each.
-  :predictions? false disables the sequence memory, to show what it adds."
+  :predictions? false disables the sequence memory, to show what it adds.
+  :regions? false pools all senses together."
   [{:keys [seeds train test only] :as opts}]
   (into (sorted-map)
         (for [id (or (seq only) (keys worlds))]

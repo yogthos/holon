@@ -29,6 +29,7 @@
             [holon.columns.frame-tracker :as frame-tracker]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
+            [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.region.belief :as belief]
@@ -814,7 +815,7 @@
       (active? :spatial-pooler)
       (assoc :spatial-pooler
              (fn [sp-state ctx]
-               (sp/step! sp-state (:features ctx) (learn? ctx))))
+               ((if (:senses sp-state) regions/step! sp/step!) sp-state (:features ctx) (learn? ctx))))
       (active? :temporal-memory)
       (assoc :temporal-memory
              (fn [tm-state ctx]

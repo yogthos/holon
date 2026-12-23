@@ -34,7 +34,7 @@
                     :width (long (:n e)) :encoder e})
                  (throw (ex-info "unknown feature block kind" {:block b :kind kind})))]
        (-> acc
-           (update :blocks assoc id blk)
+           (update :blocks assoc id (cond-> blk (:modality b) (assoc :modality (:modality b))))
            (update :n + (:width blk))
            (update :offset + (:width blk)))))
    {:n 0 :offset 0 :blocks {}} blocks))

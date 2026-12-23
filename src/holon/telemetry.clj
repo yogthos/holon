@@ -399,6 +399,9 @@
   duty cycles, boosts, dead/stalled/always-active counts, proximal
   connections and saturation."
   [sp]
+  (if-let [senses (:senses sp)]
+    {:schema-version schema-version :kind :sensory-regions
+     :senses (into {} (map (fn [s] [(:modality s) (spatial-pooler-snapshot (:pooler s))])) senses)}
   (let [p (:params sp)
         ncols (long (:n-columns sp 0))
         input-size (long (:n-inputs sp 0))
@@ -467,7 +470,7 @@
                                         (if (and (>= c 0) (< c (alength ssc)))
                                           (max 0 (long (aget ssc c))) 0)))
                 :columns-at-synapse-cap at-cap}
-     :state-bytes (array-bytes sp)}))
+     :state-bytes (array-bytes sp)})))
 
 (defn spatial-step-telemetry
   "Per-step spatial-pooler record from state `sp` and `step!` info."

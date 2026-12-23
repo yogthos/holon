@@ -20,7 +20,7 @@
     (let [policies (case id
                      :cue [identity #(- 1 %)]
                      :corridor [(constantly 0) (constantly 1)]
-                     :memory [:cue #(- 1 (:cue %))])
+                     (:memory :feel) [:cue #(- 1 (:cue %))])
           rates (map #(play-policy id seed 40 %) policies)]
       (is (= 1 (apply max rates)) (str id " has a perfect policy"))
       (is (> 1/2 (apply min rates)) (str id " punishes the opposite one")))))
