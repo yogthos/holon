@@ -556,8 +556,6 @@
         counts (:transition-counts model)
         prior (double (:prior model))
         bias (stay-bias model a s)
-        [stay other] (or bias [prior prior])
-        stay (double stay) other (double other)
         ;; without a list of the known states, every state is one
         listed (some-> (:active-state-indices model) set)
         singled (cond-> visited
@@ -565,6 +563,15 @@
         n-known (if listed
                   (+ (count listed) (count (remove listed singled)))
                   S)
+        ;; the bias weighs staying against leaving; leaving is shared by all the
+        ;; places there are to go to, else it would grow with their number.
+        ;; It says where the prior weight goes, not how much there is of it
+        others (dec n-known)
+        k (if bias (/ (* prior n-known) (double (reduce + bias))) 1.0)
+        stay (if bias (* k (double (first bias))) prior)
+        other (cond (nil? bias) prior
+                    (pos? others) (* k (/ (double (second bias)) others))
+                    :else 0.0)
         unseen (- S n-known)
         novelty (if (pos? unseen) (double (or (:novelty-prior model) prior)) 0.0)
         alpha (fn [i] (+ (if (= i s) stay other) (count-at counts (+ base (long i)))))

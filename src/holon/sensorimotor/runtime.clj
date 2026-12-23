@@ -1285,6 +1285,15 @@
                 (ranked-attention-blocks
                  (get-in runtime [:inference :last-attention]) 4)))))
 
+(defn- ended-option
+  "The event of an option that ended in this very step."
+  [ctx]
+  (let [hierarchy (:hierarchy ctx)
+        tick (get-in hierarchy [:clock :tick])]
+    (last (filter #(and (= tick (:tick %))
+                        (#{:option-terminated :option-interrupted} (:kind %)))
+                  (:events hierarchy)))))
+
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
         selection (:selection ctx)
@@ -1292,7 +1301,7 @@
         candidate (get-in efe [:candidate-scores action])
         grounded (or (:realized-transition ctx)
                      (get-in ctx [:grounding :last-grounded]))
-        last-event (last (get-in ctx [:hierarchy :events]))
+        last-event (ended-option ctx)
         option-id (get-in ctx [:hierarchy :active :option])
         option-level (get-in ctx [:hierarchy :active :top-level] 0)
         option-kind (or (:option-kind last-event)
@@ -1313,7 +1322,10 @@
      :regime-epoch (long (or (get-in ctx [:spacetime-frame :regime-epoch])
                              (get-in ctx [:hierarchy :shock :shock-count]) 0))
      :kind option-kind
-     :duration (or (:duration last-event) (get-in ctx [:env-result :duration]))
+     ;; one that was cut short would have taken longer
+     :duration (if (= :option-interrupted (:kind last-event))
+                 nil
+                 (or (:duration last-event) (get-in ctx [:env-result :duration])))
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
      :realized-utility reward :reward reward
      :phi (vec (or (:phi ctx) []))
@@ -1335,17 +1347,19 @@
 
 (defn- enqueue-realized-step [state item]
   (let [previous (last (:pending state))
-        ;; steps in different frames belong to different contexts
-        previous (when (= (:reference-frame previous) (:reference-frame item)) previous)
         max-steps (long (get-in state [:config :max-replay-steps] 64))
-        state (if previous (update state :pending #(vec (butlast %))) state)
+        ;; steps in different frames belong to different contexts, and a long
+        ;; way is kept in pieces rather than losing its beginning
+        previous (when (and (= (:reference-frame previous) (:reference-frame item))
+                            (< (count (:steps previous)) max-steps))
+                   previous)
         item (if previous
                (let [steps (concat (or (:steps previous)
                                        [(dissoc previous :steps)])
                                    [(dissoc item :steps)])]
                  (-> (merge previous item)
                      (assoc :trajectory-id (:trajectory-id previous)
-                            :steps (vec (take-last max-steps steps)))))
+                            :steps (vec steps))))
                item)]
     (consolidation/enqueue-realized! state item)))
 
@@ -1400,17 +1414,14 @@
   (if-not state
     nil
     (let [state (if (contains? consolidation/context-boundaries (:quiet-reason state))
-                  (-> state
-                      (assoc :quiet-reason nil)
-                      (assoc-in [:counters :consolidations] 0))
+                  (assoc state :quiet-reason nil)
                   state)
           changed? (and (not terminal?) (frame-changed? state ctx))
           item (realized-trajectory ctx step-no)
           state (if changed?
                   (assoc state :first-of-frame item)
                   (enqueue-realized-step state item))
-          last-event (last (get-in ctx [:hierarchy :events]))
-          kind (if terminal? :terminal (:kind last-event))
+          kind (cond terminal? :terminal (ended-option ctx) :option-terminated)
           quiet (consolidation/quiet-boundary?
                  state {:terminal? terminal? :frame-changed? changed?
                         :kind kind :tick step-no})
@@ -2208,7 +2219,6 @@
         (if quiet-consolidate?
           (consolidate
            {:tm htm'' :state consolidation' :habitual habitual'
-            :replay? (or ended? (= :frame-change (:quiet-reason consolidation')))
             :keep-activity? (not ended?)
             :action-model (:action-model beliefs2)
             :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])

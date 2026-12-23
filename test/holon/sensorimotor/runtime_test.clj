@@ -2663,11 +2663,11 @@
     (is (= (runtime-key r2) (runtime-key restored-r2)))
     (is (= (:consolidation r2) (:consolidation restored-r2)))))))
 
-(deftest terminal-replay-honors-quiet-scheduler-cap
+(deftest nothing-is-saved-if-saving-is-off
   (let [opts (soft-reset-opts)
         runtime (rt/make-runtime
                  (assoc-in opts [:config :consolidation]
-                           {:enabled? true :max-consolidations-per-ep 0}))
+                           {:enabled? true :save? false}))
         r2 (rt/advance runtime 2)]
     (is (nil? (get-in r2 [:consolidation :quiet-reason])))
     (is (zero? (long (get-in r2 [:consolidation :counters :consolidations]))))
@@ -2696,7 +2696,7 @@
     (is (zero? (long (or (get-in terminal [:habitual :distill-step]) 0))))))
 
 
-(deftest consolidation-cap-resets-for-each-new-episode
+(deftest every-episode-end-is-saved
   (let [opts (soft-reset-opts)
         opts (update opts :env
                      (fn [env]
@@ -2712,9 +2712,8 @@
         r2 (rt/advance runtime 2)
         r3 (rt/step r2)
         r4 (rt/step r3)]
-    (is (= 1 (get-in r2 [:consolidation :counters :consolidations])))
-    (is (zero? (long (get-in r3 [:consolidation :counters :consolidations]))))
-    (is (= 1 (get-in r4 [:consolidation :counters :consolidations])))))
+    (is (= [1 1 2] (map #(get-in % [:consolidation :counters :consolidations]) [r2 r3 r4])))
+    (is (nil? (get-in r3 [:consolidation :quiet-reason])))))
 
 
 (deftest snapshot-excludes-nested-episodic-store-and-restores-by-reattachment
@@ -2844,13 +2843,32 @@
 (deftest saving-a-frame-does-not-disturb-the-running-sequence
   (let [run (fn [consolidation]
               (nth (iterate rt/step (rt/make-runtime (two-room-opts consolidation))) 5))
-        saved (run {}) unsaved (run {:max-consolidations-per-ep 0})
+        saved (run {}) unsaved (run {:save? false})
         activity (fn [r] (mapv #(vec (get-in r [:htm %])) [:active-cells :winner-cells]))]
     (is (= 1 (get-in saved [:consolidation :counters :consolidations])))
     (is (= 0 (get-in unsaved [:consolidation :counters :consolidations])))
     (is (seq (first (activity saved))))
     (is (= (activity unsaved) (activity saved)))
     (is (map? (rt/step saved)) "and it goes on from there")))
+
+(deftest a-world-without-episodes-is-saved-too
+  (let [replayed (atom 0) orig tm/replay-trajectory
+        opts (assoc-in (hierarchy-runtime-opts) [:config :consolidation]
+                       {:enabled? true :min-interval 10 :max-replay-steps 8})
+        states (with-redefs [tm/replay-trajectory
+                             (fn [tm t opts] (swap! replayed inc) (orig tm t opts))]
+                 (vec (take 80 (iterate rt/step (rt/make-runtime opts)))))
+        reasons (keep-indexed (fn [i r] (when (= :macro-option (get-in r [:consolidation :quiet-reason])) i))
+                              states)
+        steps (fn [r] (mapcat :steps (get-in r [:consolidation :pending])))]
+    (is (< 3 (count reasons)) "more often than the three times it used to be")
+    (is (every? #(<= 10 %) (map - (rest reasons) reasons)))
+    (is (pos? @replayed))
+    (is (every? #(<= (count (:steps %)) 8)
+                (mapcat #(concat (get-in % [:consolidation :pending])
+                                 (get-in % [:consolidation :baseline])) states)))
+    (is (= (range 8) (map :tick (steps (states 9)))) "the beginning of a long way is kept")
+    (is (some #{:reach} (map second (keys (get-in (peek states) [:consolidation :wing-statistics])))))))
 
 (deftest consolidation-keeps-working-over-many-frames
   (let [opts (assoc-in (two-room-opts {}) [:config :reference-frame-fn]
