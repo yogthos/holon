@@ -104,6 +104,16 @@
     (is (< 0.7 (score true)))
     (is (> 0.62 (score false)) "mean and contrast do not tell the things apart")))
 
+(deftest the-head-is-turned-to-find-a-sound
+  (let [score (fn [known?]
+                (let [{:keys [sounds]} (learning/run {:seeds [840 841 842 843] :train 120 :test 40
+                                                      :only [:sounds] :turns-known? known?})]
+                  (println "sounds, turns known" known? sounds)
+                  (:trained sounds)))
+        known (score true)]
+    (is (< 0.85 known))
+    (is (< (score false) (- known 0.15)) "it takes knowing how the head turned")))
+
 (deftest a-sense-without-meaning-does-not-spoil-memory
   (is (= 1.0 (:trained (learning/run-seed :touched-memory 730 {:train 60 :test 32})))))
 

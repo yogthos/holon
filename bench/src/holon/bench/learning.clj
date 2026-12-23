@@ -17,6 +17,8 @@
   - :feel      a small second sense decides, sight means nothing.
   - :things    a small striped thing lies somewhere, and the way its stripes
                run decides. Needs sight of what is inside a tile.
+  - :sounds    a sound comes from ahead or behind, on one side. Its place is
+               all that counts, and only turning the head tells it.
   - :rooms     food is always at one place in the next room. Most places look
                like others, and the agent is put somewhere without being told
                where. Needs a map (`:frames? true`).
@@ -40,6 +42,8 @@
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
+            [holon.sensory.audio :as audio]
+            [holon.sensory.binaural :as binaural]
             [holon.sensory.visual :as visual]))
 
 (def needs
@@ -159,6 +163,34 @@
              :touched-corridor (with-idle-touch corridor-world)
              :touched-memory (with-idle-touch memory-world)})
 
+(def ^:private sound-rate 16000)
+
+(def ^:private heard
+  "A moment of noise in both ears, from `source` with the head at `yaw`."
+  (memoize (fn [source yaw]
+             (let [r (rng/make-rng 5)
+                   noise (vec (repeatedly 1024 #(- (* 0.6 (double (rng/next-double! r))) 0.3)))]
+               {:samples (binaural/hear noise sound-rate (- source yaw) {}) :yaw yaw}))))
+
+(defn- sounds-world
+  "Go to the sound, ahead or behind, or turn the head first. Ahead and behind
+  mirror each other, so without a turn both sound the same. What is heard after
+  it does not tell alone either: the turn brings a sound ahead on the right
+  nearer to the middle, but one on the left further from it."
+  [act]
+  {:actions 3 :max-steps 4
+   :start (fn [n] {:behind (mod n 2) :side (nth [1.0 -1.0] (mod (quot n 2) 2))
+                   :aside (nth [0.5 0.8 1.1] (mod (quot n 4) 3)) :yaw 0.0 :new? true})
+   :picture (constantly 0)
+   :hear (fn [{:keys [behind side aside yaw new?]}]
+           (assoc (heard (* (double side) (if (zero? behind) aside (- Math/PI (double aside)))) yaw)
+                  :elsewhere? (boolean new?)))
+   :move (fn [{:keys [behind] :as state} a]
+           (let [a (act a)]
+             (if (= 2 a)
+               {:state (assoc state :yaw 0.5 :new? false) :ended? false :energy hungry}
+               {:state state :ended? true :energy (if (= behind a) fed starved)})))})
+
 (def ^:private directions [[0 1] [0 -1] [1 0] [-1 0]])
 
 (defn- rooms-world
@@ -184,7 +216,8 @@
   "Worlds with a layout of their own. They take long, so `run` leaves them out
   unless they are named."
   {:rooms (partial rooms-world #{1})
-   :two-doors (partial rooms-world #{0 2})})
+   :two-doors (partial rooms-world #{0 2})
+   :sounds (fn [seed] (sounds-world (shuffled (+ 17 (long seed)) 3)))})
 
 (defn- make-world [id seed]
   (if-let [make (get seeded-worlds id)]
@@ -228,7 +261,8 @@
                    frame)))
         look (fn [{:keys [energy] :as env}]
                {:inputs (cond-> {:frame (view env)}
-                          (:feel world) (assoc :skin (feel env)))
+                          (:feel world) (assoc :skin (feel env))
+                          (:hear world) (assoc :ears ((:hear world) (:state env))))
                 :need-values {:energy energy}})]
     {:initial (begin first-episode)
      :observe look
@@ -255,10 +289,15 @@
     (conj {:id :skin :adapter {:id :skin :modalities [:touch]
                                :observe (fn [_ level]
                                           {:blocks {:pressure {:modality :touch :width 4
-                                                               :bits [level (inc level)]}}})}})))
+                                                               :bits [level (inc level)]}}})}})
+    (:hear world)
+    (conj {:id :ears :adapter (audio/adapter {:channels 2 :binaural {:directions 24} :bands 4
+                                              :sample-rate sound-rate :frame-size 256 :hop 256})})))
 
 (defn- probe-inputs [world i]
-  (cond-> {:frame ((:probe world picture) i)} (:feel world) (assoc :skin 0)))
+  (cond-> {:frame ((:probe world picture) i)}
+    (:feel world) (assoc :skin 0)
+    (:hear world) (assoc :ears (heard (* 0.4 (double i)) 0.0))))
 
 (defn- agent-opts [world seed {:keys [predictions? regions? frames?] :or {predictions? true regions? true}}]
   (let [threshold (if predictions? context-threshold (inc (* columns 8)))
@@ -375,9 +414,11 @@
 
 (defn run-seed
   "Success rates of the trained, untrained and random agents in one world."
-  [id seed {:keys [train test structure?] :or {structure? true} :as opts}]
+  [id seed {:keys [train test structure? turns-known?]
+            :or {structure? true turns-known? true} :as opts}]
   (let [world (cond-> (make-world id seed)
-                (not structure?) (update :sight dissoc :features))
+                (not structure?) (update :sight dissoc :features)
+                (not turns-known?) (update :hear #(comp (fn [input] (assoc input :yaw 0.0)) %)))
         unseen (env-spec world seed 1000000)
         start (rt/make-runtime (assoc (agent-opts world seed opts)
                                       :env (env-spec world seed 0)))
@@ -409,7 +450,8 @@
   "Results per world for :seeds, with :train and :test episodes each.
   :predictions? false disables the sequence memory, to show what it adds.
   :regions? false pools all senses together. :structure? false leaves sight
-  with the mean and contrast of its tiles. :frames? true gives the agent a
+  with the mean and contrast of its tiles. :turns-known? false keeps from the
+  ears how far the head is turned. :frames? true gives the agent a
   map of where it is."
   [{:keys [seeds train test only] :as opts}]
   (into (sorted-map)

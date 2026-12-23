@@ -3,6 +3,7 @@
   tiled visual frames, framed audio windows and network sample/event streams."
   (:require [holon.sensory :as sensory]
             [holon.sensory.audio :as audio]
+            [holon.sensory.binaural :as binaural]
             [holon.sensory.network :as network]
             [holon.sensory.visual :as visual]))
 
@@ -39,6 +40,15 @@
     (reduce (fn [i _] (first (sensory/observe i tone))) inst (range frames))
     {:frames frames :samples-per-frame n :ms (elapsed-ms t0)}))
 
+(defn- bench-ears [frames]
+  (let [n 256
+        spec (audio/adapter {:id :ears :channels 2 :binaural {} :frame-size n :hop n})
+        sound (binaural/hear (tone-frame n 440.0 16000.0) 16000 0.7 {})
+        inst (sensory/open spec)
+        t0 (System/nanoTime)]
+    (reduce (fn [i _] (first (sensory/observe i sound))) inst (range frames))
+    {:frames frames :samples-per-frame (* 2 n) :ms (elapsed-ms t0)}))
+
 (defn- bench-network [windows]
   (let [signal (sensory/open (network/sample-adapter {:id :sig :buckets 8}))
         events (sensory/open (network/event-adapter {:id :flows :buckets 8
@@ -58,6 +68,7 @@
    {:visual (bench-visual visual-frames #{})
     :visual-structure (bench-visual visual-frames #{:wavelet :edges :salient})
     :audio (bench-audio audio-frames)
+    :ears (bench-ears audio-frames)
     :network (bench-network network-windows)}))
 
 (defn -main [& _]
