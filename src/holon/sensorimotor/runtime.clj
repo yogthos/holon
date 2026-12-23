@@ -2137,6 +2137,11 @@
                                        (double (get need-values id 0.0)))]))))
         drive-features' (when needs-spec
                            (goals/drive-features needs-spec next-values need-values))
+        ;; the agent knows its own needs, so it need not be told that one was met
+        env-result (cond-> env-result
+                     (and needs-spec (nil? (:drive-reduction env-result)))
+                     (assoc :drive-reduction
+                            (goals/goal-reward needs-spec need-values next-values)))
         grounding0 (or (:grounding dec-res) (:grounding ctx4b) (:grounding runtime))
         grounding-cfg (or (:grounding ecfg) (:grounding cfg))
         defer? (deferred-grounding-step? grounding-cfg env-result)

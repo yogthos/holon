@@ -1645,6 +1645,22 @@
         (update :config dissoc :preferences)
         (assoc-in [:config :grounding :reward] {:id :external}))))
 
+(deftest the-agent-knows-itself-when-a-need-was-met
+  (let [opts (-> (soft-reset-opts)
+                 with-external-reward
+                 (assoc-in [:config :consolidation :enabled?] true))
+        saved (fn [opts]
+                (let [r (rt/step (rt/step (rt/make-runtime opts)))
+                      state (:consolidation r)
+                      t (last (concat (:baseline state) (:pending state)))]
+                  (mapv :drive-reduction (:steps t))))
+        step (get-in opts [:env :step])
+        [quiet met] (saved (assoc-in opts [:env :step]
+                                     (fn [env action] (dissoc (step env action) :drive-reduction))))]
+    (is (== 0.0 quiet) "nothing changed in the first step")
+    (is (pos? met) "health went from 0.1 to 1.0")
+    (is (= [0.0 0.9] (saved opts)) "what the environment says goes first")))
+
 (deftest runtime-terminal-soft-episode-reset
   (let [opts (-> (soft-reset-opts)
                  with-external-reward
