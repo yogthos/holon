@@ -986,7 +986,7 @@
   "If only the place had changed, the new frame would lie on the old one in a
   way that is known, and the places around would look as they do there. The
   first that tell decide: then the two are merged, or stay apart. If the agent
-  is gone before that, there is nothing to keep."
+  is gone before that, the new frame is kept if it could be known again."
   [{:keys [branch frame learner places config now] :as tracker}]
   (let [{:keys [of at relation]} branch origin (place-key (displacement/origin learner))]
     (cond
@@ -994,7 +994,11 @@
       (not (contains? places of)) (dissoc tracker :branch)
       ;; it may still find out that it is there
       (nil? frame) tracker
-      (not= frame (:frame branch)) (dissoc (forget-frame tracker (:frame branch)) :branch)
+      (not= frame (:frame branch))
+      (dissoc (if (<= (double (:sure config)) (telling tracker (vals (get places (:frame branch)))))
+                tracker
+                (forget-frame tracker (:frame branch)))
+              :branch)
       :else
       (let [odds (agreement tracker of (vals (dissoc (get places frame) origin)) relation)]
         (cond
