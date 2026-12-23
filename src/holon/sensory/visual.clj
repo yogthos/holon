@@ -362,7 +362,7 @@
   [{:keys [features height width scales color max-salient] :as cfg} px luma]
   (let [bands #(image/wavelet-bands % height width scales)
         detail (when (some features [:wavelet :salient]) (bands luma))
-        points (when (:salient features) (image/salient detail height width scales max-salient))]
+        points (when (:salient features) (image/salient detail height width max-salient))]
     {:points points
      :blocks (cond-> {}
                (:wavelet features) (assoc :wavelet (wavelet-block cfg detail))

@@ -125,29 +125,37 @@
             reach (bit-shift-left 2 (if (> s ps) s ps))]
         (if (and (<= dy reach) (<= dx reach)) false (recur (+ j 1)))))))
 
+;; Is position `p` a maximum, clear of the first `k` found?
+(defnative stands-out?
+  [bands found k h w p]
+  (let [n (* h w) s (quot p n) i (rem p n) y (quot i w) x (rem i w)]
+    (and (apart? found k n w s y x) (peak? bands (* s n) h w y x))))
+
+;; Position of the strongest maximum above `least` that is clear of the first
+;; `k` found, or -1.
+(defnative next-peak
+  [bands found k h w least]
+  (loop [p 0 best -1 top least]
+    (if (= p (alength bands))
+      best
+      (let [v (aget bands p) v (if (< v 0.0) (- v) v)]
+        (if (and (> v top) (stands-out? bands found k h w p))
+          (recur (+ p 1) p v)
+          (recur (+ p 1) best top))))))
+
 (defn- strongest-peaks
   "Positions in `bands` of up to `limit` maxima, strongest first, then -1."
-  ^longs [^doubles bands ^long h ^long w ^long scales ^long limit]
+  ^longs [^doubles bands ^long h ^long w ^long limit]
   (let [least (double noise-floor)]
-    (native [^doubles bands ^long h ^long w ^long scales ^long limit ^double least]
-      (let [n (* h w) total (* n scales) found (long-array limit)]
+    (native [^doubles bands ^long h ^long w ^long limit ^double least]
+      (let [found (long-array limit)]
         (dotimes [k limit] (aset found k -1))
         (loop [k 0]
-          (if (= k limit)
-            nil
-            (let [best (loop [p 0 best -1 top least]
-                         (if (= p total)
-                           best
-                           (let [v (aget bands p) v (if (< v 0.0) (- v) v)]
-                             (if (> v top)
-                               (let [s (quot p n) i (rem p n) y (quot i w) x (rem i w)]
-                                 (if (and (apart? found k n w s y x) (peak? bands (* s n) h w y x))
-                                   (recur (+ p 1) p v)
-                                   (recur (+ p 1) best top)))
-                               (recur (+ p 1) best top)))))]
-              (if (< best 0)
-                nil
-                (do (aset found k best) (recur (+ k 1)))))))
+          (when (< k limit)
+            (let [best (next-peak bands found k h w least)]
+              (when (<= 0 best)
+                (aset found k best)
+                (recur (+ k 1))))))
         found))))
 
 (defn salient
@@ -155,13 +163,13 @@
   maxima of the detail over all scales. Of maxima close together only the
   strongest counts. The scale of a soft spot tells its size, but a big thing
   with sharp corners stands out by those, at a fine scale."
-  [^doubles bands h w scales limit]
+  [^doubles bands h w limit]
   (let [n (* (long h) (long w))]
     (mapv (fn [p]
             (let [p (long p) i (rem p n) v (aget bands p)]
               {:x (rem i (long w)) :y (quot i (long w)) :scale (quot p n)
                :strength (Math/abs v) :bright? (pos? v)}))
-          (take-while #(<= 0 (long %)) (strongest-peaks bands h w scales limit)))))
+          (take-while #(<= 0 (long %)) (strongest-peaks bands h w limit)))))
 
 (defn edge-planes
   "Strength of edges in four directions, one h x w plane after the other. The

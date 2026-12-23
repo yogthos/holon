@@ -14,7 +14,7 @@
   (fn [x y] (if (and (<= (Math/abs (- x cx)) r) (<= (Math/abs (- y cy)) r)) inside outside)))
 
 (defn- strongest [f]
-  (first (image/salient (image/wavelet-bands (plane f) h w 3) h w 3 4)))
+  (first (image/salient (image/wavelet-bands (plane f) h w 3) h w 4)))
 
 (deftest bands-and-rest-add-up-to-the-picture
   (let [src (plane (fn [x y] (/ (double (mod (+ (* 7 x) (* 5 y) (* x y)) 23)) 22.0)))
@@ -30,7 +30,7 @@
 (deftest a-level-picture-has-no-detail
   (let [bands (image/wavelet-bands (plane (constantly 0.7)) h w 3)]
     (is (every? #(near? 0.0 %) bands))
-    (is (empty? (image/salient bands h w 3 4)))))
+    (is (empty? (image/salient bands h w 4)))))
 
 (deftest detail-moves-with-the-picture
   ;; a decimated transform fails this for odd shifts
@@ -51,10 +51,10 @@
       (is (= [0 1 2] (map #(:scale (strongest (spot %))) [0.5 1.5 3.0])))))
   (testing "strongest first, apart from each other, no more than asked for"
     (let [src (plane (fn [x y] (cond (= [x y] [6 6]) 1.0 (= [x y] [25 6]) 0.6 (= [x y] [6 18]) 0.8 :else 0.0)))
-          found (image/salient (image/wavelet-bands src h w 3) h w 3 3)]
+          found (image/salient (image/wavelet-bands src h w 3) h w 3)]
       (is (= [[6 6] [6 18] [25 6]] (map (juxt :x :y) found)))
       (is (apply > (map :strength found)))
-      (is (= 2 (count (image/salient (image/wavelet-bands src h w 3) h w 3 2)))))))
+      (is (= 2 (count (image/salient (image/wavelet-bands src h w 3) h w 2)))))))
 
 (defn- edge-totals [px channels]
   (let [e (image/edge-planes px h w channels) n (* h w)]
