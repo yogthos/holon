@@ -25,6 +25,7 @@
     (let [policies (case id
                      :cue [identity #(- 1 %)]
                      (:corridor :touched-corridor) [(constantly 0) (constantly 1)]
+                     :things [:way #(- 1 (:way %))]
                      :both [#(bit-xor (:cue %) (:view %)) #(- 1 (bit-xor (:cue %) (:view %)))]
                      (:memory :feel :murky :touched-memory) [:cue #(- 1 (:cue %))])
           rates (map #(play-policy id seed 40 %) policies)]
@@ -93,6 +94,15 @@
       (is (<= states 4))))
   (testing "both do: neither is dropped"
     (is (= 1.0 (:trained (learning/run-seed :both 710 {:train 60 :test 32}))))))
+
+(deftest what-is-inside-a-tile-can-be-learned
+  (let [score (fn [structure?]
+                (let [{:keys [things]} (learning/run {:seeds [810 811 812 813] :train 120 :test 48
+                                                      :only [:things] :structure? structure?})]
+                  (println "things, structure" structure? things)
+                  (:trained things)))]
+    (is (< 0.7 (score true)))
+    (is (> 0.62 (score false)) "mean and contrast do not tell the things apart")))
 
 (deftest a-sense-without-meaning-does-not-spoil-memory
   (is (= 1.0 (:trained (learning/run-seed :touched-memory 730 {:train 60 :test 32})))))
