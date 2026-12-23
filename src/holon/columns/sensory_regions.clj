@@ -62,6 +62,11 @@
                     :when (< -1 k (long width))]
                 (+ (long to) k))))
 
+(defn column-sense
+  "The sense that a column belongs to."
+  [{:keys [senses]} column]
+  (:modality (last (take-while #(<= (long (:offset %)) (long column)) senses))))
+
 (defn step!
   "Like `spatial-pooler/step!`. The info also has the active columns
   `:by-sense`."

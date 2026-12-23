@@ -212,7 +212,7 @@
         registry (get-in ctx [:grounding :registry])]
     (if-not model
       0.0
-      (let [state-ids (mapv (fn [i] (or (when registry (grounding/state-id registry i)) i))
+      (let [state-ids (mapv (fn [i] (grounding/slot-name registry i))
                             (range (long (:states model))))]
         (reduce + 0.0
                 (for [action (range (long (:actions model)))]

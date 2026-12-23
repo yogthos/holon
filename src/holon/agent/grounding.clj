@@ -43,6 +43,15 @@
 (defn state-index [reg id] (get-in (check-space reg) [:id->state id]))
 (defn state-id [reg idx] (get-in (check-space reg) [:state->id (long idx)]))
 
+(defn slot-name
+  "The state in a slot, or a name for the slot if it is empty: its number,
+  unless a state goes by that number."
+  [reg idx]
+  (let [idx (long idx) id (when reg (state-id reg idx))]
+    (cond (some? id) id
+          (and reg (state-index reg idx)) [:slot idx]
+          :else idx)))
+
 (defn ensure-state
   "Return [registry' idx]. Existing active IDs keep their index; unseen IDs
   consume a deterministic free slot before extending :next-index. Ordinary
@@ -300,6 +309,21 @@
                :cache-invalidated true
                :freed-index (long ri))))))
 
+(defn fold-state
+  "Fold one state into another in every model that indexes states."
+  [{:keys [registry merge-level] :as current} survivor retired]
+  (let [si (state-index registry survivor)
+        ri (state-index registry retired)
+        parent-map (if (= 0 merge-level)
+                     (into {0 {ri si}}
+                           (for [level (range 1 (count (get-in current [:inference-model :sizes])))]
+                             [level {}]))
+                     (:parent-map current))]
+    (merge-and-recycle
+     (cond-> (-> (dissoc current :merge-level)
+                 (assoc :survivor-id survivor :retired-id retired))
+       parent-map (assoc :parent-map parent-map)))))
+
 (defn ensure-state-with-capacity
   "Ensure id by merging a low-evidence active state when allocation is full.
   Returns the complete model map with :index, or the ordinary ensure-state shape
@@ -383,18 +407,8 @@
                 (throw (ex-info "state registry active state capacity exhausted"
                                 {:max-active max-active :next-index next-index
                                  :active (count (:active registry)) :id id})))
-              (let [si (state-index registry survivor)
-                    ri (state-index registry retired)
-                    parent-map (if (= 0 merge-level)
-                                 (into {0 {ri si}}
-                                       (for [level (range 1 (count (get-in current
-                                                                          [:inference-model :sizes])))]
-                                         [level {}]))
-                                 (:parent-map current))
-                    merged (merge-and-recycle
-                            (cond-> (assoc current :survivor-id survivor
-                                           :retired-id retired)
-                              parent-map (assoc :parent-map parent-map)))
+              (let [merged (fold-state (cond-> current merge-level (assoc :merge-level merge-level))
+                                       survivor retired)
                     [registry' idx] (ensure-state (:registry merged) id)]
                 (assoc merged :registry registry' :index (long idx))))))))))
 

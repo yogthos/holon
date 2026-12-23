@@ -149,6 +149,59 @@
       [:context sensed label]
       sensed)))
 
+(defn- renamed-results
+  "Counts by what followed, with the states under their present names."
+  [counts names]
+  (update-vals counts
+               (fn [row]
+                 (reduce-kv (fn [m result n]
+                              (update m (if (vector? result)
+                                          (let [[outcome id] result] [outcome (names id id)])
+                                          result)
+                                      (fnil + 0) n))
+                            {} row))))
+
+(defn fold
+  "Sensations that are taken for others from now on, as {name survivor}.
+  `keep-cell?` tells which cells still count. Returns [state' renamed], with
+  the states of their contexts added."
+  [st names keep-cell?]
+  (let [cfg (merge defaults (:config st))
+        in-all (fn [states names]
+                 (update-vals states
+                              (fn [entry]
+                                (update entry :contexts update-vals
+                                        (fn [c] (update c :counts renamed-results names))))))
+        old (in-all (:states st) names)
+        merged (reduce
+                (fn [out [target group]]
+                  (let [contexts (for [[id entry] (sort-by (comp str key) group) [k c] (sort-by key (:contexts entry))
+                                       :let [cells (into #{} (filter keep-cell?) (:cells c))]
+                                       :when (seq cells)]
+                                   [[id (get-in entry [:labels k])] (assoc c :cells cells)])
+                        kept (vec (take (:max-contexts cfg) (sort-by (comp - :n second) contexts)))
+                        entry (regroup {:contexts (into {} (map-indexed (fn [i [_ c]] [i c])) kept)
+                                        :next-key (count kept)}
+                                       cfg)
+                        votes (reduce (fn [m [i [[id label] c]]]
+                                        (if label
+                                          (update-in m [[:context id label] (get-in entry [:labels i])]
+                                                     (fnil + 0) (:n c))
+                                          m))
+                                      {} (map-indexed vector kept))]
+                    (-> out
+                        (assoc-in [:states target] entry)
+                        (update :names into
+                                (for [[id by-label] votes
+                                      :let [label (key (apply max-key val by-label))
+                                            new (if label [:context target label] target)]
+                                      :when (not= id new)]
+                                  [id new])))))
+                {:states {} :names {}}
+                (group-by (fn [[id _]] (names id id)) old))]
+    [(assoc st :states (in-all (:states merged) (:names merged)))
+     (merge names (:names merged))]))
+
 (defn observe
   "Count that `action` in `sensed` and this context was followed by `result`."
   [st {:keys [sensed cells action result]}]

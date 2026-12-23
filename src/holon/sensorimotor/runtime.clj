@@ -16,6 +16,8 @@
             [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
             [holon.agent.context-split :as context-split]
+            [holon.agent.relevance :as relevance]
+            [holon.columns.sensory-regions :as regions]
             [holon.agent.fill-in :as fill-in]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.decision :as decision]
@@ -1585,7 +1587,7 @@
                     (get-in ctx [:regions :action-model]))
           registry (get-in ctx [:grounding :registry])
           state-ids (when model
-                      (mapv (fn [i] (or (when registry (grounding/state-id registry i)) i))
+                      (mapv (fn [i] (grounding/slot-name registry i))
                             (range (long (:states model)))))
           view (when model
                  (working-context/contextual-action-model
@@ -1596,6 +1598,14 @@
                 view (assoc-in [:regions :action-model] view))]
       [ctx state telemetry])
     [ctx (:working-context runtime) (:retrieval runtime)]))
+
+(defn- cell-counts?
+  "Tells the cells of senses that matter from others. Nil means all matter."
+  [pooler tm relevant]
+  (if (and relevant (:senses pooler))
+    (let [per-column (long (tm/get-cells-per-column tm))]
+      #(contains? relevant (regions/column-sense pooler (quot (long %) per-column))))
+    (constantly true)))
 
 (defn- resolve-context
   "The state for what is sensed, given the sequence context. Also counts the
@@ -1608,9 +1618,18 @@
           cells (when (:prev-action runtime)
                   (vec (if learn? (tm/get-winner-cells tm) (tm/context-cells tm))))
           split (or (:context-split runtime) (context-split/make-state))
+          ;; what it looks like to the senses that matter
+          [senses look sensed-id]
+          (if (false? (:relevance? ecfg))
+            [nil nil sensed-id]
+            (relevance/perceive (or (:relevance runtime) (relevance/make-state))
+                                (relevance/parts (get-in runtime [::config :feature-space]) (:features ctx))
+                                sensed-id))
+          cells (filterv (cell-counts? (:spatial-pooler ctx) tm (:relevant senses)) cells)
           state-id (context-split/resolve split sensed-id cells)
           pending (when learn? (:context-pending runtime))]
       {:sensed sensed-id :cells cells :state-id state-id :learn? learn?
+       :senses senses :look look
        :split (cond-> split
                 pending (context-split/observe
                          (assoc pending :result [(:outcome pending) state-id])))})))
@@ -1636,12 +1655,73 @@
   ended, otherwise kept until the next state is known."
   [{:keys [split learn?] :as context} action outcome ended?]
   (when context
-    (let [step (assoc (select-keys context [:sensed :cells])
+    (let [step (assoc (select-keys context [:sensed :cells :look])
                       :action action :outcome outcome)]
       {:context-split (cond-> split
                         (and ended? learn?)
                         (context-split/observe (assoc step :result [outcome :end])))
        :context-pending (when-not ended? step)})))
+
+(defn- fold-states
+  "Take states for others from now on, as {name survivor}, in everything that
+  the agent has learned about them."
+  [runtime renamed]
+  (let [folded (reduce (fn [current [retired survivor]]
+                         (let [reg (:registry current)
+                               retired (grounding/canonical-id reg retired)
+                               survivor (grounding/canonical-id reg survivor)]
+                           (if (or (= retired survivor) (nil? (grounding/state-index reg retired)))
+                             current
+                             (-> (grounding/ensure-state-with-capacity
+                                  (assoc current :protected-ids #{retired survivor} :merge-level 0)
+                                  survivor)
+                                 (dissoc :index)
+                                 (assoc :merge-level 0)
+                                 (grounding/fold-state survivor retired)))))
+                       (grounding-model-state (:grounding runtime) runtime)
+                       (sort-by (comp str key) renamed))
+        registry (:registry folded)
+        canonical #(grounding/canonical-id registry %)
+        model (:action-model folded)]
+    (-> runtime
+        (update :grounding #(cond-> (assoc % :registry registry)
+                              (:current-id %) (update :current-id canonical)))
+        (update :grounding-pending
+                #(when %
+                   (let [id (canonical (:state-id %))]
+                     (cond-> (assoc % :state-id id)
+                       (:state-index %) (assoc :state-index (grounding/state-index registry id))))))
+        (cond-> model (-> (assoc-in [:regions :action-model] model)
+                          (assoc-in [:beliefs :action-model] model)))
+        (update :inference merged-inference-state folded)
+        (cond-> (:consolidation runtime)
+          (update :consolidation with-current-slots registry)))))
+
+(defn- learn-relevance
+  "Counts what followed the last look. When that shows which senses matter,
+  states that differ in others only are folded together. `before` is the step
+  that led to the present look, and this step is `now` if it ended an episode."
+  [runtime {:keys [senses learn? look]} before now]
+  (if-not (and senses learn?)
+    runtime
+    (let [[senses renamed]
+          (reduce (fn [[st renamed] [step next-look]]
+                    (if (:look step)
+                      (let [[st more] (relevance/observe
+                                       st {:key (:look step) :sensed (:sensed step) :action (:action step)
+                                           :outcome (:outcome step) :next-key next-look})]
+                        [st (merge renamed more)])
+                      [st renamed]))
+                  [senses {}] [[before look] [now :end]])
+          runtime (assoc runtime :relevance senses)]
+      (if (empty? renamed)
+        runtime
+        (let [[split renamed] (context-split/fold
+                               (:context-split runtime) renamed
+                               (cell-counts? (:spatial-pooler runtime) (:htm runtime) (:relevant senses)))]
+          (-> (fold-states (assoc runtime :context-split split) renamed)
+              (update :context-pending
+                      #(when % (update % :sensed (fn [id] (get renamed id id)))))))))))
 
 (defn- score-working-context
   "Score what was recalled for the current state and action against the outcome
@@ -2325,6 +2405,10 @@
                  arbiter-final (assoc :arbiter arbiter-final)
                  skill-final (assoc :skill skill-final)
                  attention-final (assoc :attention attention-final))
+        state1 (learn-relevance state1 context (:context-pending runtime)
+                                (when ended?
+                                  {:look (:look context) :sensed (:sensed context)
+                                   :action action-id :outcome step-outcome}))
         state1 (if (learning? ecfg)
                  state1
                  (without-learning (::frozen runtime) state1))]
