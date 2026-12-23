@@ -136,25 +136,29 @@
 (def ^:private directions [[0 1] [0 -1] [1 0] [-1 0]])
 
 (defn- rooms-world
-  "Two rooms of 3 by 3 joined by a door. Only the food looks like nothing else."
-  [seed]
+  "Two rooms of 3 by 3 joined by doors, given by their row. Only the food looks
+  like nothing else. With doors `:shut`, all else stays as it was."
+  [doors seed & {:keys [shut]}]
   (let [act (shuffled (+ 17 (long seed)) 4)
         food [6 (mod (long seed) 3)]
-        places (into (sorted-set) (for [x (range 7) y (range 3) :when (or (not= x 3) (= y 1))] [x y]))
+        places (into (sorted-set) (for [x (range 7) y (range 3) :when (or (not= x 3) (doors y))] [x y]))
+        open? (reduce disj places (map #(vector 3 %) shut))
         near (filterv #(< (long (first %)) 3) places)
         ;; every look is found at two or three places
         looks (assoc (zipmap places (map #(mod (long %) 8) (shuffled (+ 23 (long seed)) (count places)))) food 8)]
     {:actions 4 :max-steps 20
      :start (fn [n] (nth near (mod n (count near))))
      :picture looks
+     :food food
      :move (fn [at a]
-             (let [to (mapv + at (directions (act a))) to (if (places to) to at)]
+             (let [to (mapv + at (directions (act a))) to (if (open? to) to at)]
                {:state to :ended? (= food to) :energy (if (= food to) fed hungry)}))}))
 
 (def seeded-worlds
   "Worlds with a layout of their own. They take long, so `run` leaves them out
   unless they are named."
-  {:rooms rooms-world})
+  {:rooms (partial rooms-world #{1})
+   :two-doors (partial rooms-world #{0 2})})
 
 (defn- make-world [id seed]
   (if-let [make (get seeded-worlds id)]
@@ -314,10 +318,16 @@
         (recur r' (if over? (dec left) left)
                (if over? (conj wins (boolean (:success? (:env r')))) wins))))))
 
+(defn- moved-to
+  "A frozen copy of the agent in the world of `spec`."
+  [agent spec]
+  (-> (rt/freeze (rt/restore (rt/snapshot agent)))
+      (assoc :env (:initial spec))
+      ;; the runtime acts through these, not through what the state came from
+      (update-in [::rt/config :env] merge spec)))
+
 (defn- score-on [agent spec tests]
-  (let [frozen (-> (rt/freeze (rt/restore (rt/snapshot agent)))
-                   (assoc :env (:initial spec)))]
-    (second (play frozen tests))))
+  (second (play (moved-to agent spec) tests)))
 
 (defn- random-play [world spec seed tests]
   (let [r (rng/make-rng (+ 5003 (long seed)))]

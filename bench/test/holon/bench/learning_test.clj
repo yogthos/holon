@@ -1,6 +1,10 @@
 (ns holon.bench.learning-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.efe-math :as efe-math]
+            [holon.agent.frame-plan :as fp]
+            [holon.arrays :as arrays]
             [holon.bench.learning :as learning]
+            [holon.columns.frame-tracker :as ft]
             [holon.sensorimotor.runtime :as rt]))
 
 (def ^:private make-world (var-get (resolve 'holon.bench.learning/make-world)))
@@ -103,3 +107,50 @@
       (println "two rooms" seed "with a map" trained "without" (:trained without) "random" random)
       (is (<= 0.8 trained))
       (is (<= (:trained without) (- trained 0.4))))))
+
+(def ^:private trained-in-two-doors
+  (delay (let [world (make-world :two-doors 203)
+               opts (assoc ((var-get (resolve 'holon.bench.learning/agent-opts)) world 203 {:frames? true})
+                           :env (env-spec world 203 0))]
+           (first ((var-get (resolve 'holon.bench.learning/play)) (rt/make-runtime opts) 40)))))
+
+(deftest a-shut-door-is-gone-round
+  ;; trained with two doors open. Then one is shut, and the agent learns
+  ;; nothing for good any more: it has to notice, and change its plan at once.
+  (let [make (get learning/seeded-worlds :two-doors)
+        score (fn [world] (let [wins ((var-get (resolve 'holon.bench.learning/score-on))
+                                      @trained-in-two-doors (env-spec world 203 1000000) 12)]
+                            (/ (count (filter true? wins)) 12.0)))
+        scores [(score (make 203)) (score (make 203 :shut [0])) (score (make 203 :shut [2])) (score (make 203 :shut [0 2]))]]
+    (println "two doors: open, first shut, second shut, both shut" scores)
+    (is (every? #(<= 0.8 %) (take 3 scores)))
+    (is (= 0.0 (last scores)) "the doors really are shut")))
+
+(defn- by-content
+  "The same with arrays as vectors, so that two of them can be compared."
+  [x]
+  (cond (or (arrays/primitive-array? x) (arrays/object-array? x)) (mapv by-content x)
+        (map? x) (into {} (map (fn [[k v]] [(by-content k) (by-content v)])) x)
+        (set? x) (into #{} (map by-content) x)
+        (sequential? x) (mapv by-content x)
+        :else x))
+
+(deftest what-is-imagined-changes-nothing
+  (let [agent (rt/restore (rt/snapshot @trained-in-two-doors))
+        state #(by-content (rt/snapshot agent))
+        before (state)
+        {:keys [frame-tracker frame-outcomes]} agent
+        model (or (get-in agent [:regions :action-model]) (get-in agent [:beliefs :action-model]))
+        actions (:actions frame-tracker)
+        opts (merge {:preferences (into {} (for [{:keys [id K]} (:modalities model)]
+                                             [id (vec (repeat K (Math/log (/ 1.0 K))))]))}
+                    efe-math/no-parameter-learning)
+        dreams (mapv #(ft/imagine frame-tracker (vec (take 10 (drop % (cycle actions))))) (range 100))]
+    (is (= 1000 (reduce + (map count dreams))))
+    (is (some some? (apply concat dreams)))
+    (is (seq (:actions (fp/outlook frame-outcomes (ft/chart frame-tracker) model opts (zipmap actions (range))))))
+    (is (= before (state)))
+    (is (not= before (by-content (rt/snapshot (rt/step (rt/restore (rt/snapshot agent)))))) "a real step does")
+    (testing "and it goes on as if nothing had been"
+      (let [on (fn [r] (map (comp first :prev-action) (take 30 (iterate rt/step r))))]
+        (is (= (on (rt/restore (rt/snapshot @trained-in-two-doors))) (on agent)))))))
