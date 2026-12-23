@@ -188,18 +188,30 @@
     (is (> (lasts tracker calm 200) (lasts tracker restless 200)) "each place at its own pace")
     (is (< 0.99 (lasts {:changes [0 5000]} {:when 100 :watched 50} 200)) "where nothing ever changed, it is sure")))
 
-(deftest ways-that-fit-no-map
-  ;; three rooms, joined by passages that come out somewhere inside the next one
-  (let [n 3
-        {:keys [r looks rooms]} (make-world 1 {:rooms n :sides [5 5] :pool 60})
-        names (vec (sort (keys compass)))
+(defn- joined-rooms
+  "`n` rooms, joined by passages that come out somewhere inside the next one."
+  [seed n]
+  (let [{:keys [r looks rooms] :as world} (make-world seed {:rooms n :sides [5 5] :pool 60})
         inside (fn [] [(rng/next-int! r 4) (rng/next-int! r 4)])
         passages (into {} (mapcat (fn [i] [[[i [4 (rng/next-int! r 5)] :east] [(mod (inc i) n) (inside)]]
                                            [[i [(rng/next-int! r 4) 4] :north] [(mod (dec (+ n i)) n) (inside)]]])
-                                  (range n)))
-        go (fn [[room p] a] (or (passages [room p a])
-                                (let [to (mapv + p (compass a))] [room (if (contains? (rooms room) to) to p)])))
-        see (fn [[room p]] (looks ((rooms room) p)))
+                                  (range n)))]
+    (assoc world
+           :go (fn [[room p] a] (or (passages [room p a])
+                                    (let [to (mapv + p (compass a))] [room (if (contains? (rooms room) to) to p)])))
+           :see (fn [[room p]] (looks ((rooms room) p))))))
+
+(deftest a-copy-goes-into-the-room-it-is-a-copy-of
+  ;; on the way some places are drawn again next to the map they are on
+  (let [{:keys [r go see]} (joined-rooms 172 2) names (vec (sort (keys compass)))]
+    (loop [i 0 at [0 [2 2]] t (ft/observe (ft/make-tracker) nil (see at))]
+      (if (< i 3000)
+        (let [a (names (rng/next-int! r 4)) at (go at a)] (recur (inc i) at (ft/observe t a (see at))))
+        (is (= 50 (reduce + (map count (vals (:places t))))) "every place of the two rooms once")))))
+
+(deftest ways-that-fit-no-map
+  (let [{:keys [r looks rooms go see]} (joined-rooms 1 3)
+        names (vec (sort (keys compass)))
         steps 3000]
     (loop [i 0 at [0 [2 2]] t (ft/observe (ft/make-tracker) nil (see at)) known 0]
       (if (< i steps)
