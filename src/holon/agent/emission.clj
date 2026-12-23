@@ -140,40 +140,46 @@
     (into {} (map (fn [s] [s (node-log-likelihood model (state-node model s) bs)])
                   states))))
 
-(defn- block-candidates [block bits touched]
-  (let [o (long (:offset block 0))
-        w (long (:width block 0))
-        in-block? (fn [j] (<= o (long j) (dec (+ o w))))]
-    (vec (sort (distinct
-                (filter in-block?
-                        (concat bits touched)))))))
+(defn- first-at-least
+  "Index of the first of the sorted `bits` that is not below `at`."
+  ^long [^longs bits ^long at]
+  (loop [lo 0 hi (alength bits)]
+    (if (< lo hi)
+      (let [mid (quot (+ lo hi) 2)]
+        (if (< (aget bits mid) at) (recur (inc mid) hi) (recur lo mid)))
+      lo)))
 
-(defn- block-log-likelihood [model node block candidates observed]
-  (let [observed (set observed)
-        touched (set (keys (:counts node)))
-        pbg (background-rate model (:n node))
-        background (* (long (:width block 0)) (Math/log (- 1.0 pbg)))]
-    (reduce
-     (fn [ll j]
-       (let [p (bit-rate model node j)]
-         (cond
-           (contains? observed j) (+ ll (Math/log (/ p (- 1.0 pbg))))
-           (contains? touched j) (+ ll (Math/log (/ (- 1.0 p) (- 1.0 pbg))))
-           :else ll)))
-     background candidates)))
+(defn- block-log-likelihood
+  "`candidates` are all bits that are on or that the state has seen, sorted."
+  [model node pbg block ^longs candidates observed]
+  (let [counts (:counts node)
+        from (long (:offset block 0))
+        until (+ from (long (:width block 0)))
+        n (alength candidates)
+        off (- 1.0 (double pbg))]
+    (loop [i (first-at-least candidates from)
+           ll (* (long (:width block 0)) (Math/log off))]
+      (if (or (>= i n) (>= (aget candidates i) until))
+        ll
+        (let [j (aget candidates i)
+              p (double (bit-rate model node j))]
+          (recur (inc i)
+                 (+ (double ll)
+                    (Math/log (/ (if (contains? observed j) p (- 1.0 p)) off)))))))))
 
 (defn block-log-likelihoods
   "Exact per-block Bernoulli log likelihood over observed and sparse touched
-  bits. Computation is O(active + touched)."
+  bits. Computation is O(active + touched) for all blocks together, so ask for
+  them in one call."
   [model state blocks bits]
   (let [node (state-node model state)
+        pbg (background-rate model (:n node))
         observed (set (active-bits model bits))
-        touched (set (keys (:counts node)))]
+        candidates (long-array (sort (into observed (keys (:counts node)))))]
     (into {}
-          (for [block blocks
-                :let [candidates (block-candidates block observed touched)]]
+          (for [block blocks]
             [(:id block)
-             (block-log-likelihood model node block candidates observed)]))))
+             (block-log-likelihood model node pbg block candidates observed)]))))
 
 (defn novelty-log-likelihood
   "Virtual novelty-state log-likelihood at prior rate p0."

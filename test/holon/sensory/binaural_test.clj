@@ -118,6 +118,17 @@
         obs (listen (ears {}) sound 90 [0 0 0 0 80 80 80 80 0 0 0 0])]
     (is (< (gap (radians (best obs)) (radians 90)) 8.0) (str (sources obs)))))
 
+(deftest ears-that-differ-only-in-loudness
+  ;; as in many games: no delay, and all pitches softer by as much
+  (doseq [side [-70 -50 -30 30 50 70]
+          :let [at (Math/sin (radians side))
+                sound (vec (mapcat (fn [x] [(* (double x) (Math/sqrt (* 0.5 (- 1.0 at))))
+                                            (* (double x) (Math/sqrt (* 0.5 (+ 1.0 at))))])
+                                   (noise 3 1024)))
+                heard (get-in (second (sensory/observe (ears {}) {:samples sound :yaw 0.0}))
+                              [:scalars :source-direction])]]
+    (is (and heard (pos? (* at (Math/sin (double heard))))) (str "the right side for " side))))
+
 (deftest blocks-and-options
   (let [spec (audio/adapter {:channels 2 :binaural {:directions 36} :frame-size 256 :hop 128 :bands 6 :buckets 8})
         widths (get-in spec [:describe :blocks])

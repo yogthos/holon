@@ -18,6 +18,7 @@
             [doom.effectiveness-v4-test]
             [doom.modular-test]
             [doom.effectiveness-v5-test]
+            [doom.senses-test]
             [doom.sensorimotor-test]
             [doom.hierarchy-test]
             [doom.hierarchy-eval-test]
@@ -41,6 +42,7 @@
     doom.effectiveness-v4-test
     doom.modular-test
     doom.effectiveness-v5-test
+    doom.senses-test
     doom.sensorimotor-test
     doom.hierarchy-test
     doom.hierarchy-eval-test
