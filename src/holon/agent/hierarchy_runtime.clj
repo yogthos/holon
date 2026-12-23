@@ -204,8 +204,15 @@
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
     :beliefs (:beliefs ctx)
-    :episodic-store (:episodic-store ctx)
-    :active-columns (:spatial-columns ctx)
+    ;; a frozen agent recalls but does not add to its memory
+    :episodic-store (when (get-in ctx [:config :learn?] true)
+                      (get-in ctx [:config :episodic-store]))
+    :named-by (long (or (:named-by ctx) 0))
+    ;; the coordinator has a clock of its own
+    :tick-offset (- (long (or (:memory-tick ctx) 0))
+                    (inc (long (get-in state [:clock :tick] 0))))
+    ;; memories are compared with what is sensed, not with its pooled code
+    :active-columns (or (:features ctx) (:spatial-columns ctx))
     :interoceptive-bits (:interoceptive-bits ctx)
     :spacetime-frame (:spacetime-frame ctx)
     :outcome-schema (outcome-schema-of state ctx)}

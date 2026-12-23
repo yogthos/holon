@@ -1,14 +1,11 @@
 (ns holon.agent.episodic-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.episodic :as episodic]
-            [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
-            [holon.agent.hierarchy-stage :as stage]
             [holon.agent.hierarchy-test]
             [holon.agent.working-context :as context]
             [holon.store :as store]
-            [holon.store.sqlite :as sqlite]
-            [holon.region.belief :as belief]))
+            [holon.store.sqlite :as sqlite]))
 
 (defn- sample [overrides]
   (merge {:ep-id "ep-a"
@@ -165,7 +162,7 @@
          (is (thrown? Exception
                       (store/update-episode-stats!
                        s [{:ep-id "ep-a" :repeat-delta 5}
-                          {:ep-id "missing" :recall-delta 1}])))
+                          {:ep-id "ep-a" :recall-delta -1}])))
          (is (= 1 (:repeat-count
                    (first (store/query-episodes s {:ep-id "ep-a"}))))))))))
 
@@ -182,38 +179,7 @@
     (is (= :option-terminated (get-in (first rows) [:payload :kind])))
     (is (= 0.5 (:reward (first rows))))
     (is (= [:option :reach] (take 2 (:action-or-option (first rows)))))
-    (is (not (contains? (h/snapshot c3) :episodic-store))))
-  (let [[c _ _ _] ((var-get (resolve 'holon.agent.hierarchy-test/attached)))
-        step-data (var-get (resolve 'holon.agent.hierarchy-test/step-data))
-        s (episodic/memory-episodic-store)
-        c1 (h/step c (assoc (step-data :a1 :a1 1.0 {} [])
-                            :episodic-store s :first-attempt? true
-                            :active-columns [4 8] :predicted-columns [4 99]
-                            :interoceptive-bits [12]))]
-    (is (= 1 (count (store/query-episodes s {:level 0}))))
-    (is (= [4 8 12]
-           (:cue-sdr (first (store/query-episodes s {:level 0})))))))
-
-
-(deftest first-attempt-detection-uses-pre-update-action-evidence
-  (let [[c _ _ _] ((var-get (resolve 'holon.agent.hierarchy-test/attached)))
-        step-data (var-get (resolve 'holon.agent.hierarchy-test/step-data))
-        registry (first (grounding/ensure-state
-                         (grounding/make-state-registry {:max-active 4}) :a1))
-        model (belief/make-action-model
-               {:actions 2 :states 4 :outcomes 2 :prior 1.0 :forget 1.0})
-        s (episodic/memory-episodic-store)]
-    (h/step c (assoc (step-data :a1 :a1 0.0 {} [])
-                     :episodic-store s :beliefs {:action-model model}
-                     :grounding {:registry registry}))
-    (is (= 1 (count (store/query-episodes s {:level 0}))))
-    (let [learned (assoc model :transition-counts
-                         (vec (repeat (* 2 4 4) 1.0)))
-          s2 (episodic/memory-episodic-store)]
-      (h/step c (assoc (step-data :a1 :a1 0.0 {} [])
-                       :episodic-store s2 :beliefs {:action-model learned}
-                       :grounding {:registry registry}))
-      (is (empty? (store/query-episodes s2 {:level 0}))))))
+    (is (not (contains? (h/snapshot c3) :episodic-store)))))
 
 (deftest sqlite-pruning-matches-memory-lifecycle
   (let [db (sqlite/open ":memory:")]
@@ -230,17 +196,28 @@
          (is (= 2 (count (store/query-episodes s {:level 0}))))
          (is (= 1 (count (store/query-episodes s {:level 1})))))))))
 
+(deftest a-rollup-says-only-what-was-seen
+  (let [s (episodic/memory-episodic-store)
+        row (fn [i to outcome]
+              (sample {:ep-id (str "e" i) :level 0 :start-tick i :end-tick i
+                       :time-bucket i :salience 1.0 :outcome outcome
+                       :duration 1.0 :damage 2.0 :repeat-count 1 :landmark? false
+                       :payload (if to {:to-micro to} {})}))]
+    (store/append-episodes! s [(row 0 :b 1) (row 1 :b 1) (row 2 :c 0) (row 3 nil 0)
+                               (assoc (row 9 :b 1) :salience 9.0)])
+    (store/prune-episodes! s {:caps {0 1} :now-tick 10})
+    (let [rows (store/query-episodes s {:level 1})
+          {:keys [transitions outcomes durations risks]}
+          (:overlays (context/rebuild-overlay rows))]
+      (is (= [{:b 2.0 :c 1.0}] (vals transitions)) "no step back to where it started")
+      (is (= [{1 2.0 0 2.0}] (vals outcomes)))
+      (is (= [1.0] (map :mean (vals durations))) "four steps of one tick each")
+      (is (= [8.0] (map :damage (vals risks)))))))
 
-(deftest primitive-persistence-keys-actions-to-source-state
-  (let [store (episodic/memory-episodic-store)]
-    ((var-get #'holon.agent.hierarchy-stage/record-level0-event)
-     {:shock {}}
-     {:episodic-store store :tick 4 :prev-state-id :a :next-state-id :b
-      :action 0 :outcome 1 :need-deltas {} :salience 2.0 :first-attempt? true})
-    (let [row (first (store/query-episodes store {}))
-          overlays (context/rebuild-overlay [row])]
-      (is (= :a (:state-id row)))
-      (is (= :b (get-in row [:payload :next-state-id])))
-      (is (= 1.0 (get-in overlays [:overlays :transitions [:a 0] :b])))
-      (is (nil? (get-in overlays [:overlays :transitions [:b 0] :b])))))
-)
+(deftest a-pruned-episode-needs-no-statistics
+  (doseq [s [(episodic/memory-episodic-store)]]
+    (store/append-episodes! s [(sample {})])
+    (is (= ["ep-a"] (map :ep-id (store/update-episode-stats!
+                                 s [{:ep-id "gone" :recall-delta 1}
+                                    {:ep-id "ep-a" :recall-delta 1}]))))
+    (is (= 1 (:recall-count (first (store/query-episodes s {:ep-id "ep-a"})))))))

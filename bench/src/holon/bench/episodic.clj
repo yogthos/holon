@@ -87,13 +87,17 @@
           detector (reduce calibration/cusum-step
                            (calibration/make-cusum) (repeat 4 2.0))
           epoch (if (:last-alarm detector) 2 1)
-          current (retrieval/retrieve-context
-                   inner (:state cold)
-                   (assoc (request 31 cell-a epoch) :force? true))
+          ask #(retrieval/retrieve-context
+                inner (:state cold) (assoc (request 31 cell-a epoch) :force? true))
+          before (ask)
+          _ (store/append-episodes! inner [(episode "since" cell-a 30 0 [0] epoch)])
+          current (ask)
+          stale (fn [result] (count (remove #(= epoch (:regime-epoch %)) (:entries result))))
           stale-weight (context/context-weight 100 1.0)]
       {:epoch epoch :alarm (:last-alarm detector)
-       :stale-entries (count (:entries current))
-       :evictions (- (count (:entries cold)) (count (:entries current)))
+       :held-until-then (stale before)
+       :stale-entries (stale current)
+       :evictions (- (stale before) (stale current))
        :stale-weight stale-weight})))
 
 (defn run-all []
@@ -121,6 +125,7 @@
                    (<= (:loaded corridors) 32))
               :regime-flip
               (and (= 2 (:epoch regime))
+                   (pos? (:held-until-then regime))
                    (zero? (:stale-entries regime))
                    (pos? (:evictions regime))
                    (< (:stale-weight regime) 0.02))}}))

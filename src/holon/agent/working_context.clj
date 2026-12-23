@@ -19,10 +19,11 @@
 (defn- action-key [entry]
   [(:state-id entry) (:action-or-option entry)])
 
-(defn- next-state [entry]
+(defn- next-state
+  "Where the episode led to, or nil if that was not recorded."
+  [entry]
   (or (get-in entry [:payload :to-micro])
-      (get-in entry [:payload :next-state-id])
-      (:state-id entry)))
+      (get-in entry [:payload :next-state-id])))
 
 (defn- accumulate-entry [tables entry]
   (let [w (weight entry)
@@ -42,7 +43,7 @@
                             (update-in m [state :cue-counts] #(add-count (or % {}) bit w)))
                           m (:cue-sdr entry)))))
 
-      (and state (some? (:action-or-option entry)))
+      (and state (some? (:action-or-option entry)) (some? next-state))
       (update :transitions
               (fn [m] (update (or m {}) akey #(add-count (or % {}) next-state w))))
 
@@ -58,7 +59,8 @@
       (update :durations
               (fn [m]
                 (let [m (or m {})
-                      total (* w (double (:duration entry 1.0)))
+                      ;; a repeated episode holds the sum already
+                      total (double (:duration entry 1.0))
                       old (get m akey {})
                       total' (+ total (double (:total-duration old 0.0)))
                       observations (+ w (double (:observations old 0.0)))]
@@ -75,7 +77,7 @@
                       (update-in [akey :failures]
                                  #(+ (if (:failure? entry) w 0.0) (double (or % 0.0))))
                       (update-in [akey :damage]
-                                 #(+ (* w (double (:damage entry 0.0)))
+                                 #(+ (double (:damage entry 0.0))
                                      (double (or % 0.0)))))))))))
 
 (defn rebuild-overlay

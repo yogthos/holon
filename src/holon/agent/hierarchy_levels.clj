@@ -214,7 +214,8 @@
                    frame (assoc :frame frame)
                    (not (or frame (:regime-epoch event)))
                    (assoc :regime-epoch (get-in coord [:shock :shock-count] 0)))]
-       (episodic/append-event! episodic-store event)))
+       (episodic/append-event! episodic-store event
+                               (select-keys ctx [:tick-offset :named-by]))))
    (let [max-e (long (get-in coord [:config :max-events] 128))
          events (vec (take-last max-e (conj (:events coord) event)))]
      (-> coord
