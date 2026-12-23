@@ -30,9 +30,10 @@
   is from Hawkins, Ahmad and Cui (2017), doi:10.3389/fncir.2017.00081.
 
   Limits. A heading is one of a whole number of equal steps round the ring. An
-  action either turns or moves. Going all the way round has to happen a few
-  times first, which is rare for many headings and random actions. Headings that no path of whole steps connects,
-  such as 45 degrees on a square grid, each get dimensions of their own."
+  action either turns or moves. Going all the way round has to happen first,
+  which is rare for many headings and random actions. Headings that no path of
+  whole steps connects, such as 45 degrees on a square grid, each get
+  dimensions of their own."
   (:require [holon.agent.graph :as graph]))
 
 (set! *unchecked-math* true)
@@ -44,6 +45,7 @@
    :moves 0.05             ; an action moves if it changes the senses this often
    :return-rate 0.9        ; how often a real return looks the same
    :max-turn 24            ; most steps round a ring
+   :rings 4                ; guesses about what turns that are worked out
    :candidates 32})        ; constraints weighed against each other per round
 
 (defn make-learner
@@ -259,13 +261,15 @@
     (max 0.001 (min 0.8 (/ (double back) (max 1.0 (double tried)))))))
 
 (defn- find-turns
-  "Actions that go round a ring, as {:turns {action steps} :headings n}. One
-  of them defines the step: the fewest repetitions that lead back from
-  everywhere. Others are then measured by how they combine with it."
-  [table moving {:keys [max-turn] :as config}]
+  "Ways in which actions may go round a ring, as {:turns {action steps}
+  :headings n}, the most promising first. One action defines the step: a
+  number of repetitions seems to lead back from everywhere. Others are then
+  measured by how they combine with it."
+  [table moving {:keys [max-turn rings] :as config}]
   (let [d (count moving) base (return-rate table)
         cost (Math/log (double (* d (long max-turn))))
-        evidence (fn [net] (if-let [places (get table net)] (return-evidence places base config) 0.0))
+        judge (fn [places] (if places (double (return-evidence places base config)) 0.0))
+        evidence (fn [net] (judge (get table net)))
         only (fn [pairs] (reduce (fn [v [i n]] (assoc v i n)) (vec (repeat d 0)) pairs))
         ;; going round is rare, unless steps back and forth are netted
         undoes (fn [i] (first (filter #(and (not= i %) (> (double (evidence (only [[i 1] [% 1]]))) (* 2.0 cost)))
@@ -274,19 +278,17 @@
                  (let [back (undoes i)]
                    (reduce-kv (fn [m net places]
                                 (let [n (- (long (nth net i)) (long (if back (nth net back) 0)))]
-                                  (if (and (not (zero? n))
+                                  (if (and (< 1 (Math/abs n) (inc (long max-turn)))
                                            (every? #(or (= i %) (= back %) (zero? (long (nth net %)))) (range d)))
                                     (update m (Math/abs n) #(merge-places (or % {}) places))
                                     m)))
                               {} table)))
-        round (fn [i] (let [ends (around i)]
-                        (first (filter (fn [n] (when-let [places (get ends n)]
-                                                 (> (return-evidence places base config) (* 2.0 cost))))
-                                       (range 2 (inc (long max-turn)))))))
-        rings (keep (fn [i] (when-let [n (round i)] [i n])) (range d))]
-    (when (seq rings)
-      (let [[ring n] (apply max-key second rings)
-            pairs (fn [i] (filter (fn [net] (and (pos? (long (nth net i)))
+        guesses (->> (for [i (range d) [n places] (around i) :let [e (judge places)] :when (pos? (double e))]
+                       [e i n])
+                     (sort-by (fn [[e i n]] [(- (double e)) i n]))
+                     (take rings))]
+    (for [[_ ring n] guesses]
+      (let [pairs (fn [i] (filter (fn [net] (and (pos? (long (nth net i)))
                                                  (every? #(or (= i %) (= ring %) (zero? (long (nth net %))))
                                                          (range d))))
                                   (keys table)))
@@ -313,58 +315,130 @@
                          blocks))
           (range headings))))
 
+(defn- fit-with
+  "The frame that explains the paths best if these are the `turns`."
+  [sensed actions moving plain {:keys [max-return candidates] :as config} {:keys [turns headings]}]
+  (let [headings (long headings)
+        movers (vec (remove turns moving))
+        table (if (= 1 headings) plain (net-moves sensed actions moving max-return turns headings))
+        labels (if (= 1 headings) movers (vec (for [a movers h (range headings)] [a h])))
+        still (remove (into #{::gap} moving) (distinct actions))]
+    (when (and (seq table) (seq labels))
+      (let [d (count labels)
+            base (return-rate table)
+            paths (for [net (sort (keys table)) t (if (= 1 headings) [net] (turned net headings))]
+                    [t (table net)])
+            [basis inverse] (whitening (scatter d (map (fn [[net places]] [net (/ (double (count places))
+                                                                                  (double (reduce + net)))]) paths)))
+            unit-rows (for [i (range d)] (assoc (vec (repeat d 0)) i 1))
+            rotations (for [by (range 1 headings)]
+                        (mat-mul inverse (mat-mul (mapv #(nth (turned % headings) by) unit-rows) basis)))
+            {:keys [directions evidence]}
+            (constrain (map (fn [[net places]] [(first (mat-mul [net] basis)) places]) paths)
+                       d #(/ (return-evidence % base config) headings) candidates rotations)
+            dimensions (- d (count directions))]
+        (when (and (or (seq directions) (seq turns)) (pos? dimensions))
+          {:displacements (merge (zipmap still (repeat (vec (repeat dimensions 0.0))))
+                                 (zipmap labels (coordinates basis directions)))
+           :turns turns :headings headings
+           :dimensions dimensions :evidence evidence})))))
+
+(defn- explained
+  "Evidence for the returns a fitted frame claims: how often paths lead back
+  that should, pooled by their net number of moves. This does not depend on
+  how the frame counts them, so that any two frames can be compared."
+  ^double [sensed actions moving base {:keys [max-return] :as config} {:keys [displacements turns headings dimensions]}]
+  (let [n (count actions) headings (long headings) dimensions (long dimensions)
+        index (zipmap moving (range)) moving (set moving)
+        none (vec (repeat (count index) 0))
+        moves (into {} (for [a moving :when (not (contains? turns a))]
+                         [a (mapv #(double-array (displacements (if (= 1 headings) a [a %]))) (range headings))]))
+        claimed (loop [i 0 table {}]
+                  (if (>= i n)
+                    table
+                    (let [start (nth sensed i) ^doubles at (double-array dimensions)]
+                      (recur (inc i)
+                             (loop [j (inc i) net none heading 0 table table]
+                               (if (or (> j n) (> (- j i) (long max-return)))
+                                 table
+                                 (let [action (nth actions (dec j)) here (nth sensed j)]
+                                   (if (or (= ::gap action) (and (moving action) (= here (nth sensed (dec j)))))
+                                     table
+                                     (let [k (index action)
+                                           net (if k (update net k inc) net)]
+                                       (when-let [by-heading (moves action)]
+                                         (let [^doubles v (nth by-heading heading)]
+                                           (dotimes [x dimensions] (aset at x (+ (aget at x) (aget v x))))))
+                                       (let [heading (long (mod (+ heading (long (get turns action 0))) headings))
+                                             size (loop [x 0 acc 0.0]
+                                                    (if (< x dimensions) (recur (inc x) (+ acc (* (aget at x) (aget at x)))) acc))]
+                                         (recur (inc j) net heading
+                                                (if (and (zero? heading) (< size 1.0e-6) (not= net none))
+                                                  (update-in table [net start]
+                                                             (fn [[t b]] [(inc (long (or t 0)))
+                                                                          (+ (long (or b 0)) (if (= start here) 1 0))]))
+                                                  table))))))))))))]
+    (double (reduce + 0.0 (map #(return-evidence % base config) (vals claimed))))))
+
 (defn fit
   "Displacements from a record of sensations and the actions between them.
   Returns {:displacements {action vector} :dimensions :evidence}, or nil if
-  nothing suggests a frame."
+  nothing suggests a frame. If some actions may go round a ring, the frames
+  with and without it compete."
   [sensed actions opts]
-  (let [{:keys [max-return moves candidates] :as config} (merge defaults opts)
+  (let [{:keys [max-return moves max-turn] :as config} (merge defaults opts)
         moving (moving-actions sensed actions moves)
         plain (when (seq moving) (net-moves sensed actions moving max-return))]
     (when (seq plain)
-      (let [{:keys [turns headings] :or {turns {} headings 1}} (find-turns plain moving config)
-            headings (long headings)
-            movers (vec (remove turns moving))
-            table (if (= 1 headings) plain (net-moves sensed actions moving max-return turns headings))
-            labels (if (= 1 headings) movers (vec (for [a movers h (range headings)] [a h])))
-            still (remove (into #{::gap} moving) (distinct actions))]
-        (when (seq table)
-          (let [d (count labels)
-                base (return-rate table)
-                paths (for [net (sort (keys table)) t (if (= 1 headings) [net] (turned net headings))]
-                        [t (table net)])
-                [basis inverse] (whitening (scatter d (map (fn [[net places]] [net (/ (double (count places))
-                                                                            (double (reduce + net)))]) paths)))
-                unit-rows (for [i (range d)] (assoc (vec (repeat d 0)) i 1))
-                rotations (for [by (range 1 headings)]
-                            (mat-mul inverse (mat-mul (mapv #(nth (turned % headings) by) unit-rows) basis)))
-                {:keys [directions evidence]}
-                (constrain (map (fn [[net places]] [(first (mat-mul [net] basis)) places]) paths)
-                           d #(/ (return-evidence % base config) headings) candidates rotations)
-                dimensions (- d (count directions))]
-            (when (and (or (seq directions) (seq turns)) (pos? dimensions))
-              {:displacements (merge (zipmap still (repeat (vec (repeat dimensions 0.0))))
-                                     (zipmap labels (coordinates basis directions)))
-               :turns turns :headings headings
-               :dimensions dimensions :evidence evidence})))))))
+      (let [without (fit-with sensed actions moving plain config {:turns {} :headings 1})
+            guesses (find-turns plain moving config)]
+        (if (empty? guesses)
+          without
+          (let [base (return-rate plain)
+                worth #(if % (explained sensed actions moving base config %) 0.0)
+                ;; what it takes to name the actions that turn, and by how much
+                cost (fn [f] (* (inc (count (:turns f))) (Math/log (double (* (count moving) (long max-turn))))))
+                rated (for [g guesses :let [f (fit-with sensed actions moving plain config g)] :when f]
+                        [(- (double (worth f)) (double (cost f))) f])
+                [best with] (when (seq rated) (apply max-key first rated))]
+            (if (and with (> (double best) (double (worth without)))) with without)))))))
 
 ;; ---------------------------------------------------------------- over time
 
-(defn- onto-axes
-  "Express `new` in the axes of `old`, by least squares over shared actions. A
-  frame can be described with any axes, and changing them would invalidate
-  every place already stored."
-  [old new]
-  (let [shared (filter #(contains? old %) (keys new))
-        a (mapv new shared) b (mapv old shared)
-        at (transpose a)
-        {:keys [values vectors]} (graph/symmetric-eigen (mat-mul at a))
-        largest (double (first values))]
-    (when (> (double (peek values)) (* 1.0e-6 largest))
+(defn- change-of-axes
+  "The matrix that takes the vectors `from` to the vectors `to`, by least
+  squares, or nil if they do not span the frame."
+  [from to]
+  (let [at (transpose from)
+        {:keys [values vectors]} (graph/symmetric-eigen (mat-mul at from))]
+    (when (> (double (peek values)) (* 1.0e-6 (double (first values))))
       (let [inverse (mat-mul (transpose vectors)
-                             (mapv (fn [value v] (mapv #(/ (double %) (double value)) v)) values vectors))
-            turn (mat-mul inverse (mat-mul at b))]
-        (into {} (map (fn [[k v]] [k (first (mat-mul [v] turn))])) new)))))
+                             (mapv (fn [value v] (mapv #(/ (double %) (double value)) v)) values vectors))]
+        (mat-mul inverse (mat-mul at to))))))
+
+(defn- onto-axes
+  "Express `new` in the axes of `old`, by the actions both have. A frame can be
+  described with any axes, and changing them would invalidate every place
+  already stored."
+  [old new]
+  (let [shared (filter #(contains? old %) (keys new))]
+    (when-let [m (change-of-axes (mapv new shared) (mapv old shared))]
+      (into {} (map (fn [[k v]] [k (first (mat-mul [v] m))])) new))))
+
+(defn- rotations-of
+  "For every change of heading, the matrix that turns a move made in one
+  heading into the same move made in the other."
+  [{:keys [displacements headings turns]}]
+  (let [k (long headings)
+        labels (filterv #(and (vector? %) (= 2 (count %)) (contains? displacements %)
+                              (not (contains? turns (first %))))
+                        (when (< 1 k) (for [a (distinct (map first (filter vector? (keys displacements)))) h (range k)] [a h])))]
+    (into {} (for [by (range 1 k)
+                   :let [m (when (seq labels)
+                             (change-of-axes (mapv displacements labels)
+                                             (mapv (fn [[a h]] (displacements [a (mod (+ (long h) (long by)) k)])) labels)))]
+                   :when m]
+               [by m]))))
 
 (defn- agrees? [old new]
   (every? (fn [[action v]] (or (nil? (new action))
@@ -386,6 +460,7 @@
       (and aligned (agrees? old aligned)) (assoc learner :displacements (merge aligned old))
       :else (-> learner
                 (merge (select-keys fitted [:displacements :dimensions :turns :headings]))
+                (assoc :rotations (rotations-of fitted))
                 (update :revision inc)))))
 
 (defn observe
@@ -403,9 +478,13 @@
                   learner)]
     (if (< (long (:steps learner)) (long (:next-fit learner)))
       learner
-      (adopt (assoc learner :next-fit (+ (long (:steps learner))
-                                         (min (long (:steps learner)) (long (:history config)))))
-             (fit (:sensed learner) (:actions learner) config)))))
+      (let [before (or (:last-shape learner) [nil 1 {}])
+            learner (adopt learner (fit (:sensed learner) (:actions learner) config))
+            ;; What turns was weighed against nothing turning, so when that
+            ;; is news, it is worth confirming soon.
+            wait (if (= (rest before) (rest (:last-shape learner))) 1 2)]
+        (assoc learner :next-fit (+ (long (:steps learner))
+                                    (quot (min (long (:steps learner)) (long (:history config))) wait)))))))
 
 (defn record
   "The last `n` steps as [action sensed], with nil for the action where a new
@@ -435,3 +514,33 @@
      (contains? turns action) (vec (repeat dimensions 0.0))
      (< 1 (long (or headings 1))) (or (get displacements [action heading]) (get displacements action))
      :else (get displacements action))))
+
+;; ---------------------------------------------------------------- poses
+
+(defn origin
+  "The pose a frame begins with. A pose is a position with the heading as its
+  last element."
+  [{:keys [dimensions]}] (conj (vec (repeat dimensions 0.0)) 0))
+
+(defn after
+  "The pose `action` leads to from `pose`, or nil if its effect is not known."
+  [{:keys [headings] :as learner} pose action]
+  (when-let [move (displacement learner action (peek pose))]
+    (conj (mapv + (pop pose) move)
+          (mod (+ (long (peek pose)) (turn learner action)) (long (or headings 1))))))
+
+(defn- rotated [{:keys [rotations]} v by]
+  (if (zero? (long by)) v (when-let [m (get rotations by)] (first (mat-mul [v] m)))))
+
+(defn relation
+  "How two frames lie to each other if pose `a` in one is pose `b` in the
+  other: as [offset turn], to be used by `related`. nil if not known."
+  [{:keys [headings] :as learner} a b]
+  (let [by (mod (- (long (peek b)) (long (peek a))) (long (or headings 1)))]
+    (when-let [v (rotated learner (pop a) by)] [(mapv - (pop b) v) by])))
+
+(defn related
+  "What `pose` of the one frame is in the other."
+  [{:keys [headings] :as learner} [offset by] pose]
+  (conj (mapv + offset (rotated learner (pop pose) by))
+        (mod (+ (long (peek pose)) (long by)) (long (or headings 1)))))
