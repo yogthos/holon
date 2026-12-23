@@ -251,6 +251,27 @@
     (is (= :down (best (chart 3) (assoc opts :parameter-novelty-weight 1.0e-6 :info-gain-weight 5.0)))
         "unless it learns, so that knowing is worth something by itself")))
 
+(deftest a-way-that-was-walked-is-preferred
+  ;; food at 3. East: over 1 by a step never taken. West: over 2, all walked
+  (let [known (-> (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) [0 1 2])
+                  (as-> o (nth (iterate #(fp/observe % [3] {:need/energy 2}) o) 30)))
+        opts {:preferences {:need/energy [(Math/log 0.05) (Math/log 0.15) (Math/log 0.8)]} :parameter-novelty-weight 0.0}
+        places (fn [p] {0 {:sensed [0] :next {:west 2 :east 1}}
+                        1 {:sensed [1] :next {:west 0 :east 3} :untried (if p {:east p} {})}
+                        2 {:sensed [2] :next {:west 3 :east 0}}
+                        3 {:sensed [3] :next {:west 3 :east 3}}})
+        ahead (fn [p] (let [{:keys [actions]} (fp/outlook known {:here {0 1.0} :places (places p)} model opts {:west 0 :east 1})]
+                        (- (double (get-in actions [1 :ahead])) (double (get-in actions [0 :ahead])))))
+        on-the-map (fn [chart goal] (with-redefs [ft/located? (constantly true) ft/chart (constantly chart)] (ft/route {} goal)))
+        food #(= [3] %)]
+    (is (< (abs (ahead nil)) 1.0e-6) "both ways are as good on the map")
+    (is (< 0.0 (ahead 0.05) (ahead 0.5)) "the more doubtful, the worse")
+    (is (= [:west :west] (on-the-map {:here {0 1.0} :places (places 0.05)} food)))
+    (testing "a much shorter way is tried all the same"
+      (let [long-way (into {0 {:sensed [0] :next {:west 1 :east 9} :untried {:east 0.05}} 9 {:sensed [3] :next {}}}
+                           (for [i (range 1 9)] [i {:sensed [i 7] :next {:west (inc i)}}]))]
+        (is (= [:east] (on-the-map {:here {0 1.0} :places long-way} food)))))))
+
 (deftest a-doubted-wall-is-tried-when-there-is-nothing-better
   (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))
         opts {:preferences {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}}

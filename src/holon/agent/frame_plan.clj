@@ -147,7 +147,9 @@
   [places cost ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
     (let [worth (fn ^double [value to] (+ (double (cost to)) (* gamma (double (value to)))))
-          ;; a step never taken may lead off the map
+          ;; A step never taken may lead off the map. That is part of what a
+          ;; place is worth, but not of `split`: there it would count as finding
+          ;; out where the agent is, with every such step anew
           untried-worth (fn ^double [value to p]
                           (let [p (double (or p 0.0))]
                             (if (zero? p) (worth value to)
@@ -187,8 +189,8 @@
                   (update-in m [look to] (fnil + 0.0) p))
                 m))]
     (reduce-kv (fn [m k p]
-                 (let [{:keys [next perhaps untried]} (places k)
-                       [other doubt] (if-let [p (get untried action)] [:unmapped p] (when firm (get perhaps action)))
+                 (let [{:keys [next perhaps]} (places k)
+                       [other doubt] (when firm (get perhaps action))
                        doubt (double (or doubt 0.0))]
                    (-> m
                        (add k (get next action k) (* (double p) (- 1.0 doubt)))
