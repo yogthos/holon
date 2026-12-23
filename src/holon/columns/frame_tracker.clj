@@ -683,6 +683,18 @@
   (reduce (fn [t [k {:keys [at sensed] seen :when}]] (learn-place t a at sensed (or seen 0)))
           tracker (sort-by key (remove (comp :cells val) (get-in tracker [:places a])))))
 
+(defn- joined-flat?
+  "Whether a link between the current frame and frame `a` turns out to be an
+  ordinary step if the two lie to each other like `relation`. Then no way leads
+  elsewhere there: it is one map, on which some places changed."
+  [{:keys [frame links learner] :as tracker} a relation]
+  (let [there (fn [[id at]] (if (= id frame) [a (displacement/related learner relation at)] [id at]))
+        flat? (fn [[[from _ action] {:keys [to] from-at :from}]]
+                (let [[_ start] (there [from from-at]) [_ end] (there to)]
+                  (= (some-> (displacement/after learner start action) place-key) (place-key end))))]
+    (and (not= a frame)
+         (boolean (some flat? (filter (fn [[[from] {[to] :to}]] (= (set [from to]) (set [a frame]))) links))))))
+
 (defn- known-elsewhere
   "Whether the place `k` and those around it are on the map twice, here and
   elsewhere on this frame or on another. Grows the region in which the two look
@@ -703,13 +715,15 @@
         ;; taking places off the map takes more than recognizing one
         needed (+ (* 2.0 (double (:sure config))) (Math/log (max 1.0 (double (count options)))))
         {:keys [a relation region odds]} (first (sort-by (juxt (comp - :odds) :a) options))]
-    (if (and odds (< needed (double odds)))
+    (cond
+      (not (and odds (< needed (double odds)))) tracker
+      (joined-flat? tracker a relation) (merge-frames tracker a frame relation)
       ;; Ways that fit no map are rare, so the better map is the one that needs
       ;; fewer of them. Moving only what is there twice can tear a room apart
+      :else
       (let [alone (fold tracker a relation region)
             together (fold tracker a relation (with-surroundings tracker a relation region))]
-        (learn-new (if (< (count (:links together)) (count (:links alone))) together alone) a))
-      tracker)))
+        (learn-new (if (< (count (:links together)) (count (:links alone))) together alone) a)))))
 
 (defn- check-again
   "What a place is a copy of may have been mapped only after it. So when the
@@ -718,7 +732,8 @@
   [{:keys [frame positions places] :as tracker}]
   (let [k (when (located? tracker) (place-key (:at (first positions))))
         mapped (reduce + (map count (vals places)))]
-    (if (and k (contains? (get places frame) k) (not= mapped (get-in places [frame k :checked])))
+    (if (and k (nil? (:branch tracker)) ; that is being found out already
+             (contains? (get places frame) k) (not= mapped (get-in places [frame k :checked])))
       (known-elsewhere (assoc-in tracker [:places frame k :checked] mapped) k)
       tracker)))
 
