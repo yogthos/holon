@@ -506,7 +506,19 @@
      {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
       :opts opts})))
 
-(defn- rollout-candidate [ctx a]
+(defn- outlook-candidate
+  "Score an action by what the map of the current frame says. It replaces the
+  continuation of the state table, and also the first step if the map knows
+  where the action leads."
+  [ctx a]
+  (let [{:keys [here actions]} (:outlook (:opts ctx))
+        {mapped :step ahead :ahead} (get actions a)
+        step (cond-> (root-step ctx a)
+               mapped (merge (select-keys mapped [:terms :outcome-dist :method :fallback?])))]
+    (vswap! (:evaluated ctx) inc)
+    (build-candidate ctx a step {:total (or ahead here) :steps [] :sequence [] :evaluated 0})))
+
+(defn- table-candidate [ctx a]
   (let [step (root-step ctx a)
         cont-ctx {:prep (:prep ctx)
                   :cont-actions (:cont-actions ctx)
@@ -527,10 +539,17 @@
       (update candidate 1 assoc :policy cont)
       candidate)))
 
+(defn- rollout-candidate [ctx a]
+  (if (and (:outlook (:opts ctx)) (not (:duration? ctx)))
+    (outlook-candidate ctx a)
+    (table-candidate ctx a)))
+
 (defn- rollout-result [ctx setup candidates]
   (let [fin (rollout-final ctx candidates)
         ordered (:ordered fin)]
-    {:method (if (:reactive? ctx) :reactive-efe-rollout :recursive-efe-rollout)
+    {:method (cond (and (:outlook (:opts ctx)) (not (:duration? ctx))) :frame-efe-sweep
+                   (:reactive? ctx) :reactive-efe-rollout
+                   :else :recursive-efe-rollout)
      :fallback? (boolean (some #(get-in % [1 :fallback?]) ordered))
      :step-methods (vec (sort (distinct (mapcat #(get-in % [1 :step-methods]) ordered))))
      :horizon (:horizon setup) :beam-width (:beam-width setup)
@@ -555,7 +574,8 @@
   :beta, :costs, :cost-weight, :risk-weight, :info-gain-weight,
   :parameter-novelty-weight, :intrinsic-weight, :intrinsic-bonus,
   :planning-temperature, :beam-width, :reactive? (default false: plan over
-  observation-conditioned branches, see issue #24), optional :action-durations,
+  observation-conditioned branches, see issue #24), :outlook (what the map of
+  the current frame says, from frame-plan/outlook), optional :action-durations,
   :duration-discount-mode, :duration-cost-mode, :duration-cost-weight and
   :state-prior/:state-prior-precision. Returns scored candidates, chosen
   action, traces, entropy-based :uncertainty, score margin, :beam-width and

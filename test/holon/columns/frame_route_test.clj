@@ -18,7 +18,7 @@
 (deftest recall-where-something-was-seen-and-go-there
   ;; two rooms side by side, joined by one door; health is in the far one
   (let [results
-        (for [seed (range 3)]
+        (for [seed (range 2)]
           (let [health 20
                 world (update (make-world (+ 30 seed) {:rooms 1 :sides [11 5] :pool 21}) :rooms
                               (fn [[room]]

@@ -99,7 +99,10 @@
 (defn- dirichlet-row-alphas [model action state]
   (belief/outcome-row-alphas model action state))
 
-(defn- dirichlet-novelty-value [alphas]
+(defn dirichlet-novelty
+  "What one more draw is expected to teach about a Dirichlet row with these
+  concentrations, all of them positive."
+  [alphas]
   (let [total (reduce + 0.0 alphas)
         q (mapv #(/ (double %) total) alphas)
         h (preference/entropy q)
@@ -115,17 +118,17 @@
   "Expected parameter information gain about one outcome Dirichlet row from
   one additional outcome draw (closed-form expected entropy difference)."
   ^double [model action state]
-  (dirichlet-novelty-value (dirichlet-row-alphas model action state)))
+  (dirichlet-novelty (dirichlet-row-alphas model action state)))
 
 (defn transition-dirichlet-row-novelty
   "Expected parameter information gain for one transition Dirichlet row."
   ^double [model action state]
-  (dirichlet-novelty-value (belief/transition-row-alphas model action state)))
+  (dirichlet-novelty (belief/transition-row-alphas model action state)))
 
 (defn modality-dirichlet-row-novelty
   "Expected parameter information gain for one modality Dirichlet row."
   ^double [model modality action state]
-  (dirichlet-novelty-value
+  (dirichlet-novelty
    (belief/modality-row-alphas model modality action state)))
 
 (defn dirichlet-parameter-novelty
@@ -146,7 +149,7 @@
                                  (>= (double %) 0.0)) counts))
       (throw (ex-info "Dirichlet counts must be finite non-negative"
                       {:error :invalid-efe-input :counts counts})))
-    (dirichlet-novelty-value (mapv #(+ p (double %)) counts))))
+    (dirichlet-novelty (mapv #(+ p (double %)) counts))))
 
 (defn- check-index! [label i n]
   (let [i (long i)]

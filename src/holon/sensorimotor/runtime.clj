@@ -19,6 +19,7 @@
             [holon.agent.efe-math :as efe-math]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
+            [holon.agent.frame-plan :as frame-plan]
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.agent.habitual :as habitual]
@@ -672,6 +673,15 @@
            (assoc beliefs :action-model synced)]))
       [regions beliefs])))
 
+(defn- frame-outlook
+  "What the map of the current frame says about each action, or nil."
+  [ctx model opts action-space]
+  (when-let [tracker (:frame-tracker ctx)]
+    (let [index (into {} (for [a (range (long (:actions model)))]
+                           [(vec (sm/decode-joint-action action-space (long a))) a]))]
+      (frame-plan/outlook (:frame-outcomes ctx) (frame-tracker/chart tracker)
+                          model opts (comp index vec)))))
+
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model0 (or (:action-model (:regions ctx))
                    (get-in ctx [:beliefs :action-model]))]
@@ -703,6 +713,9 @@
           base-opts (merge base-opts (preference-provider-opts config ctx))
           opts (cond-> (hierarchy-runtime/decision-efe-opts config ctx base-opts)
                  (not (learning? (:config ctx))) (merge efe-math/no-parameter-learning))
+          opts (if-let [ahead (frame-outlook ctx model opts action-space)]
+                 (assoc opts :outlook ahead)
+                 opts)
           tm-prop (tm-motor-proposal config ctx action-space A)
           extra-proposals (when tm-prop {:tm-motor tm-prop})
           aux-res (when (or (:arbiter ctx) (:skill ctx))
@@ -1154,6 +1167,8 @@
                         (or (:spatial-layout initial) (:spatial-layout opts)))
                  (:frame-tracker initial)
                  (assoc :frame-tracker (clone-state (:frame-tracker initial)))
+                 (:frame-outcomes initial)
+                 (assoc :frame-outcomes (:frame-outcomes initial))
                  (get-in ecfg [:consolidation :enabled?])
                  (assoc :consolidation
                         (consolidation/make-state (:consolidation ecfg)))
@@ -1734,8 +1749,14 @@
         frame-tracker' (some-> (:frame-tracker runtime)
                                (frame-tracker/observe (:prev-action runtime) spatial-cols
                                                       (learning? ecfg)))
+        frame-outcomes' (when frame-tracker'
+                          (cond-> (or (:frame-outcomes runtime) (frame-plan/make-outcomes))
+                            (and (:prev-action runtime) (learning? ecfg))
+                            (frame-plan/observe spatial-cols
+                                                (:outcome (:pending-transition runtime)))))
         ctx1 (cond-> ctx1
                frame-tracker' (assoc :frame-tracker frame-tracker'
+                                     :frame-outcomes frame-outcomes'
                                      :reference-frame (:frame frame-tracker')))
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
@@ -2131,7 +2152,8 @@
                                  (double (:context-gain working-after-outcome 0.0))))
         state1 (cond-> state1
                  layout-final (assoc :spatial-layout layout-final)
-                 frame-tracker' (assoc :frame-tracker frame-tracker')
+                 frame-tracker' (assoc :frame-tracker frame-tracker'
+                                       :frame-outcomes frame-outcomes')
                  hierarchy-final (assoc :hierarchy hierarchy-final)
                  inference-final (assoc :inference inference-final)
                  working-after-outcome (assoc :working-context working-after-outcome)
