@@ -79,9 +79,12 @@
                       (cond-> common
                         (some? state-id) (assoc :state-id state-id)
                         (some? action) (assoc :action-or-option action)))
+        ;; the state may have been recorded under other names
+        folded (when state-query
+                 (map #(assoc state-query :state-id %) (:folded-ids request)))
         cue-query (when (seq (:cue-bits request))
                     (assoc common :cue-bits (:cue-bits request)))]
-    (vec (remove nil? [state-query cue-query]))))
+    (vec (remove nil? (concat [state-query] folded [cue-query])))))
 
 (defn- execute-queries [episodic-store descriptors initial]
   (reduce

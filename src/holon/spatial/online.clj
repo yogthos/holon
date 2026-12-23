@@ -655,6 +655,12 @@
            :id->slot (assoc (:id->slot state) id slot)
            :n (inc (long (:n state))))))
 
+(defn room-for?
+  "Whether id is on the map or can still be added."
+  [state id]
+  (or (contains? (:id->slot state) id)
+      (< (count (:slot-ids state)) (long (:n-max state)))))
+
 (defn feature-state
   "Current per-feature state (or nil when untracked)."
   [state id]

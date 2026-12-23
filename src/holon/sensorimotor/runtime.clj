@@ -1342,6 +1342,24 @@
     (boolean (and (some? (:reference-frame ctx)) (some? previous)
                   (not= previous (:reference-frame ctx))))))
 
+(defn- with-current-slots
+  "Steps waiting to be saved, or saved before, with the states that hold their
+  evidence now. Slots of folded states are given to others."
+  [state registry]
+  (let [step (fn [m [id-key slot-key]]
+               (if (some? (get m id-key))
+                 (let [id (grounding/canonical-id registry (get m id-key))]
+                   (assoc m id-key id slot-key (grounding/state-index registry id)))
+                 m))
+        both (fn [m] (reduce step m [[:state-id :state-index]
+                                     [:next-state-id :next-state-index]]))
+        trajectory (fn [t] (cond-> (both t)
+                             (:steps t) (update :steps #(mapv both %))))]
+    (if (and state (seq (:redirects registry)))
+      (reduce (fn [s k] (cond-> s (seq (get s k)) (update k #(mapv trajectory %))))
+              state [:pending :baseline])
+      state)))
+
 (defn- resume-frame
   "Take up the first step of the new frame, after the old one was saved."
   [state]
@@ -1408,10 +1426,18 @@
                            indexed-levels))]
     (assoc ctx :spacetime-frame frame :goal-frames goal-frames)))
 
+(def ^:private max-folded-names
+  "How many former names of a state to look for in the episodes."
+  8)
+
 (defn- retrieval-request [ctx step-no]
   {:tick step-no :frame (:spacetime-frame ctx)
    :goal-frames (:goal-frames ctx [])
    :state-id (hierarchy-runtime/observation-state-id ctx)
+   :folded-ids (when-let [registry (get-in ctx [:grounding :registry])]
+                 (vec (take max-folded-names
+                            (grounding/folded-ids
+                             registry (hierarchy-runtime/observation-state-id ctx)))))
    :active-basin (:scope-fine-id ctx)
    :active-option (get-in ctx [:hierarchy :active :option])
    :cue-bits (or (:spatial-columns ctx) (:features ctx) [])
@@ -1834,7 +1860,9 @@
                             runtime)
         layout0 (:spatial-layout runtime)
         layout-state-id (hierarchy-runtime/observation-state-id ctx3b)
-        layout' (if (and layout0 layout-state-id)
+        ;; a full map stays as it is: a state without a place is better than none
+        layout' (if (and layout0 layout-state-id
+                         (online/room-for? layout0 layout-state-id))
                   (online/step layout0 [layout-state-id])
                   layout0)
         ctx4-pre (with-spacetime-frames
@@ -2063,6 +2091,7 @@
                           (:reference-frame-fn ecfg)
                           (assoc :reference-frame ((:reference-frame-fn ecfg) ctx5')))
                         ended? step-no)
+        consolidation' (with-current-slots consolidation' (:registry grounding'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
         [sp' htm''] (if (and ended? (some? (:final-observation env-result)))

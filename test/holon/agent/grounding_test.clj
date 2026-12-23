@@ -374,6 +374,8 @@
     (is (= :b (gr/canonical-id r4 :a)))
     (is (= [:c :c :c] (map #(gr/canonical-id r5 %) [:a :b :c])))
     (is (= :unknown (gr/canonical-id r5 :unknown)))
+    (is (= #{:a :b} (set (gr/folded-ids r5 :c))))
+    (is (= [] (gr/folded-ids r5 :unknown)))
     (let [[_ reg] (reduce (fn [[m reg] n]
                             (let [[reg _] (gr/ensure-state reg n)]
                               (gr/merge-states m reg :c n)))

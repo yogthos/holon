@@ -12,6 +12,7 @@
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-telemetry :as htelemetry]
             [holon.agent.hierarchy-validation :as hv]
+            [holon.agent.metastable :as metastable]
             [holon.agent.spacetime :as spacetime]
             [holon.sensorimotor :as sm]))
 
@@ -71,7 +72,14 @@
         (grounding/log-preferences p))
       :else nil)))
 
-(defn- prev-external-id [ctx]
+(defn- live-id
+  "The name of the state that holds the evidence for id now."
+  [ctx id]
+  (if-let [registry (get-in ctx [:grounding :registry])]
+    (grounding/canonical-id registry id)
+    id))
+
+(defn- prev-external-id* [ctx]
   (let [runtime (:runtime ctx)
         eo (:env-observation ctx)
         state-fn (get-in ctx [:config :grounding :state-fn])]
@@ -84,7 +92,9 @@
         (:scope-fine-id ctx)
         (:current-id (:grounding runtime)))))
 
-(defn- next-external-id [ctx]
+(defn- prev-external-id [ctx] (live-id ctx (prev-external-id* ctx)))
+
+(defn- next-external-id* [ctx]
   (let [grounding' (:grounding ctx)
         next-fn (get-in ctx [:config :grounding :next-state-fn])]
     (or (:next-state-id ctx)
@@ -95,7 +105,9 @@
         (:current-id grounding')
         (get-in grounding' [:last-grounded :next-state-id])
         (get-in grounding' [:last-grounded :state-id])
-        (prev-external-id ctx))))
+        (prev-external-id* ctx))))
+
+(defn- next-external-id [ctx] (live-id ctx (next-external-id* ctx)))
 
 (defn- step-deltas [ctx]
   (or (:need-deltas (:env-result ctx))
@@ -241,7 +253,12 @@
       (when-not (fn? h-fn)
         (throw (ex-info "runtime collaborator missing or not a function"
                         {:error :invalid-runtime :collaborator :hierarchy})))
-      (result-state (h-fn state ctx)))))
+      (result-state
+       (h-fn (cond-> state
+               (get-in state [:consolidation :partitioner])
+               (update-in [:consolidation :partitioner]
+                          metastable/rename-micros (partial live-id ctx)))
+             ctx)))))
 
 (defn goal-block-id [level]
   (keyword "goal" (str "level-" (long level))))
