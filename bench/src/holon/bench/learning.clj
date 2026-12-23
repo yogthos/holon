@@ -15,6 +15,8 @@
   - :murky     the same, with one view in four spoiled. Needs what is
                predicted to stand in for what is seen badly.
   - :feel      a small second sense decides, sight means nothing.
+  - :things    a small striped thing lies somewhere, and the way its stripes
+               run decides. Needs sight of what is inside a tile.
   - :rooms     food is always at one place in the next room. Most places look
                like others, and the agent is put somewhere without being told
                where. Needs a map (`:frames? true`).
@@ -123,13 +125,37 @@
            {:state state :ended? true
             :energy (if (= (bit-xor cue view) (act a)) fed starved)})})
 
+(defn- striped-thing
+  "A 24x24 picture of a thing with upright (`way` 0) or lying stripes in one
+  of four places. Both ways are equally bright and rich in contrast."
+  [{:keys [way place light]}]
+  (let [left (+ 2 (* 12 (rem place 2))) top (+ 2 (* 12 (quot place 2)))]
+    (vec (for [y (range 24) x (range 24)]
+           (let [dx (- x left) dy (- y top)]
+             (if (and (< -1 dx 8) (< -1 dy 8))
+               (+ light (if (even? (quot (if (zero? way) dx dy) 2)) 0.15 -0.15))
+               light))))))
+
+(defn- things-world [act]
+  (let [begin (fn [lights] (fn [n] {:way (mod n 2) :place (mod (quot n 2) 4)
+                                    :light (nth lights (mod (quot n 8) (count lights)))}))]
+    {:actions 2 :max-steps 1
+     :start (begin [0.3 0.5 0.7])
+     ;; in light that no training episode has
+     :start-unseen (begin [0.4 0.6])
+     :sight {:width 24 :height 24 :features #{:wavelet :edges}}
+     :frame striped-thing
+     :probe (fn [i] (striped-thing {:way (mod i 2) :place (mod (quot i 2) 4) :light 0.5}))
+     :move (fn [{:keys [way] :as state} a]
+             {:state state :ended? true :energy (if (= way (act a)) fed starved)})}))
+
 (defn- with-idle-touch
   "The same world with a second sense that changes at random."
   [make]
   (fn [act] (assoc (make act) :feel (fn [_ roll] (mod roll 3)))))
 
 (def worlds {:cue cue-world :corridor corridor-world :memory memory-world :feel feel-world
-             :murky murky-world :both both-world
+             :murky murky-world :both both-world :things things-world
              :touched-corridor (with-idle-touch corridor-world)
              :touched-memory (with-idle-touch memory-world)})
 
@@ -221,7 +247,9 @@
                 {:episode episode :t 0 :energy hungry
                  :state (start (draw seed episode 1024))})
         view (fn [{:keys [state episode t]}]
-               (let [frame (picture (nth pictures ((:picture world) state)))
+               (let [frame (if-let [f (:frame world)]
+                             (f state)
+                             (picture (nth pictures ((:picture world) state))))
                      roll (draw (+ 31 (long seed)) (+ (* 16 (long episode)) (long t)) 256)]
                  (if (and (:spoiled? world) ((:spoiled? world) state roll))
                    (spoil frame (draw (+ 37 (long seed)) (+ (* 16 (long episode)) (long t)) 1024))
@@ -248,8 +276,9 @@
 ;; --- agent -------------------------------------------------------------------
 
 (defn- adapters [world]
-  (cond-> [{:id :frame :adapter (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
-                                                 :active-bits 2 :event-threshold 1.0})}]
+  (cond-> [{:id :frame :adapter (visual/adapter (merge {:width 4 :height 4 :grid [2 2] :buckets 4
+                                                        :active-bits 2 :event-threshold 1.0}
+                                                       (:sight world)))}]
     (:feel world)
     (conj {:id :skin :adapter {:id :skin :modalities [:touch]
                                :observe (fn [_ level]
@@ -257,7 +286,7 @@
                                                                :bits [level (inc level)]}}})}})))
 
 (defn- probe-inputs [world i]
-  (cond-> {:frame (picture i)} (:feel world) (assoc :skin 0)))
+  (cond-> {:frame ((:probe world picture) i)} (:feel world) (assoc :skin 0)))
 
 (defn- agent-opts [world seed {:keys [predictions? regions? frames?] :or {predictions? true regions? true}}]
   (let [threshold (if predictions? context-threshold (inc (* columns 8)))
@@ -374,8 +403,9 @@
 
 (defn run-seed
   "Success rates of the trained, untrained and random agents in one world."
-  [id seed {:keys [train test] :as opts}]
-  (let [world (make-world id seed)
+  [id seed {:keys [train test structure?] :or {structure? true} :as opts}]
+  (let [world (cond-> (make-world id seed)
+                (not structure?) (update :sight dissoc :features))
         unseen (env-spec world seed 1000000)
         start (rt/make-runtime (assoc (agent-opts world seed opts)
                                       :env (env-spec world seed 0)))
@@ -406,7 +436,8 @@
 (defn run
   "Results per world for :seeds, with :train and :test episodes each.
   :predictions? false disables the sequence memory, to show what it adds.
-  :regions? false pools all senses together. :frames? true gives the agent a
+  :regions? false pools all senses together. :structure? false leaves sight
+  with the mean and contrast of its tiles. :frames? true gives the agent a
   map of where it is."
   [{:keys [seeds train test only] :as opts}]
   (into (sorted-map)
