@@ -644,17 +644,22 @@
                     :when (and to (contains? mine (second to)) (not= (gone? to) (gone? [frame k])))]
                 [(now-at [frame k]) action (now-at to) (gone? [frame k])])
         folded (reduce-kv (fn [t k to]
-                            (let [{:keys [walls ways] seen :when} (get mine k)]
+                            (let [{:keys [walls] seen :when} (get mine k)
+                                  ;; a step out of the region is a link now, see `steps`
+                                  ways (filter #(gone? (leads tracker [frame k] %)) (get-in mine [k :ways]))]
                               (update-in t [:places a to]
                                          #(cond-> (update % :when (fnil max 0) (or seen 0))
                                             (seq walls) (update :walls (fn [w] (merge walls w)))
-                                            (seq ways) (update :ways (fnil into #{}) ways)))))
+                                            true (assoc :ways (into (if (contains? (get places a) to) (or (:ways %) #{}) #{}) ways))))))
                           (update-in tracker [:places frame] #(apply dissoc % (keys region))) region)
         folded (-> (update folded :taken-off (fnil into #{}) (map (fn [k] [frame k])) (keys region))
                    (moved gone? (fn [at] [a (there at)])))
         folded (reduce (fn [t [[id at :as from] action to out?]]
                          ;; the place it is already knows where that step leads
                          (if (and out? (contains? (get-in places [a (place-key at) :ways]) action)) t (add-link t from action to)))
+                       folded steps)
+        ;; and so is a step into it
+        folded (reduce (fn [t [[id at] action _ out?]] (if out? t (update-in t [:places id (place-key at) :ways] disj action)))
                        folded steps)
         at (:at (first positions))]
     (if (contains? region (place-key at)) (in-frame folded a (there at)) folded)))
