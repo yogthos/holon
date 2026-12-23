@@ -148,7 +148,7 @@
     {:energy {:modality :audio :width (long buckets)
               :sdr (sdr/sdr [(sensory/bucket norm buckets)])}
      :bands (bands-block cfg rel)
-     :onset {:modality :audio :width (long (:bands cfg))
+     :onset {:modality :audio :change? true :width (long (:bands cfg))
              :sdr (sdr/sdr onset-ids)}}))
 
 (defn- frame-scalars [stats state frame-idx buffer-size]
@@ -187,7 +187,7 @@
   {:energy {:modality :audio :width (long (:buckets cfg)) :sdr (sdr/sdr [])}
    :bands {:modality :audio :width (* (long (:bands cfg)) (long (:buckets cfg)))
            :sdr (sdr/sdr [])}
-   :onset {:modality :audio :width (long (:bands cfg)) :sdr (sdr/sdr [])}})
+   :onset {:modality :audio :change? true :width (long (:bands cfg)) :sdr (sdr/sdr [])}})
 
 (defn- buffered-observation [cfg state pending]
   [{:pending pending :prev-abs (:prev-abs state)

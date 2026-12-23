@@ -195,7 +195,7 @@
       {:modality :visual :width widths
        :sdr (tile-code-bits contrast-vals tiles-n cfg-basic)}]
      [(block-id prefix "change")
-      {:modality :visual :width widths
+      {:modality :visual :change? true :width widths
        :sdr (tile-code-bits change-vals tiles-n cfg-change)}]]))
 
 (defn- visual-blocks [cfg luma luma-changes ch-tiles ch-changes]

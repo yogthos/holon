@@ -15,12 +15,16 @@
   - :murky     the same, with one view in four spoiled. Needs what is
                predicted to stand in for what is seen badly.
   - :feel      a small second sense decides, sight means nothing.
+  - :rooms     food is always at one place in the next room. Most places look
+               like others, and the agent is put somewhere without being told
+               where. Needs a map (`:frames? true`).
 
   Runner: jolt -A:bench -m holon.bench.learning [seeds] [train] [test] [world].
   Prints one EDN map."
   (:require [holon.agent.features :as features]
             [holon.agent.goals :as goals]
             [holon.agent.habitual :as habitual]
+            [holon.columns.frame-tracker :as frame-tracker]
             [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
@@ -129,8 +133,33 @@
              :touched-corridor (with-idle-touch corridor-world)
              :touched-memory (with-idle-touch memory-world)})
 
+(def ^:private directions [[0 1] [0 -1] [1 0] [-1 0]])
+
+(defn- rooms-world
+  "Two rooms of 3 by 3 joined by a door. Only the food looks like nothing else."
+  [seed]
+  (let [act (shuffled (+ 17 (long seed)) 4)
+        food [6 (mod (long seed) 3)]
+        places (into (sorted-set) (for [x (range 7) y (range 3) :when (or (not= x 3) (= y 1))] [x y]))
+        near (filterv #(< (long (first %)) 3) places)
+        ;; every look is found at two or three places
+        looks (assoc (zipmap places (map #(mod (long %) 8) (shuffled (+ 23 (long seed)) (count places)))) food 8)]
+    {:actions 4 :max-steps 20
+     :start (fn [n] (nth near (mod n (count near))))
+     :picture looks
+     :move (fn [at a]
+             (let [to (mapv + at (directions (act a))) to (if (places to) to at)]
+               {:state to :ended? (= food to) :energy (if (= food to) fed hungry)}))}))
+
+(def seeded-worlds
+  "Worlds with a layout of their own. They take long, so `run` leaves them out
+  unless they are named."
+  {:rooms rooms-world})
+
 (defn- make-world [id seed]
-  ((get worlds id) (shuffled (+ 17 (long seed)) 2)))
+  (if-let [make (get seeded-worlds id)]
+    (make seed)
+    ((get worlds id) (shuffled (+ 17 (long seed)) 2))))
 
 (defn- picture
   "Sixteen distinct 4x4 pictures: each quarter is dark or bright."
@@ -198,7 +227,7 @@
 (defn- probe-inputs [world i]
   (cond-> {:frame (picture i)} (:feel world) (assoc :skin 0)))
 
-(defn- agent-opts [world seed {:keys [predictions? regions?] :or {predictions? true regions? true}}]
+(defn- agent-opts [world seed {:keys [predictions? regions? frames?] :or {predictions? true regions? true}}]
   (let [threshold (if predictions? context-threshold (inc (* columns 8)))
         actions (long (:actions world))
         aspace (sm/action-space [{:id :act :actions actions}])
@@ -221,6 +250,7 @@
     {:adapters (adapters world)
      :action-space aspace :feature-space space :descriptor descriptor
      :initial
+     (cond->
      {:htm (tm/sequence-memory
             {:column-count columns :cells-per-column 8
              :min-threshold threshold :activation-threshold threshold
@@ -265,6 +295,8 @@
       :habitual (habitual/make-habitual
                  {:actions actions :n-inputs (:n descriptor) :alpha 0.2 :eta 0.2
                   :gamma 0.9 :lambda 0.9 :epsilon 0.0})}
+       frames? (assoc :frame-tracker (frame-tracker/make-tracker
+                                      {:minicolumns (:n space) :seed (+ 7 (long seed))})))
      :config {:context-split? true :learn? true :needs needs
               :grounding {:max-active model-states :threshold 0.05 :beta 1.0}
               :efe-opts {:horizon 3 :gamma 0.95 :beam-width 8
@@ -336,7 +368,8 @@
 (defn run
   "Results per world for :seeds, with :train and :test episodes each.
   :predictions? false disables the sequence memory, to show what it adds.
-  :regions? false pools all senses together."
+  :regions? false pools all senses together. :frames? true gives the agent a
+  map of where it is."
   [{:keys [seeds train test only] :as opts}]
   (into (sorted-map)
         (for [id (or (seq only) (keys worlds))]

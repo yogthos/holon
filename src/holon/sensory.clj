@@ -13,6 +13,7 @@
      :step n
      :block-order [block-id ...]
      :blocks {id {:modality keyword :width n :sdr long-array}}
+     (a block with :change? true tells what just changed, not what is there)
      :sdrs {id long-array}
      :scalars {keyword finite-number}
      :events [...]
@@ -97,8 +98,9 @@
     (when-not (keyword? modality)
       (fail! "sensory block :modality must be a keyword"
             {:block id :modality modality}))
-    {:modality modality :width (long width)
-     :sdr (validate-bits id raw width)}))
+    (cond-> {:modality modality :width (long width)
+             :sdr (validate-bits id raw width)}
+      (:change? raw) (assoc :change? true))))
 
 (defn- canonical-blocks [raw-blocks]
   (when-not (map? raw-blocks)
@@ -329,8 +331,7 @@
             {:blocks (vec (filter #(contains? (:blocks obs) %) (keys ctx-blocks)))}))
     (canonical-observation
      {:blocks (merge (into {} (for [[id b] (:blocks obs)]
-                                [id {:modality (:modality b) :width (:width b)
-                                     :sdr (:sdr b)}]))
+                                [id (select-keys b [:modality :width :sdr :change?])]))
                      ctx-blocks)
       :scalars (merge (:scalars ctx {}) (:scalars obs))
       :events (vec (concat (:events obs) (:events ctx [])))
@@ -346,7 +347,7 @@
 (defn- fuse-one [acc [sid obs]]
   (let [pref-block (fn [[bid b]]
                      [(qualified-id sid bid)
-                      {:modality (:modality b) :width (:width b) :sdr (:sdr b)}])
+                      (select-keys b [:modality :width :sdr :change?])])
         pref-scalar (fn [[k v]] [(qualified-id sid k) v])
         evs (mapv (fn [e] (if (map? e) (assoc e :sensor sid)
                               {:sensor sid :kind e}))
@@ -376,7 +377,7 @@
   ([obs {:keys [extra-blocks]}]
    (let [obs (validate-observation obs)
          blocks (vec (for [id (:block-order obs)]
-                       (assoc (select-keys (get-in obs [:blocks id]) [:width :modality]) :id id)))]
+                       (assoc (select-keys (get-in obs [:blocks id]) [:width :modality :change?]) :id id)))]
      (into blocks extra-blocks))))
 
 (defn observation->features

@@ -13,6 +13,7 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
+            [holon.agent.features :as features]
             [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
             [holon.agent.context-split :as context-split]
@@ -1011,7 +1012,8 @@
      unknown; when it changes, what was learned in the old frame is
      consolidated before the new one takes over; the default is the frame
      found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
-     maps frames from actions and sensed columns alone),
+     maps frames from actions and sensed features alone; its :minicolumns
+     is the width of the feature space),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
      :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
      top-level. Debug flag :validate? (default false; alias
@@ -1845,8 +1847,10 @@
                  features)}))
 
 (defn- observe-final-frame
-  "Let the HTM see the frame an episode ended on. No decision follows it."
-  [runtime sp-state tm-state {:keys [pipeline env-observation action-vector]
+  "Let the HTM and the map see the frame an episode ended on, with the `outcome`
+  of getting there. No decision follows it."
+  [runtime sp-state tm-state {:keys [pipeline env-observation action-vector
+                                     frame-tracker frame-outcomes outcome]
                               :as frame}]
   (when-not (and (map? env-observation) (contains? env-observation :inputs))
     (fail! "env :final-observation must be a map with :inputs"
@@ -1864,8 +1868,14 @@
                                   sp-state ctx))
         columns (or (:active-columns info) features)
         ctx (assoc ctx :spatial-pooler sp' :spatial-columns columns
-                   :sequence-columns (relevant-columns runtime sp' columns))]
-    [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))]))
+                   :sequence-columns (relevant-columns runtime sp' columns))
+        learn? (learning? (:config ctx))
+        lasting (when frame-tracker
+                  (features/lasting (get-in runtime [::config :feature-space]) features))]
+    [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))
+     (some-> frame-tracker (frame-tracker/observe action-vector lasting learn?))
+     (cond-> frame-outcomes
+       (and frame-tracker learn?) (frame-plan/observe lasting outcome))]))
 
 (def ^:private learned-slots
   "Runtime state that only experience may change."
@@ -1994,13 +2004,17 @@
                     :spatial-columns spatial-cols
                     :sequence-columns sequence-cols
                     :stage-info {:spatial-pooler sp-info})
+        ;; A map needs to know when something looks as it did before. The codes
+        ;; of the spatial pooler change as it learns, and what just changed
+        ;; depends on where the agent came from.
+        lasting (when (:frame-tracker runtime) (features/lasting space features))
         frame-tracker' (some-> (:frame-tracker runtime)
-                               (frame-tracker/observe (:prev-action runtime) spatial-cols
+                               (frame-tracker/observe (:prev-action runtime) lasting
                                                       (learning? ecfg)))
         frame-outcomes' (when frame-tracker'
                           (cond-> (or (:frame-outcomes runtime) (frame-plan/make-outcomes))
                             (and (:prev-action runtime) (learning? ecfg))
-                            (frame-plan/observe spatial-cols
+                            (frame-plan/observe lasting
                                                 (:outcome (:pending-transition runtime)))))
         ctx1 (cond-> ctx1
                frame-tracker' (assoc :frame-tracker frame-tracker'
@@ -2308,7 +2322,8 @@
         consolidation' (with-current-slots consolidation' (:registry grounding'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
-        [sp' htm''] (if (and ended? (some? (:final-observation env-result)))
+        [sp' htm'' frame-tracker' frame-outcomes']
+                    (if (and ended? (some? (:final-observation env-result)))
                       (observe-final-frame
                        runtime sp' htm''
                        {:pipeline pipe' :env env' :step step-no
@@ -2316,8 +2331,10 @@
                         :action-vector action-vector :focus focus
                         :needs (if drive-features' next-values needs)
                         :drives (if drive-features' (:drives drive-features') drives)
-                        :drive-features drive-features'})
-                      [sp' htm''])
+                        :drive-features drive-features'
+                        :frame-tracker frame-tracker' :frame-outcomes frame-outcomes'
+                        :outcome (:outcome current-tr)})
+                      [sp' htm'' frame-tracker' frame-outcomes'])
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     habitual-pre-learn)
