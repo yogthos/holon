@@ -151,3 +151,26 @@
       (is (= {:flip 1} (:turns l)))
       (is (= [2 1] [(:headings l) (:dimensions l)]))
       (is (opposite? (displacement/displacement l :follow 0) (displacement/displacement l :follow 1))))))
+
+(deftest ways-into-other-frames-are-no-dimensions
+  ;; Two planes. `:in` leads from one place of the first into the second, and
+  ;; `:out` back to where it was left. Neither is a direction of a plane.
+  (doseq [seed [21 22 23]]
+    (let [r (rng/make-rng seed)
+          moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}
+          gate [1 1]
+          go (fn [[[f p] & outer :as at] a]
+               (case a
+                 :in (if (and (= f 0) (= p gate)) (cons [1 [2 2]] at) at)
+                 :out (or outer at)
+                 (let [q (mapv + p (moves a))]
+                   (if (every? #(<= 0 % 3) q) (cons [f q] outer) at))))
+          names [:a :b :c :d :in :out]]
+      (loop [i 0 at (list [0 [0 0]]) sensed [(first at)] actions []]
+        (if (< i 2000)
+          (let [a (names (rng/next-int! r 6)) at (go at a)]
+            (recur (inc i) at (conj sensed (first at)) (conj actions a)))
+          (let [{:keys [dimensions ways displacements]} (displacement/fit sensed actions {:moves 0.01})]
+            (is (= 2 dimensions) (str "seed " seed))
+            (is (= #{:in :out} ways) (str "seed " seed))
+            (is (= #{:a :b :c :d} (set (keys (apply dissoc displacements ways)))) (str "seed " seed))))))))
