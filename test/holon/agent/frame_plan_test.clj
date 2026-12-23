@@ -243,7 +243,10 @@
                  (- (efe 1) (efe 0))))]
     (is (< (gain 0.0) 0.01) "a sure wall is worth nothing")
     (is (< (gain 0.05) (gain 0.3)))
-    (is (pos? (gain 0.3)))))
+    (is (pos? (gain 0.3)))
+    ;; what a place looks like is worth at most log 4 with three known looks,
+    ;; however often the wall could be tried
+    (is (< (gain 0.3) (* 0.3 (+ (Math/log 4.0) 1.0))))))
 
 (deftest what-is-off-the-map-is-worth-more-the-less-one-can-guess
   (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))

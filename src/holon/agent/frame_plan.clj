@@ -122,19 +122,26 @@
 
 (defn- sweep
   "Expected free energy still to come at every place, acting as well as
-  possible. `cost` is that of arriving, `:unmapped` included."
-  [places cost ^double elsewhere ^double gamma {:keys [sweeps tolerance]}]
+  possible. `cost` is that of arriving, `:unmapped` included.
+
+  Without `firm`, every wall is taken for one. With it, the result of that, a
+  plan may try one wall that is in doubt, and all others are walls. What there
+  is to learn from trying is learned once: a plan that could try again and
+  again would expect to learn it each time."
+  [places cost ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
-    (let [worth (fn ^double [to] (+ (double (cost to)) (* gamma (double (value to)))))
+    (let [worth (fn ^double [value to] (+ (double (cost to)) (* gamma (double (value to)))))
           value' (reduce-kv
                   (fn [acc k {:keys [next perhaps]}]
                     (if (empty? next)
                       acc
                       (assoc acc k (reduce-kv (fn [best a to]
-                                                (let [[other p] (get perhaps a) p (double (or p 0.0))]
-                                                  (min (double best)
-                                                       (+ (* (- 1.0 p) (double (worth to)))
-                                                          (if other (* p (double (worth other))) 0.0)))))
+                                                (let [[other p] (when firm (get perhaps a))]
+                                                  (min (double best) (double (worth value to))
+                                                       (if other
+                                                         (+ (* (- 1.0 (double p)) (double (worth firm to)))
+                                                            (* (double p) (double (worth firm other))))
+                                                         Double/POSITIVE_INFINITY))))
                                               Double/POSITIVE_INFINITY next))))
                   value places)
           change (reduce-kv (fn [m k v] (max (double m) (Math/abs (- (double v) (double (value k))))))
@@ -152,7 +159,7 @@
   "Where `action` leads from the places of `belief`, grouped by what will be
   sensed there, as {look {place probability}}. An action that leads nowhere
   shows what is sensed `now`, whatever the map says of the place."
-  [{:keys [places look-at]} belief now action]
+  [{:keys [places look-at firm]} belief now action]
   (let [add (fn [m k to p]
               (if (pos? (double p))
                 (let [look (cond (= k to) now (= :unmapped to) to :else (look-at to))]
@@ -160,7 +167,7 @@
                 m))]
     (reduce-kv (fn [m k p]
                  (let [{:keys [next perhaps]} (places k)
-                       [other doubt] (get perhaps action) doubt (double (or doubt 0.0))]
+                       [other doubt] (when firm (get perhaps action)) doubt (double (or doubt 0.0))]
                    (-> m
                        (add k (get next action k) (* (double p) (- 1.0 doubt)))
                        (add k other (* (double p) doubt)))))
@@ -175,7 +182,11 @@
   was told by then."
   ^double [{:keys [cost gamma info-weight] :as plan} belief now action ^long steps]
   (let [groups (split plan belief now action)
-        total (mass belief)]
+        total (mass belief)
+        ;; one wall in doubt is tried in a plan, see `sweep`
+        plan (if (and (:firm plan) (some #(get-in plan [:places % :perhaps action]) (keys belief)))
+               (assoc plan :value (:firm plan) :firm nil)
+               plan)]
     (reduce (fn [acc [look group]]
               (let [p (/ (mass group) total)]
                 (+ (double acc)
@@ -226,10 +237,11 @@
             ;; once nothing is left to learn, off the map is as anywhere
             average (total (predict nil (merge plain efe-math/no-parameter-learning)))
             elsewhere (/ average (- 1.0 (min gamma 0.999)))
-            value (sweep places cost elsewhere gamma (:config state))
+            firm (sweep places cost elsewhere gamma nil (:config state))
+            value (sweep places cost elsewhere gamma firm (:config state))
             here (into {} (filter (comp pos? val)) here)
             actions (keys (:next (places likeliest)))
-            plan {:places places :cost cost :value value :gamma gamma :actions actions
+            plan {:places places :cost cost :value value :firm firm :gamma gamma :actions actions
                   :look-at look-at
                   :info-weight (double (or (:info-gain-weight opts) 1.0))}
             now (if-let [sensed (:sensed chart)] (or (look-of state sensed) sensed) (look-at likeliest))
