@@ -25,6 +25,7 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.spacetime :as spacetime]
+            [holon.columns.frame-tracker :as frame-tracker]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
             [holon.columns.spatial-pooler :as sp]
@@ -970,7 +971,9 @@
      feature space's width, not the column count),
      :reference-frame-fn (ctx -> id of the frame we are in, or nil if
      unknown; when it changes, what was learned in the old frame is
-     consolidated before the new one takes over),
+     consolidated before the new one takes over; the default is the frame
+     found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
+     maps frames from actions and sensed columns alone),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
      :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
      top-level. Debug flag :validate? (default false; alias
@@ -1149,6 +1152,8 @@
                  (or (:spatial-layout initial) (:spatial-layout opts))
                  (assoc :spatial-layout
                         (or (:spatial-layout initial) (:spatial-layout opts)))
+                 (:frame-tracker initial)
+                 (assoc :frame-tracker (clone-state (:frame-tracker initial)))
                  (get-in ecfg [:consolidation :enabled?])
                  (assoc :consolidation
                         (consolidation/make-state (:consolidation ecfg)))
@@ -1308,10 +1313,10 @@
   "Whether this step was sensed in another reference frame than the ones
   waiting to be saved."
   [state ctx]
-  (let [previous (last (:pending state))]
-    (boolean (and previous (some? (:reference-frame ctx))
-                  (some? (:reference-frame previous))
-                  (not= (:reference-frame previous) (:reference-frame ctx))))))
+  ;; while the agent searches, it does not know which frame it is in
+  (let [previous (last (keep :reference-frame (:pending state)))]
+    (boolean (and (some? (:reference-frame ctx)) (some? previous)
+                  (not= previous (:reference-frame ctx))))))
 
 (defn- resume-frame
   "Take up the first step of the new frame, after the old one was saved."
@@ -1726,6 +1731,12 @@
         ctx1 (assoc ctx0 :spatial-pooler sp'
                     :spatial-columns spatial-cols
                     :stage-info {:spatial-pooler sp-info})
+        frame-tracker' (some-> (:frame-tracker runtime)
+                               (frame-tracker/observe (:prev-action runtime) spatial-cols
+                                                      (learning? ecfg)))
+        ctx1 (cond-> ctx1
+               frame-tracker' (assoc :frame-tracker frame-tracker'
+                                     :reference-frame (:frame frame-tracker')))
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
         activation-burst (double (tm-burst-fraction tm'))
@@ -2120,6 +2131,7 @@
                                  (double (:context-gain working-after-outcome 0.0))))
         state1 (cond-> state1
                  layout-final (assoc :spatial-layout layout-final)
+                 frame-tracker' (assoc :frame-tracker frame-tracker')
                  hierarchy-final (assoc :hierarchy hierarchy-final)
                  inference-final (assoc :inference inference-final)
                  working-after-outcome (assoc :working-context working-after-outcome)

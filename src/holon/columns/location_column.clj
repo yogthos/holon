@@ -93,10 +93,36 @@
   [column]
   (update (reset column) :modules #(mapv lm/activate-random-location %)))
 
+(defn- plane
+  "The plane in which module `i` sees a frame of `k` dimensions, as two
+  directions at right angles. Each module gets its own, so together they tell
+  places apart that one of them confuses."
+  [i k]
+  (let [r (rng/make-rng (+ 7919 (* 104729 (long i)) (long k)))
+        direction (fn [] (vec (repeatedly k #(- (rng/next-double! r) 0.5))))
+        dot (fn [a b] (reduce + 0.0 (map * a b)))
+        scaled (fn [v f] (mapv #(* (double f) (double %)) v))
+        a (direction) a (scaled a (/ 1.0 (Math/sqrt (dot a a))))
+        b (direction) b (mapv - b (scaled a (dot a b)))
+        b (scaled b (/ 1.0 (Math/sqrt (dot b b))))
+        ;; keeps the average length of a move
+        size (Math/sqrt (/ (double k) 2.0))]
+    [(scaled a size) (scaled b size)]))
+
+(defn- in-module [displacement i]
+  (case (count displacement)
+    2 displacement
+    1 [(first displacement) 0.0]
+    (mapv (fn [axis] (reduce + 0.0 (map * axis displacement)))
+          (plane i (count displacement)))))
+
 (defn move
-  "Shift every possible location by a displacement [di dj]."
+  "Shift every possible location by a displacement, in a frame of any number
+  of dimensions."
   [column displacement]
-  (update column :modules (fn [ms] (mapv #(lm/movement-compute % displacement) ms))))
+  (update column :modules
+          (fn [ms] (into [] (map-indexed (fn [i m] (lm/movement-compute m (in-module displacement i))))
+                         ms))))
 
 (defn- all-cells
   "Cells of all modules in one numbering."
@@ -157,3 +183,20 @@
      (if (and narrowed (or learn? (located? narrowed)))
        (assoc narrowed :misfit? false)
        (assoc (anchor column learn? nil) :misfit? (boolean (seq things)))))))
+
+(defn expected-features
+  "Minicolumns of the features known at the possible locations. Empty where
+  nothing has been learned."
+  [column]
+  (let [features (:features column)
+        per-column (long (get-in features [:params :cells-per-column]))
+        predicted (:predicted-cells
+                   (tm/compute-pair features (long-array 0) (location-cells column)
+                                    (long-array 0) false))]
+    (vec (distinct (map #(quot (long %) per-column) predicted)))))
+
+(defn one-place?
+  "Whether the last sensation left a single place, in enough modules."
+  [column]
+  (<= (long (:quorum column))
+      (count (filter #(= 1 (count (:sensory-associated-cells %))) (:modules column)))))

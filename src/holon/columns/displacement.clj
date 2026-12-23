@@ -153,9 +153,6 @@
                      (if (< (- size (* along along)) (* 1.0e-9 size)) (+ gain (aget odds i)) gain)))))
         gain))))
 
-(defn- row-of [^doubles m ^long d ^long i]
-  (mapv #(aget m (+ (* i d) (long %))) (range d)))
-
 (defn- unit [v] (let [size (Math/sqrt (double (norm2 v)))] (mapv #(/ (double %) size) v)))
 
 (defn- take-out
@@ -164,27 +161,43 @@
   (let [along (reduce + 0.0 (map * row u))]
     (mapv #(- (double %1) (* (double along) (double %2))) row u)))
 
+(defn- merge-places [a b]
+  (merge-with (fn [[t k] [t' k']] [(+ (long t) (long t')) (+ (long k) (long k'))]) a b))
+
+(defn- by-end
+  "Pool the paths that end in the same place of the frame as it is now, and
+  the same path in reverse. They visit the same pairs of places, so counted
+  apart one resemblance would look like many. Paths that lead back are left
+  out. `ends` is a sequence of [end places]."
+  [ends]
+  (vals (reduce (fn [m [end places]]
+                  (if (< (double (norm2 end)) 1.0e-9)
+                    m
+                    (let [end (if (neg? (double (first (filter #(< 1.0e-6 (Math/abs (double %))) end))))
+                                (mapv - end) end)
+                          k (mapv #(Math/round (* 1.0e5 (double %))) end)]
+                      (update m k (fn [old] [end (if old (merge-places (second old) places) places)])))))
+                (sorted-map) ends)))
+
 (defn- constrain
   "Add constraints while they pay. Returns the direction taken out by each,
-  and the evidence they brought."
-  [nets basis evidence candidates]
-  (let [d (count basis) n (count nets)
-        odds (double-array (map evidence nets))
-        cost (Math/log (double (max 2 n)))]
-    (loop [ends (double-array (mapcat #(first (mat-mul [%] basis)) nets)) directions [] total 0.0]
-      (let [open (filter #(< 1.0e-9 (double (norm2 (row-of ends d %)))) (range n))
-            likely (take candidates (sort-by (fn [i] [(- (aget odds (long i))) i]) open))
-            [gain u] (reduce (fn [[best _ :as acc] i]
-                               (let [u (unit (row-of ends d i))
-                                     gain (constraint-gain ends odds d (double-array u))]
-                                 (if (> gain (double best)) [gain u] acc)))
-                             [cost nil] likely)]
-        (if (nil? u)
-          {:directions directions :evidence total}
-          (recur (double-array (mapcat #(let [row (take-out (row-of ends d %) u)]
-                                          (if (< (double (norm2 row)) 1.0e-9) (repeat d 0.0) row))
-                                       (range n)))
-                 (conj directions u) (+ total (- (double gain) cost))))))))
+  and the evidence they brought. `ends` is a sequence of [end places]."
+  [ends d evidence candidates]
+  (loop [groups (by-end ends) directions [] total 0.0]
+    (let [ends (mapv first groups) n (count ends)
+          odds (double-array (map (comp evidence second) groups))
+          flat (double-array (mapcat identity ends))
+          cost (Math/log (double (max 2 n)))
+          likely (take candidates (sort-by (fn [i] [(- (aget odds (long i))) i]) (range n)))
+          [gain u] (reduce (fn [[best _ :as acc] i]
+                             (let [u (unit (ends i))
+                                   gain (constraint-gain flat odds d (double-array u))]
+                               (if (> gain (double best)) [gain u] acc)))
+                           [cost nil] likely)]
+      (if (nil? u)
+        {:directions directions :evidence total}
+        (recur (by-end (map (fn [[end places]] [(take-out end u) places]) groups))
+               (conj directions u) (+ total (- (double gain) cost)))))))
 
 (defn- coordinates
   "What each action does in the dimensions that are left. The average action
@@ -212,11 +225,11 @@
                                     [0 0] table)
             base (max 0.001 (min 0.8 (/ (double back) (double tried))))
             nets (vec (sort (keys table)))
-            evidence (into {} (map (fn [[net places]] [net (return-evidence places base config)])) table)
             basis (whitening (scatter (count moving)
                                       (map (fn [net] [net (/ (double (count (table net)))
                                                              (double (reduce + net)))]) nets)))
-            {:keys [directions evidence]} (constrain nets basis evidence candidates)
+            {:keys [directions evidence]} (constrain (map (fn [net] [(first (mat-mul [net] basis)) (table net)]) nets)
+                                                     (count moving) #(return-evidence % base config) candidates)
             dimensions (- (count moving) (count directions))]
         (when (and (seq directions) (pos? dimensions))
           {:displacements (merge (zipmap (remove #{::gap} (distinct actions)) (repeat (vec (repeat dimensions 0.0))))
