@@ -167,6 +167,16 @@
           (is (< (mean (map #(/ (double (:changed % 0)) (max 1 (long (:watched % 0)))) (filter #(zero? (long (:changed % 0))) ages)))
                  (mean (map #(/ (double (:changed % 0)) (max 1 (long (:watched % 0)))) (filter #(pos? (long (:changed % 0))) ages))))))))))
 
+(deftest a-group-of-copies-is-of-one-frame
+  ;; what was discovered from here may lie in another frame, under a key this one does not have
+  (let [tracker (:tracker (wander (make-world 82 {:rooms 1 :sides [6 6] :pool 40}) compass (ft/make-tracker {:seed 82}) {:steps 500 :jump 1000 :on-step identity}))
+        id (:frame tracker) ks (vec (sort (keys (get-in tracker [:places id])))) far [999999 999999 0]
+        elsewhere (assoc-in tracker [:places 77 far] (get-in tracker [:places id (first ks)]))
+        by (fn [k from] [k {:at (get-in tracker [:places id (second k)] {:at [0 0 0]}) :from [id (get-in tracker [:places id from :at])] :action :north}])
+        linked (assoc elsewhere :found-by (into {} [(by [id (second ks)] (first ks)) (by [77 far] (second ks))]))]
+    (is (some? id))
+    (is (map? (@#'ft/known-elsewhere linked (second ks))))))
+
 (deftest how-long-ago-counts
   (let [lasts @#'ft/lasts tracker {:changes [10 1000]}
         calm {:when 100 :changed 0 :watched 1000} restless {:when 100 :changed 20 :watched 1000}]
