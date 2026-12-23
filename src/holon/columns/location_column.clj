@@ -124,6 +124,18 @@
           (fn [ms] (into [] (map-indexed (fn [i m] (lm/movement-compute m (in-module displacement i))))
                          ms))))
 
+(defn phases
+  "The exact position in every module, to come back to with `at-phases`."
+  [column] (mapv :bump-phases (:modules column)))
+
+(defn at-phases
+  "Be at `displacement` from where the column had these `phases`. Sensing
+  rounds a position to whole cells, so a position that is only ever moved and
+  sensed drifts. This one does not."
+  [column phases displacement]
+  (move (update column :modules #(mapv (fn [m p] (assoc m :bump-phases p)) % phases))
+        displacement))
+
 (defn- all-cells
   "Cells of all modules in one numbering."
   ^longs [column k]

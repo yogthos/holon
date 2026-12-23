@@ -2795,6 +2795,14 @@
     (is (some? (peek frames)))
     (is (not= (frames 11) (peek frames)))
     (is (= 1 (count saved)) "the first hall was saved once, when the second was recognized")
+    (testing "decisions look ahead on the map while there is one"
+      (let [method #(get-in % [:decision :efe :method])]
+        (is (= :frame-efe-sweep (method (steps 11))))
+        (is (= :recursive-efe-rollout (method (first (filter #(and (:frame-tracker %) (:decision %)
+                                                                   (pos? (:step %))
+                                                                   (nil? (get-in % [:frame-tracker :frame])))
+                                                             steps)))))
+        (is (seq (get-in (steps 11) [:frame-outcomes :looks])))))
     (testing "a snapshot goes on the same"
       (let [copy (rt/restore (rt/snapshot (steps 25)))]
         (is (= (get-in (rt/step copy) [:frame-tracker :frame]) (peek frames)))))))
