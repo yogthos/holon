@@ -621,7 +621,8 @@
                             [k to]))]
     (loop [region region front (vec (sort (keys region)))]
       (if-let [k (peek front)]
-        (let [more (sort (filter #(and (not (contains? region %)) (not (contains? theirs (image %)))) (beside k)))]
+        (let [stays (set (vals region)) ; what others are folded onto
+              more (sort (filter #(and (not (contains? region %)) (not (stays %)) (not (contains? theirs (image %)))) (beside k)))]
           (recur (into region (map (juxt identity image)) more) (into (pop front) more)))
         region))))
 
@@ -853,18 +854,22 @@
 (defn- fits-no-map?
   "Whether the step just taken, which seems to lead to `at`, goes somewhere
   else: it was never taken before, and what is there is not what the map has.
-  Or the place changed since it was seen. Which of the two is likelier is
-  learned: from how long places last here, and how many of the ways taken so
-  far needed a link."
-  [{:keys [frame places now links] :as tracker} from action at sensed]
+  Or the place changed since it was seen, see `settle-branch`."
+  [{:keys [frame places] :as tracker} from action at sensed]
   (let [k (place-key at) known (get-in places [frame k]) start (get-in places [frame (place-key from)])]
     (boolean (and known start (not= k (place-key from))
                   (not (contains? (:ways start) action))
-                  (not (fits? tracker (:sensed known) sensed))
-                  (let [same (lasts tracker known now)
-                        ways (reduce + (for [ps (vals places) p (vals ps)] (count (:ways p))))
-                        elsewhere (/ (+ 1.0 (count links)) (+ 20.0 (double ways)))]
-                    (< (- 1.0 same) (* same elsewhere)))))))
+                  (not (fits? tracker (:sensed known) sensed))))))
+
+(defn- changed-rather
+  "Log odds that a place changed since it was seen, against that the step led
+  somewhere else. Both are learned: how long places last here, and how many of
+  the ways taken so far needed a link."
+  ^double [{:keys [places links now] :as tracker} place]
+  (let [same (min 0.999999 (lasts tracker place now))
+        ways (reduce + (for [ps (vals places) p (vals ps)] (count (:ways p))))
+        elsewhere (/ (+ 1.0 (count links)) (+ 20.0 (double ways)))]
+    (- (Math/log (- 1.0 same)) (Math/log (* same elsewhere)))))
 
 (defn- branch-off
   "Begins a frame where `action` led, and links it. Drawn on the same map, the
@@ -874,24 +879,44 @@
   (let [tracker (update (start-frame tracker sensed) :first-steps
                         (fn [[taken wrong]] [(inc (long (or taken 0))) (inc (long (or wrong 0)))]))
         at (displacement/after learner from action)
+        prior (changed-rather tracker (get-in tracker [:places frame (place-key at)]))
         relation (displacement/relation learner (displacement/origin learner) at)]
     (cond-> tracker
       (contains? (:places tracker) frame)
       (-> (add-link [frame from] action [(:frame tracker) (displacement/origin learner)])
-          (cond-> relation (assoc :branch {:frame (:frame tracker) :of frame :at at :relation relation}))))))
+          (cond-> relation (assoc :branch {:frame (:frame tracker) :of frame :at at :relation relation :prior prior}))))))
 
 (defn- forget-frame [tracker id]
   (-> (reduce (fn [t k] (update t k dissoc id)) tracker [:frames :origins :places :extent])
       (update :taken-off (fn [off] (into #{} (remove #(= id (first %))) off)))
       (update :links (fn [links] (into {} (remove (fn [[[from] {[to] :to}]] (or (= id from) (= id to)))) links)))))
 
+(defn- looks-as-before
+  "Log odds that `shown`, seen just now, are the places of frame `a` that lie to
+  them like `relation`. What was not seen for long may have changed, so that it
+  differs says less."
+  ^double [{:keys [places learner config now] :as tracker} a shown relation]
+  (let [hit (double (:hit config))]
+    (reduce (fn [odds {:keys [at sensed]}]
+              (let [there (get-in places [a (place-key (displacement/related learner relation at))])]
+                (if (nil? there)
+                  odds
+                  (let [by-chance (chance tracker (:sensed there)) same (lasts tracker there now)
+                        fits (+ (* same hit) (* (- 1.0 same) by-chance))]
+                    (+ (double odds)
+                       (if (fits? tracker (:sensed there) sensed)
+                         (Math/log (/ fits by-chance))
+                         (Math/log (/ (- 1.0 fits) (- 1.0 by-chance)))))))))
+            0.0 shown)))
+
 (defn- settle-branch
-  "If only the place had changed, the new frame would lie on the old one in a
-  way that is known, and the places around would look as they do there. The
-  first that tell decide: then the two are merged, or stay apart. If the agent
-  is gone before that, there is nothing to keep."
+  "A new frame is on trial. If only the place had changed, it would lie on the
+  old one in a way that is known, and the places around would look as they do
+  there. Once that is beyond doubt, one way or the other, the two are merged or
+  stay apart. If the agent is gone before that, there is nothing to keep. Until
+  then nothing of the old frame is written over."
   [{:keys [branch frame learner places config now] :as tracker}]
-  (let [{:keys [of at relation]} branch origin (place-key (displacement/origin learner))]
+  (let [{:keys [of at relation prior]} branch origin (place-key (displacement/origin learner))]
     (cond
       (nil? branch) tracker
       (not (contains? places of)) (dissoc tracker :branch)
@@ -899,7 +924,7 @@
       (nil? frame) tracker
       (not= frame (:frame branch)) (dissoc (forget-frame tracker (:frame branch)) :branch)
       :else
-      (let [odds (agreement tracker of (vals (dissoc (get places frame) origin)) relation)]
+      (let [odds (+ (double prior) (looks-as-before tracker of (vals (dissoc (get places frame) origin)) relation))]
         (cond
           (< (double (:sure config)) odds)
           (-> (witness tracker of (place-key at) now true)
