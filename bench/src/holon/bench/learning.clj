@@ -154,11 +154,40 @@
              (let [to (mapv + at (directions (act a))) to (if (open? to) to at)]
                {:state to :ended? (= food to) :energy (if (= food to) fed hungry)}))}))
 
+(defn- signpost-world
+  "Two rooms shaped like a T, met in turn. A step down from the junction is a
+  sign that differs between them, all else on the way looks the same. The food
+  is at the end of one arm: another one in each room, or with `:same?` the
+  same one in both, so that the sign is of no use. Two nooks above the bar
+  give the agent enough places to learn what up and down do."
+  [seed & {:keys [same?]}]
+  (let [act (shuffled (+ 17 (long seed)) 4)
+        arm 3
+        side (if (even? (long seed)) 1 -1)
+        food (fn [room] [(* arm side (if (or same? (= 0 room)) 1 -1)) 0])
+        room-places (into [[0 -1] [-1 1] [1 1]] (for [x (range (- arm) (inc arm))] [x 0]))
+        look (zipmap (concat [:sign-0 :sign-1 :empty] (remove #(= arm (abs (long (first %)))) (rest room-places)))
+                     (shuffled (+ 23 (long seed)) 10))
+        starts (for [p room-places room [0 1] :when (not= p (food room))] [room p])]
+    {:actions 4 :max-steps 20
+     :start (fn [n] (nth starts (mod n (count starts))))
+     :start-unseen (fn [n] [(mod n 2) [0 0]])
+     :food food
+     :picture (fn [[room p]]
+                (cond (= p (food room)) 10
+                      (= p [0 -1]) (look (if (= 0 room) :sign-0 :sign-1))
+                      (= arm (abs (long (first p)))) (look :empty)
+                      :else (look p)))
+     :move (fn [[room at] a]
+             (let [to (mapv + at (directions (act a))) to (if (some #{to} room-places) to at)]
+               {:state [room to] :ended? (= to (food room)) :energy (if (= to (food room)) fed hungry)}))}))
+
 (def seeded-worlds
   "Worlds with a layout of their own. They take long, so `run` leaves them out
   unless they are named."
   {:rooms (partial rooms-world #{1})
-   :two-doors (partial rooms-world #{0 2})})
+   :two-doors (partial rooms-world #{0 2})
+   :signpost signpost-world})
 
 (defn- make-world [id seed]
   (if-let [make (get seeded-worlds id)]
