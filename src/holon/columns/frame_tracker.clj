@@ -661,6 +661,7 @@
         total (reduce + 0.0 (vals here))]
     (when (seq here)
       {:here (update-vals here #(/ (double %) (double total)))
+       :sensed (:sensed tracker)
        :places (into {} (for [[id ps] maps] (as-graph tracker ps (fn [k] [id k]))))})))
 
 (defn- as-noted
@@ -670,7 +671,7 @@
 
 (defn chart
   "The map of the current frame as a graph: `:here` {key probability}, the
-  places the agent may be at, and `:places` {key {:at pose, :sensed
+  places the agent may be at, what is `:sensed` now, and `:places` {key {:at pose, :sensed
   minicolumns, :next {action key}}}. A place facing another way is another
   entry, and turning leads from one to the other. A blocked action leads back
   to the same place, and one that leads off the map to `:unmapped`. Actions
@@ -681,7 +682,7 @@
   (if frame
     (when (seq positions)
       (let [places (as-noted tracker) here (belief positions places)]
-        (when (seq here) {:here here :places (as-graph tracker places identity)})))
+        (when (seq here) {:here here :sensed (:sensed tracker) :places (as-graph tracker places identity)})))
     (chart-lost tracker)))
 
 (defn route

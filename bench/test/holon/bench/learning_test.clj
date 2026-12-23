@@ -92,3 +92,14 @@
 
 (deftest a-sense-without-meaning-does-not-spoil-memory
   (is (= 1.0 (:trained (learning/run-seed :touched-memory 730 {:train 60 :test 32})))))
+
+(deftest a-map-of-the-world-leads-to-the-food
+  ;; most places look like others, so only an agent that knows where it is can
+  ;; go to where it found food before
+  (doseq [seed [36 40]]
+    (let [opts {:train 30 :test 16}
+          {:keys [trained random]} (learning/run-seed :rooms seed (assoc opts :frames? true))
+          without (learning/run-seed :rooms seed opts)]
+      (println "two rooms" seed "with a map" trained "without" (:trained without) "random" random)
+      (is (<= 0.8 trained))
+      (is (<= (:trained without) (- trained 0.4))))))

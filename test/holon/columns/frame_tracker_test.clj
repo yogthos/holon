@@ -163,3 +163,27 @@
                        (cons [nil [0 0]] (for [x (range 1 6)] [:east [x 0]])))]
     (is (= 1 (count (:frames frozen))))
     (is (nil? (:frame frozen)))))
+
+(deftest a-map-grows-from-short-stretches
+  ;; the agent is put somewhere else every 15 steps, so it never sees much of
+  ;; the room in one go
+  (doseq [seed [1 2 3]]
+    (let [world (make-world seed {:rooms 1 :sides [4 4] :pool 9})
+          {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 900 :jump 15})
+          sizes (map count (vals (:places tracker)))]
+      (println "frame tracker, short stretches: places mapped" sizes "of 16")
+      (is (<= 12 (reduce max 0 sizes))))))
+
+(deftest a-lost-agent-has-a-chart-of-where-it-may-be
+  (let [world (make-world 1 {:rooms 1 :sides [5 5] :pool 6})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 900})
+        lost (ft/observe tracker nil (look world 0 [1 1]) false)
+        {:keys [here places sensed]} (ft/chart lost)]
+    (is (not (ft/located? lost)))
+    (is (< 2 (count here)))
+    (is (< (Math/abs (- 1.0 (reduce + (vals here)))) 1.0e-9))
+    (is (contains? (set (map first (keys here))) :own) "it may also be somewhere unknown")
+    (is (every? #(= sensed (:sensed (places %))) (keys here)))
+    (testing "what it runs into is on all of them"
+      (let [bumped (ft/chart (ft/observe lost :north (look world 0 [1 1]) false))]
+        (is (some (fn [k] (= k (get-in bumped [:places k :next :north]))) (keys (:here bumped))))))))

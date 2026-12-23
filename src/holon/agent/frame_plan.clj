@@ -148,11 +148,13 @@
 
 (defn- split
   "Where `action` leads from the places of `belief`, grouped by what will be
-  sensed there, as {look {place probability}}."
-  [{:keys [places look-at]} belief action]
+  sensed there, as {look {place probability}}. An action that leads nowhere
+  shows what is sensed `now`, whatever the map says of the place."
+  [{:keys [places look-at]} belief now action]
   (reduce-kv (fn [m k p]
-               (let [to (get-in places [k :next action] k)]
-                 (update-in m [(if (= :unmapped to) to (look-at to)) to] (fnil + 0.0) p)))
+               (let [to (get-in places [k :next action] k)
+                     look (cond (= k to) now (= :unmapped to) to :else (look-at to))]
+                 (update-in m [look to] (fnil + 0.0) p)))
              {} belief))
 
 (declare still-to-come)
@@ -162,24 +164,24 @@
   at one of the places of `belief`. What it senses tells some of them apart.
   That is worth something by itself, and later steps can only depend on what
   was told by then."
-  ^double [{:keys [cost gamma info-weight] :as plan} belief action ^long steps]
-  (let [groups (vals (split plan belief action))
+  ^double [{:keys [cost gamma info-weight] :as plan} belief now action ^long steps]
+  (let [groups (split plan belief now action)
         total (mass belief)]
-    (reduce (fn [acc group]
+    (reduce (fn [acc [look group]]
               (let [p (/ (mass group) total)]
                 (+ (double acc)
                    (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
                    (* (double info-weight) p (Math/log p))
-                   (* (double gamma) p (double (still-to-come plan group (dec steps)))))))
+                   (* (double gamma) p (double (still-to-come plan group look (dec steps)))))))
             0.0 groups)))
 
 (defn- still-to-come
   "The same for the best action. After `steps` more, or once it is settled
   where the agent is, every place counts by what the map says of it."
-  ^double [{:keys [value actions] :as plan} belief ^long steps]
+  ^double [{:keys [value actions] :as plan} belief now ^long steps]
   (if (or (< steps 1) (= 1 (count belief)))
     (/ (double (reduce-kv (fn [a k p] (+ (double a) (* (double p) (double (value k))))) 0.0 belief)) (mass belief))
-    (double (reduce min (map #(acting plan belief % steps) actions)))))
+    (double (reduce min (map #(acting plan belief now % steps) actions)))))
 
 (defn outlook
   "For every action of `chart` (see `frame-tracker/chart`) what it leads to,
@@ -221,13 +223,14 @@
             plan {:places places :cost cost :value value :gamma gamma :actions actions
                   :look-at look-at
                   :info-weight (double (or (:info-gain-weight opts) 1.0))}
+            now (if-let [sensed (:sensed chart)] (or (look-of state sensed) sensed) (look-at likeliest))
             steps (long (:unsure-steps (:config state)))]
-        {:here (still-to-come plan here 0)
+        {:here (still-to-come plan here now 0)
          :actions
          (into {}
                (map (fn [[action to]]
                       (let [a (action-index action)]
                         [a {:step (predict (when-not (= :unmapped to) (counts-of (:sensed (places to))))
                                            (assoc opts :action a))
-                            :ahead (/ (- (acting plan here action steps) (double (met to))) gamma)}])))
+                            :ahead (/ (- (acting plan here now action steps) (double (met to))) gamma)}])))
                (:next (places likeliest)))}))))
