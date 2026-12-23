@@ -554,13 +554,15 @@
 (defn- leave-frame
   "The agent was put somewhere else while it was not sure yet where in the
   frame it was. It will not find out now. What it noted goes into the map if
-  one position was likelier than all others together: if that is wrong it will be noticed
-  and corrected later, while notes that are dropped have to be made again."
+  one position was likelier than all others together: if that is wrong it will
+  be noticed and corrected later, while notes that are dropped have to be made
+  again. It is also time to see whether this frame is known twice."
   [{:keys [positions learner] :as tracker}]
-  (let [[best & others] positions]
-    (if (and (seq others) (likeliest? tracker positions))
-      (absorb (assoc tracker :positions [best]) best [(pop (displacement/origin learner)) 0] true)
-      tracker)))
+  (let [[best & others] positions
+        tracker (if (and (seq others) (likeliest? tracker positions))
+                  (absorb (assoc tracker :positions [best]) best [(pop (displacement/origin learner)) 0] true)
+                  tracker)]
+    (merge-same tracker (:frame tracker))))
 
 (defn- place
   "Find out where `action` led, and add to the map."

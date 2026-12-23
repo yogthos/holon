@@ -213,6 +213,17 @@
     (is (< 1 (count (:positions there))) "it is not sure where it is")
     (is (< (places tracker) (places after)))))
 
+(deftest two-finished-maps-of-one-place-become-one
+  (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
+        {:keys [tracker at]} (wander world compass (ft/make-tracker) {:steps 700})
+        [id] (keys (:frames tracker))
+        copied (reduce (fn [t k] (assoc-in t [k 99] (get-in t [k id]))) tracker [:frames :origins :places :extent])
+        go (fn [t steps] (reduce (fn [t [a p]] (ft/observe t a (look world 0 p))) t steps))
+        after (go copied [[nil [3 3]] [:east [4 3]] [:east [5 3]] [:north [5 4]]])]
+    (is (= 1 (count (:frames after))))
+    (is (= 1 (count (:places after))))
+    (is (ft/located? after))))
+
 (deftest a-map-made-while-lost-is-kept-if-the-way-was-likely
   ;; It knows what its moves do, but this room is new. On the way it runs into
   ;; a wall, or moved to a place that looks the same. Then it is put elsewhere.
