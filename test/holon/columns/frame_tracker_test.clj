@@ -168,14 +168,17 @@
                  (mean (map #(/ (double (:changed % 0)) (max 1 (long (:watched % 0)))) (filter #(pos? (long (:changed % 0))) ages))))))))))
 
 (deftest a-group-of-copies-is-of-one-frame
-  ;; what was discovered from here may lie in another frame, under a key this one does not have
-  (let [tracker (:tracker (wander (make-world 82 {:rooms 1 :sides [6 6] :pool 40}) compass (ft/make-tracker {:seed 82}) {:steps 500 :jump 1000 :on-step identity}))
-        id (:frame tracker) ks (vec (sort (keys (get-in tracker [:places id])))) far [999999 999999 0]
-        elsewhere (assoc-in tracker [:places 77 far] (get-in tracker [:places id (first ks)]))
-        by (fn [k from] [k {:at (get-in tracker [:places id (second k)] {:at [0 0 0]}) :from [id (get-in tracker [:places id from :at])] :action :north}])
-        linked (assoc elsewhere :found-by (into {} [(by [id (second ks)] (first ks)) (by [77 far] (second ks))]))]
-    (is (some? id))
-    (is (map? (@#'ft/known-elsewhere linked (second ks))))))
+  ;; a walk on which places discovered from here lay in another frame, and were
+  ;; looked for in this one
+  (let [{:keys [r looks rooms]} (make-world 82 {:rooms 1 :sides [6 6] :pool 40})
+        restless (set (take 10 (sort-by (fn [_] (rng/next-double! r)) (vec (sort (keys (first rooms)))))))
+        names (vec (sort (keys compass)))]
+    (loop [i 0 room (first rooms) p [2 2] t (ft/observe (ft/make-tracker) nil (looks (room [2 2])))]
+      (if (< i 700)
+        (let [room (reduce (fn [m q] (if (< (rng/next-double! r) 0.02) (assoc m q (rng/next-int! r 40)) m)) room (sort restless))
+              a (names (rng/next-int! r 4)) to (mapv + p (compass a)) to (if (contains? room to) to p)]
+          (recur (inc i) room to (ft/observe t a (looks (room to)))))
+        (is (every? :at (mapcat vals (vals (:places t)))) "every place on a map has a pose")))))
 
 (deftest how-long-ago-counts
   (let [lasts @#'ft/lasts tracker {:changes [10 1000]}
