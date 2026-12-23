@@ -718,7 +718,7 @@
             ckal (get (:channel-calibration sh3) [(fx/reg 0) :reward])
             tc (:transition-counts (:action-model sh3))]
         (is (= :shock (:regime ckal)))
-        (is (approx= (* 0.25 1.0) (nth tc 1))
+        (is (approx= (* 0.25 1.0) (get tc 1 0.0))
             "action-model transition counts are shock-discounted")
         (is (= :invalid-action-model
                (error-of #(st/make-state
@@ -765,9 +765,9 @@
         "action option index >= 2 grows per-action option values instead of dropping")
     (is (approx= 0.09 (nth (:option-values (get-in s4 [:regions (fx/reg 0) :decision-head])) 2)))
     (is (= :shock (get-in s6 [:channel-calibration [(fx/reg 0) :reward] :regime])))
-    (is (approx= 0.25 (nth tc (row 0 0 1)))
+    (is (approx= 0.25 (get tc (row 0 0 1) 0.0))
         "shock discounts the affected region's last transition row")
-    (is (approx= 1.0 (nth tc (row 1 1 0)))
+    (is (approx= 1.0 (get tc (row 1 1 0) 0.0))
         "shock leaves unrelated region/action rows intact")
     (is (not= (:channel-values h6) [0.0 0.0])
         "channel evidence updates separate channel evidence fields")
