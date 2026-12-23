@@ -303,6 +303,13 @@
   (likely tracker (mapcat #(next-positions tracker (partial predicted tracker) % action sensed) positions)
           (:sure config) (:positions config)))
 
+(defn- likeliest?
+  "Whether the first of `positions` is likelier than all others together. That
+  has to do when the agent cannot find out any more."
+  [{:keys [config]} [best & others]]
+  (boolean (and best (<= (double (reduce + 0.0 (map #(Math/exp (- (double (:lead %)) (double (:lead best)))) others)))
+                         (Math/exp (- (double (:likely config))))))))
+
 (defn- established?
   "Whether this much experience makes a frame: many places, or all there are.
   Wandering along a line takes n^2 steps to find the end of n places, so that
@@ -444,9 +451,10 @@
 
 (defn- leave-map
   "The agent lost track, or was put somewhere else, while making a map of its
-  own that fits no known frame yet. Keep it if it could be known again."
+  own that fits no known frame yet. Keep it if it could be known again. If the
+  agent was not sure of its way, the likeliest is taken, as in `leave-frame`."
   [tracker [{:keys [notes at] :as mine} :as own]]
-  (if-not (and (settled? tracker own)
+  (if-not (and (likeliest? tracker own)
                (<= (double (get-in tracker [:config :sure])) (telling tracker (vals notes))))
     tracker
     (let [begin (displacement/origin (:learner tracker))
@@ -548,11 +556,9 @@
   frame it was. It will not find out now. What it noted goes into the map if
   one position was likelier than all others together: if that is wrong it will be noticed
   and corrected later, while notes that are dropped have to be made again."
-  [{:keys [config positions learner] :as tracker}]
-  (let [[best & others] positions
-        lead #(Math/exp (- (double (:lead %)) (double (:lead best))))]
-    (if (and (seq others)
-             (<= (double (reduce + 0.0 (map lead others))) (Math/exp (- (double (:likely config))))))
+  [{:keys [positions learner] :as tracker}]
+  (let [[best & others] positions]
+    (if (and (seq others) (likeliest? tracker positions))
       (absorb (assoc tracker :positions [best]) best [(pop (displacement/origin learner)) 0] true)
       tracker)))
 

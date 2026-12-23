@@ -213,6 +213,21 @@
     (is (< 1 (count (:positions there))) "it is not sure where it is")
     (is (< (places tracker) (places after)))))
 
+(deftest a-map-made-while-lost-is-kept-if-the-way-was-likely
+  ;; It knows what its moves do, but this room is new. On the way it runs into
+  ;; a wall, or moved to a place that looks the same. Then it is put elsewhere.
+  (let [world (make-world 4 {:rooms 2 :sides [6 6] :pool 40})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 700})
+        go (fn [t room steps] (reduce (fn [t [a p]] (ft/observe t a (look world room p))) t steps))
+        path [[nil [0 0]] [:west [0 0]] [:east [1 0]] [:east [2 0]] [:north [2 1]] [:east [3 1]]]
+        lost (go tracker 1 path)
+        after (go lost 0 [[nil [3 3]]])
+        fresh (first (remove (set (keys (:frames tracker))) (keys (:frames after))))]
+    (is (nil? (:frame lost)))
+    (is (< 1 (count (:own (:search lost)))) "it is not sure of its way")
+    (is (some? fresh))
+    (is (<= 5 (count (get-in after [:places fresh]))))))
+
 (deftest a-lost-agent-has-a-chart-of-where-it-may-be
   (let [world (make-world 1 {:rooms 1 :sides [5 5] :pool 6})
         {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 900})
