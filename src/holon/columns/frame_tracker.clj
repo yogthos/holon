@@ -56,7 +56,7 @@
    :fit 0.8          ; share of what the sensation tells that was expected
    :hit 0.97         ; how often a place in a map looks as expected
    :sure 4.6         ; log odds that settle where the agent is, 100 to 1
-   :likely 2.2       ; and that do when it cannot find out any more, 9 to 1
+   :likely 0.0       ; and that do when it cannot find out any more, even
    :recent 20        ; steps before a place counts as evidence again
    :positions 8      ; most positions kept in mind at once
    :candidates 256   ; and most of those recalled while lost
@@ -527,7 +527,7 @@
 (defn- leave-frame
   "The agent was put somewhere else while it was not sure yet where in the
   frame it was. It will not find out now. What it noted goes into the map if
-  one position was clearly the likeliest: if that is wrong it will be noticed
+  one position was likelier than all others together: if that is wrong it will be noticed
   and corrected later, while notes that are dropped have to be made again."
   [{:keys [config positions learner] :as tracker}]
   (let [[best & others] positions

@@ -174,6 +174,23 @@
       (println "frame tracker, short stretches: places mapped" sizes "of 16")
       (is (<= 12 (reduce max 0 sizes))))))
 
+(deftest what-was-noted-while-unsure-is-kept-when-the-stretch-ends
+  ;; Beyond the east side is a place the agent has never been to. It runs into
+  ;; two walls there, or it moved to places that look the same: it cannot tell.
+  ;; Then it is put somewhere else.
+  (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 700})
+        places (fn [t] (count (get-in t [:places (first (keys (:frames t)))])))
+        new-look (vec (range 140 150))
+        walk (fn [t steps] (reduce (fn [t [a s]] (ft/observe t a s)) t steps))
+        at #(look world 0 %)
+        there (walk tracker (into [[nil (at [0 0])]] (concat (for [x (range 1 6)] [:east (at [x 0])])
+                                                             [[:east new-look] [:north new-look] [:south new-look]])))
+        after (walk there [[nil (at [2 2])]])]
+    (is (= 1 (count (:frames tracker))))
+    (is (< 1 (count (:positions there))) "it is not sure where it is")
+    (is (< (places tracker) (places after)))))
+
 (deftest a-lost-agent-has-a-chart-of-where-it-may-be
   (let [world (make-world 1 {:rooms 1 :sides [5 5] :pool 6})
         {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 900})
