@@ -822,7 +822,8 @@
   places there would lie on top of others. It may still have been the place
   that changed, see `settle-branch`."
   [{:keys [frame learner] :as tracker} from action sensed]
-  (let [tracker (start-frame tracker sensed)
+  (let [tracker (update (start-frame tracker sensed) :first-steps
+                        (fn [[taken wrong]] [(inc (long (or taken 0))) (inc (long (or wrong 0)))]))
         at (displacement/after learner from action)
         relation (displacement/relation learner (displacement/origin learner) at)]
     (cond-> tracker
@@ -890,6 +891,11 @@
           (as-> t
                 ;; the map it was on may just have been merged with another
                 (cond-> t
+                  (and learn? (not crossed) (not new?) (settled? tracker positions)
+                       (not= (place-key (:at best)) (place-key (second from)))
+                       (contains? (get-in t [:places (first from)]) (place-key (second from)))
+                       (not (contains? (get-in t [:places (first from) (place-key (second from)) :ways]) action)))
+                  (update :first-steps (fn [[taken wrong]] [(inc (long (or taken 0))) (long (or wrong 0))]))
                   (and learn? (not crossed) (settled? tracker positions)
                        (not= (place-key (:at best)) (place-key (second from)))
                        (contains? (get-in t [:places (first from)]) (place-key (second from))))
@@ -996,17 +1002,30 @@
         total (reduce + 0.0 (vals weights))]
     (update-vals weights #(/ (double %) total))))
 
+(defn- misled
+  "How often a step that was never taken before led somewhere else than the map
+  said. Two places can lie side by side on it with no way between them."
+  ^double [{:keys [first-steps]}]
+  (let [[taken wrong] (or first-steps [0 0])]
+    (/ (+ 1.0 (double wrong)) (+ 20.0 (double taken)))))
+
 (defn- as-graph
   "`places` of frame `id` with where every action leads from them, each named by
   `k->name`. `far` names a place of any frame, or gives nil."
   [{:keys [learner actions] :as tracker} id places k->name far]
   (into {}
-        (map (fn [[k {:keys [at sensed walls bumps]}]]
-               (let [beyond (into {}
+        (map (fn [[k {:keys [at sensed walls bumps ways]}]]
+               (let [step (fn [a] (some-> (displacement/after learner at a) place-key))
+                     ;; it never went from here to there, nor back
+                     untried? (fn [a]
+                                (let [to (when-not (link tracker id k a) (step a)) there (get places to)]
+                                  (and there (not= to k) (not (contains? ways a))
+                                       (not-any? #(= k (some-> (displacement/after learner (:at there) %) place-key)) (:ways there)))))
+                     beyond (into {}
                                   (keep (fn [a]
                                           (if-let [[to-frame to] (link tracker id k a)]
                                             [a (or (far to-frame (place-key to)) :unmapped)]
-                                            (when-let [to (some-> (displacement/after learner at a) place-key)]
+                                            (when-let [to (step a)]
                                               (when (not= to k)
                                                 [a (if (contains? places to) (k->name to) :unmapped)])))))
                                   actions)
@@ -1017,7 +1036,9 @@
                    :next (into {} (map (fn [[a to]] [a (if (get walls a) (k->name k) to)])) beyond)
                    :perhaps (into {} (keep (fn [[a to]]
                                              (when (get walls a) [a [to (doubt tracker (get bumps a))]])))
-                                  beyond)}])))
+                                  beyond)
+                   :untried (let [p (misled tracker)]
+                              (into {} (keep (fn [a] (when (and (not (get walls a)) (untried? a)) [a p]))) (keys beyond)))}])))
         places))
 
 (def ^:private charted
@@ -1092,7 +1113,8 @@
   entry, and turning leads from one to the other. A blocked action leads back
   to the same place, and one that leads off the map to `:unmapped`. For each
   blocked one, `:perhaps` has {action [key p]}: where it leads if there is no
-  wall after all, and how likely that is. Actions
+  wall after all, and how likely that is. `:untried` has {action p} for the
+  steps that were never taken: how likely they lead somewhere else. Actions
   that change nothing are left out. Places of other frames that links lead to
   have keys [frame key]. While the agent is lost, these are the
   maps of all frames it may be in, and of what it passed since, with keys
@@ -1110,21 +1132,24 @@
     (chart-lost tracker)))
 
 (defn route
-  "The shortest series of actions that leads to a place where `goal?` holds for
-  what was sensed there, found on the map. nil if there is none, or if the
-  agent does not know where it is. An empty route means it is there already."
+  "The series of actions that takes the fewest steps to a place where `goal?`
+  holds for what was sensed there, found on the map. A step that was never taken
+  may lead somewhere else, and then the agent may have to look all over the map,
+  so it counts for more. nil if there is none, or if the agent does not know
+  where it is. An empty route means it is there already."
   [tracker goal?]
   (when-let [{:keys [here places]} (when (located? tracker) (chart tracker))]
-    (loop [front (mapv #(vector % []) (keys here)) seen (set (keys here))]
-      (when (seq front)
-        (or (some (fn [[k path]] (when (goal? (get-in places [k :sensed])) path)) front)
-            (let [[front seen]
-                  (reduce (fn [[out seen] [to path]]
-                            (if (or (= :unmapped to) (seen to))
-                              [out seen]
-                              [(conj out [to path]) (conj seen to)]))
-                          [[] seen]
-                          (for [[k path] front
-                                [action to] (get-in places [k :next])]
-                            [to (conj path action)]))]
-              (recur front seen)))))))
+    (let [size (count places)
+          start (into (sorted-map) (map-indexed (fn [i k] [[0.0 i] [k []]])) (keys here))]
+      (loop [front start n (count start) done #{}]
+        (when-let [[[cost _ :as entry] [k path]] (first front)]
+          (let [front (dissoc front entry) {:keys [sensed next untried]} (get places k)]
+            (cond
+              (done k) (recur front n done)
+              (goal? sensed) path
+              :else (let [ahead (remove (fn [[_ to]] (or (= :unmapped to) (done to))) next)]
+                      (recur (into front (map-indexed (fn [i [action to]]
+                                                        [[(+ (double cost) 1.0 (* size (double (get untried action 0.0)))) (+ n i)]
+                                                         [to (conj path action)]]))
+                                   ahead)
+                             (+ n (count ahead)) (conj done k))))))))))
