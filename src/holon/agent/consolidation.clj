@@ -22,6 +22,7 @@
    :max-replay-steps 64  ; longest trajectory
    :replay-steps 64      ; replayed at one consolidation
    :max-instances 256  ; states whose own evidence is kept per action
+   :max-visits 64      ; visits to one of them that count, the latest
    :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
    :duration-prior-cap 2.0 :distill-rate 0.15 :distill-discount 0.9
    :min-confidence 0.75 :min-margin 0.1 :max-uncertainty 0.25 :max-delta 0.1
@@ -33,7 +34,7 @@
    (let [cfg (merge defaults opts)]
      {:schema-version 1 :type :consolidation :config cfg
       :pending [] :baseline [] :layout-epoch 0 :regime-epoch 0
-      :wing-statistics {} :prior-evidence {} :pi0-samples [] :rng-state (long (:seed cfg))
+      :wing-statistics {} :prior-evidence {} :seen-at {} :pi0-samples [] :rng-state (long (:seed cfg))
       :priors-consolidated? false :last-quiet-tick nil
       :counters {:realized-enqueued 0 :rejected-recalled 0
                  :consolidations 0 :last-tick nil}})))
@@ -273,11 +274,7 @@
       acc
       (let [acc (cond-> acc
                   (some? state) (assoc-in [:group-of state] wing)
-                  (some? next-state) (assoc-in [:group-of next-state] wing)
-                  (some? (:state-id step))
-                  (assoc-in [:external-group-of (:state-id step)] wing)
-                  (some? (:next-state-id step))
-                  (assoc-in [:external-group-of (:next-state-id step)] wing))
+                  (some? next-state) (assoc-in [:group-of next-state] wing))
             acc (if (and (integer? state) (integer? next-state))
                   (update-in acc [:stay-counts [wing action] instance]
                              bump-index (if (= state next-state) 0 1) 2)
@@ -317,19 +314,37 @@
     (:stay-counts evidence) (update :stay-counts update-vals f)))
 
 (defn- limit-instances
-  "Forget the evidence of the states that say least."
-  [evidence cap]
-  (each-table evidence
-              (fn [by-state]
-                (if (<= (count by-state) (long cap))
-                  by-state
-                  (into {} (take cap (sort-by (fn [[id counts]] [(- (double (reduce + counts))) (str id)])
-                                              by-state)))))))
+  "What is so now counts, not what was so once. Of the states, those seen
+  latest are kept: if the most visited were, nothing new could ever get in.
+  And of the visits to one state, about the last `:max-visits` count."
+  [evidence seen-at {:keys [max-instances max-visits]}]
+  (let [fade (fn [counts]
+               (let [n (double (reduce + 0.0 counts))]
+                 (if (<= n (double max-visits)) counts (mapv #(* (double %) (/ (double max-visits) n)) counts))))]
+    (each-table evidence
+                (fn [by-state]
+                  (update-vals
+                   (if (<= (count by-state) (long max-instances))
+                     by-state
+                     (into {} (take max-instances
+                                    (sort-by (fn [[id counts]]
+                                               [(- (long (seen-at id 0))) (- (double (reduce + counts))) (str id)])
+                                             by-state))))
+                   fade)))))
+
+(defn- instances
+  "The states that `evidence` tells of."
+  [evidence]
+  (let [seen (volatile! #{})]
+    (each-table evidence (fn [by-state] (vswap! seen into (keys by-state)) by-state))
+    @seen))
 
 (defn rename-states
   "Evidence of states that are folded into others belongs to those."
   [state canonical]
   (cond-> state
+    (seq (:seen-at state))
+    (update :seen-at (partial reduce-kv (fn [m id at] (update m (canonical id) (fnil max 0) at)) {}))
     (seq (:prior-evidence state))
     (update :prior-evidence each-table
             (fn [by-state]
@@ -355,13 +370,16 @@
                                                     [(:id m) (:K m)]))}
                                (:pending state))
           new-evidence (dissoc new-evidence :flat-K :modality-K)
+          now (inc (long (reduce max 0 (vals (:seen-at state)))))
+          seen-at (into (or (:seen-at state) {}) (map #(vector % now)) (instances new-evidence))
           evidence (limit-instances (merge-prior-evidence (:prior-evidence state {}) new-evidence)
-                                    (get-in state [:config :max-instances] (:max-instances defaults)))]
+                                    seen-at (merge defaults (:config state)))]
       (if (empty? evidence)
         [model state]
         [(belief/reset-prepared-cache
           (assoc model :prior-table (evidence-prior-table evidence)))
-         (assoc state :priors-consolidated? true :prior-evidence evidence)]))))
+         (assoc state :priors-consolidated? true :prior-evidence evidence
+                :seen-at (select-keys seen-at (instances evidence)))]))))
 
 (defn- consolidate-duration-priors [model state]
   (if (nil? model)
@@ -417,7 +435,7 @@
                    (update :pending #(vec (remove affected? %)))
                    (update :baseline #(vec (remove affected? %)))
                    (assoc :pi0-samples [] :quiet-reason :shock
-                          :prior-evidence {} :priors-consolidated? false))
+                          :prior-evidence {} :seen-at {} :priors-consolidated? false))
         factor (double (:shock-factor cfg))
         action-rows (distinct
                      (keep (fn [trajectory]

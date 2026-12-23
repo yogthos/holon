@@ -2,10 +2,12 @@
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.consolidation :as consolidation]
+            [holon.agent.distill :as distill]
             [holon.agent.habitual :as habitual]
             [holon.agent.inference :as inf]
             [holon.agent.semimarkov :as sm]
-            [holon.region.belief :as belief]))
+            [holon.region.belief :as belief]
+            [holon.rng :as rng]))
 
 (defn- realized [i]
   {:provenance :realized :tick i :active-columns [(mod i 8)]
@@ -128,6 +130,43 @@
             folded (consolidation/rename-states state #(if (= % 4) 1 %))]
         (is (= 5 (count (tables state))))
         (is (= {0 [0.0 3.0] 1 [2.0 0.0] 2 [1.0 0.0] 3 [1.0 0.0]} (tables folded)))))))
+
+(deftest what-is-saved-of-many-things
+  ;; Cups are tilted. Outcome 1 is that one leaks.
+  (let [step (fn [s o] {:provenance :realized :tick 0 :action 0 :outcome o :wing :cup
+                        :state-id s :state-index 0 :next-state-id s :next-state-index 0})
+        save (fn [st steps]
+               (reduce (fn [st batch]
+                         (:state (consolidation/consolidate!
+                                  {:state (reduce consolidation/enqueue-realized! st batch)
+                                   :replay-fn (fn [tm _ _] tm)
+                                   :action-model (belief/make-action-model
+                                                  {:actions 1 :states 8 :outcomes 2 :prior 1.0})})))
+                       st (partition-all 20 steps)))
+        fresh (consolidation/make-state {:enabled? true})
+        table (fn [st] (get-in st [:prior-evidence :outcomes :cup 0]))
+        leaks (fn [st] (let [[a b] (distill/general (vals (table st)))] (/ b (+ a b))))
+        alike (for [cup (range 20) _ (range 5)] (step cup 0))
+        with-one (concat alike (repeat 40 (step :odd 1)))]
+    (testing "an exception is remembered for that cup, and little expected of others"
+      (is (< (leaks (save fresh with-one)) 0.1))
+      (is (= [0.0 40.0] (get (table (save fresh with-one)) :odd))))
+    (testing "the order does not matter"
+      (doseq [seed [1 2 3]
+              :let [r (rng/make-rng seed)
+                    mixed (map second (sort-by first (map #(vector (rng/next-long! r) %) with-one)))]]
+        (is (< (Math/abs (- (leaks (save fresh with-one)) (leaks (save fresh mixed)))) 1.0e-9))))
+    (testing "a rule that is not true any more is revised"
+      (let [turned (fn [past now] (leaks (save (save fresh (for [_ (range past) cup (range 10)] (step cup 0)))
+                                               (for [_ (range now) cup (range 10)] (step cup 1)))))]
+        (is (< 0.5 (turned 200 100)) "however long it was true")
+        (is (< (turned 200 0) 0.1))))
+    (testing "also if memory is full"
+      (let [full (save fresh (for [cup (range 256) _ (range 3)] (step cup 0)))
+            after (save full (for [cup (range 256)] (step [:new cup] 1)))]
+        (is (= 256 (count (table after)) (count (:seen-at after))) "it does not grow")
+        (is (< (leaks full) 0.01))
+        (is (< 0.9 (leaks after)))))))
 
 (deftest quiet-pi0-update-trims-and-bounds-log-ema
   (let [samples (conj (vec (repeat 9 1.0)) 100.0)
