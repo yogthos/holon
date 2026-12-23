@@ -376,7 +376,7 @@
   ([obs {:keys [extra-blocks]}]
    (let [obs (validate-observation obs)
          blocks (vec (for [id (:block-order obs)]
-                       {:id id :width (get-in obs [:blocks id :width])}))]
+                       (assoc (select-keys (get-in obs [:blocks id]) [:width :modality]) :id id)))]
      (into blocks extra-blocks))))
 
 (defn observation->features
