@@ -66,8 +66,8 @@
     (let [result (retrieval/retrieve-context inner {} (request 100 cell-a))]
       (is (= 32 (count (:entries result))))
       (is (= 32 (get-in result [:counters :loaded])))
-      (is (= 39 (get-in result [:counters :scanned]))
-          "six recent rows plus the first stale row, then 32 salient rows")
+      (is (= 43 (get-in result [:counters :scanned]))
+          "ten rows within the frame's time scale plus the first stale row, then 32 salient rows")
       (is (<= (get-in result [:counters :scanned]) 256)))))
 
 (deftest warm-cache-and-surprise-cooldown-avoid-redundant-queries
@@ -120,11 +120,16 @@
             "a pinned goal memory survives maneuvers and age")
         (is (not (some #(= "b" (:ep-id %)) (:entries expired)))
             "unpinned expired memory is evicted without a database refresh")
-        (let [stale (retrieval/retrieve-context
-                     inner (:state expired)
-                     (assoc (request 101 cell-b) :regime-epoch 2 :force? true))]
-          (is (not (some #(= "a" (:ep-id %)) (:entries stale)))
-              "stale regimes remove even previously pinned evidence"))))))
+        (let [shocked (assoc (request 101 cell-b) :regime-epoch 2 :force? true)
+              stale (retrieval/retrieve-context inner (:state expired) shocked)]
+          (is (some #(= "a" (:ep-id %)) (:entries stale))
+              "after a shock the old memory still holds")
+          (store/append-episodes! inner [(assoc (episode "a2" cell-b 100 0 [0])
+                                                :state-id :state-a :regime-epoch 2)])
+          (is (= ["a2"] (keep #(#{"a" "a2"} (:ep-id %))
+                              (:entries (retrieval/retrieve-context
+                                         inner (:state expired) shocked))))
+              "until something newer is known, even if it was pinned"))))))
 
 (deftest replacement-hysteresis-preserves-near-equal-incumbents
   (let [inner (episodic/memory-episodic-store)

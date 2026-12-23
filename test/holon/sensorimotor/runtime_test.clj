@@ -2450,6 +2450,68 @@
         "basins are made of live states")
     (when (< 10 (:step r)) (is (seq (:redirects registry))))))
 
+(deftest what-happens-is-kept-as-episodes
+  (doseq [deferred? [false true]]
+    (let [store (episodic/memory-episodic-store)
+          opts (-> (walk-opts)
+                   (assoc-in [:config :episodic-store] store)
+                   (assoc-in [:config :consolidation :enabled?] false)
+                   ;; the first acts of all, and later the painful ones
+                   (update-in [:env :step]
+                              (fn [step]
+                                (fn [{:keys [t] :as env} act]
+                                  (cond-> (assoc (step env act)
+                                                 :damage (if (= 9 t) 0.5 0.0)
+                                                 :reward (if (= 9 t) -1.0 0.0))
+                                    deferred? (update :transition dissoc :next-state-id))))))
+          r (rt/advance (rt/make-runtime opts) 12)
+          rows (sort-by :end-tick (store/query-episodes store {:level 0}))
+          hurt (filter #(pos? (:damage %)) rows)]
+      (is (= [:a :b :c] (map :state-id (take 3 rows))))
+      (is (= [:b :c :d] (map #(get-in % [:payload :to-micro]) (take 3 rows))))
+      (is (= [0 1 2] (map :end-tick (take 3 rows))))
+      (is (every? #(some? (:action-or-option %)) rows))
+      (is (= [[9 :b -1.0]] (map (juxt :end-tick :state-id :reward) hurt)))
+      ;; the place it led to had been folded into another by then
+      (is (= #{(grounding/canonical-id (get-in r [:grounding :registry]) :c)}
+             (set (map #(get-in % [:payload :to-micro]) hurt))))
+      (is (seq (:cue-sdr (first rows))))
+      (when deferred? (is (some #(pos? (:surprise %)) rows)))
+      (testing "a frozen agent remembers but adds nothing"
+        (let [before (count (store/query-episodes store {}))]
+          (rt/advance (rt/freeze r) 5)
+          (is (= before (count (store/query-episodes store {}))))))
+      (testing "for a later run it is the past"
+        (let [r2 (rt/step (rt/make-runtime opts))
+              recalled (get-in r2 [:working-context :entries])]
+          (is (= 0 (dec (:step r2))))
+          (is (some #(= [:a :b] [(:state-id %) (get-in % [:payload :to-micro])]) recalled))
+          (is (every? #(< (:end-tick %) 12) recalled))
+          (is (<= 11 (:memory-offset r2) 12)))))))
+
+(deftest another-run-is-recalled-by-looks-not-by-name
+  (let [recall (var-get #'rt/recognized-entries)
+        entry (fn [id name by cue act]
+                {:ep-id id :state-id name :action-or-option act :cue-sdr cue
+                 :payload {:to-micro :next :named-by by}})
+        ctx {:named-by 50 :features [1 2 3] :scope-fine-id 7}
+        told (fn [entries] (map (juxt :ep-id :state-id #(get-in % [:payload :to-micro]))
+                                (recall ctx entries)))]
+    (is (= [["own" 7 :next] ["alike" 7 nil]]
+           (told [(entry "own" 7 50 [9] 0)
+                  (entry "alike" 3 0 [1 2] 1)
+                  (entry "same name" 7 0 [8 9] 1)])))
+    (is (= [["own" 7 :next]] (told [(entry "own" 7 50 [1] 0) (entry "alike" 3 0 [1 2] 0)]))
+        "own experience counts instead")))
+
+(deftest options-are-kept-as-episodes-too
+  (let [store (episodic/memory-episodic-store)]
+    (rt/advance (rt/make-runtime (assoc-in (hierarchy-runtime-opts)
+                                           [:config :episodic-store] store)) 30)
+    (let [rows (store/query-episodes store {:level 1})]
+      (is (seq rows))
+      (is (every? #(<= 0 (:start-tick %) (:end-tick %) 30) rows)))))
+
 (deftest episodes-of-merged-states-are-asked-for
   (let [asked (atom []) inner (episodic/memory-episodic-store)
         store (reify store/EpisodicStore

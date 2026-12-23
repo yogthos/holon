@@ -808,7 +808,7 @@
                      :hierarchy (:hierarchy ctx0)})
                    :emission em0)
         context {:overlays
-                 {:emissions {:s0 {:cue-counts {0 101.0} :observations 110.0}
+                 {:emissions {:s0 {:cue-counts {0 100.0} :observations 100.0}
                               :s1 {:cue-counts {0 100.0}}}
                   :transitions {[:s0 1] {:s1 100.0}
                                 [:s1 1] {:s0 100.0}}

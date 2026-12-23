@@ -440,22 +440,26 @@
             (if (contains? active i) (double v) Double/NEGATIVE_INFINITY))
           psi))))
 
-(defn- episodic-bit-rate [ep j]
+(defn- episodic-bit-rate
+  "How often feature j was there in the recalled episodes. A few episodes
+  prove little, so they start from the same prior as the emission model."
+  [emission ep j]
   (let [counts (:cue-counts ep {})
+        alpha (double (:alpha0 emission)) beta (double (:beta0 emission))
         observations (max 1.0 (double (:observations ep 0.0))
                             (reduce max 0.0 (map double (vals counts))))]
-    (/ (double (get counts j 0.0)) observations)))
+    (/ (+ alpha (double (get counts j 0.0))) (+ alpha beta observations))))
 
 (defn- context-bit-delta [emission node ep n-hot j observed?]
   (let [param (if node (em/bit-rate emission node j)
                   (/ (double (:alpha0 emission))
                      (+ (double (:alpha0 emission)) (double (:beta0 emission)))))
-        episodic (episodic-bit-rate ep j)
+        episodic (episodic-bit-rate emission ep j)
         pooled (wc/hydrate-distribution
                 {:param-probs {true param false (- 1.0 param)}
                  :ep-probs {true episodic false (- 1.0 episodic)}
                  :n-hot n-hot})
-        p (get pooled observed?)
+        p (get pooled observed? 0.0)
         p0 (if observed? param (- 1.0 param))]
     (- (Math/log (max 1.0e-12 (double p)))
        (Math/log (max 1.0e-12 (double p0))))))

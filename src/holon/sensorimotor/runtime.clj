@@ -19,6 +19,7 @@
             [holon.agent.fill-in :as fill-in]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.decision :as decision]
+            [holon.agent.episodic :as episodic]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
             [holon.agent.frame-plan :as frame-plan]
             [holon.agent.goals :as goals]
@@ -963,6 +964,19 @@
 (defn- attach-internals [runtime cfg collab]
   (assoc runtime ::config cfg ::collaborators collab))
 
+(defn- with-memory-clock
+  "Steps are counted from zero in every run, but the episodes of earlier runs
+  must stay in the past. :memory-offset is what to add to a step for that.
+  It also tells the runs that share a store apart: a state is named when it is
+  first met, so the same name means something else in another run."
+  [runtime]
+  (if-let [episodic-store (get-in runtime [::config :config :episodic-store])]
+    (let [latest (:end-tick (first (store/query-episodes episodic-store {:limit 1})))
+          needed (if latest (- (inc (long latest)) (long (:step runtime 0))) 0)
+          offset (max needed (long (:memory-offset runtime 0)))]
+      (assoc runtime :memory-offset offset :named-by (:named-by runtime offset)))
+    runtime))
+
 (defn make-runtime
   "Build an initialized whole-loop runtime over the schema-v1 state.
 
@@ -1190,7 +1204,7 @@
                                        :descriptor descriptor
                                        :feature-space space) collab)]
     (sm/validate-state (dissoc rt ::config ::collaborators))
-    (assoc rt :telemetry (telemetry rt))))
+    (with-memory-clock (assoc rt :telemetry (telemetry rt)))))
 
 (defn- clone-runtime-state [runtime snapshot?]
   (let [state (dissoc runtime ::config ::collaborators)
@@ -1237,7 +1251,9 @@
   "Attach a host-owned episodic store to a restored runtime. Snapshot config
   intentionally excludes store handles; callers explicitly provide them here."
   [runtime episodic-store]
-  (assoc-in runtime [::config :config :episodic-store] episodic-store))
+  (-> runtime
+      (assoc-in [::config :config :episodic-store] episodic-store)
+      (with-memory-clock)))
 
 (defn reset
   "Deterministic whole-episode reset by rebuilding from the preserved initial
@@ -1406,6 +1422,41 @@
                   state)]
       (assoc state :quiet-reason quiet))))
 
+(defn- transition-hot-count [model state action]
+  (if (and model (integer? state) (integer? action))
+    (let [S (long (:states model))
+          base (* (+ (* (long action) S) (long state)) S)]
+      (reduce + 0.0 (for [next-state (range S)]
+                      (double (get (:transition-counts model)
+                                   (+ base next-state) 0.0)))))
+    0.0))
+
+(defn- write-primitive-events!
+  "Keep the steps just completed as episodes, if they are worth it: what was
+  sensed where, what the agent did, and what came of it. `events` are
+  {:transition :sensed :result}: the transition with the names of its states,
+  what was known when the agent acted, and what came of it."
+  [ecfg ctx events]
+  (when-let [episodic-store (and (learning? ecfg) (:episodic-store ecfg))]
+    (let [registry (get-in ctx [:grounding :registry])
+          live #(when (some? %) (if registry (grounding/canonical-id registry %) %))
+          model (get-in ctx [:beliefs :action-model])]
+      (doseq [{:keys [transition sensed result]} events
+              :let [{:keys [state action state-id next-state-id outcome]} transition
+                    from (live state-id) to (live next-state-id)]
+              :when (some? from)]
+        (episodic/append-event!
+         episodic-store
+         (merge
+          sensed
+          (select-keys result [:reward :damage :failure? :need-deltas :shock? :surprise])
+          {:level 0 :state-id from :action action :action-or-option action
+           :outcome outcome
+           ;; not yet counted: the models learn from this step afterwards
+           :first-attempt? (zero? (double (transition-hot-count model state action)))
+           :payload (if (some? to) {:to-micro to} {})})
+         {:named-by (long (:named-by ctx 0))})))))
+
 (defn- with-spacetime-frames [ctx step-no]
   (let [layout (:spatial-layout ctx)
         regime (long (get-in ctx [:hierarchy :shock :shock-count] 0))
@@ -1440,7 +1491,8 @@
                              registry (hierarchy-runtime/observation-state-id ctx)))))
    :active-basin (:scope-fine-id ctx)
    :active-option (get-in ctx [:hierarchy :active :option])
-   :cue-bits (or (:spatial-columns ctx) (:features ctx) [])
+   :cue-bits (or (:features ctx) (:spatial-columns ctx) [])
+   :earlier-runs? (pos? (long (:named-by ctx 0)))
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
    :surprise (double (or (:prediction-error ctx) 0.0))
    :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
@@ -1465,6 +1517,30 @@
                                       (rename-in :next-state-id)))))
             entries))))
 
+(defn- recognized-entries
+  "Entries of other runs, told in the names of this one. The place they are
+  about is the present one if it looked the same, and is unknown otherwise, as
+  is where they led to. What the agent did here itself counts instead: places
+  that look the same need not be."
+  [ctx entries]
+  (let [own (long (:named-by ctx 0))
+        own? #(= own (long (get-in % [:payload :named-by] own)))
+        done (into #{} (comp (filter own?) (map (juxt :state-id :action-or-option))) entries)
+        seen (set (:features ctx))
+        state-id (hierarchy-runtime/observation-state-id ctx)]
+    (into []
+          (keep (fn [entry]
+                  (let [cue (:cue-sdr entry)]
+                    (cond (own? entry) entry
+                          (and (seq cue) (every? seen cue)
+                               (not (done [state-id (:action-or-option entry)])))
+                          (-> entry
+                              (assoc :state-id state-id)
+                              (update :payload dissoc :to-micro :next-state-id
+                                      :to-basin :portal-exit))
+                          :else nil))))
+          entries)))
+
 (defn- attach-working-context [runtime ecfg ctx step-no]
   (if-let [episodic-store (:episodic-store ecfg)]
     (let [started (System/nanoTime)
@@ -1474,7 +1550,7 @@
           elapsed (/ (double (- (System/nanoTime) started)) 1.0e6)
           context (working-context/rebuild-overlay
                    (canonical-entries (get-in ctx [:grounding :registry])
-                                      (:entries result))
+                                      (recognized-entries ctx (:entries result)))
                    {:blend-log-weights (:blend-log-weights previous [0.0 0.0])})
           state (merge (select-keys previous [:rerun? :passes])
                        (:state result)
@@ -1555,15 +1631,6 @@
                         (and ended? learn?)
                         (context-split/observe (assoc step :result [outcome :end])))
        :context-pending (when-not ended? step)})))
-
-(defn- transition-hot-count [model state action]
-  (if (and model (integer? state) (integer? action))
-    (let [S (long (:states model))
-          base (* (+ (* (long action) S) (long state)) S)]
-      (reduce + 0.0 (for [next-state (range S)]
-                      (double (get (:transition-counts model)
-                                   (+ base next-state) 0.0)))))
-    0.0))
 
 (defn- score-working-context
   "Score what was recalled for the current state and action against the outcome
@@ -1730,6 +1797,7 @@
         space (:feature-space cfg)
         descriptor (:descriptor cfg)
         step-no (long (:step runtime 0))
+        memory-tick (+ step-no (long (:memory-offset runtime 0)))
         env0 (:env runtime)
         env-spec (:env cfg)
         env-obs ((:observe env-spec) env0)
@@ -1762,7 +1830,8 @@
                        :prev-action (:prev-action runtime) :focus focus
                        :needs needs :drives drives
                        :drive-features drive-features :step step-no})
-        ctx0-base {:step step-no :config ecfg :runtime runtime :env env0
+        ctx0-base {:step step-no :memory-tick memory-tick
+                   :named-by (long (:named-by runtime 0)) :config ecfg :runtime runtime :env env0
                    :env-observation env-obs :observation sm-obs
                    :sensory-observation (:sensory sm-obs)
                    :features features
@@ -1869,7 +1938,7 @@
                   (cond-> (assoc ctx3b :regions regions' :beliefs beliefs')
                     layout' (assoc :spatial-layout layout')) step-no)
         [ctx4-work _working-state retrieval-tel]
-        (attach-working-context runtime ecfg ctx4-pre step-no)
+        (attach-working-context runtime ecfg ctx4-pre memory-tick)
         prepared-hierarchy (when rt-hierarchy
                              (hierarchy-runtime/prepare-episode
                               rt-hierarchy ctx4-work))
@@ -1978,8 +2047,12 @@
                      (and grounding' (learning? ecfg))
                      (update :outcome-sizes grounding/observe-outcome-sizes
                              (:outcome-schema grounding') deltas))
+        sensed {:tick memory-tick :start-tick memory-tick
+                :active-columns (vec (or (get-in ctx4b [:observation-packet :emission-bits])
+                                         (:features ctx4b) []))
+                :frame (:spacetime-frame ctx4b)}
         pending-grounding' (when defer-active?
-                             {:state-id sid-deferred :state-index si-d
+                             {:sensed sensed :state-id sid-deferred :state-index si-d
                               :action action-id :outcome deferred-outcome
                               :reward reward :deltas deltas
                               :events (vec (or (:events env-result) []))
@@ -2020,7 +2093,7 @@
         (if (learning? ecfg)
           (score-working-context
            ecfg ctx4b action-id
-           (or (:outcome pending-tr) (:outcome env-result)) step-no)
+           (or (:outcome pending-tr) (:outcome env-result)) memory-tick)
           (:working-context ctx4b))
         ctx5 (assoc ctx4b
                     :working-context working-after-outcome
@@ -2050,6 +2123,22 @@
                               (complete-transition? pending-tr))
                      pending-tr)
         commit-tr (or (:transition close) current-tr)
+        ;; only now is it known where the last step led, and how surprising
+        ;; that was
+        _ (write-primitive-events!
+           ecfg ctx5
+           (cond-> []
+             close (conj {:transition (:transition close)
+                          :sensed (:sensed closed-pending)
+                          :result (assoc closed-pending
+                                         :need-deltas (:deltas closed-pending)
+                                         :surprise activation-burst)})
+             current-tr (conj {:transition (merge (:last-grounded grounding') current-tr)
+                               :sensed sensed
+                               :result {:reward reward :need-deltas deltas
+                                        :damage (double (or (:damage env-result) 0.0))
+                                        :failure? (:failure? env-result)
+                                        :shock? (:shock? env-result)}})))
         ctx5-commit (assoc ctx5 :last-transition commit-tr)
         regions2 (cond-> (result-state (regions-fn regions2 ctx5-commit))
                    ;; an ending episode closes the deferred transition and
@@ -2138,7 +2227,7 @@
            :inference-model (get-in inference' [:learner :model])})
         _ (when (and quiet-consolidate? (:quiet-reason consolidation')
                      (:episodic-store ecfg))
-            (store/prune-episodes! (:episodic-store ecfg) {:now-tick step-no}))
+            (store/prune-episodes! (:episodic-store ecfg) {:now-tick memory-tick}))
         layout-final (if (and layout' quiet-consolidate?
                               (:quiet-reason consolidation'))
                        (online/consolidate layout')

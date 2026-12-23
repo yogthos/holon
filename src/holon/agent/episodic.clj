@@ -251,9 +251,8 @@
 
 (defn- update-rows [rows updates]
   (let [updates (vec updates)
-        _ (doseq [update updates]
-            (when-not (contains? rows (:ep-id update))
-              (fail! "cannot update a missing episode" {:ep-id (:ep-id update)})))
+        ;; an episode may have been pruned while someone still works with it
+        updates (filterv #(contains? rows (:ep-id %)) updates)
         updated (mapv (fn [patch]
                         (let [old (get rows (:ep-id patch))]
                           (cond-> old
@@ -300,6 +299,10 @@
         {:keep (filter #(contains? keep-set (:ep-id %)) rows)
          :delete (remove #(contains? keep-set (:ep-id %)) rows)}))))
 
+(def ^:private followed-by
+  "What tells where an episode led to, and who gave the states their names."
+  [:to-micro :next-state-id :to-basin :portal-exit :named-by])
+
 (defn- rollup-row [level rows]
   (let [new-level (inc (long level))
         end-tick (reduce max (map :end-tick rows))
@@ -327,8 +330,9 @@
               :last-recalled-tick (when-let [ticks (seq (keep :last-recalled-tick rows))]
                                     (reduce max ticks))
               :cue-sdr (reduce merge-cues [] (map :cue-sdr rows))
-              :payload {:rolled-up-count (count rows)
-                        :source-ep-ids (mapv :ep-id rows)}
+              :payload (merge (select-keys (:payload (first rows)) followed-by)
+                              {:rolled-up-count (count rows)
+                               :source-ep-ids (mapv :ep-id rows)})
               :landmark? (boolean (some :landmark? rows))}]
     (normalize-episode base)))
 
@@ -354,6 +358,8 @@
                                       (vals (group-by (fn [row]
                                                         [(:state-id row)
                                                          (:action-or-option row)
+                                                         (:outcome row)
+                                                         (select-keys (:payload row) followed-by)
                                                          (:cell-p1 row) (:cell-p2 row)])
                                                       level-rows)))))
                              (group-by :level deleted)))
@@ -404,6 +410,7 @@
      (or (:shock? event) (:first-attempt? event)
          (not= 0.0 (double (:reward event 0.0)))
          (not= 0.0 (double (:damage event 0.0)))
+         (some #(not (zero? (double %))) (filter number? (vals (:need-deltas event {}))))
          (> (double (:excess-free-energy event 0.0))
             (threshold :excess-free-energy-threshold 0.25))
          (> (double (or (:novelty event) (:novelty-mass event) 0.0))
@@ -411,8 +418,10 @@
          (> (double (:burst-rate event 0.0)) (threshold :burst-rate-threshold 0.5))))))
 
 (defn event->episode
-  "Canonical compact episode from a hierarchy event. Level 0 admits only
-  salient exceptions; cues contain realized SP/interoceptive bits only."
+  "Canonical compact episode from an event. Level 0 admits only salient
+  exceptions; cues contain realized SP/interoceptive bits only. With
+  :tick-offset the event was timed by a clock that lags by that much.
+  :named-by tells in which run the states got their names."
   [event opts]
   (let [level (long (:level event 0))
         kind (:kind event)]
@@ -420,8 +429,11 @@
                (or (zero? level) (nil? kind)
                    (contains? #{:option-terminated :option-interrupted} kind)))
       (let [frame (:frame event {})
-            tick (long (or (:end-tick event) (:tick event) 0))
-            start (long (or (:start-tick event) (:sojourn-start-tick event) tick))
+            offset (long (:tick-offset opts 0))
+            tick (max 0 (+ offset (long (or (:end-tick event) (:tick event) 0))))
+            start (min tick (max 0 (if-let [t (or (:start-tick event) (:sojourn-start-tick event))]
+                                     (+ offset (long t))
+                                     tick)))
             cue (or (:cue-sdr event)
                     (concat (:active-columns event) (:emission-bits event)
                             (:interoceptive-bits event)))
@@ -449,6 +461,7 @@
                            (if (:first-attempt? event) 1.0 0.0)))
           :cue-sdr cue
           :payload (merge (select-keys event [:kind :cause :portal-exit :from-micro :to-micro])
+                          (select-keys opts [:named-by])
                           (:payload event {}))
           :landmark? (:landmark? event)})))))
 

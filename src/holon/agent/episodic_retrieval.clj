@@ -24,20 +24,24 @@
    :regime-epoch (:regime-epoch request)})
 
 (defn- frames-for-query [request]
-  (vec (distinct (keep frame-signature
+  (vec (distinct (keep #(when % (merge (frame-signature %)
+                                       (select-keys % [:level :sojourn-scale])))
                        (cons (:frame request) (:goal-frames request []))))))
 
-(defn- level-frames [frame]
+(defn- level-frames
+  "The frame at its own level, where its events are kept, and one level up,
+  where they are rolled up to."
+  [frame]
   (let [level (long (:level frame 2))]
     (cond-> [(assoc frame :level level)]
+      (:cell-p1 frame)
+      (conj (assoc frame :level (inc level) :cell-id (:cell-p1 frame)))
       (and (> level 1) (:cell-p1 frame))
       (conj (assoc frame :level (dec level) :cell-id (:cell-p1 frame))))))
 
 (defn- base-descriptors [request]
   (let [tick (long (:tick request 0))
-        common (cond-> {:until-tick tick}
-                 (some? (:regime-epoch request))
-                 (assoc :regime-epoch (:regime-epoch request)))]
+        common {:until-tick tick}]
     (vec
      (for [frame (frames-for-query request)
            level-frame (level-frames frame)
@@ -53,9 +57,7 @@
 (defn- widening-descriptors [request widening]
   (let [tick (long (:tick request 0))
         widening (long widening)
-        common (cond-> {:until-tick tick :limit 64}
-                 (some? (:regime-epoch request))
-                 (assoc :regime-epoch (:regime-epoch request)))]
+        common {:until-tick tick :limit 64}]
     (vec
      (for [frame (frames-for-query request)
            level-frame (level-frames frame)
@@ -69,10 +71,20 @@
            :when cell]
        (merge common {:level level :cell-id cell :since-tick since})))))
 
+(defn- state-descriptors
+  "What happened in the current state, wherever and whenever that was. States
+  of earlier runs had other names and are found by what they looked like."
+  [request]
+  (let [common {:until-tick (long (:tick request 0)) :limit max-loaded}]
+    (concat
+     (when (some? (:state-id request))
+       (for [id (cons (:state-id request) (:folded-ids request))]
+         (assoc common :state-id id)))
+     (when (and (:earlier-runs? request) (seq (:cue-bits request)))
+       [(assoc common :cue-bits (:cue-bits request))]))))
+
 (defn- fallback-descriptors [request]
-  (let [common (cond-> {:until-tick (long (:tick request 0)) :limit max-scanned}
-                 (some? (:regime-epoch request))
-                 (assoc :regime-epoch (:regime-epoch request)))
+  (let [common {:until-tick (long (:tick request 0)) :limit max-scanned}
         state-id (or (:state-id request) (:active-basin request))
         action (or (:action-or-option request) (:active-option request))
         state-query (when (or (some? state-id) (some? action))
@@ -177,10 +189,24 @@
   (let [ttl (:ttl request)
         age (- (long (:tick request 0)) (long (:end-tick row 0)))]
     (boolean
-     (or (and (some? (:regime-epoch request))
-              (not= (:regime-epoch request) (:regime-epoch row)))
-         (and ttl (not (contains? pinned-ids (:ep-id row)))
-              (> age (long ttl)))))))
+     (and ttl (not (contains? pinned-ids (:ep-id row)))
+          (> age (long ttl))))))
+
+(defn- closest-evidence
+  "Of what is known about the same act in the same state, only what fits the
+  present best. A shock means that things may have changed: what was known
+  before it holds until something is seen since. And what happened here counts
+  more than what happened elsewhere under the same name."
+  [request rows]
+  (let [frames (frames-for-query request)
+        regime (:regime-epoch request)
+        about (juxt :state-id :action-or-option)
+        far (fn [row] [(if (or (nil? regime) (= regime (:regime-epoch row))) 0 1)
+                       (spatial-distance row frames)])
+        rows (mapv (juxt about far identity) rows)
+        best (reduce (fn [m [k d]] (if (and (m k) (<= (compare (m k) d) 0)) m (assoc m k d)))
+                     {} rows)]
+    (into [] (keep (fn [[k d row]] (when (= d (best k)) row))) rows)))
 
 (defn- trigger-type [state entries request]
   (let [tick (long (:tick request 0))
@@ -203,7 +229,9 @@
       :else nil)))
 
 (defn- retrieve-candidates [episodic-store request]
-  (let [base (execute-queries episodic-store (base-descriptors request)
+  (let [base (execute-queries episodic-store
+                              (concat (state-descriptors request)
+                                      (base-descriptors request))
                               {:scanned 0 :candidates {} :queries 0})
         widening (fn [result n]
                    (execute-queries episodic-store
@@ -244,7 +272,8 @@
                                                        (or (contains? candidate-by-id (:ep-id row))
                                                            (contains? pinned-set (:ep-id row))))
                                                      (:entries state))))))
-        entries (vec (take max-loaded (concat pinned remaining)))
+        entries (vec (take max-loaded (closest-evidence
+                                       request (concat pinned remaining))))
         entries (vec (remove #(expired? request pinned-ids %) entries))
         tick (long (:tick request 0))
         queried? (pos? (long (:queries retrieval 0)))
