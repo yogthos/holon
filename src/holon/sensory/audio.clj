@@ -2,9 +2,24 @@
   "Deterministic audio/sound encoder adapter with framing, hop, spectral band
   energy and onset/delta SDRs. No external dependencies: band power is computed
   with a Goertzel pass over frame DFT bins, normalized to relative band shape
-  and amplitude-weighted energy for onset detection."
+  and amplitude-weighted energy for onset detection.
+
+  These blocks are about the mean of all channels, which does not tell where a
+  sound is. With :binaural the two channels are ears on a head as well, see
+  `holon.sensory.binaural`. Inputs then say how far the head is turned to the
+  right, in radians (`{:samples [l r l r ...] :yaw 0.5}`), as an agent knows
+  from its own movement. `:elsewhere? true` says that the agent was put
+  somewhere else, so that what it knew of sources is void. Blocks:
+  - :time-difference   which ear is first, and by how much
+  - :level-difference  which ear is louder, per band
+  - :direction         where sources may be, in the frame the head turns in.
+                       With the head still, both ahead and behind
+  - :bearing           the same as seen from the head
+  The scalars :source-direction and :source-bearing are of the likeliest one,
+  :source-certainty is its probability. The metadata has all :sources."
   (:require [holon.sdr :as sdr]
-            [holon.sensory :as sensory]))
+            [holon.sensory :as sensory]
+            [holon.sensory.binaural :as binaural]))
 
 (set! *unchecked-math* true)
 
@@ -43,6 +58,9 @@
                   :activity-threshold 0.1 :onset-threshold 0.05} opts)]
     (check-core-opts o)
     (check-level-opts o)
+    (when (and (:binaural o) (not (and (map? (:binaural o)) (= 2 (:channels o)) (< 7 (long (:frame-size o))))))
+      (sensory/fail! "audio :binaural is a map of options, and needs 2 channels and frames of 8 or more"
+                     (select-keys o [:binaural :channels :frame-size])))
     (assoc o :id (:id o) :frame-size (long (:frame-size o))
            :hop (long (:hop o)) :bands (long (:bands o))
            :buckets (long (:buckets o))
@@ -50,7 +68,9 @@
            :channels (long (:channels o))
            :max-amplitude (double (:max-amplitude o))
            :activity-threshold (double (:activity-threshold o))
-           :onset-threshold (double (:onset-threshold o)))))
+           :onset-threshold (double (:onset-threshold o))
+           :binaural (when-let [opts (:binaural o)]
+                       (binaural/expectations (binaural/check-options opts) (:sample-rate o) (:frame-size o))))))
 
 (defn- validate-input-meta [cfg input]
   (when (map? input)
@@ -210,11 +230,81 @@
         [state' obs]))
     (buffered-observation cfg state pending)))
 
+;; --- two ears ------------------------------------------------------------------
+
+(def ^:private quiet
+  "Share of the greatest amplitude below which nothing is heard."
+  1e-3)
+
+(def ^:private level-range
+  "Decibels between the ears that are told apart."
+  20.0)
+
+(defn- place-bits
+  "Two neighboring bits of `width`, from `at` in [0,1]."
+  [at width]
+  (let [i (long (Math/round (* (sensory/clamp01 at) (double (- (long width) 2)))))] [i (inc i)]))
+
+(defn- direction-bits
+  "Three neighboring bits of a ring for each source."
+  [sources directions]
+  (let [n (long directions)]
+    (for [{:keys [direction]} sources
+          :let [at (long (Math/round (/ (* (double direction) n) (* 2.0 Math/PI))))]
+          i [-1 0 1]]
+      (mod (+ at (long i)) n))))
+
+(defn- ear-widths [cfg]
+  (let [n (long (get-in cfg [:binaural :head :directions])) buckets (long (:buckets cfg))]
+    {:time-difference (* 2 buckets) :level-difference (* (long (:bands cfg)) buckets)
+     :direction n :bearing n}))
+
+(defn- cue-bits [{:keys [binaural bands buckets frame-size]} cues]
+  (let [delay-heard (binaural/heard-delay binaural cues)
+        levels (binaural/band-levels cues (bin-groups (dec (quot (long frame-size) 2)) bands))]
+    {:time-difference (when delay-heard (place-bits (* 0.5 (inc (double delay-heard))) (* 2 (long buckets))))
+     :level-difference (mapcat (fn [band level]
+                                 (when level
+                                   (map #(+ (* (long band) (long buckets)) (long %))
+                                        (place-bits (* 0.5 (inc (/ (double level) level-range))) buckets))))
+                               (range bands) levels)}))
+
+(defn- ear-observation [cfg {:keys [belief yaw cues]}]
+  (let [n (count belief)
+        sources (mapv #(assoc % :bearing (binaural/wrap (- (double (:direction %)) (double yaw))))
+                      (binaural/candidates belief))
+        bits (merge (when cues (cue-bits cfg cues))
+                    {:direction (direction-bits sources n)
+                     :bearing (direction-bits (map #(assoc % :direction (:bearing %)) sources) n)})
+        likeliest (first sources)]
+    {:blocks (into {} (for [[id width] (ear-widths cfg)]
+                        [id {:modality :audio :width width :sdr (sdr/sdr (get bits id))}]))
+     :scalars (cond-> {:source-certainty (:probability likeliest 0.0)}
+                likeliest (assoc :source-direction (:direction likeliest)
+                                 :source-bearing (:bearing likeliest)))
+     :metadata {:sources sources :yaw yaw}}))
+
+(defn- observe-ears [cfg state input]
+  (let [ears (if (or (nil? (:ears state)) (and (map? input) (:elsewhere? input)))
+               (binaural/start (:binaural cfg))
+               (:ears state))
+        yaw (if (map? input) (:yaw input (:yaw ears)) (:yaw ears))]
+    (when-not (sensory/finite? yaw)
+      (sensory/fail! "audio :yaw must be a finite number of radians" {:yaw yaw}))
+    (binaural/listen ears (:binaural cfg) (sensory/raw-values input [:samples :data :window] "audio input needs numeric samples")
+                     yaw {:size (:frame-size cfg) :hop (:hop cfg) :sample-rate (:sample-rate cfg)
+                          :quiet (* quiet (double (:max-amplitude cfg)))})))
+
 (defn- observe-audio [cfg state input]
   (validate-input-meta cfg input)
   (let [samples (mono-samples cfg input)
-        pending (into (vec (:pending state [])) samples)]
-    (process-available cfg state pending)))
+        pending (into (vec (:pending state [])) samples)
+        [state' obs] (process-available cfg state pending)]
+    (if-not (:binaural cfg)
+      [state' obs]
+      (let [ears (observe-ears cfg state input)]
+        [(assoc state' :ears (dissoc ears :cues))
+         (merge-with (fn [a b] (if (map? a) (merge a b) b)) obs (ear-observation cfg ears))]))))
 
 (defn- decode-audio [obs]
   (let [meta (:metadata obs)
@@ -231,12 +321,15 @@
     {:energy (if-let [e (first energy-bits)]
                (/ (double e) (double (dec buckets))) 0.0)
      :bands band-buckets
-     :onsets (vec onset-bits)}))
+     :onsets (vec onset-bits)
+     :sources (:sources meta [])}))
 
 (defn adapter
   "Create an audio/sound adapter spec. Options: :id, :frame-size, :hop,
   :bands, :buckets, :sample-rate, :channels, :max-amplitude,
-  :activity-threshold, :onset-threshold."
+  :activity-threshold, :onset-threshold, and :binaural, a map of options for
+  `holon.sensory.binaural` ({} for its defaults) that makes the two channels
+  ears. Frames should then last 8 ms or more, to hold low sounds."
   [opts]
   (let [cfg (validate-opts opts)]
     {:id (:id cfg)
@@ -244,9 +337,10 @@
      :describe {:frame-size (:frame-size cfg) :hop (:hop cfg)
                 :bands (:bands cfg) :buckets (:buckets cfg)
                 :sample-rate (:sample-rate cfg) :channels (:channels cfg)
-                :blocks {:energy (:buckets cfg)
-                         :bands (* (long (:bands cfg)) (long (:buckets cfg)))
-                         :onset (:bands cfg)}}
+                :blocks (merge {:energy (:buckets cfg)
+                                :bands (* (long (:bands cfg)) (long (:buckets cfg)))
+                                :onset (:bands cfg)}
+                               (when (:binaural cfg) (ear-widths cfg)))}
      :reset (fn [_] {:pending [] :prev-abs nil :prev-energy 0.0 :frames 0})
      :observe (fn [state input] (observe-audio cfg state input))
      :encode (fn [state input] (observe-audio cfg state input))
