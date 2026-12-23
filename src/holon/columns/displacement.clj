@@ -74,8 +74,8 @@
 
 (defn- net-moves
   "For each net number of moves: per starting sensation, how often it was
-  tried, how often it led back, and which steps each path that did went over,
-  as numbers, the same in both directions. A moving action that changed nothing was
+  tried, how often it led back, and which steps each path that did went over
+  more often one way than the other, as numbers. A moving action that changed nothing was
   probably blocked, so no path goes across it.
 
   With `turns`, {action steps round a ring of `headings`}, every other action
@@ -89,8 +89,15 @@
          index (zipmap movers (range)) moving (set moving) n (count actions)
          none (vec (repeat (* headings (count movers)) 0))
          numbers (zipmap (distinct sensed) (range)) size (count numbers)
-         steps (mapv (fn [a b] (let [a (long (numbers a)) b (long (numbers b))] (+ (* size (min a b)) (max a b))))
-                     sensed (rest sensed))]
+         steps (mapv (fn [a b] (let [a (long (numbers a)) b (long (numbers b))] (cond (< a b) (+ (* size a) b) (> a b) (- (+ (* size b) a)) :else 0)))
+                     sensed (rest sensed))
+         one-way (fn [path]
+                   (keys (remove #(zero? (long (val %)))
+                                 (reduce (fn [m step]
+                                           (let [step (long step)]
+                                             (if (zero? step) m
+                                                 (update m (Math/abs step) (fnil + 0) (if (pos? step) 1 -1)))))
+                                         {} path))))]
      (loop [i 0 table (transient {})]
        (if (>= i n)
          (persistent! table)
@@ -116,7 +123,7 @@
                                  (assoc! table net
                                          (assoc places start
                                                 (if (= start here)
-                                                  [(inc (long tried)) (inc (long back)) (conj over (distinct (subvec steps i j)))]
+                                                  [(inc (long tried)) (inc (long back)) (conj over (one-way (subvec steps i j)))]
                                                   [(inc (long tried)) back over]))))))))))))))))))
 
 (defn- merge-places [a b]
@@ -254,7 +261,8 @@
   One step that leads elsewhere, a passage, is enough for a way round that
   really leads back, and it does so from every place on it, once round or
   twice. All that is a single witness, worth `witness`: what holds everywhere
-  has others, that do not go over the same step."
+  has others, that do not go over the same step. A path that goes over it and
+  back is a witness of its own, as wherever the step leads, that cancels out."
   [ends d evidence witness candidates rotations]
   (loop [groups (vec (by-end ends)) directions [] total 0.0]
     (let [ends (mapv first groups) n (count ends)
