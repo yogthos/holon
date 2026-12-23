@@ -614,6 +614,12 @@
       (let [there #(displacement/related learner relation %)
             {:keys [from action guessed?]} (get found-by place)
             before (get-in without [:places a])
+            ;; what does not look like the place it would become is not a copy of it, and stays
+            other? (fn [k] (when-let [old (get before (place-key (there (:at (get mine k)))))]
+                             (not (fits? tracker (:sensed old) (:sensed (get mine k))))))
+            stay (into #{} (filter other?) (disj ks (second place) k))
+            ks (reduce disj ks stay)
+            without (update-in without [:places frame] merge (select-keys mine stay))
             tracker (reduce (fn [t {:keys [at sensed walls] seen :when}]
                               (let [to (there at)]
                                 (cond-> t
@@ -779,13 +785,18 @@
 (defn- fits-no-map?
   "Whether the step just taken, which seems to lead to `at`, goes somewhere
   else: it was never taken before, and what is there is not what the map has.
-  Had the agent gone this way before, the place would have changed."
-  [{:keys [frame places now] :as tracker} from action at sensed]
+  Or the place changed since it was seen. Which of the two is likelier is
+  learned: from how long places last here, and how many of the ways taken so
+  far needed a link."
+  [{:keys [frame places now links] :as tracker} from action at sensed]
   (let [k (place-key at) known (get-in places [frame k]) start (get-in places [frame (place-key from)])]
     (boolean (and known start (not= k (place-key from))
                   (not (contains? (:ways start) action))
                   (not (fits? tracker (:sensed known) sensed))
-                  (< 0.5 (lasts tracker known now))))))
+                  (let [same (lasts tracker known now)
+                        ways (reduce + (for [ps (vals places) p (vals ps)] (count (:ways p))))
+                        elsewhere (/ (+ 1.0 (count links)) (+ 20.0 (double ways)))]
+                    (< (- 1.0 same) (* same elsewhere)))))))
 
 (defn- branch-off
   "Begins a frame where `action` led, and links it. Drawn on the same map, the
