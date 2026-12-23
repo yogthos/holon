@@ -221,6 +221,19 @@
           (recur (inc i) at t (max most mapped)))
         (is (< 1 (count (:places t))) "the rooms have maps of their own")))))
 
+(deftest rooms-that-overlap-do-not-write-over-each-other
+  ;; When it is settled how the new map lies to the old one, five of their
+  ;; places are the same and four clash. A real place is on a map if one shows
+  ;; what the agent saw there when that was seen last.
+  (let [{:keys [r go see]} (joined-rooms 175 4) names (vec (sort (keys compass)))
+        start [0 [2 2]] begun (ft/observe (ft/make-tracker) nil (see start))]
+    (loop [i 0 at start t begun was {(:now begun) start} before nil]
+      (when (< i 300)
+        (let [a (names (rng/next-int! r 4)) at (go at a) t (ft/observe t a (see at)) was (assoc was (:now t) at)
+              mapped (set (map (comp was :when) (mapcat vals (vals (:places t)))))]
+          (when before (is (< (count (remove mapped before)) 3) (str "step " i)))
+          (recur (inc i) at t was mapped))))))
+
 (deftest ways-that-fit-no-map
   (let [{:keys [r looks rooms go see]} (joined-rooms 1 3)
         names (vec (sort (keys compass)))
