@@ -232,6 +232,27 @@
     (is (= allocated existing))
     (is (not (:cache-invalidated existing)))))
 
+(deftest what-happened-once-is-kept-if-it-matters
+  (let [schema (gr/make-outcome-schema [{:id :health :setpoint 1.0}] [] {:factored? true})
+        start {:registry (gr/make-state-registry {:max-active 16})
+               :action-model (belief/make-action-model
+                              {:actions 2 :states 16 :outcome-schema schema :prior 1.0 :forget 1.0
+                               :active-state-indices []})
+               :inference-model (im/make-model {:sizes [16 1] :G [(vec (repeat 1 (vec (repeat 16 1.0))))]})}
+        visit (fn [cur s action outcome to]
+                (let [room #(gr/ensure-state-with-capacity (assoc %1 :protected-ids #{s to}) %2)
+                      cur (-> cur (room s) (room to))
+                      at #(gr/state-index (:registry cur) %)]
+                  (update cur :action-model belief/action-model-update
+                          action (at s) (at to) {:need/health outcome})))
+        after (fn [outcome]
+                (reduce (fn [cur i] (visit cur [:hall (mod i 40)] (mod i 2) 1 [:hall (mod (inc i) 40)]))
+                        (visit start :once 0 outcome [:hall 0])
+                        (range 1000)))]
+    (doseq [[label outcome kept?] [["health was found" 2 true] ["health was lost" 0 true]
+                                   ["nothing happened" 1 false]]]
+      (is (= kept? (some? (gr/state-index (:registry (after outcome)) :once))) label))))
+
 (deftest ensure-state-with-capacity-prefers-nearest-embedding
   (let [reg0 (gr/make-state-registry
               {:max-active 3 :embeddings {:a [0.0 0.0] :b [1.0 0.0]}})

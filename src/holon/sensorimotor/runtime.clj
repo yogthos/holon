@@ -1390,7 +1390,8 @@
                              (:steps t) (update :steps #(mapv both %))))]
     (if (and state (seq (:redirects registry)))
       (reduce (fn [s k] (cond-> s (seq (get s k)) (update k #(mapv trajectory %))))
-              state [:pending :baseline])
+              (consolidation/rename-states state (partial grounding/canonical-id registry))
+              [:pending :baseline])
       state)))
 
 (defn- resume-frame
