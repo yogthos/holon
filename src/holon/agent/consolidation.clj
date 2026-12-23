@@ -19,7 +19,8 @@
    :save? true         ; false collects steps but never saves them
    :min-interval 64    ; ticks between saves within one context
    :idle-interval 500  ; saves at least that often
-   :max-replay-steps 64
+   :max-replay-steps 64  ; longest trajectory
+   :replay-steps 320     ; replayed at one consolidation
    :max-instances 256  ; states whose own evidence is kept per action
    :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
    :duration-prior-cap 2.0 :distill-rate 0.15 :distill-discount 0.9
@@ -210,36 +211,29 @@
   (edn/read-string (pr-str state)))
 
 
-(defn- trajectory-salience [trajectory]
-  (+ (double (:surprise trajectory 0.0))
-     (double (:log-score-lift trajectory 0.0))
-     (double (:drive-reduction trajectory 0.0))))
-
-(defn- replay-batch [state]
-  (let [pending-by-id (into {} (map (fn [t] [(:trajectory-id t) t]) (:pending state)))
-        baseline-by-id (into pending-by-id
-                             (map (fn [t] [(:trajectory-id t) t]) (:baseline state)))
-        salient (vec (take 3 (sort-by (fn [[id t]]
-                                        [(- (trajectory-salience t)) (str id)])
-                                      pending-by-id)))
-        salient-ids (set (map first salient))
-        baseline-candidates (vec (sort-by (comp str first)
-                                          (remove #(contains? salient-ids (first %))
-                                                  baseline-by-id)))
+(defn- replay-batch
+  "What to replay: the trajectories that are new, the latest first, then kept
+  ones at random, up to :replay-steps. Which ones are chosen made no measurable
+  difference, but how many did."
+  [state]
+  (let [steps (fn [t] (max 1 (count (:steps t))))
+        fresh (vec (rseq (vec (:pending state))))
+        known (set (map :trajectory-id fresh))
+        kept (vec (sort-by (comp str :trajectory-id) (remove (comp known :trajectory-id) (:baseline state))))
         rng-state (long-array [(:rng-state state)])
-        order (vec (rng/permutation rng-state (count baseline-candidates)))
-        baseline (vec (take 2 (map #(nth baseline-candidates %) order)))
-        salient (mapv second salient)
-        baseline (mapv second baseline)]
+        order (vec (rng/permutation rng-state (count kept)))
+        budget (long (get-in state [:config :replay-steps] (:replay-steps defaults)))]
     {:trajectories
-     (vec (keep identity [(nth salient 0 nil) (nth baseline 0 nil)
-                          (nth salient 1 nil) (nth baseline 1 nil)
-                          (nth salient 2 nil)]))
+     (loop [out [] left budget todo (concat fresh (map kept order))]
+       (if-let [t (first todo)]
+         (let [left (- left (long (steps t)))]
+           (if (and (seq out) (neg? left)) out (recur (conj out t) left (rest todo))))
+         out))
      :rng-state (rng/state rng-state)}))
 
 (defn select-replay-trajectories
-  "Select three salient and two seeded baseline trajectories, interleaved in a
-  deterministic order. Each replay item retains at most 64 steps."
+  "The trajectories that the next consolidation replays, in order. The same
+  state always gives the same ones."
   [state]
   (:trajectories (replay-batch state)))
 
@@ -465,14 +459,14 @@
                                   (:action-model components) state)
             semimarkov-model (consolidate-duration-priors
                               (:semimarkov components) state)
-            ;; what happened is replayed whether it went well or not;
-            ;; `distill-trajectory` makes habits only of what went well
+            ;; What happened is replayed whether it went well or not. Habits
+            ;; are made only of what went well (`distill-trajectory`), and once
+            ;; of each, since replaying something does not make it more common.
             batch (replay-batch state)
-            selected (:trajectories batch)
             habitual-state (when (:habitual components)
                              (reduce (fn [h trajectory]
                                        (distill-trajectory h trajectory cfg))
-                                     (:habitual components) selected))
+                                     (:habitual components) (:pending state)))
             replay-fn (or (:replay-fn components) tm/replay-trajectory)
             replayed (if (and (seq (:pending state)) (not= false (:replay? components)))
                        (update (replay-consolidation (:tm components) state replay-fn)

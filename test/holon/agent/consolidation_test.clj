@@ -67,36 +67,36 @@
       (is (nil? (consolidation/quiet-boundary? state {:terminal? true :tick 1}))))))
 
 
-(deftest replay-interleaves-salient-and-baseline-deterministically
-  (let [trajectory (fn [id salience]
+(deftest replay-takes-what-is-new-and-then-what-was-kept
+  (let [trajectory (fn [id n]
                      {:trajectory-id id :provenance :realized
-                      :surprise salience :log-score-lift salience
-                      :drive-reduction salience
-                      :steps [{:active-columns [0] :action [0]
-                               :macro-apical-bits [0]}]})
-        state (reduce consolidation/enqueue-realized!
-                      (consolidation/make-state {:enabled? true})
-                      (list (trajectory :salient-a 3.0) (trajectory :baseline-a 0.1)
-                            (trajectory :salient-b 2.0) (trajectory :baseline-b 0.2)
-                            (trajectory :salient-c 1.0)))
-        selected (consolidation/select-replay-trajectories state)
-        again (consolidation/select-replay-trajectories state)]
-    (is (= [:salient-a :baseline-a :salient-b :baseline-b :salient-c]
-           (mapv :trajectory-id selected)))
-    (is (= (mapv :trajectory-id selected) (mapv :trajectory-id again)))
+                      :steps (vec (repeat n {:active-columns [0] :action [0]
+                                             :macro-apical-bits [0]}))})
+        add (partial reduce consolidation/enqueue-realized!)
+        state (fn [budget old new]
+                (-> (consolidation/make-state {:enabled? true :replay-steps budget})
+                    (add old) (consolidation/mark-consolidated! 1) (add new)))
+        chosen #(mapv :trajectory-id (consolidation/select-replay-trajectories %))
+        old (for [i (range 10)] (trajectory [:old i] 4))
+        plenty (state 1000 old [(trajectory :a 4) (trajectory :b 4)])
+        tight (state 20 old [(trajectory :a 4) (trajectory :b 4)])]
+    (is (= [:b :a] (take 2 (chosen plenty))) "the latest first")
+    (is (= (set (map :trajectory-id old)) (set (drop 2 (chosen plenty)))) "all that was kept")
+    (is (= 5 (count (chosen tight))) "20 steps are 5 trajectories of 4")
+    (is (= (chosen tight) (chosen tight)))
+    (is (= 1 (count (chosen (state 1 [] [(trajectory :long 64)])))) "at least one, however long")
     (let [calls (atom [])
           result (consolidation/replay-consolidation
-                  :tm state
+                  :tm tight
                   (fn [tm trajectory opts]
-                    (swap! calls conj [tm (:trajectory-id trajectory)
-                                       (:perm-scale opts)])
+                    (swap! calls conj [tm (:trajectory-id trajectory) (:perm-scale opts)])
                     tm))]
-      (is (= 5 (count @calls)))
+      (is (= (chosen tight) (map second @calls)))
       (is (every? #(= 0.35 (nth % 2)) @calls))
       (is (= :tm (:tm result)))
       (is (empty? (get-in result [:state :pending])))
-      (is (= 1 (get-in result [:state :counters :consolidations])))
-      (is (= 5 (count (get-in result [:state :baseline])))))))
+      (is (= 2 (get-in result [:state :counters :consolidations])))
+      (is (= 12 (count (get-in result [:state :baseline])))))))
 
 
 (deftest replay-keeps-anonymous-realized-trajectories-distinct
@@ -275,6 +275,9 @@
   (let [state (reduce consolidation/enqueue-realized!
                       (consolidation/make-state {:enabled? true})
                       (map wing-trajectory (range 5)))
+        ;; what is new comes in order, only what was kept is drawn at random
+        state (consolidation/enqueue-realized! (consolidation/mark-consolidated! state 1)
+                                               (wing-trajectory 5))
         seed (:rng-state state)
         result (consolidation/consolidate!
                 {:state state :replay? false :replay-fn (fn [tm _ _] tm)})]
