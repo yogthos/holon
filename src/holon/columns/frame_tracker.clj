@@ -98,11 +98,15 @@
              :learner (displacement/make-learner (:displacement config))
              :actions [] :tried {} :unchanged {} :next-frame 1 :sensed nil}))))
 
-(defn- fits? [tracker expected sensed]
+(defn- fits?
+  "Whether `sensed` is what was `expected`: neither has much that the other
+  lacks. Something that is missing tells as much as something that is new."
+  [{:keys [telling config]} expected sensed]
   (or (= expected sensed)
-      (and (seq expected)
-           (<= (double (get-in tracker [:config :fit]))
-               (likeness/share (:telling tracker) expected sensed)))))
+      (and (seq expected) (seq sensed)
+           (<= (double (:fit config))
+               (min (likeness/share telling expected sensed)
+                    (likeness/share telling sensed expected))))))
 
 (defn- place-key [at] (conj (mapv #(Math/round (* 100.0 (double %))) (pop at)) (peek at)))
 

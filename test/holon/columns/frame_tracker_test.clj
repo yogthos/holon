@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.arrays :as arrays]
             [holon.columns.frame-tracker :as ft]
+            [holon.columns.likeness :as likeness]
             [holon.rng :as rng]))
 
 (def compass {:north [0 1] :south [0 -1] :east [1 0] :west [-1 0]})
@@ -252,3 +253,16 @@
     (testing "what it runs into is on all of them"
       (let [bumped (ft/chart (ft/observe lost :north (look world 0 [1 1]) false))]
         (is (some (fn [k] (= k (get-in bumped [:places k :next :north]))) (keys (:here bumped))))))))
+
+(deftest what-is-missing-tells-as-much-as-what-is-new
+  ;; Inputs 0 to 9 are nearly always there, so having them says little. The
+  ;; food has 90 and 91 instead of two of them.
+  (let [usual (vec (range 10))
+        place (fn [i] (into usual [(+ 10 (* 3 i)) (+ 11 (* 3 i)) (+ 12 (* 3 i))]))
+        food (into (subvec usual 0 8) [10 11 12 90 91])
+        common (assoc (zipmap (map place (range 8)) (repeat 20)) food 5)
+        tracker (assoc (ft/make-tracker) :telling (likeness/weights common))
+        fits? (partial @#'ft/fits? tracker)]
+    (is (fits? food food))
+    (is (not (fits? food (place 0))) "the food is not there")
+    (is (not (fits? (place 0) food)))))

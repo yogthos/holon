@@ -59,3 +59,15 @@
   ^double [counts alphas]
   (- (log-evidence counts (vec (repeat (count counts) (/ 1.0 (count counts)))))
      (log-evidence counts alphas)))
+
+(defn apart
+  "By how many nats two things are better explained as two than as one, given
+  the counts of each as {what happened count}, of `kinds` things that may
+  happen. Below zero they are better taken for the same."
+  ^double [x y ^long kinds]
+  (let [alpha (/ 1.0 (max 1 kinds))
+        evidence (fn [counts]
+                   (- (double (reduce + 0.0 (map #(rising alpha (double %)) (vals counts))))
+                      (rising 1.0 (double (reduce + 0.0 (vals counts))))))]
+    (- (+ (double (evidence x)) (double (evidence y)))
+       (double (evidence (merge-with + x y))))))

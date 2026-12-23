@@ -207,6 +207,22 @@
     (is (<= (reduce + (map :steps hungry)) (+ 8 (reduce + (map :shortest hungry)))))
     (is (< (count (filter :arrived? sated)) (count (filter :arrived? hungry))))))
 
+(deftest what-looks-alike-but-does-otherwise-is-told-apart
+  ;; 19 of 20 inputs are shared, which is enough to take one for the other.
+  ;; Other looks have none of them, so that sharing them says something.
+  (let [plain (vec (range 20)) alike (assoc plain 19 20) food (assoc plain 19 30)
+        counts (fn [o look] (get-in o [:looks look :counts :need/energy]))
+        see (fn [o look outcome n] (nth (iterate #(fp/observe % look {:need/energy outcome}) o) n))
+        begin (reduce (fn [o i] (see o (vec (range (* 100 i) (+ 20 (* 100 i)))) 1 20)) (fp/make-outcomes) (range 1 6))]
+    (doseq [[order o] [["food last" (-> begin (see plain 1 20) (see alike 1 5) (see food 2 5))]
+                       ["food first" (-> begin (see food 2 5) (see plain 1 20) (see alike 1 5))]]]
+      (testing order
+        (is (= {2 5} (counts o food)))
+        (is (= 7 (count (:looks o))) "the two that lead to the same are one")
+        (is (= {1 25} (counts o plain)))))
+    (testing "one and the same look may lead to different things"
+      (is (= {1 3 2 3} (counts (-> (fp/make-outcomes) (see plain 1 3) (see plain 2 3)) plain))))))
+
 (deftest a-lost-agent-finds-out-where-it-is
   ;; Two rows of places that look the same, but for one place on the way east.
   ;; West is a wall in both.

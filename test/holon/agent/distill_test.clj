@@ -30,6 +30,13 @@
     (is (neg? (distill/surprise [0 10 0] rule)))
     (is (neg? (distill/surprise [0 1 0] rule)))))
 
+(deftest what-behaves-alike-is-taken-for-the-same
+  (is (neg? (distill/apart {:a 5.0} {:a 3.0} 4)))
+  (is (pos? (distill/apart {:a 5.0} {:b 3.0} 4)))
+  (is (< (distill/apart {:a 5.0} {:a 9.0} 4) (distill/apart {:a 5.0} {:a 2.0} 4))
+      "the more there is to go by, the surer")
+  (is (= 0.0 (distill/apart {} {:a 3.0} 4)) "nothing is known to be unlike"))
+
 (deftest nothing-counted-tells-nothing
   (is (nil? (distill/general [])))
   (is (nil? (distill/general [[0 0] [0.0 0.0]])))

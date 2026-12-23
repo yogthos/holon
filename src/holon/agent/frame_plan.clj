@@ -15,11 +15,13 @@
 
   What a sensation leads to is counted per look, not per place. That applies
   at once to a new place that looks the same, and it is wrong where the same
-  look leads to different things.
+  look leads to different things. Looks that are only alike are taken for one
+  as long as they lead to the same.
 
   Limits: preferences stay as they are now during the whole look-ahead, and a
   place is expected to do the same on every visit."
-  (:require [holon.agent.efe-math :as efe-math]
+  (:require [holon.agent.distill :as distill]
+            [holon.agent.efe-math :as efe-math]
             [holon.columns.likeness :as likeness]))
 
 (set! *unchecked-math* true)
@@ -52,13 +54,27 @@
   [outcome]
   (if (map? outcome) outcome {:flat outcome}))
 
+(defn- same-kind?
+  "Whether `outcome` is better explained as one more of what `counts` tells
+  than as something else."
+  [counts outcome]
+  (>= 0.0 (double (reduce-kv (fn [acc modality o]
+                               (let [known (get counts modality {})
+                                     kinds (inc (long (reduce max (long o) (keys known))))]
+                                 (+ (double acc) (distill/apart known {o 1} kinds))))
+                             0.0 outcome))))
+
 (defn observe
   "An action led to `sensed` with `outcome`, as the action model counts it."
   [{:keys [looks config] :as state} sensed outcome]
   (if (or (nil? outcome) (empty? sensed))
     state
     (let [sensed (vec sensed)
-          look (or (look-of state sensed) sensed)
+          outcome (modality-outcomes outcome)
+          alike (look-of state sensed)
+          look (if (and alike (or (= alike sensed) (same-kind? (:counts (looks alike)) outcome)))
+                 alike
+                 sensed)
           total (fn [[_ {:keys [visits]}]] visits)
           looks (if (and (not (contains? looks look)) (<= (long (:looks config)) (count looks)))
                   (dissoc looks (key (apply min-key total looks)))
@@ -66,7 +82,7 @@
       (assoc state :looks
              (reduce-kv (fn [ls modality o] (update-in ls [look :counts modality o] (fnil inc 0)))
                         (update-in looks [look :visits] (fnil inc 0))
-                        (modality-outcomes outcome))))))
+                        outcome)))))
 
 (defn- modality-sizes [model]
   (if (= :factored (:mode model))
