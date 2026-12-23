@@ -142,6 +142,39 @@
     (is (= (set (look world 0 place)) (first @guesses)) "what used to be there is expected first")
     (is (= (set (look changed 0 place)) (peek @guesses)) "and what is there now in the end")))
 
+(deftest things-that-change-do-not-make-it-lost
+  ;; ten of 36 places turn into something else now and then, by themselves
+  (let [{:keys [r looks rooms]} (make-world 1 {:rooms 1 :sides [6 6] :pool 40})
+        places (vec (sort (keys (first rooms))))
+        restless (set (take 10 (sort-by (fn [_] (rng/next-double! r)) places)))
+        names (vec (sort (keys compass))) steps 1600]
+    (loop [i 0 room (first rooms) p [2 2] t (ft/observe (ft/make-tracker) nil (looks (room [2 2]))) known 0]
+      (if (< i steps)
+        (let [room (reduce (fn [m q] (if (< (rng/next-double! r) 0.02) (assoc m q (rng/next-int! r 40)) m)) room (sort restless))
+              a (names (rng/next-int! r 4)) to (mapv + p (compass a)) to (if (contains? room to) to p)
+              t (ft/observe t a (looks (room to)))]
+          (recur (inc i) room to t (if (and (< (quot steps 2) i) (ft/located? t)) (inc known) known)))
+        (let [share (/ (double known) (quot steps 2))
+              still (into {} (map (juxt :at :lasts)) (vals (:places (ft/chart t))))
+              mean (fn [xs] (/ (double (reduce + xs)) (count xs)))
+              ages (vals (get-in t [:places (:frame t)]))]
+          (println "ten of 36 places change: knows where it is" share)
+          (is (< 0.55 share) "it was 0.49, on three maps, when a place was taken to stay as it is")
+          (is (= 1 (count (:places t))) "one room, one map")
+          (is (= 36 (count still)))
+          (is (every? #(<= 0.0 (double %) 1.0) (vals still)))
+          (is (< 1 (count (filter #(pos? (long (:changed % 0))) ages))) "it saw places change")
+          (is (< (mean (map #(/ (double (:changed % 0)) (max 1 (long (:watched % 0)))) (filter #(zero? (long (:changed % 0))) ages)))
+                 (mean (map #(/ (double (:changed % 0)) (max 1 (long (:watched % 0)))) (filter #(pos? (long (:changed % 0))) ages))))))))))
+
+(deftest how-long-ago-counts
+  (let [lasts @#'ft/lasts tracker {:changes [10 1000]}
+        calm {:when 100 :changed 0 :watched 1000} restless {:when 100 :changed 20 :watched 1000}]
+    (is (= 1.0 (lasts tracker calm 100)) "just seen")
+    (is (> (lasts tracker calm 110) (lasts tracker calm 200)) "the longer ago, the less sure")
+    (is (> (lasts tracker calm 200) (lasts tracker restless 200)) "each place at its own pace")
+    (is (< 0.99 (lasts {:changes [0 5000]} {:when 100 :watched 50} 200)) "where nothing ever changed, it is sure")))
+
 (deftest imagining-changes-nothing
   (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
         {:keys [tracker at]} (wander world compass (ft/make-tracker) {:steps 500})
