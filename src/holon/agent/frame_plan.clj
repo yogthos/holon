@@ -128,9 +128,10 @@
   plan may try one wall that is in doubt, and all others are walls. What there
   is to learn from trying is learned once: a plan that could try again and
   again would expect to learn it each time."
-  [places cost ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
+  [places cost ^double elsewhere ^double gamma ^double trust firm {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
-    (let [worth (fn ^double [value to] (+ (double (cost to)) (* gamma (double (value to)))))
+    (let [worth (fn ^double [value to] (+ (double (cost to))
+                                                (* gamma (+ (* trust (double (value to))) (* (- 1.0 trust) elsewhere)))))
           value' (reduce-kv
                   (fn [acc k {:keys [next perhaps]}]
                     (if (empty? next)
@@ -180,7 +181,7 @@
   at one of the places of `belief`. What it senses tells some of them apart.
   That is worth something by itself, and later steps can only depend on what
   was told by then."
-  ^double [{:keys [cost gamma info-weight] :as plan} belief now action ^long steps]
+  ^double [{:keys [cost gamma trust elsewhere info-weight] :as plan} belief now action ^long steps]
   (let [groups (split plan belief now action)
         total (mass belief)
         ;; one wall in doubt is tried in a plan, see `sweep`
@@ -192,7 +193,9 @@
                 (+ (double acc)
                    (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
                    (* (double info-weight) p (Math/log p))
-                   (* (double gamma) p (double (still-to-come plan group look (dec steps)))))))
+                   (* (double gamma) p
+                      (+ (* (double trust) (double (still-to-come plan group look (dec steps))))
+                         (* (- 1.0 (double trust)) (double elsewhere)))))))
             0.0 groups)))
 
 (defn- still-to-come
@@ -237,11 +240,14 @@
             ;; once nothing is left to learn, off the map is as anywhere
             average (total (predict nil (merge plain efe-math/no-parameter-learning)))
             elsewhere (/ average (- 1.0 (min gamma 0.999)))
-            firm (sweep places cost elsewhere gamma nil (:config state))
-            value (sweep places cost elsewhere gamma firm (:config state))
+            ;; With each imagined move the map is a little less likely to be
+            ;; right. Where it is wrong, things are as they are anywhere.
+            trust (double (:trust chart 1.0))
+            firm (sweep places cost elsewhere gamma trust nil (:config state))
+            value (sweep places cost elsewhere gamma trust firm (:config state))
             here (into {} (filter (comp pos? val)) here)
             actions (keys (:next (places likeliest)))
-            plan {:places places :cost cost :value value :firm firm :gamma gamma :actions actions
+            plan {:places places :cost cost :value value :firm firm :gamma gamma :trust trust :elsewhere elsewhere :actions actions
                   :look-at look-at
                   :info-weight (double (or (:info-gain-weight opts) 1.0))}
             now (if-let [sensed (:sensed chart)] (or (look-of state sensed) sensed) (look-at likeliest))

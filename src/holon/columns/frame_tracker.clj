@@ -564,6 +564,27 @@
                   tracker)]
     (merge-same tracker (:frame tracker))))
 
+(defn- foretold
+  "Tally whether the map said rightly what would be sensed after `action`, over
+  about the last few hundred times that it said anything."
+  [{:keys [positions frame] :as tracker} action sensed]
+  (if-let [said (when (and frame action (settled? tracker positions))
+                  (let [{:keys [at]} (first positions)]
+                    (if (known-wall? tracker (first positions) action)
+                      (:sensed tracker)
+                      (predicted tracker frame (displacement/after (:learner tracker) at action)))))]
+    (update tracker :foretold
+            (fn [[n right]]
+              (let [n (inc (double (or n 0.0))) right (+ (double (or right 0.0)) (if (fits? tracker said sensed) 1.0 0.0))
+                    keep (min 1.0 (/ 256.0 n))]
+                [(* keep n) (* keep right)])))
+    tracker))
+
+(defn- trust
+  "How likely the map is right about one more move."
+  ^double [{[n right] :foretold}]
+  (/ (+ 1.0 (double (or right 0.0))) (+ 2.0 (double (or n 0.0)))))
+
 (defn- place
   "Find out where `action` led, and add to the map."
   [{:keys [learner] :as tracker} action sensed learn?]
@@ -576,7 +597,8 @@
                   (and learn? known)
                   (-> (update-in [:tried action] (fnil inc 0))
                       (update-in [:unchanged action] (fnil + 0) (if (= sensed (:sensed tracker)) 1 0))))
-        action (when known action)]
+        action (when known action)
+        tracker (foretold tracker action sensed)]
     (-> (if (and (:frame tracker) action)
           (follow tracker action sensed learn?)
           (search (cond-> tracker (and learn? (:frame tracker)) leave-frame) action sensed learn?))
@@ -693,7 +715,8 @@
                      {} found)
         total (reduce + 0.0 (vals here))]
     (when (seq here)
-      {:here (update-vals here #(/ (double %) (double total)))
+      {:trust (trust tracker)
+       :here (update-vals here #(/ (double %) (double total)))
        :sensed (:sensed tracker)
        :places (into {} (for [[id ps] maps] (as-graph tracker ps (fn [k] [id k]))))})))
 
@@ -704,7 +727,8 @@
 
 (defn chart
   "The map of the current frame as a graph: `:here` {key probability}, the
-  places the agent may be at, what is `:sensed` now, and `:places` {key {:at pose, :sensed
+  places the agent may be at, what is `:sensed` now, how far to `:trust` the map
+  for one move, and `:places` {key {:at pose, :sensed
   minicolumns, :next {action key}}}. A place facing another way is another
   entry, and turning leads from one to the other. A blocked action leads back
   to the same place, and one that leads off the map to `:unmapped`. For each
@@ -717,7 +741,7 @@
   (if frame
     (when (seq positions)
       (let [places (as-noted tracker) here (belief positions places)]
-        (when (seq here) {:here here :sensed (:sensed tracker) :places (as-graph tracker places identity)})))
+        (when (seq here) {:trust (trust tracker) :here here :sensed (:sensed tracker) :places (as-graph tracker places identity)})))
     (chart-lost tracker)))
 
 (defn route
