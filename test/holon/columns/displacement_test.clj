@@ -1,69 +1,80 @@
 (ns holon.columns.displacement-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.displacement :as d]
-            [holon.columns.location-module :as lm]
+            [holon.columns.displacement :as displacement]
             [holon.rng :as rng]))
 
-(def ^:private n 16)
-(def ^:private modules
-  (vec (for [i (range 6)]
-         (lm/make-module (merge (lm/rat-module-params 8)
-                                {:scale (* 10.0 (Math/pow (Math/sqrt 2.0) i))
-                                 :orientation (* 0.1 i) :anchor-input-size 1
-                                 :seed i})))))
+(def ^:private compass {:north [0 1] :south [0 -1] :east [1 0] :west [-1 0]})
+(def ^:private many (merge compass {:north-east [1 1] :south-west [-1 -1] :far-east [2 0] :wait [0 0]}))
+(def ^:private solid (merge {:up [0 0 1] :down [0 0 -1]}
+                            (into {} (map (fn [[k v]] [k (conj v 0)])) compass)))
 
-(defn- random-position [seed]
-  (let [r (rng/make-rng seed)] (vec (repeatedly 6 #(rng/next-int! r (* n n))))))
+(defn- walk
+  "What an agent acting at random senses. Places look like one of `pool`
+  things, some are blocked, and some actions fail without notice."
+  [seed actions {:keys [size pool steps walls slips] :or {walls 0.0 slips 0.0}}]
+  (let [r (rng/make-rng seed) names (vec (sort (keys actions)))
+        dims (count (val (first actions)))
+        looks (atom {}) blocked (atom {})
+        look (fn [p] (get (swap! looks (fn [m] (if (m p) m (assoc m p (rng/next-int! r pool))))) p))
+        wall? (fn [p] (get (swap! blocked (fn [m] (if (contains? m p) m (assoc m p (< (rng/next-double! r) walls))))) p))
+        start (vec (repeat dims (quot size 2)))]
+    (swap! blocked assoc start false)
+    (loop [p start i 0 out [[nil (look start)]]]
+      (if (= i steps) out
+          (let [a (names (rng/next-int! r (count names))) q (mapv + p (actions a))
+                q (if (and (every? #(< -1 % size) q) (not (wall? q)) (>= (rng/next-double! r) slips)) q p)]
+            (recur q (inc i) (conj out [a (look q)])))))))
 
-(deftest bind-and-unbind-undo-each-other
-  (doseq [seed (range 50)]
-    (let [a (random-position seed) b (random-position (+ 100 seed))]
-      (is (= b (d/convert n a (d/relate n a b))))
-      (is (= a (d/convert n b (d/inverse n (d/relate n a b))))))))
+(defn- learn [learner record]
+  (reduce (fn [l [action sensed]] (displacement/observe l action sensed)) learner record))
 
-(deftest one-shared-point-relates-two-whole-frames
-  ;; Two frames start at unrelated random phases, as frames of two objects do.
-  ;; Moves of whole cells keep the check free of rounding.
-  (let [start (fn [seed] (random-position seed))
-        step (fn [position seed] (d/convert n position (random-position seed)))
-        cup (start 1) table (start 2)
-        relation (d/relate n cup table)]
-    (doseq [move (range 200 230)]
-      (is (= (step table move) (d/convert n (step cup move) relation))))))
+(defn- worst-error
+  "Largest error over pairs of actions in the sum of their displacements,
+  against the truth. Sums that should vanish have to, others must not."
+  [learner actions]
+  (let [size (fn [v] (Math/sqrt (reduce + 0.0 (map * v v))))]
+    (reduce max 0.0
+            (for [a (keys actions) b (keys actions)
+                  :let [zero? (every? zero? (map + (actions a) (actions b)))
+                        got (size (map + (displacement/displacement learner a)
+                                       (displacement/displacement learner b)))]]
+              (if zero? got (if (< got 0.2) 1.0 0.0))))))
 
-(deftest a-real-move-keeps-the-relation-to-within-one-cell
-  (let [at (fn [phase] (mapv #(assoc % :bump-phases [phase]) modules))
-        cells (fn [ms move] (mapv #(first (:learning-cells (lm/movement-compute % move))) ms))
-        near? (fn [a b]
-                (every? (fn [[x y]]
-                          (let [v (d/bind n x y)
-                                off #(min % (- n %))]
-                            (and (<= (off (quot v n)) 1) (<= (off (rem v n)) 1))))
-                        (map vector a b)))
-        cup (at [0.21 0.67]) table (at [0.84 0.13])
-        relation (d/relate n (cells cup [0 0]) (cells table [0 0]))]
-    (doseq [move [[3 1] [-7 12] [25 -4] [0.5 0.5]]]
-      (is (near? (cells table move) (d/convert n (cells cup move) relation))))))
+(deftest moves-are-learned-from-returns
+  (doseq [[what actions dimensions world needed]
+          [["5 looks" compass 2 {:size 8 :pool 5 :steps 1100} 4]
+           ["walls and slips" compass 2 {:size 10 :pool 20 :steps 1100 :walls 0.1 :slips 0.1} 4]
+           ["8 actions" many 2 {:size 10 :pool 20 :steps 4200 :walls 0.1} 3]
+           ["a line" {:next [1] :previous [-1]} 1 {:size 20 :pool 10 :steps 600} 4]
+           ["3 dimensions" solid 3 {:size 5 :pool 20 :steps 4200} 3]]]
+    (let [learners (map #(learn (displacement/make-learner) (walk % actions world)) (range 4))
+          sure (filter displacement/sure? learners)]
+      (println "displacements," what "- sure" (count sure) "of 4, worst error"
+               (reduce max 0.0 (map #(worst-error % actions) sure)) "revisions" (mapv :revision learners))
+      (testing what
+        (is (<= needed (count sure)))
+        (is (every? #(= dimensions (:dimensions %)) sure))
+        (is (every? #(> 0.05 (double (worst-error % actions))) sure))))))
 
-(deftest nested-frames
-  (let [handle (random-position 1)                     ; a point on the cup
-        cup->table (random-position 2)
-        table->room (random-position 3)
-        room->house (random-position 4)
-        house->street (random-position 5)
-        in-room (d/chain n cup->table table->room)
-        in-street (d/chain n in-room room->house house->street)
-        walk (reduce #(d/convert n %1 %2) handle
-                     [cup->table table->room room->house house->street])]
-    (testing "from the street, the chain of relations finds the cup"
-      (is (= walk (d/convert n handle in-street)))
-      (is (= handle (d/convert n walk (d/inverse n in-street)))))
-    (testing "moving the table changes one relation, and the cup goes with it"
-      (let [shift (random-position 6)
-            moved (d/chain n table->room shift)]
-        (is (= (d/convert n (d/convert n handle in-room) shift)
-               (d/convert n handle (d/chain n cup->table moved))))))
-    (testing "the same cup elsewhere needs only a new relation"
-      (let [other-table->room (random-position 7)]
-        (is (not= (d/convert n handle in-room)
-                  (d/convert n handle (d/chain n cup->table other-table->room))))))))
+(deftest nothing-is-claimed-without-evidence
+  (let [noise (fn [seed pool]
+                (let [r (rng/make-rng seed)]
+                  (vec (cons [nil 0] (repeatedly 1100 (fn [] [([:a :b :c :d] (rng/next-int! r 4)) (rng/next-int! r pool)]))))))]
+    (is (not (displacement/sure? (learn (displacement/make-learner) (take 100 (walk 0 compass {:size 8 :pool 5 :steps 100}))))))
+    (is (not-any? displacement/sure?
+                  (for [seed (range 4) pool [3 20 200]] (learn (displacement/make-learner) (noise seed pool))))
+        "actions that have no lasting effect are no moves in a frame")))
+
+(deftest axes-stay-the-same-as-more-is-learned
+  (let [record (walk 1 many {:size 10 :pool 20 :steps 4200})
+        without (remove #(= :far-east (first %)) (walk 2 (dissoc many :far-east) {:size 10 :pool 20 :steps 2100}))
+        before (learn (displacement/make-learner) without)
+        after (learn before record)]
+    (is (displacement/sure? before))
+    (is (nil? (displacement/displacement before :far-east)))
+    (is (= (:revision before) (:revision after)))
+    (is (= (displacement/displacement before :north) (displacement/displacement after :north)))
+    (is (every? #(> 0.05 (Math/abs (double %)))
+                (map #(- (double %1) (* 2.0 (double %2)))
+                     (displacement/displacement after :far-east) (displacement/displacement after :east)))
+        "a new action is placed in the frame already in use")))
