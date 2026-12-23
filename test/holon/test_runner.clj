@@ -1,262 +1,44 @@
 (ns holon.test-runner
-  (:require [clojure.test :as t]
-            [holon.store-test]
-            [holon.sqlite-test]
-            [holon.sdr-test]
-            [holon.encoders-test]
-            [holon.spiking-test]
-            [holon.rng-test]
-            [holon.arrays-test]
-            [holon.readout-test]
-            [holon.columns.displacement-test]
-            [holon.columns.location-module-test]
-            [holon.columns.temporal-memory-test]
-            [holon.columns.two-part-segments-test]
-            [holon.columns.connections-test]
-            [holon.columns.column-pooler-test]
-            [holon.columns.frame-column-test]
-            [holon.columns.location-column-test]
-            [holon.columns.recall-test]
-            [holon.columns.spatial-pooler-test]
-            [holon.columns.checkpoint-test]
-            [holon.columns.metrics-test]
-            [holon.sequence-bench-test]
-            [holon.memory.delta-test]
-            [holon.experts.blend-test]
-            [holon.model.hybrid-test]
-            [holon.lattice.ledger-test]
-            [holon.lattice.calibrate-test]
-            [holon.lattice.eval-test]
-            [holon.lattice.kernels-test]
-            [holon.lattice.model-test]
-            [holon.lattice.parallel-test]
-            [holon.lattice.store-test]
-            [holon.lattice.routing-test]
-            [holon.scope.discover-test]
-            [holon.scope.runtime-test]
-            [holon.model.unified-test]
-            [holon.controller-test]
-            [holon.controller-csr4-test]
-            [holon.growth-csr5-test]
-            [holon.adaptive-encoder-csr6-test]
-            [holon.feature-provider-csr7-test]
-            [holon.architecture-eow1-test]
-            [holon.architecture-eow2-test]
-            [holon.architecture-eow3-test]
-            [holon.architecture-eow4-test]
-            [holon.architecture-eow5-test]
-            [holon.architecture-eow6-test]
-            [holon.architecture-eow7-test]
-            [holon.architecture-eow8-test]
-            [holon.architecture-eow10-test]
-            [holon.architecture-eow11-test]
-            [holon.architecture-eow12-test]
-            [holon.architecture-eow14-test]
-            [holon.architecture-eow16-test]
-            [holon.architecture-eow17-test]
-            [holon.architecture-n4o-s1-test]
-            [holon.architecture-n4o-s2-test]
-            [holon.architecture-n4o-s3-test]
-            [holon.architecture-n4o-s4-test]
-            [holon.architecture-n4o-s5-test]
-            [holon.architecture-33c-test]
-            [holon.eval.suite-test]
-            [holon.layout-test]
-            [holon.source-hygiene-test]
-            [holon.telemetry-test]
-            [holon.sweep-test]
-            [holon.agent.features-test]
-            [holon.agent.value-test]
-            [holon.agent.policy-test]
-            [holon.agent.q-test]
-            [holon.agent.arbiter-test]
-            [holon.agent.credit-test]
-            [holon.agent.toys-test]
-            [holon.agent.curves-test]
-            [holon.agent.modulators-test]
-            [holon.agent.goals-test]
-            [holon.agent.preference-test]
-            [holon.agent.attention-test]
-            [holon.agent.context-split-test]
-            [holon.agent.state-test]
-            [holon.agent.robustness-test]
-            [holon.agent.robustness-round2-test]
-            [holon.agent.loop-test]
-            [holon.agent.efe-test]
-            [holon.agent.efe-reactive-test]
-            [holon.agent.habitual-test]
-            [holon.agent.agenda-test]
-            [holon.agent.curiosity-test]
-            [holon.agent.auxiliary-test]
-            [holon.agent.grounding-test]
-            [holon.agent.factored-modalities-test]
-            [holon.agent.unified-factored-core-test]
-            [holon.agent.emission-test]
-            [holon.agent.inference-test]
-            [holon.agent.inference-perception-test]
-            [holon.agent.inference-control-test]
-            [holon.agent.inference-policy-test]
-            [holon.agent.inference-learning-test]
-            [holon.agent.hierarchical-inference-test]
-            [holon.agent.graph-test]
-            [holon.agent.metastable-test]
-            [holon.agent.hierarchy-test]
-            [holon.agent.hierarchy-consolidation-test]
-            [holon.agent.hierarchy-planner-test]
-            [holon.agent.hierarchy-interrupts-test]
-            [holon.agent.spacetime-test]
-            [holon.agent.episodic-test]
-            [holon.agent.episodic-retrieval-test]
-            [holon.agent.working-context-test]
-            [holon.spatial-test]
-                        [holon.region.input-test]
-            [holon.region.ids-test]
-            [holon.region.state-test]
-            [holon.region.affinity-test]
-            [holon.region.lifecycle-test]
-            [holon.region.codespace-test]
-            [holon.region.provenance-test]
-            [holon.region.calibration-test]
-            [holon.region.belief-test]
-            [holon.region.decision-test]
-            [holon.region.bridge-test]
-            [holon.region.checkpoint-test]
-            [holon.region.cross-domain-test]
-            [holon.spatial-online-test]
-            [holon.replay-equivalence-test]
-            [holon.sensory-test]
-            [holon.sensorimotor-test]
-            [holon.sensorimotor.runtime-test]))
+  "Runs every *-test namespace found under test/, so that none is forgotten.
+  With an argument like 2/4 it runs the second of four parts, for running them
+  side by side. Prints how long each namespace took."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :as t]
+            [holon.slow-test-runner :as slow]))
 
-(def test-namespaces
-  '[holon.store-test
-    holon.sqlite-test
-    holon.sdr-test
-    holon.encoders-test
-    holon.spiking-test
-    holon.rng-test
-    holon.arrays-test
-    holon.readout-test
-    holon.columns.displacement-test
-    holon.columns.location-module-test
-    holon.columns.temporal-memory-test
-    holon.columns.two-part-segments-test
-    holon.columns.connections-test
-    holon.columns.column-pooler-test
-    holon.columns.frame-column-test
-    holon.columns.location-column-test
-    holon.columns.recall-test
-    holon.columns.spatial-pooler-test
-    holon.columns.checkpoint-test
-    holon.columns.metrics-test
-    holon.sequence-bench-test
-    holon.memory.delta-test
-    holon.experts.blend-test
-    holon.model.hybrid-test
-    holon.lattice.ledger-test
-    holon.lattice.calibrate-test
-    holon.lattice.eval-test
-    holon.lattice.kernels-test
-    holon.lattice.model-test
-    holon.lattice.parallel-test
-    holon.lattice.store-test
-    holon.lattice.routing-test
-    holon.scope.discover-test
-    holon.scope.runtime-test
-    holon.model.unified-test
-    holon.controller-test
-    holon.controller-csr4-test
-    holon.growth-csr5-test
-    holon.adaptive-encoder-csr6-test
-    holon.feature-provider-csr7-test
-    holon.architecture-eow1-test
-    holon.architecture-eow2-test
-    holon.architecture-eow3-test
-    holon.architecture-eow4-test
-    holon.architecture-eow5-test
-    holon.architecture-eow6-test
-    holon.architecture-eow7-test
-    holon.architecture-eow8-test
-    holon.architecture-eow10-test
-    holon.architecture-eow11-test
-    holon.architecture-eow12-test
-    holon.architecture-eow14-test
-    holon.architecture-eow16-test
-    holon.architecture-eow17-test
-    holon.architecture-n4o-s1-test
-    holon.architecture-n4o-s2-test
-    holon.architecture-n4o-s3-test
-    holon.architecture-n4o-s4-test
-    holon.architecture-n4o-s5-test
-    holon.architecture-33c-test
-    holon.eval.suite-test
-    holon.layout-test
-    holon.source-hygiene-test
-    holon.telemetry-test
-    holon.sweep-test
-    holon.agent.features-test
-    holon.agent.value-test
-    holon.agent.policy-test
-    holon.agent.q-test
-    holon.agent.arbiter-test
-    holon.agent.credit-test
-    holon.agent.toys-test
-    holon.agent.curves-test
-    holon.agent.modulators-test
-    holon.agent.goals-test
-    holon.agent.preference-test
-    holon.agent.attention-test
-    holon.agent.context-split-test
-    holon.agent.state-test
-    holon.agent.robustness-test
-    holon.agent.robustness-round2-test
-    holon.agent.loop-test
-    holon.agent.efe-test
-    holon.agent.efe-reactive-test
-    holon.agent.habitual-test
-    holon.agent.agenda-test
-    holon.agent.curiosity-test
-    holon.agent.auxiliary-test
-    holon.agent.grounding-test
-    holon.agent.factored-modalities-test
-    holon.agent.unified-factored-core-test
-    holon.agent.emission-test
-    holon.agent.inference-test
-    holon.agent.inference-perception-test
-    holon.agent.inference-control-test
-    holon.agent.inference-policy-test
-    holon.agent.inference-learning-test
-    holon.agent.hierarchical-inference-test
-    holon.agent.graph-test
-    holon.agent.metastable-test
-    holon.agent.hierarchy-test
-    holon.agent.hierarchy-consolidation-test
-    holon.agent.hierarchy-planner-test
-    holon.agent.hierarchy-interrupts-test
-    holon.agent.spacetime-test
-    holon.agent.episodic-test
-    holon.agent.episodic-retrieval-test
-    holon.agent.working-context-test
-    holon.spatial-test
-    holon.region.input-test
-    holon.region.ids-test
-    holon.region.state-test
-    holon.region.affinity-test
-    holon.region.lifecycle-test
-    holon.region.codespace-test
-    holon.region.provenance-test
-    holon.region.calibration-test
-    holon.region.belief-test
-    holon.region.decision-test
-    holon.region.bridge-test
-    holon.region.checkpoint-test
-    holon.region.cross-domain-test
-    holon.spatial-online-test
-    holon.replay-equivalence-test
-    holon.sensory-test
-    holon.sensorimotor-test
-    holon.sensorimotor.runtime-test])
+(defn- namespaces
+  "All test namespaces below directory `root`."
+  [root]
+  (->> (file-seq (io/file root))
+       (map str)
+       (filter #(str/ends-with? % "_test.clj"))
+       (map #(subs % (inc (count root))))
+       (map #(-> (subs % 0 (- (count %) 4)) (str/replace "/" ".") (str/replace "_" "-") symbol))
+       sort))
 
-(defn -main [& _]
-  (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
-    (System/exit (if (zero? (+ fail error)) 0 1))))
+(def elsewhere
+  "Tests with a runner of their own: `jolt -M:slow-test`, and
+  `jolt -M:quality selftest`, which needs another library."
+  (conj (set slow/test-namespaces) 'holon.quality-test))
+
+(defn part
+  "Part `n` of `m` of `items`: every m-th one."
+  [items n m]
+  (keep-indexed (fn [i x] (when (= (rem i m) (dec n)) x)) items))
+
+(defn -main [& [share]]
+  (let [[n m] (if share (map parse-long (str/split share #"/")) [1 1])
+        all (remove elsewhere (namespaces "test"))
+        chosen (part all n m)
+        results (doall
+                 (for [test-ns chosen]
+                   (let [start (System/nanoTime)]
+                     (require test-ns)
+                     (assoc (t/run-tests test-ns)
+                            :ns test-ns :seconds (quot (- (System/nanoTime) start) 1000000000)))))
+        total (fn [k] (reduce + 0 (map #(get % k 0) results)))]
+    (println "\nslowest:" (vec (take 8 (map (juxt :seconds :ns) (sort-by (comp - :seconds) results)))))
+    (println "part" n "of" m ":" (count chosen) "of" (count all) "namespaces," (total :test) "tests,"
+             (total :fail) "failures," (total :error) "errors")
+    (System/exit (if (and (seq chosen) (zero? (+ (total :fail) (total :error)))) 0 1))))
