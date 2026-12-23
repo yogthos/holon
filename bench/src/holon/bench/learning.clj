@@ -93,6 +93,8 @@
   [act]
   {:actions 2 :max-steps 1
    :start (fn [n] {:cue (mod n 2) :view (mod (quot n 2) 8)})
+   ;; views that no training episode has
+   :start-unseen (fn [n] {:cue (mod n 2) :view (+ 8 (mod (quot n 2) 8))})
    :picture :view
    :feel :cue
    :move (fn [{:keys [cue] :as state} a]
@@ -105,8 +107,27 @@
   (assoc (memory-world act)
          :spoiled? (fn [{:keys [at]} roll] (and (pos? (long at)) (< (long roll) 64)))))
 
+(defn- both-world
+  "Two of the four combinations of picture and touch need the other action, so
+  neither sense tells anything alone."
+  [act]
+  {:actions 2 :max-steps 1
+   :start (fn [n] {:cue (mod n 2) :view (mod (quot n 2) 2)})
+   :picture :view
+   :feel :cue
+   :move (fn [{:keys [cue view] :as state} a]
+           {:state state :ended? true
+            :energy (if (= (bit-xor cue view) (act a)) fed starved)})})
+
+(defn- with-idle-touch
+  "The same world with a second sense that changes at random."
+  [make]
+  (fn [act] (assoc (make act) :feel (fn [_ roll] (mod roll 3)))))
+
 (def worlds {:cue cue-world :corridor corridor-world :memory memory-world :feel feel-world
-             :murky murky-world})
+             :murky murky-world :both both-world
+             :touched-corridor (with-idle-touch corridor-world)
+             :touched-memory (with-idle-touch memory-world)})
 
 (defn- make-world [id seed]
   ((get worlds id) (shuffled (+ 17 (long seed)) 2)))
@@ -129,18 +150,24 @@
 
 (defn- env-spec [world seed first-episode]
   (let [pictures (shuffled (+ 101 (long seed)) 16)
+        start (or (when (pos? (long first-episode)) (:start-unseen world)) (:start world))
+        feel (when-let [f (:feel world)]
+               (if (keyword? f)
+                 (fn [{:keys [state]}] (f state))
+                 (fn [{:keys [state episode t]}]
+                   (f state (draw (+ 41 (long seed)) (+ (* 16 (long episode)) (long t)) 1024)))))
         begin (fn [episode]
                 {:episode episode :t 0 :energy hungry
-                 :state ((:start world) (draw seed episode 1024))})
+                 :state (start (draw seed episode 1024))})
         view (fn [{:keys [state episode t]}]
                (let [frame (picture (nth pictures ((:picture world) state)))
                      roll (draw (+ 31 (long seed)) (+ (* 16 (long episode)) (long t)) 256)]
                  (if (and (:spoiled? world) ((:spoiled? world) state roll))
                    (spoil frame (draw (+ 37 (long seed)) (+ (* 16 (long episode)) (long t)) 1024))
                    frame)))
-        look (fn [{:keys [state energy] :as env}]
+        look (fn [{:keys [energy] :as env}]
                {:inputs (cond-> {:frame (view env)}
-                          (:feel world) (assoc :skin ((:feel world) state)))
+                          (:feel world) (assoc :skin (feel env)))
                 :need-values {:energy energy}})]
     {:initial (begin first-episode)
      :observe look

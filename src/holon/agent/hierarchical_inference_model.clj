@@ -38,9 +38,7 @@
   (into {} (map-indexed (fn [i id] [id (long i)]) ids)))
 
 (defn- state-id-at [registry i]
-  (if (and registry (some? (grounding/state-id registry i)))
-    (grounding/state-id registry i)
-    (long i)))
+  (grounding/slot-name registry i))
 
 (defn- active-state-indices [n action-model registry]
   (let [from-reg (when (map? registry)

@@ -20,8 +20,9 @@
   (doseq [id (keys learning/worlds) seed (range 4)]
     (let [policies (case id
                      :cue [identity #(- 1 %)]
-                     :corridor [(constantly 0) (constantly 1)]
-                     (:memory :feel :murky) [:cue #(- 1 (:cue %))])
+                     (:corridor :touched-corridor) [(constantly 0) (constantly 1)]
+                     :both [#(bit-xor (:cue %) (:view %)) #(- 1 (bit-xor (:cue %) (:view %)))]
+                     (:memory :feel :murky :touched-memory) [:cue #(- 1 (:cue %))])
           rates (map #(play-policy id seed 40 %) policies)]
       (is (= 1 (apply max rates)) (str id " has a perfect policy"))
       (is (> 1/2 (apply min rates)) (str id " punishes the opposite one")))))
@@ -80,3 +81,11 @@
       (is (seq (:new beliefs)))
       (is (every? #(< 0.9 %) (:new beliefs)) (str id " " (:new beliefs)))
       (is (< 0.95 (/ (reduce + (:known beliefs)) (count (:known beliefs))))))))
+
+(deftest the-agent-finds-out-which-sense-matters
+  (testing "only touch does: pictures never seen make no difference"
+    (let [{:keys [trained states]} (learning/run-seed :feel 710 {:train 48 :test 32})]
+      (is (= 1.0 trained))
+      (is (<= states 4))))
+  (testing "both do: neither is dropped"
+    (is (= 1.0 (:trained (learning/run-seed :both 710 {:train 60 :test 32}))))))
