@@ -490,14 +490,20 @@
   any other active state otherwise. Without it, labels learned from the
   posterior alone can drift away from the states the action model indexes.
   Evidence is relative to a uniform guess, so having more states is not in
-  itself surprising."
+  itself surprising.
+
+  A state that is met for the first time exists because nothing known fits.
+  There is no model yet of what it looks like, so older states would always
+  explain the sensation better. Then the name alone decides."
   [inf cfg ctx]
   (let [states (:state-ids inf)
         active (set (state-active-indices inf))
         observed (observation-state-id ctx)
         idx (when (some? observed)
               (first (keep-indexed (fn [i s] (when (= s observed) i)) states)))
-        r (double (:state-id-reliability cfg))
+        seen? (fn [i] (pos? (double (:n (em/state-node (:emission inf) i)))))
+        first-visit? (and idx (not (seen? idx)) (some seen? active))
+        r (if first-visit? (- 1.0 1.0e-9) (double (:state-id-reliability cfg)))
         n (count active)
         others (dec n)]
     (if (and idx (contains? active idx) (pos? others))

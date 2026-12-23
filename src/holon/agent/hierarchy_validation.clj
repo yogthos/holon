@@ -41,8 +41,11 @@
    :level-gamma 0.95
    :level-beam-width 4
    :option-exploration-weight 1.0
-   :failure-risk-weight 1.0
-   :damage-risk-weight 1.0
+   ;; Extra cost of options that failed or did damage. Off, because expected
+   ;; free energy already has both: failing in where the option leads, damage
+   ;; in what it does to the needs. Anything here counts them a second time.
+   :failure-risk-weight 0.0
+   :damage-risk-weight 0.0
    :goal-block-width 64
    :goal-active-bits 4
    :max-events 128

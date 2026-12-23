@@ -1,6 +1,7 @@
 (ns holon.bench.learning-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.bench.learning :as learning]))
+            [holon.bench.learning :as learning]
+            [holon.sensorimotor.runtime :as rt]))
 
 (def ^:private make-world (var-get (resolve 'holon.bench.learning/make-world)))
 (def ^:private env-spec (var-get (resolve 'holon.bench.learning/env-spec)))
@@ -54,3 +55,24 @@
                                                           :predictions? predictions?})))]
     (is (< 0.9 (score true)))
     (is (> 0.7 (score false)) "without predictions the choice is a guess")))
+
+(deftest the-agent-believes-it-is-where-it-is
+  ;; also in a state it meets for the first time, which nothing known fits
+  (doseq [id [:memory :corridor]]
+    (let [world (#'learning/make-world id 520)
+          start (rt/make-runtime (assoc (#'learning/agent-opts world 520 {})
+                                        :env (#'learning/env-spec world 520 0)))
+          beliefs (loop [r start i 0 known 0 out {:new [] :known []}]
+                    (if (= i 100)
+                      out
+                      (let [r (rt/step r) inf (:inference r)
+                            m (ffirst [(get-in inf [:learner :last-result :marginals])])
+                            k (.indexOf (vec (first (:level-ids inf))) (get-in r [:grounding :current-id]))
+                            states (count (get-in r [:grounding :registry :active]))]
+                        (recur r (inc i) states
+                               (if (and m (<= 0 k))
+                                 (update out (if (< known states) :new :known) conj (nth m k))
+                                 out)))))]
+      (is (seq (:new beliefs)))
+      (is (every? #(< 0.9 %) (:new beliefs)) (str id " " (:new beliefs)))
+      (is (< 0.95 (/ (reduce + (:known beliefs)) (count (:known beliefs))))))))
