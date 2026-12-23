@@ -151,6 +151,10 @@
               :stimulus-threshold 2
               :learn-threshold 7
               :perm-inc 0.04
+              ;; wins after which a column learns half as fast, nil for never.
+              ;; At a constant rate its code would follow the latest inputs
+              ;; for good, and what others learned about it would go stale
+              :settle-wins 20
               :perm-stable-inc 0.15
               :perm-dec 0.01
               :perm-punish 0.002
@@ -590,6 +594,7 @@
              :active-duty-cycles active-duty
              :overlap-duty-cycles overlap-duty
              :input-duty-cycles (double-array input-size)
+             :wins (double-array ncols)
              :timestep 0
              :inh-radius 1}]
      (assoc sp :inh-radius
@@ -792,6 +797,16 @@
           (aset out j (* pinc (- 1.0 (aget duty j)))))))
     out))
 
+(defn- settling-rates!
+  "How fast each column learns, by how often it has won. Counts this win."
+  ^doubles [^doubles wins ^longs active ^double settle]
+  (let [rates (double-array (alength wins))]
+    (dotimes [i (alength active)]
+      (let [col (aget active i) n (aget wins col)]
+        (aset rates col (/ settle (+ settle n)))
+        (aset wins col (+ n 1.0))))
+    rates))
+
 (defn step!
   "Process one input SDR (sorted long-array or collection of input bit ids).
   Returns [sp' info] with :active-columns (sorted SDR of column ids),
@@ -823,12 +838,15 @@
              ;; overlap >= stimulus-threshold and thus match a segment)
              pinc (double (:perm-inc prox))
              pdec (double (:perm-dec prox))
+             rates (when-let [settle (:settle-wins prox)]
+                     (settling-rates! (:wins sp) active (double settle)))
              conn (if (:learn? prox)
                     (let [stable (double (:perm-stable-inc prox))
                           conn (if (pos? (alength active))
                                  (conn/adjust-synapses-by-input
                                   conn active
-                                  (input-deltas (:input-duty-cycles sp) input pinc pdec))
+                                  (input-deltas (:input-duty-cycles sp) input pinc pdec)
+                                  rates)
                                  conn)
                           ;; optional stable-bit extra increment: active bits
                           ;; not distinguished in pure SP unless supplied later
@@ -934,7 +952,8 @@
         arrays (merge {:boosts (:boosts sp)
                        :active-duty-cycles (:active-duty-cycles sp)
                        :overlap-duty-cycles (:overlap-duty-cycles sp)
-                       :input-duty-cycles (:input-duty-cycles sp)}
+                       :input-duty-cycles (:input-duty-cycles sp)
+                       :wins (:wins sp)}
                       (into {} (for [k conn-long-keys] [(ckey k) (get conn k)]))
                       (into {} (for [k conn-double-keys] [(ckey k) (get conn k)])))
         meta {:version checkpoint-version
@@ -1081,6 +1100,10 @@
                      (= input-size (alength ^doubles a)))
         (throw (ex-info "spatial pooler checkpoint state array length mismatch"
                         {:key :input-duty-cycles :expected input-size}))))
+    (when-let [a (:wins arrays)]
+      (when-not (and (instance? double-array-class a) (= ncols (alength ^doubles a)))
+        (throw (ex-info "spatial pooler checkpoint state array length mismatch"
+                        {:key :wins :expected ncols}))))
     (doseq [k [:boosts :active-duty-cycles :overlap-duty-cycles]]
       (let [a (get arrays k)]
         (when-not (instance? double-array-class a)
@@ -1101,6 +1124,7 @@
      :active-duty-cycles (get arrays :active-duty-cycles)
      :overlap-duty-cycles (get arrays :overlap-duty-cycles)
      ;; checkpoints from before input rates were tracked start them afresh
+     :wins (or (:wins arrays) (double-array ncols))
      :input-duty-cycles (or (get arrays :input-duty-cycles)
                             (double-array input-size))
      :timestep (long (:timestep meta))

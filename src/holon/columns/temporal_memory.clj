@@ -714,6 +714,20 @@
                        (min threshold (long action-bits)))
     seg-ids))
 
+(defn- basal-threshold
+  "A threshold for as much of a code as is in use, see `with-code-share`."
+  ^long [tm k]
+  (let [threshold (long (param tm k))]
+    (if-let [share (:code-share tm)]
+      (max 1 (long (Math/round (* (double share) (double threshold)))))
+      threshold)))
+
+(defn with-code-share
+  "Thresholds are set for a full code. When only a share of the usual columns
+  is given to the memory, as much less is enough."
+  [tm share]
+  (if (= 1.0 (double share)) (dissoc tm :code-share) (assoc tm :code-share (double share))))
+
 (defn depolarize-cells
   "Calculate predictions from `basal-input` and `apical-input` (collections or
   sorted long-arrays), as ApicalTiebreakTemporalMemory.depolarizeCells."
@@ -723,11 +737,12 @@
         apical-in (as-arr apical-input)
         cpc (long (param tm :cells-per-column))
         cp (double (param tm :connected-permanence))
-        at (long (param tm :activation-threshold))
-        rbt (long (param tm :reduced-basal-threshold))
-        mt (long (param tm :min-threshold))
-        ap-at (long (or (param tm :apical-activation-threshold) at))
-        ap-mt (long (or (param tm :apical-min-threshold) mt))
+        at (basal-threshold tm :activation-threshold)
+        rbt (basal-threshold tm :reduced-basal-threshold)
+        mt (basal-threshold tm :min-threshold)
+        ap-at (long (or (param tm :apical-activation-threshold)
+                        (param tm :activation-threshold)))
+        ap-mt (long (or (param tm :apical-min-threshold) (param tm :min-threshold)))
         use-tiebreak (boolean (param tm :use-apical-tiebreak))
         use-mod (boolean (param tm :use-apical-modulation-basal-threshold))
         parts (basal-parts tm basal-in cp (min at rbt mt))
@@ -785,7 +800,7 @@
     (conn/map-segments-to-cells (:apical tm) active-ap)))
 
 (defn- basal-predicted-for-action [tm basal-in cp]
-  (let [at (long (param tm :activation-threshold))
+  (let [at (basal-threshold tm :activation-threshold)
         parts (basal-parts tm basal-in cp at)
         active-bas (require-action
                     (conn/indices-where (get-in parts [:context :connected]) at)

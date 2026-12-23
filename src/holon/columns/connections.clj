@@ -1091,9 +1091,10 @@
   "On each segment in `seg-ids`, change every synapse by the amount `deltas`
   holds for its presynaptic cell. Permanences are clipped to [0, 1] and any synapse that reaches
   0.0 is destroyed (unlinked from its segment and posting list, and its slot
-  can be reused). Mutates `conn` in place; only the returned value is valid
-  afterwards."
-  [conn ^longs seg-ids ^doubles deltas]
+  can be reused). `rates` holds a factor for each segment ID, 1 if it is nil.
+  Mutates `conn` in place; only the returned value is valid afterwards."
+  ([conn seg-ids deltas] (adjust-synapses-by-input conn seg-ids deltas nil))
+  ([conn ^longs seg-ids ^doubles deltas ^doubles rates]
   (check-conn! conn)
   (let [spp (pre-prev-array conn)
         ^longs sh (:seg-head conn)
@@ -1107,12 +1108,13 @@
         ^longs ssc (:seg-syn-count conn)
         n (alength seg-ids)]
     (dotimes [k n]
-      (let [id (aget seg-ids k)]
+      (let [id (aget seg-ids k)
+            rate (if (nil? rates) 1.0 (aget rates id))]
         (loop [e (aget sh id) head -1 cnt 0]
           (if (>= e 0)
             (let [next-e (aget sn e)
                   p (aget sper e)
-                  p' (f32 (max 0.0 (min 1.0 (+ p (f32 (aget deltas (aget sp e)))))))]
+                  p' (f32 (max 0.0 (min 1.0 (+ p (f32 (* rate (aget deltas (aget sp e))))))))]
               (if (> p' 0.0)
                 (do (aset sper e p')
                     (aset sn e head)
@@ -1121,7 +1123,7 @@
                     (recur next-e head cnt))))
             (do (aset sh id head)
                 (aset ssc id cnt)))))))
-  conn)
+   conn))
 
 (defn adjust-active-synapses
   "Like adjust-synapses, but only synapses whose presynaptic cell is active

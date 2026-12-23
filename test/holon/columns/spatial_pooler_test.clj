@@ -1,5 +1,6 @@
 (ns holon.columns.spatial-pooler-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
             [holon.columns.connections :as conn]
             [holon.columns.spatial-pooler :as sp]
             [holon.rng :as rng]
@@ -629,6 +630,45 @@
               (count (distinct (codes p)))))]
       (is (every? #(>= % 12) distinct-after) (pr-str distinct-after)))))
 
+(deftest a-column-learns-slower-the-more-it-has-won
+  (let [fresh #(sp/make-sp {:column-dimensions [4] :input-size 8 :activation-level 1.0
+                            :ff-init-frac 1.0 :ff-perm-init [0.5 0.5]
+                            :proximal {:stimulus-threshold 1 :grow? false :perm-inc 0.01
+                                       :perm-dec 0.01 :settle-wins 10}})
+        rare (fn [i] [(+ 1 (mod i 7))])
+        perm (fn [p] (get (seg-perm-map p 0) 1))
+        change (fn [p] (let [before (perm p)] (- before (perm (first (sp/step! p (rare 1)))))))
+        first-change (change (fresh))
+        p (reduce (fn [p i] (first (sp/step! p (rare i)))) (fresh) (range 1 91))
+        later-change (change p)]
+    (is (pos? first-change))
+    (is (< 0.05 (/ later-change first-change) 0.2) "10 / (10 + 91 wins) of the rate")))
+
+(deftest codes-settle-but-new-inputs-are-still-learned
+  (let [r (rng/make-rng 5)
+        looks (fn [n] (vec (repeatedly n #(vec (sort (rng/sample-indices r 64 16))))))
+        old (looks 6) new (looks 6)
+        spoil (fn [look] (vec (sort (distinct (concat (drop 4 look) (rng/sample-indices r 64 4))))))
+        live (fn [p looks n] (reduce (fn [p i] (first (sp/step! p (spoil (looks (mod i 6)))))) p (range n)))
+        codes (fn [p looks] (mapv #(set (:active-columns (second (sp/step! p % false)))) looks))
+        shared (fn [as bs] (/ (reduce + (map #(double (count (set/intersection %1 %2))) as bs))
+                              (reduce + (map count as))))
+        run (fn [settle]
+              (let [p (sp/make-sp {:column-dimensions [256] :input-size 64 :activation-level 0.06
+                                   :ff-init-frac 0.5
+                                   :proximal {:stimulus-threshold 2 :learn-threshold 2 :settle-wins settle}})
+                    p (live p old 600) at-600 (codes p old)
+                    p (live p old 1200) at-1800 (codes p old)
+                    p (live p new 600)
+                    p (live p new 600)]
+                {:old-kept (shared at-600 at-1800)
+                 :new-apart (count (distinct (codes p new)))
+                 :new-robust (shared (codes p new) (codes p (mapv spoil new)))}))
+        settling (run 20) constant (run nil)]
+    (is (< 0.9 (:old-kept settling)))
+    (is (= 6 (:new-apart settling)))
+    (is (<= (- (:new-robust constant) 0.1) (:new-robust settling)) (pr-str settling constant))))
+
 (deftest constant-bits-teach-nothing
   (let [p0 (sp/make-sp {:column-dimensions [4] :input-size 8 :activation-level 1.0
                         :ff-init-frac 1.0 :ff-perm-init [0.5 0.5]
@@ -639,7 +679,9 @@
     (is (= (vec (:input-duty-cycles p))
            (vec (:input-duty-cycles (let [{:keys [meta data]} (sp/encode-sp p)]
                                       (sp/decode-sp meta data)))))
-        "input rates survive a checkpoint")))
+        "input rates survive a checkpoint")
+    (is (= [200.0 200.0 200.0 200.0]
+           (vec (:wins (let [{:keys [meta data]} (sp/encode-sp p)] (sp/decode-sp meta data))))))))
 
 
 (deftest decode-sp-defaults-missing-legacy-seg-last-used
