@@ -73,7 +73,8 @@ schema versions and malformed observations.
   band energies (normalized relative shape) and amplitude-weighted onset
   deltas. Blocks: `:energy` (RMS bucket), `:bands`, `:onset`; events report
   onset bands/strength. No external dependencies; decoder returns bucket
-  estimates and onset bands.
+  estimates and onset bands. Channels are averaged for these. With `:binaural`
+  two channels are the ears of a head, see below.
 - `holon.sensory.network/sample-adapter` — numeric sample/window stream:
   `:value`, signed `:delta`, `:count`, `:rate` SDRs plus mean/min/max/spread
   scalars and step-change events.
@@ -143,6 +144,53 @@ has not been tested; an earlier convolutional front end did not help
 
 The whole agent can use them: in the `:things` world of
 `holon.bench.learning` only the way the stripes run tells what to do.
+
+## Where sounds come from
+
+`(audio/adapter {:channels 2 :binaural {} :frame-size 256 :hop 128})` takes the
+channels for the left and the right ear. Each input says how far the head is
+turned to the right, in radians: `{:samples [l r l r ...] :yaw 0.5}`. Without
+`:yaw` the head is where it was. `holon.sensory.binaural` has the model.
+
+- The far ear hears a sound later, which is a shift in phase, and softer, as it
+  is in the shadow of the head. The first counts below 1500 Hz, the second
+  mostly for high sounds. The head is a sphere (Brown and Duda 1998).
+- A sound ahead and its mirror image behind give the same cues. So the adapter
+  has a belief over 72 directions, in the frame that the head turns in, and
+  every frame of sound adds what it tells from where the head is. A mirror image
+  moves when the head turns and the source does not, so a turn tells which is
+  which.
+- Blocks: `:time-difference` and `:level-difference` (per band) are the cues.
+  `:direction` has bits for every direction a source may be in, two while front
+  and back are open. `:bearing` is the same as seen from the head.
+- Scalars `:source-direction`, `:source-bearing` and `:source-certainty` are of
+  the likeliest source. All are in the metadata under `:sources`.
+- `:elsewhere? true` in an input says that the agent was put somewhere else. The
+  belief starts anew. Else it fades slowly (`:forget`).
+
+`binaural/hear` makes what two ears hear of a sound, for simulated worlds.
+
+150 random directions each, 64 ms of white noise per head position:
+
+| | median error | front and back told apart |
+|---|---:|---:|
+| still head | | 53 % |
+| one turn by 10 degrees | 1.0 | 100 % |
+| one turn by 30 degrees | 0.9 | 100 % |
+| the same, head 15 % smaller than believed | 3.2 | 100 % |
+| the same, noise in each ear 10 dB below the sound | 2.6 | 98 % |
+| the same, noise 3 dB below | 17.8 | 67 % |
+
+Front and back are counted for sources more than 15 degrees from the side.
+These numbers are from the simulated head, which is also the one believed in,
+apart from its size. Real recordings have not been tried.
+
+Limits: it is made for one source, and several at once have not been tried.
+Height, the outer ear and echoes are not modelled. Nor is noise nearly as loud
+as the sound, so more turns do not help against it.
+
+In the `:sounds` world of `holon.bench.learning` food is where the sound is,
+ahead or behind. The agent learns to turn its head first and then go.
 
 ## Composition, fusion and engine integration
 
