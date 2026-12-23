@@ -8,6 +8,12 @@
 (def ^:private solid (merge {:up [0 0 1] :down [0 0 -1]}
                             (into {} (map (fn [[k v]] [k (conj v 0)])) compass)))
 
+(defn- along
+  "A step forward and one back in each of `n` dimensions."
+  [n]
+  (into {} (for [i (range n) [s by] [["more" 1] ["less" -1]]]
+             [(keyword (str s i)) (assoc (vec (repeat n 0)) i by)])))
+
 (defn- walk
   "What an agent acting at random senses. Places look like one of `pool`
   things, some are blocked, and some actions fail without notice."
@@ -46,7 +52,9 @@
            ["walls and slips" compass 2 {:size 10 :pool 20 :steps 1100 :walls 0.1 :slips 0.1} 4]
            ["8 actions" many 2 {:size 10 :pool 20 :steps 4200 :walls 0.1} 3]
            ["a line" {:next [1] :previous [-1]} 1 {:size 20 :pool 10 :steps 600} 4]
-           ["3 dimensions" solid 3 {:size 5 :pool 20 :steps 4200} 3]]]
+           ["3 dimensions" solid 3 {:size 5 :pool 20 :steps 4200} 3]
+           ["4 dimensions" (along 4) 4 {:size 3 :pool 40 :steps 8400} 3]
+           ["5 dimensions" (along 5) 5 {:size 3 :pool 40 :steps 8400} 3]]]
     (let [learners (map #(learn (displacement/make-learner) (walk % actions world)) (range 4))
           sure (filter displacement/sure? learners)]
       (println "displacements," what "- sure" (count sure) "of 4, worst error"

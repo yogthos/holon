@@ -40,6 +40,14 @@
   Where an action was blocked is part of the map. What was sensed before the
   effect of the actions was known is gone through once more when it is.
 
+  Time is a dimension of every frame. It goes on by itself, and no path leads
+  back in it, so it is not used to recognize a place: that is known at any
+  time. But every place holds when it was seen last, and how long what is
+  there tends to last is learned, for each place, from coming back to it. So
+  finding something else at a place that often changes, or was not seen for
+  long, hardly speaks against being there, and where nothing ever changes it
+  does. See `lasts`.
+
   `imagine` says what an action would lead to, without changing anything.
 
   Limit: a frame ends only where movement does not explain what is sensed, as
@@ -96,7 +104,7 @@
    (let [config (merge defaults opts)]
      (blank {:config config
              :learner (displacement/make-learner (:displacement config))
-             :actions [] :tried {} :unchanged {} :next-frame 1 :sensed nil}))))
+             :actions [] :tried {} :unchanged {} :next-frame 1 :sensed nil :now 0}))))
 
 (defn- fits?
   "Whether `sensed` is what was `expected`: neither has much that the other
@@ -128,14 +136,37 @@
   [tracker id at]
   (not-empty (lc/expected-features (:column (column-at tracker id at)))))
 
+(defn- lasts
+  "How likely a place still looks as it did when it was seen last, at `now`.
+  Changes come at a rate. It is taken to be that of all places together, until
+  the place itself was seen to change more or less often than that."
+  ^double [{:keys [changes]} {:keys [when changed watched]} now]
+  (if (nil? when)
+    1.0
+    (let [[all steps] (or changes [0 0])
+          usual (/ (+ 0.5 (double all)) (+ 1000.0 (double steps)))
+          rate (/ (+ 1.0 (double (or changed 0))) (+ (/ 1.0 usual) (double (or watched 0))))]
+      (Math/exp (- (* rate (Math/max 0.0 (- (double now) (double when)))))))))
+
+(defn- witness
+  "A place of a frame was seen at time `t`, and had changed since, or not."
+  [tracker id k t changed?]
+  (let [{before :when} (get-in tracker [:places id k])
+        passed (if before (max 0 (- (long t) (long before))) 0)]
+    (cond-> tracker
+      before (update-in [:places id k] #(cond-> (assoc % :when (max (long t) (long before)))
+                                          true (update :watched (fnil + 0) passed)
+                                          changed? (update :changed (fnil inc 0))))
+      before (update :changes (fn [[n steps]] [(+ (long (or n 0)) (if changed? 1 0)) (+ (long (or steps 0)) passed)])))))
+
 (defn- learn-place
-  "Store what is sensed at `at` in frame `id`."
-  [tracker id at sensed]
+  "Store what is sensed at `at` in frame `id`, at time `t`."
+  [tracker id at sensed t]
   (let [column (fc/sense (column-at tracker id at) sensed {:learn? true})]
     (-> tracker
         (assoc :column column)
         (update-in [:places id (place-key at)] merge
-                   {:at at :sensed sensed
+                   {:at at :sensed sensed :when t
                     :cells (vec (lc/learning-location-cells (:column column)))}))))
 
 (defn- recall
@@ -198,7 +229,7 @@
     (Math/pow (/ (+ 1.0 (double wrong)) (+ 2.0 (double met))) (double (or bumps 1)))))
 
 (defn- note-place [position at sensed & [instead?]]
-  (assoc-in position [:notes (place-key at)] {:at at :sensed sensed :instead? (boolean instead?)}))
+  (assoc-in position [:notes (place-key at)] {:at at :sensed sensed :instead? (boolean instead?) :when (:now position)}))
 
 (defn- blocked-rate
   "How often this action changes nothing."
@@ -221,11 +252,17 @@
   likelihoods relative to how common the sensation is, so finding something at
   a place not known yet counts nothing either way."
   [{:keys [learner] :as tracker} expect {:keys [frame at fitted notes] :as position} action sensed]
-  (let [hit (double (get-in tracker [:config :hit]))
+  (let [position (assoc position :now (:now tracker))
+        hit (double (get-in tracker [:config :hit]))
         to (displacement/after learner at action)
         k (place-key to)
         noted (get-in notes [k :sensed])
         there (or noted (when frame (expect frame to)))
+        ;; what is there may have changed since it was seen
+        same (if noted
+               (lasts tracker (get notes k) (:now tracker))
+               (lasts tracker (get-in tracker [:places frame k]) (:now tracker)))
+        as-expected (fn [by-chance] (+ (* same hit) (* (- 1.0 same) (double by-chance))))
         leads-away? (not= k (place-key at))
         still? (and leads-away? (= sensed (:sensed tracker)))
         wall? (and leads-away? (known-wall? tracker position action))
@@ -246,7 +283,7 @@
       (and still? wall? (not (and (seq there) (fits? tracker there sensed)))) [stayed]
 
       (fits? tracker there sensed)
-      (let [evidence (Math/log (/ hit (chance tracker there)))]
+      (let [by-chance (chance tracker there) evidence (Math/log (/ (double (as-expected by-chance)) by-chance))]
         (cond-> [(cond-> (update moved :lead + evidence)
                    ;; A place that was just visited is no proof that the agent
                    ;; is where it thinks: it may think so because of that place.
@@ -261,7 +298,8 @@
 
       still? [stayed]
 
-      :else (let [evidence (- miss (Math/log (- 1.0 (chance tracker there))))]
+      :else (let [by-chance (chance tracker there)
+                  evidence (Math/log (/ (- 1.0 (double (as-expected by-chance))) (- 1.0 by-chance)))]
               [(-> moved
                    (update :odds + evidence)
                    (update :lead + evidence)
@@ -363,10 +401,13 @@
   "Add the map of `b` to that of `a`."
   [{:keys [learner frame positions] :as tracker} a b relation]
   (let [there #(displacement/related learner relation %)
-        tracker (reduce (fn [t {:keys [at sensed walls]}]
-                          (let [to (there at) k (place-key to)]
+        tracker (reduce (fn [t {:keys [at sensed walls changed watched] seen :when}]
+                          (let [to (there at) k (place-key to) other (get-in t [:places a k])]
                             (cond-> t
-                              (nil? (get-in t [:places a k])) (learn-place a to sensed)
+                              ;; of two times a place was seen, the later one counts
+                              (or (nil? other) (< (long (:when other 0)) (long (or seen 0)))) (learn-place a to sensed (or seen 0))
+                              true (update-in [:places a k] #(-> % (update :changed (fnil + 0) (or changed 0))
+                                                                 (update :watched (fnil + 0) (or watched 0))))
                               (seq walls) (update-in [:places a k :walls] #(merge walls %)))))
                         tracker (map val (sort-by key (get-in tracker [:places b]))))
         tracker (reduce (fn [t k] (update t k dissoc b)) tracker [:frames :origins :places :extent])]
@@ -393,10 +434,11 @@
     (let [there #(displacement/related learner relation %)
           placed (fn [t to] (get-in t [:places frame (place-key to)]))
           before (count (get-in tracker [:places frame]))
-          tracker (reduce (fn [t [_ {:keys [at sensed instead?]}]]
-                            (let [to (there at) new? (nil? (placed t to))]
+          tracker (reduce (fn [t [_ {:keys [at sensed instead?] seen :when}]]
+                            (let [to (there at) before (placed t to) new? (nil? before) seen (or seen (:now t))]
                               (cond-> t
-                                (or instead? new?) (learn-place frame to sensed)
+                                (and (not new?) (or instead? (fits? t (:sensed before) sensed))) (witness frame (place-key to) seen (boolean instead?))
+                                (or instead? new?) (learn-place frame to sensed seen)
                                 new? (assoc-in [:extent frame :steps] 0))))
                           tracker (sort-by key notes))
           tracker (reduce (fn [t [_ {:keys [at action blocked?]}]]
@@ -448,7 +490,7 @@
                     (update :extent #(assoc (select-keys % kept) id {:steps 0}))
                     (update :next-frame inc)
                     (assoc :column (assoc column :column (last starts))))
-        tracker (learn-place tracker id here sensed)]
+        tracker (learn-place tracker id here sensed (:now tracker))]
     (-> tracker
         (assoc-in [:frames id] (fc/thing-cells (:column tracker)))
         (in-frame id here))))
@@ -481,7 +523,7 @@
         ;; a map of its own, from here on
         own (or continued
                 (let [here (displacement/origin learner)]
-                  [(note-place (position-at nil here sure) here sensed)]))
+                  [(note-place (assoc (position-at nil here sure) :now (:now tracker)) here sensed)]))
         {:keys [notes] :as mine} (first own)
         certain? (settled? tracker own)
         by-place (fn [id at] (get-in tracker [:places id (place-key at) :sensed]))
@@ -552,7 +594,12 @@
       (-> tracker
           (assoc :positions [(cond-> best learn? (assoc :notes {} :walls {}))])
           (update-in [:extent frame :steps] inc)
-          (absorb best [(pop (displacement/origin learner)) 0] learn?))
+          (absorb best [(pop (displacement/origin learner)) 0] learn?)
+          (as-> t (let [k (place-key (:at best))]
+                    ;; a place found as it was
+                    (if (and learn? (:frame t) (not (contains? (:notes best) k)) (= frame (:frame t)))
+                      (witness t frame k (:now t) false)
+                      t))))
       :else (assoc tracker :positions after))))
 
 (defn- leave-frame
@@ -595,15 +642,18 @@
      (throw (ex-info "the frame tracker senses a minicolumn it does not have"
                      {:minicolumn bad :minicolumns (:minicolumns config)})))
    (let [sensed (vec sensed)
+         tracker (update tracker :now (fnil inc 0))
          learner' (if learn? (displacement/observe learner action sensed) learner)
          tracker (assoc tracker :learner learner')]
      (cond
        (not (displacement/sure? learner')) (assoc tracker :sensed sensed)
        (= (:revision learner) (:revision learner')) (place tracker action sensed learn?)
        ;; any places were stored under other displacements: map them again
-       :else (reduce (fn [t [a s]] (place t a s true))
-                     (assoc (blank tracker) :sensed nil)
-                     (displacement/record learner' (:replay config)))))))
+       :else (let [record (displacement/record learner' (:replay config))
+                 now (long (:now tracker))]
+             (reduce (fn [t [a s]] (place (update t :now inc) a s true))
+                     (assoc (blank tracker) :sensed nil :changes nil :now (- now (count record)))
+                     record))))))
 
 ;; ---------------------------------------------------------------- using the map
 
@@ -646,7 +696,7 @@
                                               [a (if (contains? places to) (k->name to) :unmapped)]))))
                                   actions)]
                  [(k->name k)
-                  {:at at :sensed sensed
+                  {:at at :sensed sensed :lasts (lasts tracker (get places k) (:now tracker))
                    :next (into {} (map (fn [[a to]] [a (if (get walls a) (k->name k) to)])) beyond)
                    :perhaps (into {} (keep (fn [[a to]]
                                              (when (get walls a) [a [to (doubt tracker (get bumps a))]])))
