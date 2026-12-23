@@ -10,8 +10,8 @@
 
   Values are found by sweeping backwards over the map (Paul et al. 2023,
   arXiv:2307.00504), which costs places x actions per sweep. Places off the
-  map count as an average place that nothing is known about, so that going to
-  look is worth something, and more so if nothing better is known.
+  map count as an average place that nothing is known about. Going to look is
+  worth what it teaches: what is there, and what it does to the agent.
 
   What a sensation leads to is counted per look, not per place. That applies
   at once to a new place that looks the same, and it is wrong where the same
@@ -141,6 +141,9 @@
         value'
         (recur (inc i) value')))))
 
+(defn- entropy ^double [ps]
+  (- (double (reduce + 0.0 (map (fn [p] (let [p (double p)] (if (pos? p) (* p (Math/log p)) 0.0))) ps)))))
+
 (defn- mass ^double [belief] (double (reduce + 0.0 (vals belief))))
 
 (defn- split
@@ -197,8 +200,17 @@
             predict (predictor state model prefs)
             counts-of (memoize (fn [sensed] (get-in state [:looks (look-of state sensed) :counts])))
             arriving (memoize (fn [counts] (total (predict counts plain))))
-            cost (assoc (update-vals places #(arriving (counts-of (:sensed %))))
-                        :unmapped (arriving nil))
+            look-at (memoize (fn [k] (let [sensed (:sensed (places k))] (or (look-of state sensed) sensed))))
+            ;; Going where the map ends teaches what is there: as much as one
+            ;; does not know what a place will look like. That is novelty of
+            ;; the map, as there is novelty of outcomes.
+            unseen (let [looks (conj (vals (frequencies (map look-at (keys places)))) 1)
+                         n (double (reduce + looks))]
+                     (* (double (or (:parameter-novelty-weight opts) 1.0))
+                        (entropy (map #(/ (double %) n) looks))))
+            met (assoc (update-vals places #(arriving (counts-of (:sensed %))))
+                       :unmapped (arriving nil))
+            cost (update met :unmapped #(- (double %) unseen))
             gamma (double (or (:gamma opts) efe-math/default-gamma))
             ;; once nothing is left to learn, off the map is as anywhere
             average (total (predict nil (merge plain efe-math/no-parameter-learning)))
@@ -207,7 +219,7 @@
             here (into {} (filter (comp pos? val)) here)
             actions (keys (:next (places likeliest)))
             plan {:places places :cost cost :value value :gamma gamma :actions actions
-                  :look-at (memoize (fn [k] (let [sensed (:sensed (places k))] (or (look-of state sensed) sensed))))
+                  :look-at look-at
                   :info-weight (double (or (:info-gain-weight opts) 1.0))}
             steps (long (:unsure-steps (:config state)))]
         {:here (still-to-come plan here 0)
@@ -217,5 +229,5 @@
                       (let [a (action-index action)]
                         [a {:step (predict (when-not (= :unmapped to) (counts-of (:sensed (places to))))
                                            (assoc opts :action a))
-                            :ahead (/ (- (acting plan here action steps) (double (cost to))) gamma)}])))
+                            :ahead (/ (- (acting plan here action steps) (double (met to))) gamma)}])))
                (:next (places likeliest)))}))))
