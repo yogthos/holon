@@ -67,6 +67,7 @@ schema versions and malformed observations.
   bucket-0 bits, so static frames produce empty change SDRs instead of
   constant background bits drowning moving targets; higher-threshold/moving
   behavior remains configurable. Decoding returns approximate tile grids.
+  `:features`, `:color` add more, see below.
 - `holon.sensory.audio/adapter` — framed mono/multichannel audio encoder with
   configurable `:frame-size`/`:hop` buffering, deterministic Goertzel spectral
   band energies (normalized relative shape) and amplitude-weighted onset
@@ -85,6 +86,63 @@ schema versions and malformed observations.
 All built-in blocks use modality `:visual`, `:audio` or `:network`; add any
 custom modality with a custom adapter spec. Doom frame/entity extraction and
 wiring stay under `demos/doom`, not this generic layer.
+
+## Structure in pictures
+
+Mean and contrast say nothing about what is inside a tile: upright and lying
+stripes give the same bits. `:features` of the visual adapter, a set and empty
+by default, adds blocks that do. `holon.sensory.image` has the operations.
+
+- `:wavelet` — the strongest bright and the strongest dark detail per tile, at
+  up to four `:scales`.
+- `:edges` — the strongest edge per tile in four directions. In each tile only
+  the main directions count, or every corner would show as a slope.
+- `:salient` — where the `:max-salient` points are that stand out most, by scale
+  and sign. The points are also in the metadata under `:salient`, strongest
+  first, for whoever wants to direct attention.
+
+With `:color :rgb` (3 channels) luminance is weighted by BT.601, and the
+wavelet also looks at the blue and red difference (`:wavelet-blue`,
+`:wavelet-red`). Edges use the gradients of all channels in any case, so a
+border between two colors of the same brightness is seen.
+
+Strength is relative to what is usual in the frame, with a floor. So the bits
+change little with the light, and an empty frame has none.
+
+The wavelet is the starlet, an undecimated B3 spline transform. Haar, as in
+wavescope, drops positions, so its values change when a thing moves by a pixel;
+it did worse below. A Mexican hat would do much the same, but the starlet is
+separable and its bands add up to the picture. Either is even: it peaks inside
+things and beside edges, never on them, hence the separate gradient.
+
+### Does it help?
+
+4835 ViZDoom frames of 80x60 in color, 240 episodes of random play in four
+scenarios. Five tasks: which fifth of the view the biggest monster or medikit
+is in, or what kind of monster it is. A classifier on the bits is trained on
+two thirds of the episodes. Mean balanced accuracy on the rest, for nearest
+neighbors by overlap and for a linear readout, on frames as they are, dimmed to
+60 %, and with noise (sd 0.04):
+
+| adapter | bits | neighbors: clean, dim, noise | linear: clean, dim, noise | mean |
+|---|---:|---|---|---:|
+| grey, as before | 192 | 0.43 0.36 0.44 | 0.46 0.38 0.47 | 0.42 |
+| three channels, as before | 768 | 0.60 0.37 0.55 | 0.57 0.43 0.58 | 0.52 |
+| grey, all features | about 360 | 0.74 0.69 0.67 | 0.81 0.70 0.69 | 0.72 |
+| `:color :rgb`, all features | about 990 | 0.78 0.75 0.69 | 0.82 0.76 0.70 | 0.75 |
+
+The features were chosen on other frames, except for color and the main
+directions. What kind of monster it is stays hard for the linear readout when
+the light is dim or noisy (0.34 to 0.52, where 0.33 is chance). Tried and left
+out: mean instead of peak per tile, mean chroma per tile, a finer grid of means
+(more bits, no better), and edges around the most salient points.
+
+This is about what the bits tell. Whether a Doom agent plays better with them
+has not been tested; an earlier convolutional front end did not help
+(`PHASE8-RESULTS.md`).
+
+The whole agent can use them: in the `:things` world of
+`holon.bench.learning` only the way the stripes run tells what to do.
 
 ## Composition, fusion and engine integration
 

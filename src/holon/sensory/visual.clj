@@ -10,9 +10,20 @@
   :luminance? and :luminance-channels); no semantic color transforms are
   assumed. Tile scalars use overlapping sliding-window multi-bit codes of
   :active-bits bits across :buckets positions so nearby values share bits and
-  decode returns an approximate scalar."
+  decode returns an approximate scalar.
+
+  Mean and contrast tell nothing about what is inside a tile. :features adds
+  blocks that do, see `holon.sensory.image`. They emit bits only where there is
+  something, and measure it against the contrast of the whole frame, so that
+  they change little with the light:
+  - :wavelet  the strongest bright and dark detail per tile and scale
+  - :edges    the strongest edge per tile and direction
+  - :salient  where the points that stand out most are, on a grid twice as
+              fine, by scale and whether bright or dark. The points themselves,
+              strongest first, are in the metadata."
   (:require [holon.sdr :as sdr]
-            [holon.sensory :as sensory]))
+            [holon.sensory :as sensory]
+            [holon.sensory.image :as image]))
 
 (set! *unchecked-math* true)
 
@@ -58,7 +69,35 @@
   (when-not (keyword? id)
     (sensory/fail! "visual :id must be a keyword" {:id id})))
 
+(def ^:private known-features #{:wavelet :edges :salient})
+
+(defn- default-scales
+  "Four, or as many as fit."
+  [{:keys [height width]}]
+  (min 4 (image/max-scales height width)))
+
+(defn- check-features [{:keys [features scales max-salient width height]}]
+  (when-not (and (set? features) (every? known-features features))
+    (sensory/fail! "visual :features must be a set of known features"
+                   {:features features :known known-features}))
+  (when (seq features)
+    (let [most (image/max-scales height width)]
+      (when-not (and (sensory/positive-int? scales) (<= (long scales) most))
+        (sensory/fail! "visual :scales must be positive and fit the frame"
+                       {:scales scales :most most})))
+    (when-not (sensory/positive-int? max-salient)
+      (sensory/fail! "visual :max-salient must be a positive integer"
+                     {:max-salient max-salient}))))
+
+(defn- check-color [{:keys [color channels luminance-channels]}]
+  (when-not (contains? #{nil :rgb} color)
+    (sensory/fail! "visual :color must be :rgb or absent" {:color color}))
+  (when (and color (not (and (= 3 channels) (nil? luminance-channels))))
+    (sensory/fail! "visual :color :rgb needs 3 channels and sets the luminance itself"
+                   {:channels channels :luminance-channels luminance-channels})))
+
 (defn- validate-opts [opts]
+  (check-frame-dims (merge {:channels 1} opts))
   (let [channels0 (long (:channels opts 1))
         buckets0 (long (:buckets opts 8))
         active-default (min 2 (max 1 (dec (max 2 buckets0))))
@@ -66,6 +105,8 @@
                   :value-range [0.0 1.0] :event-threshold 0.15
                   :change-threshold 0.01
                   :active-bits active-default :luminance? true
+                  :features #{} :max-salient 6
+                  :scales (default-scales opts)
                   :id :visual} opts)
         {:keys [width height channels grid buckets pooling value-range
                 event-threshold change-threshold id active-bits luminance?
@@ -77,16 +118,19 @@
                                  luma-ch))
             (sensory/fail! "visual :luminance-channels must be channel indices"
                            {:luminance-channels luma-ch :channels channels}))]
-    (check-frame-dims o)
     (check-grid grid width height)
     (check-look (assoc o :active-bits active-bits))
+    (check-color o)
+    (check-features o)
     {:id id :width (long width) :height (long height) :channels (long channels)
      :grid [(long cols) (long rows)] :buckets (long buckets) :pooling pooling
      :value-range [(double lo) (double hi)]
      :active-bits (long active-bits) :luminance? (boolean luminance?)
      :luminance-channels (mapv long luma-ch)
      :event-threshold (double event-threshold)
-     :change-threshold (double change-threshold)}))
+     :change-threshold (double change-threshold)
+     :color (:color o) :features (:features o)
+     :scales (:scales o) :max-salient (:max-salient o)}))
 
 (defn- normalize-value ^double [x [^double lo ^double hi]]
   (sensory/clamp01 (/ (- (double x) lo) (- hi lo))))
@@ -139,11 +183,29 @@
     (vec (for [ty (range rows) tx (range cols)]
            (tile-values* cfg data value-fn [tx ty (:pooling cfg)])))))
 
-(defn- pool-luma [cfg data]
+(defn- normalized
+  "All values of the frame in [0,1], channels interleaved."
+  ^doubles [cfg data]
+  (let [range (:value-range cfg)]
+    (double-array (map #(normalize-value % range) data))))
+
+(defn- luma-plane
+  "Brightness of normalized values `px`: weighted if they are RGB, else the
+  plain mean of the luminance channels."
+  ^doubles [{:keys [color channels luminance-channels]} ^doubles px]
+  (cond
+    color (image/luma px)
+    (= 1 channels) px
+    :else (double-array (for [i (range (quot (alength px) (long channels)))]
+                          (pixel-luma px channels i luminance-channels)))))
+
+(defn- pool-luma [cfg data luma]
   (let [luma-ch (:luminance-channels cfg)
         channels (:channels cfg)]
-    (pool-planes cfg data
-                 (fn [idx _ _] (pixel-luma data channels idx luma-ch)))))
+    (if (:color cfg)
+      (pool-planes (assoc cfg :value-range [0.0 1.0]) luma (fn [idx _ _] (nth luma idx)))
+      (pool-planes cfg data
+                   (fn [idx _ _] (pixel-luma data channels idx luma-ch))))))
 
 (defn- pool-channel [cfg data c]
   (let [channels (:channels cfg)]
@@ -218,6 +280,107 @@
                :change (mean-of change-vals)
                :max-change (reduce max 0.0 change-vals)}}))
 
+;; --- structure ---------------------------------------------------------------
+
+(def ^:private strength
+  "Tiles count as strong from `:floor` plus `:gain` times what is usual in the
+  frame. Where much is going on everywhere that would leave none, so it is
+  never more than the share `:reach` of the strongest."
+  {:floor 0.02 :gain 3.0 :reach 0.8})
+
+(defn- relative-strengths
+  "Values of some lanes of tiles that belong together, in [0,1): above a half
+  if strong. `usual` is the mean of the planes they are from."
+  [lanes usual]
+  (let [{:keys [floor gain reach]} strength
+        vals (vec (mapcat vec lanes))
+        half (max floor (min (+ floor (* gain (double usual)))
+                             (* reach (double (reduce max 0.0 vals)))))]
+    (mapv (fn [v] (/ (double v) (+ (double v) half))) vals)))
+
+(defn- tile-peaks ^doubles [{:keys [height width grid]} planes from sign]
+  (image/tile-peaks planes from height width (first grid) (second grid) sign))
+
+(defn- strength-block [cfg values]
+  (let [tiles (count values)]
+    {:modality :visual :width (* tiles (long (:buckets cfg)))
+     :sdr (tile-code-bits values tiles
+                          (assoc (select-keys cfg [:buckets :active-bits])
+                                 :threshold 0.5))}))
+
+(defn- frame-size ^long [{:keys [height width]}] (* (long height) (long width)))
+
+(defn- wavelet-block [cfg bands]
+  (let [n (frame-size cfg)]
+    (strength-block
+     cfg (vec (mapcat (fn [s]
+                        (let [from (* (long s) n)]
+                          (relative-strengths (map #(tile-peaks cfg bands from %) [1.0 -1.0])
+                                              (image/mean-size bands from n))))
+                      (range (:scales cfg)))))))
+
+(def ^:private directions 4)
+
+(def ^:private rival-share
+  "A direction counts in a tile if there is at least this much of it there,
+  next to the one there is most of. Else every corner would show as a slope."
+  0.5)
+
+(defn- main-directions
+  "Tile peaks per direction, 0 for those that do not count."
+  [{:keys [height width grid] :as cfg} planes]
+  (let [n (frame-size cfg)
+        amounts (mapv #(vec (image/tile-means planes (* (long %) n) height width (first grid) (second grid)))
+                      (range directions))
+        most (apply mapv max amounts)]
+    (map-indexed (fn [d amount]
+                   (map (fn [peak a top] (if (< (double a) (* rival-share (double top))) 0.0 peak))
+                        (tile-peaks cfg planes (* (long d) n) 1.0) amount most))
+                 amounts)))
+
+(defn- edges-block [cfg px]
+  (let [n (frame-size cfg)
+        planes (image/edge-planes px (:height cfg) (:width cfg) (:channels cfg))
+        usual (* (double directions) (image/mean-size planes 0 (* (long directions) n)))]
+    (strength-block
+     cfg (relative-strengths (main-directions cfg planes) usual))))
+
+(defn- salient-cells ^long [{[cols rows] :grid}] (* 4 (long cols) (long rows)))
+
+(defn- salient-block [{:keys [height width grid scales] :as cfg} points]
+  (let [cols (* 2 (long (first grid))) rows (* 2 (long (second grid)))
+        cells (salient-cells cfg)]
+    {:modality :visual :width (* 2 (long scales) cells)
+     :sdr (sdr/sdr (map (fn [{:keys [x y scale bright?]}]
+                          (+ (* cells (+ (* 2 (long scale)) (if bright? 0 1)))
+                             (* cols (quot (* (long y) rows) (long height)))
+                             (quot (* (long x) cols) (long width))))
+                        points))}))
+
+(defn- structure
+  "The blocks asked for with :features, and the salient points if those were."
+  [{:keys [features height width scales color max-salient] :as cfg} px luma]
+  (let [bands #(image/wavelet-bands % height width scales)
+        detail (when (some features [:wavelet :salient]) (bands luma))
+        points (when (:salient features) (image/salient detail height width max-salient))]
+    {:points points
+     :blocks (cond-> {}
+               (:wavelet features) (assoc :wavelet (wavelet-block cfg detail))
+               (and color (:wavelet features))
+               (assoc :wavelet-blue (wavelet-block cfg (bands (image/chroma px 0)))
+                      :wavelet-red (wavelet-block cfg (bands (image/chroma px 1))))
+               (:edges features) (assoc :edges (edges-block cfg px))
+               (:salient features) (assoc :salient (salient-block cfg points)))}))
+
+(defn- structure-widths [{:keys [features scales color grid buckets] :as cfg}]
+  (let [tiles (* (long (first grid)) (long (second grid)))
+        wavelet (* 2 (long scales) tiles (long buckets))]
+    (cond-> {}
+      (:wavelet features) (assoc :wavelet wavelet)
+      (and color (:wavelet features)) (assoc :wavelet-blue wavelet :wavelet-red wavelet)
+      (:edges features) (assoc :edges (* (long directions) tiles (long buckets)))
+      (:salient features) (assoc :salient (* 2 (long scales) (salient-cells cfg))))))
+
 (defn- motion-event [cfg changes]
   (let [threshold (:event-threshold cfg)
         ids (vec (for [i (range (count changes))
@@ -230,7 +393,10 @@
 
 (defn- observe-frame [cfg state input]
   (let [data (validate-frame cfg input (sensory/raw-values input [:data :frame] "visual input needs numeric frame data"))
-        luma (pool-luma cfg data)
+        px (when (or (:color cfg) (seq (:features cfg))) (normalized cfg data))
+        plane (when px (luma-plane cfg px))
+        luma (pool-luma cfg data plane)
+        structure (when (seq (:features cfg)) (structure cfg px plane))
         ch-tiles (mapv #(pool-channel cfg data %) (range (long (:channels cfg))))
         prev-luma (:prev-luma state)
         prev-ch (:prev-channels state)
@@ -245,18 +411,20 @@
         events (motion-event cfg luma-changes)
         frame-idx (inc (long (:frames state 0)))]
     [{:prev-luma luma :prev-channels ch-tiles :frames frame-idx}
-     {:blocks (:blocks raw)
+     {:blocks (merge (:blocks raw) (:blocks structure))
       :scalars (assoc summary :frame-index frame-idx)
       :events events
-      :metadata {:width (:width cfg) :height (:height cfg)
-                 :channels (:channels cfg) :grid (:grid cfg)
-                 :buckets (:buckets cfg) :pooling (:pooling cfg)
-                 :active-bits (:active-bits cfg)
-                 :luminance? (:luminance? cfg)
-                 :luminance-channels (:luminance-channels cfg)
-                 :value-range (:value-range cfg)
-                 :change-threshold (:change-threshold cfg)
-                 :tile-count (count luma)}}]))
+      :metadata (cond-> {:width (:width cfg) :height (:height cfg)
+                         :channels (:channels cfg) :grid (:grid cfg)
+                         :buckets (:buckets cfg) :pooling (:pooling cfg)
+                         :active-bits (:active-bits cfg)
+                         :luminance? (:luminance? cfg)
+                         :luminance-channels (:luminance-channels cfg)
+                         :value-range (:value-range cfg)
+                         :change-threshold (:change-threshold cfg)
+                         :tile-count (count luma)}
+                  structure (assoc :scales (:scales cfg))
+                  (:points structure) (assoc :salient (:points structure)))}]))
 
 (defn- decode-tile-block [obs block-id tiles buckets active]
   (let [bits (:sdr (get-in obs [:blocks block-id]))
@@ -269,6 +437,18 @@
                0.0
                (let [start (- (long (reduce min hits)) prefix)]
                  (sensory/clamp01 (/ (double start) (double span))))))))))
+
+(defn- decode-structure
+  "Relative strengths per tile, 0 where nothing was worth a bit."
+  [obs tiles buckets active]
+  (let [scales (long (get-in obs [:metadata :scales] 0))
+        grids (fn [id n]
+                (mapv vec (partition tiles (decode-tile-block obs id (* (long n) (long tiles)) buckets active))))
+        wavelet (fn [id] (mapv (fn [[bright dark]] {:bright bright :dark dark})
+                               (partition 2 (grids id (* 2 scales)))))
+        blocks (:blocks obs)]
+    (cond-> (into {} (for [id [:wavelet :wavelet-blue :wavelet-red] :when (blocks id)] [id (wavelet id)]))
+      (:edges blocks) (assoc :edges (grids :edges directions)))))
 
 (defn- decode-visual [obs]
   (let [meta (:metadata obs)
@@ -285,11 +465,13 @@
                                                        tiles buckets active)
                           :change (decode-tile-block obs (block-id (ch-prefix c) "change")
                                                      tiles buckets active)}))]
-    {:grid grid
+    (merge
+     {:grid grid
      :mean (decode-tile-block obs :tile-mean tiles buckets active)
      :contrast (decode-tile-block obs :tile-contrast tiles buckets active)
      :change (decode-tile-block obs :tile-change tiles buckets active)
-     :channels ch-decode}))
+     :channels ch-decode}
+     (decode-structure obs tiles buckets active))))
 
 (defn adapter
   "Create a tiled visual adapter spec. Options: :id, :width, :height,
@@ -300,7 +482,12 @@
   :luminance? (default true; emit :tile-* blocks), :luminance-channels
   (channel indices used for luminance, default all channels). Each input
   channel gets its own channel-<c>-mean/contrast/change blocks; no color
-  transform or semantic channel rule is applied."
+  transform or semantic channel rule is applied unless :color is :rgb. Then
+  luminance is weighted as the eye does, and :wavelet also looks at how blue
+  and how red things are (:wavelet-blue, :wavelet-red).
+  :features, a set of :wavelet, :edges and :salient (default none), adds blocks
+  for what is inside the tiles; :scales (default 4, or what fits the frame) and
+  :max-salient (default 6) go with it."
   [opts]
   (let [cfg (validate-opts opts)
         tiles (* (first (:grid cfg)) (second (:grid cfg)))
@@ -320,7 +507,9 @@
               :change-threshold (:change-threshold cfg)
               :pooling (:pooling cfg) :luminance? (:luminance? cfg)
               :luminance-channels (:luminance-channels cfg)
-              :blocks (into {} (map (fn [id] [id block-width]) block-ids))}]
+              :color (:color cfg) :features (:features cfg)
+              :blocks (into (structure-widths cfg)
+                            (map (fn [id] [id block-width]) block-ids))}]
     {:id (:id cfg)
      :modalities [:visual]
      :describe desc

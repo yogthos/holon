@@ -18,10 +18,10 @@
          (* 0.6 (Math/sin (/ (* 2.0 3.141592653589793 (double f) (double i))
                              (double sr)))))))
 
-(defn- bench-visual [frames]
+(defn- bench-visual [frames features]
   (let [w 160 h 120
         spec (visual/adapter {:id :cam :width w :height h :grid [16 12]
-                              :buckets 8})
+                              :buckets 8 :features features})
         inst (sensory/open spec)
         inputs (vec (for [f (range frames)]
                       {:data (frame-data w h 1) :width w :height h}))
@@ -55,7 +55,8 @@
   ([] (run {:visual-frames 30 :audio-frames 100 :network-windows 200}))
   ([{:keys [visual-frames audio-frames network-windows]
      :or {visual-frames 30 audio-frames 100 network-windows 200}}]
-   {:visual (bench-visual visual-frames)
+   {:visual (bench-visual visual-frames #{})
+    :visual-structure (bench-visual visual-frames #{:wavelet :edges :salient})
     :audio (bench-audio audio-frames)
     :network (bench-network network-windows)}))
 
