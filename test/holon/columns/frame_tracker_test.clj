@@ -71,6 +71,34 @@
         (is (<= (* 0.95 (+ right wrong)) right))
         (is (<= (* 0.95 (reduce + (vals @tally))) (+ right (get @tally [:repeated true] 0))))))))
 
+(deftest walls-are-part-of-the-map
+  (let [world (make-world 7 {:rooms 1 :sides [6 6] :pool 20})
+        tally (atom {}) bumped (atom #{})
+        {:keys [tracker]}
+        (wander world compass (ft/make-tracker)
+                {:steps 1100
+                 :on-step (fn [{:keys [guess after action from to]}]
+                            (when (= from to)
+                              (when (and guess (@bumped [from action]))
+                                (swap! tally update (= (set guess) (set (look world 0 from))) (fnil inc 0)))
+                              (when (ft/located? after) (swap! bumped conj [from action]))))})
+        right (get @tally true 0) wrong (get @tally false 0)]
+    (println "frame tracker, walls bumped into before: right" right "wrong" wrong)
+    (is (= 1 (count (:frames tracker))))
+    (is (< 20 right))
+    (is (<= (* 0.9 (+ right wrong)) right) "imagining does not go through known walls")
+    (testing "and forgotten when the way is free"
+      (let [open (assoc-in world [:rooms 0] (merge (get-in world [:rooms 0])
+                                                   (into {} (for [y (range 6)] [[6 y] (mod (* 3 y) 20)]))))
+            guesses (atom {})]
+        (wander open compass tracker
+                {:steps 1100
+                 :on-step (fn [{:keys [guess from to]}]
+                            (when (and guess (= [5 6] (mapv first [from to])))
+                              (swap! guesses assoc (second from)
+                                     (= (set guess) (set (look open 0 to))))))})
+        (is (<= 4 (count (filter true? (vals @guesses)))))))))
+
 (deftest rooms-are-told-apart-and-known-again
   (let [results
         (for [seed [2 3 5]]
@@ -88,6 +116,17 @@
     (doseq [[_ named] results [_ by-room] named]
       (is (<= (* 0.97 (reduce + (vals by-room))) (reduce max (vals by-room)))
           "no frame stands for both rooms"))))
+
+(deftest a-small-room-is-a-frame-too
+  (let [world (make-world 8 {:rooms 2 :sides [3 3] :pool 20})
+        named (atom {})]
+    (wander world compass (ft/make-tracker)
+            {:steps 1200 :jump 200
+             :on-step (fn [{:keys [after room]}]
+                        (when (ft/located? after) (swap! named update-in [(:frame after) room] (fnil inc 0))))})
+    (println "frame tracker, two small rooms" @named)
+    (is (= 2 (count @named)))
+    (is (every? #(= 1 (count %)) (vals @named)))))
 
 (deftest a-place-that-changed-is-learned-again
   (let [world (make-world 5 {:rooms 1 :sides [6 6] :pool 20})
