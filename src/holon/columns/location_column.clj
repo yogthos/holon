@@ -49,6 +49,13 @@
    :initial-permanence 1.0 :connected-permanence 0.5
    :permanence-increment 0.1 :permanence-decrement 0.0})
 
+(defn recalled-by
+  "Module settings for sensations of `size` active minicolumns, so that a small
+  one can be recalled too."
+  [^long size]
+  (let [threshold (max 1 (min (long (:activation-threshold module-defaults)) (long (Math/ceil (* 0.8 size)))))]
+    {:activation-threshold threshold :learning-threshold threshold}))
+
 (defn make-column
   "`:modules` holds a config per grid module (see `grid-configs`).
   `:feature-params` overrides the feature layer, a pair memory whose basal

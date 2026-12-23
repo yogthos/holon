@@ -6,6 +6,7 @@
             [holon.agent.frame-plan :as fp]
             [holon.agent.grounding :as grounding]
             [holon.columns.frame-tracker :as ft]
+            [holon.columns.oriented-map-test :as oriented]
             [holon.columns.frame-tracker-test :refer [compass look make-world wander]]
             [holon.region.belief :as belief]
             [holon.rng :as rng]))
@@ -154,3 +155,54 @@
         largest (reduce max (map #(Math/abs (double %)) (vals cost)))]
     (is (= 4 (count actions)))
     (is (<= (Math/abs (- here (best 0 8))) (* largest 2.0 (Math/pow 0.5 8))))))
+
+(deftest a-need-sends-an-agent-that-turns-too
+  ;; food looks like nothing else, from any side
+  (let [food [0 5 5] food? #(= food (pop %))
+        {:keys [go start r actions] :as world}
+        (update (oriented/body 34 1 6) :looks into (map (fn [h] [(conj food h) 20]) (range 4)))
+        ate (fn [from to] (grounding/encode-observation-outcome
+                           schema {:need-deltas {:energy (if (and (food? to) (not= from to)) 0.5 0.0)}}))
+        names [:left :right :forward]
+        model (belief/make-action-model {:actions 3 :states 1 :outcome-schema schema :prior 1.0 :forget 1.0})
+        [tracker outcomes pose]
+        (loop [i 0 p start o (fp/make-outcomes) t (ft/observe (ft/make-tracker {:seed 34}) nil (oriented/sensed world start))]
+          (if (= i 2200) [t o p]
+              (let [a (actions (rng/next-int! r (count actions))) q (go p a) s (oriented/sensed world q)]
+                (recur (inc i) q (fp/observe o s (ate p q)) (ft/observe t a s)))))
+        steps-to (fn [from] (loop [front #{from} seen #{from} n 0]
+                              (if (some food? front) n
+                                  (let [next-front (set (remove seen (for [p front a names] (go p a))))]
+                                    (recur next-front (into seen next-front) (inc n))))))
+        prefs (fn [energy]
+                (grounding/log-preferences
+                 (grounding/preferences-from-needs
+                  schema needs {:energy energy}
+                  {:outcome-sizes {:energy {1 {:n 1 :mean 0.5} -1 {:n 1 :mean -0.5}}}})))
+        decide (fn [t energy]
+                 (let [opts (merge {:state 0 :preferences (prefs energy)} holon.agent.efe-math/no-parameter-learning)
+                       ahead (fp/outlook outcomes (ft/chart t) model opts (zipmap names (range)))]
+                   (names (:chosen (efe/select-action model (cond-> opts ahead (assoc :outlook ahead)))))))
+        away? (fn [p] (< 5 (long (steps-to p))))
+        walk (fn [energy tracker pose]
+               (let [shortest (steps-to pose)]
+                 (loop [t tracker p pose n 0]
+                   (if (or (food? p) (= n (+ 6 (long shortest)))) {:arrived? (food? p) :steps n :shortest shortest}
+                       (let [a (if (ft/chart t) (decide t energy) (names (rng/next-int! r 3))) q (go p a)]
+                         (recur (ft/observe t a (oriented/sensed world q) false) q (inc n)))))))
+        ;; wander on between walks, so that each begins elsewhere
+        begin (reductions (fn [[t p] _]
+                            (let [{t' :tracker p' :pose}
+                                  (loop [t t p p i 0]
+                                    (if (or (= i 300) (and (< 20 i) (ft/located? t) (away? p))) {:tracker t :pose p}
+                                        (let [a (actions (rng/next-int! r (count actions))) q (go p a)]
+                                          (recur (ft/observe t a (oriented/sensed world q) false) q (inc i)))))]
+                              [t' p']))
+                          [tracker pose] (range 8))
+        hungry (mapv (fn [[t p]] (walk 0.1 t p)) (rest begin))
+        sated (mapv (fn [[t p]] (walk 1.0 t p)) (rest begin))]
+    (println "frame plan, turning: hungry [steps shortest]" (mapv (juxt :steps :shortest :arrived?) hungry)
+             "| sated arrive" (count (filter :arrived? sated)))
+    (is (<= 7 (count (filter :arrived? hungry))))
+    (is (<= (reduce + (map :steps hungry)) (+ 8 (reduce + (map :shortest hungry)))))
+    (is (< (count (filter :arrived? sated)) (count (filter :arrived? hungry))))))
