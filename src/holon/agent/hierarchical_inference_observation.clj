@@ -96,14 +96,12 @@
       0.0)))
 
 (defn observation-packet
-  "Separate raw observation evidence from TM prior predictions and winner-cell
+  "Separate raw observation evidence from the TM's surprise and winner-cell
   trajectory context. Only :emission-bits may enter P(observation|state)."
   [inf ctx]
   (let [htm (:htm ctx)
         cpc (get-in htm [:params :cells-per-column] 1)]
     {:emission-bits (observe-bits inf ctx)
-     :predicted-columns (when (:predicted-cells htm)
-                          (columns-for-cells cpc (:predicted-cells htm)))
      :context-bits (vec (sort (distinct (map long (:winner-cells htm)))))
      :burst-rate (double (or (:activation-burst ctx) (burst-rate-for htm)))
      :prediction-error (prediction-error-for htm)}))
@@ -166,18 +164,16 @@
         raw (or (:active-state-indices inf) (range n))]
     (filterv #(and (integer? %) (<= 0 (long %) (dec (long n)))) raw)))
 
-(defn- state-block-ll [em state block bits predicted-bits]
-  (get (em/block-log-likelihoods
-        em state [block] bits {:predicted-bits predicted-bits})
-       (:id block) 0.0))
+(defn- state-block-ll [em state block bits]
+  (get (em/block-log-likelihoods em state [block] bits) (:id block) 0.0))
 
 (defn- block-attention
-  [{:keys [em active q block bits predicted-bits pi burst-rate prediction-error
+  [{:keys [em active q block bits pi burst-rate prediction-error
            observation-precision]}]
   (let [ll (reduce + 0.0
                    (for [s active]
                      (* (double (get q s 0.0))
-                        (state-block-ll em s block bits predicted-bits))))
+                        (state-block-ll em s block bits))))
         nll-rate (/ (max 0.0 (- (double ll)))
                     (double (max 1 (long (:width block 1)))))
         surprise (max (min 1.0 nll-rate)
@@ -199,8 +195,6 @@
                 :q (attention-belief inf ctx)
                 :block block
                 :bits bits
-                :predicted-bits (get-in ctx [:observation-packet
-                                              :predicted-columns])
                 :pi (double (or (:pi-control m) 1.0))
                 :burst-rate (get-in ctx [:observation-packet :burst-rate])
                 :prediction-error (get-in ctx [:observation-packet

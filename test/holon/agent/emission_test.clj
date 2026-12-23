@@ -206,12 +206,12 @@
                 :states {:s {:n 4.0 :counts {1 3.0}}}})
         blocks [{:id :a :offset 0 :width 4}
                 {:id :b :offset 4 :width 4}]
-        check (fn [observed predicted]
+        check (fn [observed]
                 (let [parts (em/block-log-likelihoods
-                             model :s blocks observed {:predicted-bits predicted})]
+                             model :s blocks observed)]
                   (is (approx? (em/log-likelihood model :s observed)
                                (reduce + 0.0 (vals parts)) 1.0e-12))))]
-    (check [] [])
-    (check [1] [])
-    (check [1 2] [7])
-    (check [] [1 7])))
+    (check [])
+    (check [1])
+    (check [1 2])
+    (check [2 7])))

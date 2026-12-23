@@ -44,6 +44,17 @@
     (is (= :x (cs/resolve st :x [])))
     (is (= :y (cs/resolve st :y (cells 0))))))
 
+;; Eight cells per context. The contexts of one case are the even ones.
+(deftest a-clear-part-of-a-context-is-enough
+  (let [st (live 1 80 (fn [_ c a] (= a (mod c 2))))
+        part (fn [n c] (take n (cells c)))
+        other (range 1000 1004)]
+    (is (= (cs/resolve st :x (cells 0)) (cs/resolve st :x (concat (part 5 0) other))))
+    (is (= :x (cs/resolve st :x (concat (part 3 0) other))) "too little to go by")
+    (is (= :x (cs/resolve st :x (concat (part 5 0) (part 4 1)))) "a mix of both cases")
+    (is (= (cs/resolve st :x (cells 0)) (cs/resolve st :x (concat (part 5 0) (part 4 2))))
+        "a mix within one case")))
+
 (deftest memory-of-contexts-is-bounded
   (let [st (reduce (fn [st c] (cs/observe st {:sensed :x :cells (cells c)
                                               :action 0 :result :fed}))

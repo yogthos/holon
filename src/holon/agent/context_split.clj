@@ -16,6 +16,7 @@
   {:concentration 0.5     ; Dirichlet prior on each kind of result
    :min-log-odds 3.0      ; about 20 to 1 in favour of splitting
    :match 0.8             ; share of a context's cells that must be present
+   :partial 0.5           ; enough if nothing matches better and nothing contradicts
    :agreement 0.9         ; share of matching evidence that names one group
    :max-contexts 64})
 
@@ -99,16 +100,34 @@
       (relabel entry groups)
       (dissoc entry :labels))))
 
+(defn- shares
+  "[share context-entry] for the known contexts: how much of each is present."
+  [entry cells]
+  (let [present (set cells)]
+    (map (fn [[_ c :as context]]
+           [(/ (double (count (filter present (:cells c))))
+               (double (max 1 (count (:cells c)))))
+            context])
+         (:contexts entry))))
+
 (defn- matching-contexts
   "Known contexts that these cells contain. An ambiguous memory activates the
   cells of several contexts at once, so several can match."
   [entry cells ^double match]
-  (let [present (set cells)]
-    (filter (fn [[_ c]]
-              (>= (/ (double (count (filter present (:cells c))))
-                     (double (max 1 (count (:cells c)))))
-                  match))
-            (:contexts entry))))
+  (keep (fn [[share context]] (when (>= (double share) match) context))
+        (shares entry cells)))
+
+(defn- resembling-contexts
+  "The contexts to go by: those that match, or else the one that is present in
+  part, with all that are at least half as present. Cells of unrelated contexts
+  hardly overlap, so a large part is no accident, but a mix of two is no answer."
+  [entry cells match partial-match]
+  (or (seq (matching-contexts entry cells (double match)))
+      (let [found (shares entry cells)
+            best (double (reduce max 0.0 (map first found)))]
+        (when (>= best (double partial-match))
+          (keep (fn [[share context]] (when (>= (* 2.0 (double share)) best) context))
+                found)))))
 
 (defn- find-context [entry cells match]
   (when-let [found (seq (matching-contexts entry cells match))]
@@ -119,11 +138,11 @@
   the contexts these cells may stand for agree on a group, otherwise `sensed`."
   [st sensed cells]
   (let [entry (get-in st [:states sensed])
-        {:keys [match agreement]} (:config st)
+        {:keys [match agreement partial]} (merge defaults (:config st))
         votes (when (and (:labels entry) (seq cells))
                 (reduce (fn [m [k c]]
                           (update m (get-in entry [:labels k]) (fnil + 0) (:n c)))
-                        {} (matching-contexts entry cells (double match))))
+                        {} (resembling-contexts entry cells match partial)))
         total (reduce + 0 (vals votes))
         [label n] (when (pos? (long total)) (apply max-key val (sort votes)))]
     (if (and label (>= (/ (double n) (double total)) (double agreement)))

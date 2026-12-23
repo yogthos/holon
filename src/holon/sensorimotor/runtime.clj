@@ -16,6 +16,7 @@
             [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
             [holon.agent.context-split :as context-split]
+            [holon.agent.fill-in :as fill-in]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
@@ -1501,6 +1502,22 @@
                 pending (context-split/observe
                          (assoc pending :result [(:outcome pending) state-id])))})))
 
+(defn- fill-in-sensation
+  "Lets what the sequence memory predicted stand in for a bad look."
+  [ecfg runtime features columns]
+  (when (:context-split? ecfg)
+    (let [tm (:htm runtime)
+          per-column (long (tm/get-cells-per-column tm))
+          [state seen] (fill-in/perceive
+                        (or (:fill-in runtime) (fill-in/make-state))
+                        {:features features :columns columns
+                         :predicted (into #{} (map #(quot (long %) per-column))
+                                          (tm/get-next-predicted-cells tm))
+                         :action (:prev-action runtime)
+                         :outcome (:outcome (:context-pending runtime))
+                         :learn? (learning? ecfg)})]
+      (assoc seen :state state))))
+
 (defn- close-context
   "Runtime keys for the step just taken: counted at once when the episode
   ended, otherwise kept until the next state is known."
@@ -1751,6 +1768,10 @@
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
         spatial-cols (or (:active-columns sp-info) features)
+        seen (fill-in-sensation ecfg runtime features spatial-cols)
+        features (:features seen features)
+        spatial-cols (:columns seen spatial-cols)
+        ctx0 (assoc ctx0 :features features)
         ctx1 (assoc ctx0 :spatial-pooler sp'
                     :spatial-columns spatial-cols
                     :stage-info {:spatial-pooler sp-info})
@@ -2150,16 +2171,20 @@
                                     prov-res
                                     (assoc :feature-providers (:diagnostics prov-res)
                                            :feature-sources (:sources prov-res))))
-        state1 (merge state1
-                      (close-context context action-id
-                                     (or deferred-outcome
-                                         (get-in grounding' [:last-grounded :outcome]))
-                                     ended?))
+        step-outcome (or deferred-outcome
+                         (get-in grounding' [:last-grounded :outcome]))
+        state1 (merge state1 (close-context context action-id step-outcome ended?))
+        fill-in-final (when-let [st (:state seen)]
+                        (if ended?
+                          (fill-in/finish st action-vector step-outcome
+                                          (and terminal? (learning? ecfg)))
+                          st))
         retrieval-final (when retrieval-tel
                           (assoc retrieval-tel :context-gain
                                  (double (:context-gain working-after-outcome 0.0))))
         state1 (cond-> state1
                  layout-final (assoc :spatial-layout layout-final)
+                 fill-in-final (assoc :fill-in fill-in-final)
                  frame-tracker' (assoc :frame-tracker frame-tracker'
                                        :frame-outcomes frame-outcomes')
                  hierarchy-final (assoc :hierarchy hierarchy-final)

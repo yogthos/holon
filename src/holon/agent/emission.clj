@@ -140,13 +140,13 @@
     (into {} (map (fn [s] [s (node-log-likelihood model (state-node model s) bs)])
                   states))))
 
-(defn- block-candidates [block bits touched predicted]
+(defn- block-candidates [block bits touched]
   (let [o (long (:offset block 0))
         w (long (:width block 0))
         in-block? (fn [j] (<= o (long j) (dec (+ o w))))]
     (vec (sort (distinct
                 (filter in-block?
-                        (concat bits touched predicted)))))))
+                        (concat bits touched)))))))
 
 (defn- block-log-likelihood [model node block candidates observed]
   (let [observed (set observed)
@@ -163,21 +163,17 @@
      background candidates)))
 
 (defn block-log-likelihoods
-  "Exact per-block Bernoulli log likelihood over observed, sparse touched and
-  optional predicted bits. Predicted bits are read-only error context and are
-  never written to emission counts. Computation is O(active + touched)."
-  ([model state blocks bits]
-   (block-log-likelihoods model state blocks bits nil))
-  ([model state blocks bits {:keys [predicted-bits]}]
-   (let [node (state-node model state)
-         observed (set (active-bits model bits))
-         touched (set (keys (:counts node)))]
-     (into {}
-           (for [block blocks
-                 :let [candidates (block-candidates
-                                   block observed touched predicted-bits)]]
-             [(:id block)
-              (block-log-likelihood model node block candidates observed)])))))
+  "Exact per-block Bernoulli log likelihood over observed and sparse touched
+  bits. Computation is O(active + touched)."
+  [model state blocks bits]
+  (let [node (state-node model state)
+        observed (set (active-bits model bits))
+        touched (set (keys (:counts node)))]
+    (into {}
+          (for [block blocks
+                :let [candidates (block-candidates block observed touched)]]
+            [(:id block)
+             (block-log-likelihood model node block candidates observed)]))))
 
 (defn novelty-log-likelihood
   "Virtual novelty-state log-likelihood at prior rate p0."

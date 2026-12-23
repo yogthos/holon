@@ -12,6 +12,9 @@
   - :corridor  walk to the food from anywhere. Needs transitions.
   - :memory    the first picture decides which way to turn later, after
                pictures that are always the same. Needs sequence memory.
+  - :murky     the same, with one view in four spoiled. Needs what is
+               predicted to stand in for what is seen badly.
+  - :feel      a small second sense decides, sight means nothing.
 
   Runner: jolt -A:bench -m holon.bench.learning [seeds] [train] [test] [world].
   Prints one EDN map."
@@ -96,7 +99,14 @@
            {:state state :ended? true
             :energy (if (= cue (act a)) fed starved)})})
 
-(def worlds {:cue cue-world :corridor corridor-world :memory memory-world :feel feel-world})
+(defn- murky-world
+  "The memory world, but a view is often spoiled in some way after the first."
+  [act]
+  (assoc (memory-world act)
+         :spoiled? (fn [{:keys [at]} roll] (and (pos? (long at)) (< (long roll) 64)))))
+
+(def worlds {:cue cue-world :corridor corridor-world :memory memory-world :feel feel-world
+             :murky murky-world})
 
 (defn- make-world [id seed]
   ((get worlds id) (shuffled (+ 17 (long seed)) 2)))
@@ -107,17 +117,33 @@
   (vec (for [y (range 4) x (range 4)]
          (if (bit-test (long i) (+ (* 2 (quot y 2)) (quot x 2))) 0.85 0.15))))
 
+(defn- spoil
+  "One of the four quarters shows something else, in shades no picture has."
+  [frame roll]
+  (let [quarter (mod roll 4)]
+    (vec (map-indexed (fn [i v]
+                        (if (= quarter (+ (* 2 (quot i 8)) (quot (mod i 4) 2)))
+                          (nth [0.35 0.6] (mod (quot roll (+ 4 (* 2 (mod i 2)) (* 4 (mod (quot i 4) 2)))) 2))
+                          v))
+                      frame))))
+
 (defn- env-spec [world seed first-episode]
   (let [pictures (shuffled (+ 101 (long seed)) 16)
         begin (fn [episode]
                 {:episode episode :t 0 :energy hungry
                  :state ((:start world) (draw seed episode 1024))})
-        look (fn [state energy]
-               {:inputs (cond-> {:frame (picture (nth pictures ((:picture world) state)))}
+        view (fn [{:keys [state episode t]}]
+               (let [frame (picture (nth pictures ((:picture world) state)))
+                     roll (draw (+ 31 (long seed)) (+ (* 16 (long episode)) (long t)) 256)]
+                 (if (and (:spoiled? world) ((:spoiled? world) state roll))
+                   (spoil frame (draw (+ 37 (long seed)) (+ (* 16 (long episode)) (long t)) 1024))
+                   frame)))
+        look (fn [{:keys [state energy] :as env}]
+               {:inputs (cond-> {:frame (view env)}
                           (:feel world) (assoc :skin ((:feel world) state)))
                 :need-values {:energy energy}})]
     {:initial (begin first-episode)
-     :observe (fn [env] (look (:state env) (:energy env)))
+     :observe look
      :step (fn [{:keys [episode t] :as env} {:keys [action]}]
              (let [{:keys [state energy ended?]} ((:move world) (:state env) action)
                    cut? (and (not ended?) (>= (inc t) (:max-steps world)))
@@ -127,7 +153,7 @@
                               (assoc env :state state :energy energy :t (inc t)))
                             :success? success?)
                 :terminal? ended? :truncated? cut?
-                :final-observation (when (or ended? cut?) (look state energy))
+                :final-observation (when (or ended? cut?) (look (assoc env :state state :energy energy :t (inc t))))
                 :need-values {:energy energy}
                 :transition {:action action}}))}))
 
