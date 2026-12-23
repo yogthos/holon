@@ -312,7 +312,7 @@
                                  :horizon 5 :beam-width 4})
             res1 (efe/rollout m6 {:state 0 :preferences [0.0 0.0]
                                   :horizon 5 :beam-width 1})]
-        (is (= 6 (count (:transition-matrices prep))))
+        (is (= 6 (count (:transition-rows prep))))
         (is (= 6 (count (:outcome-likelihoods prep))))
         (is (= 4 (:beam-width res)))
         (is (< (long (:evaluated-steps res)) 1000)

@@ -145,11 +145,23 @@
                 (assoc :prior-table (:prior-table opts)))]
     (with-meta model {prepared-cache-key (volatile! nil)})))
 
+;; Transition counts are kept as {index count}, index = (a*S + s)*S + s', for
+;; the transitions that were seen. Models saved as a full vector still work.
+(defn- count-at ^double [counts i]
+  (double (get counts i 0.0)))
+
+(defn sparse-counts
+  "Transition counts as {index count}, also if they were saved as a vector."
+  [counts]
+  (if (map? counts)
+    counts
+    (into {} (keep-indexed (fn [i c] (when-not (zero? (double c)) [i c]))) counts)))
+
 (defn- build-legacy [opts dims]
   (let [{:keys [A S O p r]} dims]
     {:schema-version action-model-schema-version :type :action-model
      :actions A :states S :outcomes O :prior p :forget r
-     :transition-counts (vec (repeat (* A S S) 0.0))
+     :transition-counts {}
      :outcome-counts (vec (repeat (* A S O) 0.0)) :observations 0}))
 
 (defn- build-factored [dims modalities]
@@ -157,7 +169,7 @@
     {:schema-version factored-action-model-schema-version :mode :factored
      :type :action-model :actions A :states S :modalities modalities
      :prior p :forget r
-     :transition-counts (vec (repeat (* A S S) 0.0))
+     :transition-counts {}
      :modality-counts
      (into {} (for [m modalities]
                 [(:id m) (vec (repeat (* A S (:K m)) 0.0))]))
@@ -193,6 +205,15 @@
   (and (count-vector? v n)
        (every? #(and (canon/finite-number? %) (>= (double %) 0.0)) v)))
 
+;; the values are only looked at when `each?`
+(defn- transition-counts? [counts n each?]
+  (if (map? counts)
+    (or (not each?)
+        (every? (fn [[i c]] (and (integer? i) (< -1 (long i) (long n))
+                                 (canon/finite-number? c) (>= (double c) 0.0)))
+                counts))
+    ((if each? valid-count-vector? count-vector?) counts n)))
+
 (defn- validate-modality-counts! [model A S ms valid?]
   (let [mcs (:modality-counts model) ids (set (map :id ms))]
     (when-not (and (map? mcs) (= ids (set (keys mcs))))
@@ -212,8 +233,9 @@
                    (integer? (:actions model)) (pos? A)
                    (integer? (:states model)) (pos? S))
       (invalid! "invalid factored action model header" {:model model}))
-    (when-not (valid? (:transition-counts model) (* A S S))
-      (invalid! "factored action model transition-counts length invalid"
+    (when-not (transition-counts? (:transition-counts model) (* A S S)
+                                  (identical? valid? valid-count-vector?))
+      (invalid! "factored action model transition-counts invalid"
                 {:expected (* A S S)}))
     (validate-modality-counts! model A S ms valid?)
     (when-not (and (integer? (:observations model 0))
@@ -303,6 +325,16 @@
                   (assoc v idx (* r (double (nth v idx))))))
               counts (range (long n))))))
 
+;; `nil` counts for a row that is not there, so nothing is stored for it
+(defn- scale-row [counts offset n factor]
+  (if (== (double factor) 1.0)
+    counts
+    (let [offset (long offset) r (double factor)]
+      (reduce (fn [v k]
+                (let [idx (+ offset (long k))]
+                  (if-let [c (get v idx)] (assoc v idx (* r (double c))) v)))
+              counts (range (long n))))))
+
 (defn- refresh-updated-cache [model old-model action state]
   (let [holder (prepared-cache-holder old-model)
         prep (when holder @holder)]
@@ -331,12 +363,12 @@
         o-base (* (+ (* a S) s) O)
         tc (:transition-counts model)
         oc (:outcome-counts model)
-        tc' (scale-slice tc t-base S r)
+        tc' (scale-row tc t-base S r)
         oc' (scale-slice oc o-base O r)
         tidx (+ t-base s') oidx (+ o-base o)
         updated (assoc model
                        :transition-counts
-                       (assoc tc' tidx (inc (double (nth tc' tidx))))
+                       (assoc tc' tidx (inc (count-at tc' tidx)))
                        :outcome-counts
                        (assoc oc' oidx (inc (double (nth oc' oidx))))
                        :observations (inc (long (:observations model 0))))]
@@ -363,13 +395,13 @@
         r (double (:forget model))
         t-base (* (+ (* a S) s) S)
         tc (:transition-counts model)
-        tc' (scale-slice tc t-base S r)
+        tc' (scale-row tc t-base S r)
         tidx (+ t-base s')
         mcs' (update-factored-modalities
               model {:a a :s s :outcomes outcomes :factor r})
         updated (assoc model
                        :transition-counts
-                       (assoc tc' tidx (inc (double (nth tc' tidx))))
+                       (assoc tc' tidx (inc (count-at tc' tidx)))
                        :modality-counts mcs'
                        :observations (inc (long (:observations model 0))))]
     (finish-update model updated model {:a a :s s :s' s'})))
@@ -380,7 +412,9 @@
     (update-legacy model input)))
 
 (defn- scale-all [v r]
-  (if (== r 1.0) v (mapv #(* r (double %)) v)))
+  (cond (== r 1.0) v
+        (map? v) (if (zero? r) {} (update-vals v #(* r (double %))))
+        :else (mapv #(* r (double %)) v)))
 
 (defn forget-action-model [model factor]
   (check-action-model model)
@@ -414,7 +448,7 @@
 (defn- discount-row-map [model a s r]
   (let [S (long (:states model))
         t-base (* (+ (* a S) s) S)
-        tc (scale-slice (:transition-counts model) t-base S r)
+        tc (scale-row (:transition-counts model) t-base S r)
         factored? (factored-action-model? model)
         mcs (when factored? (discount-modalities model a s r))
         oc (when-not factored?
@@ -457,7 +491,8 @@
     [(reset-prepared-cache
       (cond-> (assoc a
                      :transition-counts
-                     (mapv + (:transition-counts a) (:transition-counts b))
+                     (merge-with + (sparse-counts (:transition-counts a))
+                                 (sparse-counts (:transition-counts b)))
                      :observations (+ (long (:observations a 0))
                                       (long (:observations b 0))))
         (factored-action-model? a)
@@ -496,68 +531,117 @@
         total (reduce + 0.0 alphas)]
     (mapv #(/ (double %) total) alphas)))
 
-(defn- scalar-active-transition-probs [model ^long offset]
-  (let [S (long (:states model)) prior (double (:prior model))
-        counts (:transition-counts model) active (:active-state-indices model)
-        counted (for [i (range S)
-                      :when (not (zero? (double (nth counts (+ offset i)))))]
-                  i)
-        active-set (into (set active) counted) na (count active-set)
-        unseen (- S na)
-        active-sum (reduce + 0.0
-                           (for [i active-set]
-                             (double (nth counts (+ offset i)))))
-        novelty (double (or (:novelty-prior model) prior))
-        denom (+ (* na prior) (if (pos? unseen) novelty 0.0) active-sum)
-        unseen-each (if (pos? unseen)
-                      (/ (/ novelty (double unseen)) denom) 0.0)]
-    (vec (for [i (range S)]
-           (if (contains? active-set i)
-             (/ (+ prior (double (nth counts (+ offset i)))) denom)
-             unseen-each)))))
+(defn- visited-states
+  "The states an action was seen to lead to from here."
+  [model ^long base]
+  (let [counts (:transition-counts model)]
+    (into [] (remove #(zero? (count-at counts (+ base (long %)))))
+          (range (long (:states model))))))
 
-(defn- active-transition-probs [model ^long offset]
+(defn- row-base ^long [model a s]
+  (let [S (long (:states model))]
+    (* (+ (* (long a) S) (long s)) S)))
+
+(defn- stay-bias [model a s]
+  (when (:active-state-indices model)
+    (when-let [group (get-in model [:prior-table :group-of s])]
+      (some-> (get-in model [:prior-table :stay-bias group a])
+              (checked-prior-vector 2)))))
+
+(defn- row-of
+  "See `transition-row`. `visited` are the states counted in the row."
+  [model a s visited]
   (let [S (long (:states model))
-        action (long (quot offset (* S S)))
-        state (long (mod (quot offset S) S))
-        group (get-in model [:prior-table :group-of state])
-        bias (get-in model [:prior-table :stay-bias group action])]
-    (if-not bias
-      (scalar-active-transition-probs model offset)
-      (let [[stay-prior exit-prior] (checked-prior-vector bias 2)
-            counts (:transition-counts model)
-            counted (for [i (range S)
-                          :when (not (zero? (double (nth counts (+ offset i)))))]
-                      i)
-            active-set (into (set (:active-state-indices model)) (cons state counted))
-            active-sum (reduce + 0.0
-                               (for [i active-set]
-                                 (double (nth counts (+ offset i)))))
-            prior-sum (reduce + 0.0
-                              (for [i active-set]
-                                (if (= i state) stay-prior exit-prior)))
-            unseen (- S (count active-set))
-            novelty (double (or (:novelty-prior model) (:prior model)))
-            denom (+ prior-sum (if (pos? unseen) novelty 0.0) active-sum)
-            unseen-each (if (pos? unseen) (/ (/ novelty (double unseen)) denom) 0.0)]
-        (vec (for [i (range S)]
-               (if (contains? active-set i)
-                 (/ (+ (if (= i state) stay-prior exit-prior)
-                       (double (nth counts (+ offset i)))) denom)
-                 unseen-each)))))))
+        base (row-base model a s)
+        counts (:transition-counts model)
+        prior (double (:prior model))
+        bias (stay-bias model a s)
+        [stay other] (or bias [prior prior])
+        stay (double stay) other (double other)
+        ;; without a list of the known states, every state is one
+        listed (some-> (:active-state-indices model) set)
+        singled (cond-> visited
+                  (and bias (not (some #{s} visited))) (conj s))
+        n-known (if listed
+                  (+ (count listed) (count (remove listed singled)))
+                  S)
+        unseen (- S n-known)
+        novelty (if (pos? unseen) (double (or (:novelty-prior model) prior)) 0.0)
+        alpha (fn [i] (+ (if (= i s) stay other) (count-at counts (+ base (long i)))))
+        total (+ (* other (- n-known (count singled))) novelty
+                 (double (reduce + 0.0 (map alpha singled))))]
+    {:to singled
+     :p (mapv #(/ (double (alpha %)) total) singled)
+     :known (/ other total)
+     :unseen (if (pos? unseen) (/ novelty unseen total) 0.0)}))
 
-(defn- transition-row-probs [model ^long offset]
-  (if (some? (:active-state-indices model))
-    (active-transition-probs model offset)
-    (dirichlet-probs (:transition-counts model) (double (:prior model))
-                     offset (long (:states model)))))
+(defn- given-row [probs]
+  (let [to (into [] (remove #(zero? (double (nth probs %)))) (range (count probs)))]
+    {:to to :p (mapv #(double (nth probs %)) to) :known 0.0 :unseen 0.0}))
+
+(defn transition-row
+  "Where an action leads, without spelling out what was never seen: `:to` are
+  the states it led to and `:p` their probabilities. Every other known state
+  has probability `:known`, and every unused one `:unseen`."
+  [model action state]
+  (let [[a s] (check-action-state model action state)]
+    (if-let [given (get-in model [:context-transition-probs [a s]])]
+      (given-row given)
+      (row-of model a s (visited-states model (row-base model a s))))))
+
+(defn- alpha-groups
+  "The Dirichlet parameters of a row, equal ones together as [value how-many].
+  Unused capacity counts as one more outcome, not as something to learn about."
+  [model a s visited]
+  (let [S (long (:states model))
+        base (row-base model a s)
+        counts (:transition-counts model)
+        prior (double (:prior model))
+        active (:active-state-indices model)
+        others (if active (count (reduce disj (set active) visited)) (- S (count visited)))
+        unseen (- S (count visited) others)]
+    (cond-> (mapv (fn [i] [(+ prior (count-at counts (+ base (long i)))) 1]) visited)
+      (pos? others) (conj [prior others])
+      (pos? unseen) (conj [(double (or (:novelty-prior model) prior)) 1]))))
+
+(defn transition-alphas
+  "`transition-row-alphas` with equal values together, as [value how-many]."
+  [model action state]
+  (let [[a s] (check-action-state model action state)]
+    (alpha-groups model a s (visited-states model (row-base model a s)))))
+
+(defn transition-table
+  "`transition-row` and `transition-alphas` for all actions and states, as
+  [action][state] {:row :alphas}. Looks at what was counted, not at everything
+  that could have been."
+  [model]
+  (check-action-model model)
+  (let [A (long (:actions model)) S (long (:states model))
+        visited (reduce-kv (fn [acc i c]
+                             (if (zero? (double c))
+                               acc
+                               (update acc (quot (long i) S) (fnil conj []) (rem (long i) S))))
+                           {} (sparse-counts (:transition-counts model)))]
+    (vec (for [a (range A)]
+           (vec (for [s (range S)]
+                  (let [visited (vec (sort (get visited (+ (* a S) s) [])))
+                        given (get-in model [:context-transition-probs [a s]])]
+                    {:row (if given (given-row given) (row-of model a s visited))
+                     :alphas (alpha-groups model a s visited)})))))))
+
+(defn row-probs
+  "A `transition-row` spelled out for every state."
+  [model {:keys [to p known unseen]}]
+  (let [S (long (:states model))
+        start (if-let [active (:active-state-indices model)]
+                (reduce #(assoc %1 %2 known) (vec (repeat S unseen)) active)
+                (vec (repeat S known)))]
+    (reduce (fn [row [i q]] (assoc row i q)) start (map vector to p))))
 
 (defn transition-probs [model action state]
-  (let [[a s] (check-action-state model action state)
-        S (long (:states model))]
-    (if-let [override (get-in model [:context-transition-probs [a s]])]
-      (vec override)
-      (transition-row-probs model (* (+ (* a S) s) S)))))
+  (if-let [given (get-in model [:context-transition-probs [(long action) (long state)]])]
+    (do (check-action-state model action state) (vec given))
+    (row-probs model (transition-row model action state))))
 
 (defn transition-row-alphas
   "Dirichlet parameters of a transition row, over the same outcomes as
@@ -570,9 +654,9 @@
         prior (double (:prior model))
         base (* (+ (* a S) s) S)
         counts (:transition-counts model)
-        alpha (fn [i] (+ prior (double (nth counts (+ base (long i))))))]
+        alpha (fn [i] (+ prior (count-at counts (+ base (long i)))))]
     (if-let [active (:active-state-indices model)]
-      (let [counted (remove #(zero? (double (nth counts (+ base (long %))))) (range S))
+      (let [counted (visited-states model base)
             known (sort (into (set active) counted))]
         (cond-> (mapv alpha known)
           (< (count known) S)
@@ -670,3 +754,46 @@
                    (vec (repeat K (double (:prior model)))))]
     (vec (for [o (range K)]
            (+ (nth priors o) (double (nth counts (+ base o))))))))
+
+(defn- outcome-rows
+  "{:probs :alphas} of one outcome table as [action][state]. Rows without any
+  experience are the same for every state, so they are made once."
+  [{:keys [actions states prior]} counts size given-of prior-of]
+  (let [A (long actions) S (long states) K (long size)
+        plain (vec (repeat K (double prior)))
+        row (fn [base priors]
+              (let [alphas (mapv (fn [o p] (+ (double p) (double (nth counts (+ (long base) (long o))))))
+                                 (range K) priors)
+                    total (double (reduce + 0.0 alphas))]
+                {:alphas alphas :probs (mapv #(/ (double %) total) alphas)}))
+        unused {:alphas plain :probs (vec (repeat K (/ 1.0 (double K))))}
+        unused? (fn [base]
+                  (let [base (long base)]
+                    (loop [o 0]
+                      (cond (= o K) true
+                            (zero? (double (nth counts (+ base o)))) (recur (inc o))
+                            :else false))))]
+    (vec (for [a (range A)]
+           (vec (for [s (range S)
+                      :let [base (* (+ (* (long a) S) (long s)) K)
+                            priors (prior-of a s)
+                            made (if (and (nil? priors) (unused? base))
+                                   unused
+                                   (row base (or priors plain)))
+                            given (given-of a s)]]
+                  (if given (assoc made :probs (vec given)) made)))))))
+
+(defn outcome-table
+  "What `outcome-probs` and the row alphas say for all actions and states, as
+  [action][state] {:probs :alphas}; {modality table} for a factored model."
+  [model]
+  (check-action-model model)
+  (if (factored-action-model? model)
+    (into {}
+          (for [{:keys [id K]} (:modalities model)]
+            [id (outcome-rows model (get-in model [:modality-counts id]) K
+                              (fn [a s] (get-in model [:context-modality-outcome-probs id [a s]]))
+                              (fn [a s] (modality-prior-vector model id a s K)))]))
+    (outcome-rows model (:outcome-counts model) (:outcomes model)
+                  (fn [a s] (get-in model [:context-outcome-probs [a s]]))
+                  (fn [a s] (outcome-prior-vector model a s (long (:outcomes model)))))))

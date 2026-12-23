@@ -316,8 +316,8 @@
     (is (= merged (edn/read-string (pr-str merged))))
     (is (= merged (belief/validate-action-model
                    (edn/read-string (pr-str merged)))))
-    (is (= 2.0 (double (nth (:transition-counts merged) (tidx 0 0 1)))))
-    (is (zero? (double (nth (:transition-counts merged) (tidx 0 2 1)))))))
+    (is (= 2.0 (double (get (:transition-counts merged) (tidx 0 0 1) 0.0))))
+    (is (zero? (double (get (:transition-counts merged) (tidx 0 2 1) 0.0))))))
 
 (defn- deterministic-factored-model [action-outcomes]
   (let [schema (gr/make-outcome-schema
@@ -608,10 +608,10 @@
            (vec (belief/modality-outcome-probs m1 :need/health 0 0))))
     (is (= (get-in prep1 [:modality-outcome-likelihoods :event/hit 0 0])
            (vec (belief/modality-outcome-probs m1 :event/hit 0 0))))
-    (is (= (get-in prep1 [:transition-matrices 0 0])
-           (vec (belief/transition-probs m1 0 0))))
-    (is (identical? (get-in prep0 [:transition-matrices 1])
-                    (get-in prep1 [:transition-matrices 1])))
+    (is (= (get-in prep1 [:transition-rows 0 0])
+           (belief/transition-row m1 0 0)))
+    (is (identical? (get-in prep0 [:transition-rows 1])
+                    (get-in prep1 [:transition-rows 1])))
     (is (identical? (get-in prep0 [:modality-outcome-likelihoods
                                    :need/ammo 0 1])
                     (get-in prep1 [:modality-outcome-likelihoods

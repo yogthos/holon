@@ -99,6 +99,17 @@
 (defn- dirichlet-row-alphas [model action state]
   (belief/outcome-row-alphas model action state))
 
+(defn- grouped-novelty
+  "`dirichlet-novelty` of parameters given as [value how-many]."
+  ^double [groups]
+  (let [total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
+        psi-total (digamma (+ total 1.0))]
+    (max 0.0 (double (reduce (fn [acc [a n]]
+                               (let [a (double a) q (/ a total)]
+                                 (+ (double acc)
+                                    (* (double n) q (- (digamma (+ a 1.0)) psi-total (Math/log q))))))
+                             0.0 groups)))))
+
 (defn dirichlet-novelty
   "What one more draw is expected to teach about a Dirichlet row with these
   concentrations, all of them positive."
@@ -123,7 +134,14 @@
 (defn transition-dirichlet-row-novelty
   "Expected parameter information gain for one transition Dirichlet row."
   ^double [model action state]
-  (dirichlet-novelty (belief/transition-row-alphas model action state)))
+  (grouped-novelty (belief/transition-alphas model action state)))
+
+(defn transition-table
+  "Rows and novelty of all transitions, as [action][state]."
+  [model]
+  (let [table (belief/transition-table model)]
+    {:transition-rows (mapv #(mapv :row %) table)
+     :transition-novelty (mapv (fn [rows] (mapv #(grouped-novelty (:alphas %)) rows)) table)}))
 
 (defn modality-dirichlet-row-novelty
   "Expected parameter information gain for one modality Dirichlet row."
@@ -224,13 +242,28 @@
     {:q-o q-o :exp-util exp-util :pragmatic (- (double exp-util))
      :risk risk :ambiguity ambiguity :entropy-q entropy-q}))
 
-(defn- next-belief [tm b]
-  (let [S (count b)]
-    (vec (for [sp (range S)]
-           (reduce + 0.0
-                   (for [s (range S)]
-                     (* (double (nth b s))
-                        (double (nth (nth tm s) sp)))))))))
+(defn- next-belief
+  "Where an action leads from belief `b`. Costs what was visited, plus once the
+  number of states."
+  [{:keys [states known? transition-rows]} action b]
+  (let [rows (nth transition-rows action)
+        S (long states)
+        out (double-array S)]
+    (loop [s 0 to-known 0.0 to-unseen 0.0]
+      (if (< s S)
+        (let [q (double (nth b s))]
+          (if (zero? q)
+            (recur (inc s) to-known to-unseen)
+            (let [{:keys [to p known unseen]} (nth rows s)
+                  known (double known) unseen (double unseen)]
+              (dotimes [k (count to)]
+                (let [i (long (nth to k))
+                      shared (if (nth known? i) known unseen)]
+                  (aset out i (+ (aget out i) (* q (- (double (nth p k)) shared))))))
+              (recur (inc s) (+ to-known (* q known)) (+ to-unseen (* q unseen))))))
+        (dotimes [i S]
+          (aset out i (Math/max 0.0 (+ (aget out i) (if (nth known? i) to-known to-unseen)))))))
+    (vec out)))
 
 (defn- fallback-step? [observations opts]
   (or (true? (:fallback? opts))
@@ -535,8 +568,7 @@
 
 (defn- prepared-row [prep a opts]
   (let [b (normalize-belief prep (:state-belief opts))
-        tm (get-in prep [:transition-matrices a])
-        b-next (next-belief tm b)
+        b-next (next-belief prep a b)
         ctx (provider-context {:opts opts :a a :b b :b-next b-next})
         prefs (resolve-preferences {:target prep :prefs (:preferences opts)
                                     :opts opts :ctx ctx})

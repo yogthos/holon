@@ -27,7 +27,7 @@
   (let [[m0 reg0] (grounded-two-state-model)
         [m1 _] (learn-n m0 reg0 :scope/a :scope/b 0 1 10)
         S (long (:states m1))
-        p (vec (b/transition-probs m1 0 0))
+        p (b/transition-probs m1 0 0)
         active (set (:active-state-indices m1))
         active-mass (reduce + 0.0 (map #(nth p %) (sort active)))
         unseen-mass (reduce + 0.0 (for [i (range S) :when (not (contains? active i))]
@@ -44,7 +44,7 @@
     (is (> unseen-mass 0.0) "unseen-state novelty allowance must remain explicit")
     (is (< unseen-mass 0.1))
     (let [row-sum (reduce + 0.0 (for [i (range S)]
-                                  (double (nth (:transition-counts m1) i))))]
+                                  (double (get (:transition-counts m1) i 0.0))))]
       (is (approx= unseen-mass (/ (double (:novelty-prior m1))
                                   (+ (* 2.0 (double (:prior m1)))
                                      (double (:novelty-prior m1)) row-sum)))
@@ -82,19 +82,19 @@
         fresh (with-meta m0 nil)]
     (is (identical? prep0 prep0b)
         "repeated prepare-model on the same model returns the cached object")
-    (is (= (get-in prep1 [:transition-matrices 0 0])
-           (vec (b/transition-probs m1 0 0)))
+    (is (= (get-in prep1 [:transition-rows 0 0])
+           (b/transition-row m1 0 0))
         "incremental cache reflects updated transition row")
     (is (= (get-in prep1 [:outcome-likelihoods 0 0])
            (vec (b/outcome-probs m1 0 0))))
-    (is (identical? (get-in prep0 [:transition-matrices 1])
-                    (get-in prep1 [:transition-matrices 1]))
+    (is (identical? (get-in prep0 [:transition-rows 1])
+                    (get-in prep1 [:transition-rows 1]))
         "unaffected action matrices are shared, not rebuilt")
     (is (identical? (get-in prep0 [:outcome-likelihoods 0 1])
                     (get-in prep1 [:outcome-likelihoods 0 1]))
         "unaffected state rows are shared")
-    (is (not (identical? (get-in prep0 [:transition-matrices 0 0])
-                         (get-in prep1 [:transition-matrices 0 0])))
+    (is (not (identical? (get-in prep0 [:transition-rows 0 0])
+                         (get-in prep1 [:transition-rows 0 0])))
         "visited transition row is refreshed")
     (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
       (let [time-it (fn [f n]
@@ -115,8 +115,8 @@
         (is (= m1 rt))
         (is (= 1 (:schema-version rt)))
         (is (= [0 1] (:active-state-indices rt)))
-        (is (= (get-in prep1 [:transition-matrices 0 0])
-               (get-in (efe/prepare-model rt) [:transition-matrices 0 0])))))))
+        (is (= (get-in prep1 [:transition-rows 0 0])
+               (get-in (efe/prepare-model rt) [:transition-rows 0 0])))))))
 
 (deftest action-model-extra-field-validation
   (is (thrown? Exception

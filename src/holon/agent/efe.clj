@@ -34,55 +34,49 @@
 (def preference-distribution math/preference-distribution)
 (def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
 
-(defn- prepared-legacy-extras [model A S]
-  {:schema-version 1
-   :outcomes (long (:outcomes model))
-   :outcome-likelihoods (vec (for [a (range A)]
-                               (belief/action-outcome-likelihood model a)))
-   :parameter-novelty
-   (vec (for [a (range A)]
-          (vec (for [s (range S)] (math/dirichlet-row-novelty model a s))))) })
+(defn- column [k table]
+  (mapv #(mapv k %) table))
 
-(defn- factored-likelihoods [model A mods]
-  (let [by-action (mapv #(belief/action-outcome-likelihood model %) (range A))]
-    (into {}
-          (for [m mods
-                :let [mid (:id m)]]
-            [mid (mapv #(get % mid) by-action)]))))
+(defn- novelty-column
+  "Rows with equal parameters, such as all unused ones, share the answer."
+  [table]
+  (let [known (volatile! {})
+        novelty (fn [alphas]
+                  (or (get @known alphas)
+                      (let [n (math/dirichlet-novelty alphas)]
+                        (vswap! known assoc alphas n)
+                        n)))]
+    (mapv #(mapv (comp novelty :alphas) %) table)))
 
-(defn- factored-novelty [model A S mods]
-  (into {}
-        (for [m mods
-              :let [mid (:id m)]]
-          [mid (vec (for [a (range A)]
-                      (vec (for [s (range S)]
-                             (math/modality-dirichlet-row-novelty model mid a s)))))])))
+(defn- prepared-legacy-extras [model]
+  (let [table (belief/outcome-table model)]
+    {:schema-version 1
+     :outcomes (long (:outcomes model))
+     :outcome-likelihoods (column :probs table)
+     :parameter-novelty (novelty-column table)}))
 
-(defn- prepared-factored-extras [model A S]
-  (let [mods (:modalities model)]
-    {:schema-version 2 :mode :factored :modalities mods
-     :modality-outcome-likelihoods (factored-likelihoods model A mods)
-     :parameter-novelty (factored-novelty model A S mods)}))
+(defn- prepared-factored-extras [model]
+  (let [tables (belief/outcome-table model)]
+    {:schema-version 2 :mode :factored :modalities (:modalities model)
+     :modality-outcome-likelihoods (update-vals tables #(column :probs %))
+     :parameter-novelty (update-vals tables novelty-column)}))
 
 (defn- build-prepared-model [model]
   (belief/validate-action-model model)
   (let [A (long (:actions model))
         S (long (:states model))
-        common {:actions A :states S
-                :observations (long (:observations model 0))
-                :transition-matrices
-                (vec (for [a (range A)]
-                       (belief/action-transition-matrix model a)))
-                :transition-novelty
-                (vec (for [a (range A)]
-                       (vec (for [s (range S)]
-                              (math/transition-dirichlet-row-novelty model a s)))))}]
+        active (some-> (:active-state-indices model) set)
+        common (merge {:actions A :states S
+                       :observations (long (:observations model 0))
+                       ;; which states share the `:known` probability of a row
+                       :known? (mapv #(or (nil? active) (contains? active %)) (range S))}
+                      (math/transition-table model))]
     (if (belief/factored-action-model? model)
-      (merge common (prepared-factored-extras model A S))
-      (merge common (prepared-legacy-extras model A S)))))
+      (merge common (prepared-factored-extras model))
+      (merge common (prepared-legacy-extras model)))))
 
 (defn prepare-model
-  "Precompute transition matrices, outcome likelihood rows and Dirichlet
+  "Precompute transition rows, outcome likelihood rows and Dirichlet
   parameter-novelty rows once for an action model so rollouts do not rebuild
   them at every node. Cached on the model's prepared-cache metadata and
   refreshed incrementally by update-prepared-cache after row updates."
@@ -97,8 +91,7 @@
 
 (defn- update-common-row [prep model a s]
   (-> prep
-      (assoc-in [:transition-matrices a s]
-                (vec (belief/transition-probs model a s)))
+      (assoc-in [:transition-rows a s] (belief/transition-row model a s))
       (assoc-in [:transition-novelty a s]
                 (math/transition-dirichlet-row-novelty model a s))
       (assoc :observations (long (:observations model 0)))))

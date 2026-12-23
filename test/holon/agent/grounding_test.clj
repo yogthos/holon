@@ -124,16 +124,16 @@
         [m1 reg4] (gr/merge-states m0 reg3 :survivor :retired)
         tc (:transition-counts m1)
         oc (:outcome-counts m1)]
-    (is (= 12.0 (double (nth tc (tidx 0 0 0))))
+    (is (= 12.0 (double (get tc (tidx 0 0 0) 0.0)))
         "outgoing rows and outgoing-to-retired cells collapse into survivor")
-    (is (= 5.0 (double (nth tc (tidx 0 0 2)))))
-    (is (= 5.0 (double (nth tc (tidx 0 2 0))))
+    (is (= 5.0 (double (get tc (tidx 0 0 2) 0.0))))
+    (is (= 5.0 (double (get tc (tidx 0 2 0) 0.0)))
         "incoming column from other states folds into survivor")
     (is (every? #(zero? (double %))
-                (for [a (range A) s [1] t (range S)] (nth tc (tidx a s t)))))
+                (for [a (range A) s [1] t (range S)] (get tc (tidx a s t) 0.0))))
     (is (every? #(zero? (double %))
-                (for [a (range A) s (range S) t [1]] (nth tc (tidx a s t)))))
-    (is (= 7.0 (double (nth tc (tidx 1 0 2)))))
+                (for [a (range A) s (range S) t [1]] (get tc (tidx a s t) 0.0))))
+    (is (= 7.0 (double (get tc (tidx 1 0 2) 0.0))))
     (is (= 5.0 (double (nth oc (oidx 0 0 0)))))
     (is (= 1.0 (double (nth oc (oidx 0 0 1)))))
     (is (= 4.0 (double (nth oc (oidx 0 2 1)))))
@@ -211,8 +211,7 @@
                      (is (= 1 (:index merged)))
                      (is (= 2 (get-in merged [:registry :next-index])))
                      (is (= 2 (count (get-in merged [:registry :active]))))
-                     (is (= 10.0 (reduce + 0.0 (get-in merged [:action-model
-                                                               :transition-counts]))))
+                     (is (= 10.0 (reduce + 0.0 (vals (get-in merged [:action-model :transition-counts])))))
                      (is (= 10.0 (get-in merged [:emission :states 0 :n])))
                      (is (= 10.0 (get-in merged [:inference-model
                                                 :coupling-counts 0 [0 0]])))
@@ -332,8 +331,7 @@
                      (is (nil? (gr/state-index registry retired)))
                      (is (nil? (get-in merged [:state-discovery :aliases retired])))
                      (is (= 2 (count (:active registry))))
-                     (is (= 10.0 (reduce + 0.0 (:transition-counts
-                                                (:action-model merged)))))
+                     (is (= 10.0 (reduce + 0.0 (vals (:transition-counts (:action-model merged))))))
                      (is (= 10.0 (get-in merged [:emission :states 0 :n])))
                      (is (not (contains? (get-in merged [:emission :states]) 1)))
                      (is (= 10.0 (get-in merged [:inference-model
@@ -347,7 +345,7 @@
                                     (:action-model merged) registry))))))]
     (is (= #{:s0 :s21} (set (get-in result [:registry :active]))))
     (is (= [0.0 0.0]
-           (subvec (vec (get-in result [:action-model :transition-counts])) 2 4)))
+           (mapv #(get-in result [:action-model :transition-counts %] 0.0) [2 3])))
     (is (= [0.0 0.0]
            (subvec (vec (get-in result [:action-model :outcome-counts])) 2 4))
         "reused slots contain no retired evidence")

@@ -168,23 +168,28 @@
     :else [s]))
 
 (defn- merged-counts
-  [{:keys [counts A S D merge-last? si ri]}]
-  (vec (for [a (range A) s (range S) d (range D)
-             :let [ss (merge-state-sources si ri s)
-                   ds (if merge-last? (merge-state-sources si ri d) [d])]]
+  [{:keys [counts A S D si ri]}]
+  (vec (for [a (range A) s (range S) d (range D)]
          (reduce + 0.0
-                 (for [s0 ss d0 ds]
-                   (double (nth counts (+ (* (+ (* a S) s0) D) d0))))))))
+                 (for [s0 (merge-state-sources si ri s)]
+                   (double (nth counts (+ (* (+ (* a S) s0) D) d))))))))
 
-(defn- merge-state-count-vector [model si ri merge-last?]
-  (let [A (long (:actions model))
-        S (long (:states model))
-        D (if merge-last? S (long (:outcomes model)))
-        counts (vec (get model (if merge-last?
-                                 :transition-counts
-                                 :outcome-counts)))]
-    (merged-counts {:counts counts :A A :S S :D D
-                    :merge-last? merge-last? :si si :ri ri})))
+(defn- merge-outcome-counts [model si ri]
+  (merged-counts {:counts (vec (:outcome-counts model))
+                  :A (long (:actions model)) :S (long (:states model))
+                  :D (long (:outcomes model)) :si si :ri ri}))
+
+(defn- merge-transition-counts
+  "What was counted from or to state `ri` now counts for `si`."
+  [model si ri]
+  (let [S (long (:states model))
+        moved (fn [s] (if (= (long s) (long ri)) (long si) (long s)))]
+    (reduce-kv (fn [acc i c]
+                 (let [i (long i) row (quot i S)
+                       to (+ (* (+ (* (quot row S) S) (long (moved (rem row S)))) S)
+                             (long (moved (rem i S))))]
+                   (update acc to (fnil + 0.0) c)))
+               {} (belief/sparse-counts (:transition-counts model)))))
 
 (defn- registry-state-indices [registry]
   (vec (sort (distinct (keep #(get-in registry [:id->state %])
@@ -196,16 +201,14 @@
           (for [m (:modalities model)
                 :let [mid (:id m) K (long (:K m))
                       counts (get-in model [:modality-counts mid])]]
-            [mid (merged-counts {:counts counts :A A :S S :D K
-                                 :merge-last? false :si si :ri ri})]))))
+            [mid (merged-counts {:counts counts :A A :S S :D K :si si :ri ri})]))))
 
 (defn- merge-model-states [model si ri]
   (let [base (assoc model
-                    :transition-counts
-                    (merge-state-count-vector model si ri true))]
+                    :transition-counts (merge-transition-counts model si ri))]
     (if (belief/factored-action-model? model)
       (assoc base :modality-counts (merge-factored-outcome-counts model si ri))
-      (assoc base :outcome-counts (merge-state-count-vector model si ri false)))))
+      (assoc base :outcome-counts (merge-outcome-counts model si ri)))))
 
 (defn sync-action-model-indices
   "Sync action-model :active-state-indices with active registry state indices.
