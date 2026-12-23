@@ -179,7 +179,7 @@
   (let [result (efe/rollout
                 model {:state state :preferences [-2.0 0.0 2.0]
                        :horizon primitive-horizon :gamma 1.0 :beam-width 4
-                       :reactive? false})]
+                       :open-loop? true})]
     (:chosen result)))
 
 (defn- primitive-trajectory []

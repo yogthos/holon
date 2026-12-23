@@ -24,7 +24,7 @@
 (set! *unchecked-math* true)
 
 (def defaults
-  {:look-ahead 1
+  {:look-ahead 2
    :observation-mass 0.98   ; how much of what may be seen is looked at
    :observation-width 16    ; and at most how many different things
    :min-news 0.02           ; nats an observation has to say to be told apart
@@ -143,32 +143,37 @@
 
 (defn- recognition-table
   "P(taken for member k | in member i). `recognition` is how often a state is
-  recognized, the rest going to any other, or rows [state][state]. nil if the
-  agent will not be told anything about where it is."
-  [recognition {:keys [ids]}]
-  (when recognition
-    (let [n (count ids)
-          rows (if (number? recognition)
-                 (let [r (if (= 1 n) 1.0 (double recognition))
-                       other (/ (- 1.0 r) (Math/max 1.0 (double (dec n))))]
-                   (for [i (range n) k (range n)] (if (= i k) r other)))
-                 (for [i ids k ids] (get-in recognition [i k])))]
-      {:p (double-array rows) :reliability (when (number? recognition) (double recognition))})))
+  recognized, any other being as likely a mistake, or rows [state][state]. nil
+  if the agent will not be told anything about where it is."
+  [recognition {:keys [ids n]}]
+  (cond (nil? recognition) nil
+        (number? recognition) (let [r (if (= 1 n) 1.0 (double recognition))]
+                                {:right r :wrong (/ (- 1.0 r) (Math/max 1.0 (double (dec (long n)))))})
+        :else {:p (double-array (for [i ids k ids] (get-in recognition [i k])))}))
 
 (defn- seen-after
   "What the agent will take itself to be, if the next state is as `v` says."
-  ^doubles [{:keys [^doubles p reliability]} ^doubles v]
+  ^doubles [{:keys [^doubles p right wrong]} ^doubles v]
   (let [n (alength v)]
-    (if (and reliability (< 1 n))
-      (let [r (double reliability) other (/ (- 1.0 r) (double (dec n))) total (summed v)]
-        (amap v i out (+ (* (- r other) (aget v i)) (* other total))))
+    (if p
       (let [out (double-array n)]
         (dotimes [i n]
           (let [q (aget v i)]
             (when-not (zero? q)
               (dotimes [k n]
                 (aset out k (+ (aget out k) (* q (aget p (+ (* i n) k)))))))))
-        out))))
+        out)
+      (let [wrong (double wrong) more (- (double right) wrong) base (* wrong (summed v))]
+        (amap v i out (+ base (* more (aget v i))))))))
+
+(defn- taken-for
+  "The part of `v` that will be taken for member `k`."
+  ^doubles [{:keys [^doubles p right wrong]} ^doubles v k]
+  (let [n (alength v) k (long k)]
+    (if p
+      (amap v i out (* (aget v i) (aget p (+ (* i n) k))))
+      (let [right (double right) wrong (double wrong)]
+        (amap v i out (* (aget v i) (if (= i k) right wrong)))))))
 
 (defn- entropy-of
   "Entropy of `v` scaled to sum to one, times its sum."
@@ -181,6 +186,38 @@
 
 (defn- unit ^doubles [n i]
   (let [out (double-array n)] (aset out (int i) 1.0) out))
+
+(defn- seen-entropies
+  "For every action and member, how unsure it is what the next state will be
+  taken for."
+  [{:keys [right wrong] :as recognition}
+   {:keys [n A to delta ^doubles to-known ^doubles to-unseen ^doubles known ^doubles size] :as net}]
+  (let [n (long n) cells (* n (long A))]
+    (if (:p recognition)
+      (double-array (for [a (range A) i (range n)]
+                      (entropy-of (seen-after recognition (advance net a (unit n i))))))
+      ;; members never visited from here are all alike, so count them
+      (let [wrong (double wrong) more (- (double right) wrong)
+            part (fn ^double [^double p] (- (xlogx (+ wrong (* more p)))))
+            n-known (long (summed known))
+            out (double-array cells)]
+        (dotimes [cell cells]
+          (let [k (aget to-known cell) u (aget to-unseen cell)
+                ^longs to (nth to cell) ^doubles delta (nth delta cell)
+                m (alength to)
+                shared (fn ^double [^long j] (* (aget size j) (if (pos? (aget known j)) k u)))
+                visited (loop [x 0 acc 0.0]
+                          (if (< x m)
+                            (let [j (aget to x) s (double (shared j))]
+                              (recur (inc x) (+ acc (- (double (part (+ s (aget delta x)))) (double (part s))))))
+                            acc))
+                ;; the last member may stand for many
+                unknown (- n n-known)
+                last-share (if (pos? unknown) (double (part (* (aget size (dec n)) u))) 0.0)]
+            (aset out cell (+ visited last-share
+                              (* n-known (double (part k)))
+                              (* (Math/max 0 (dec unknown)) (double (part u)))))))
+        out))))
 
 (defn- step-costs
   "The part of every step that is the same whatever else the agent believes."
@@ -335,10 +372,7 @@
         ;; which of several possible next states it is matters, also if that
         ;; says nothing about where the agent was
         parts (if (and recognition (< (double min-news) (/ (entropy-of after) (Math/max total 1e-300))))
-                (let [^doubles p (:p recognition)]
-                  (split plan total moved #(seen-after recognition %)
-                         (fn [^doubles v k]
-                           (amap v i out (* (aget v i) (aget p (+ (* i n) (long k))))))))
+                (split plan total moved #(seen-after recognition %) #(taken-for recognition %1 %2))
                 moved)
         rest (double-array after)]
     (doseq [[_ ^doubles w] parts]
@@ -403,7 +437,7 @@
         tables (mapv #(assoc % :entropy (row-entropies %)) (outcome-tables prep net opts))
         {:keys [iw]} (math/term-weights opts)
         recognition (recognition-table (:recognition opts) net)
-        n (:n net) A (:A net)
+        A (:A net)
         base {:net net :tables tables :info-weight iw :recognition recognition
               :belief (:belief who) :horizon horizon
               :look-ahead (setting opts :look-ahead #(and (integer? %) (<= 0 (long %))))
@@ -418,8 +452,7 @@
         plan (cond-> base
                recognition
                (assoc :seen-entropy
-                      (double-array (for [a (range A) i (range n)]
-                                      (entropy-of (seen-after recognition (advance net a (unit n i))))))))]
+                      (seen-entropies recognition net)))]
     (assoc plan :values (sweep plan (dec (long horizon))))))
 
 (defn after-action

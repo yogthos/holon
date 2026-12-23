@@ -186,6 +186,30 @@
         {:keys [candidate-scores]} (efe/rollout m {:state 0 :preferences [0.0 0.0] :horizon 2 :recognition 1.0})]
     (is (close? 0.0 (get-in candidate-scores [1 :terms :recognition-gain])))))
 
+(deftest equal-to-trying-all-sequences-if-nothing-is-random
+  ;; actions that take different times and cost different things
+  (doseq [seed (range 6)
+          :let [m (assoc (random-model seed {:actions 3 :states 5 :outcomes 2 :sharp true}) :prior 1e-9)
+                opts {:state 0 :preferences [0.0 1.0] :horizon 4 :gamma 0.8 :costs [0.1 0.4 0.0]
+                      :action-durations {0 1.0 1 2.5 2 4.0}
+                      :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0}
+                swept (:efes (efe/rollout m opts))
+                tried (:efes (efe/rollout m (assoc opts :open-loop? true :beam-width 1000)))]
+          a (range 3)]
+    (is (close? (tried a) (swept a)) [seed a])))
+
+(deftest a-recognition-rate-is-short-for-a-table
+  (doseq [seed (range 3) states [3 7]
+          :let [m (reduce (fn [m i] (b/action-model-update m (mod i 2) (mod (* seed i) 3) (mod (* i i) 3) (mod i 2)))
+                          (b/make-action-model {:actions 2 :states states :outcomes 2 :active-state-indices [0 1 2]})
+                          (range 12))
+                ;; unused states count as one, however many there are
+                m (if (= 7 states) (b/set-active-state-indices m [0 1 2 3 4 5]) m)
+                rows (mapv (fn [i] (mapv #(if (= i %) 0.7 (/ 0.3 (dec states))) (range states))) (range states))
+                run #(:efes (efe/rollout m {:state-belief (into [0.4 0.4 0.2] (repeat (- states 3) 0.0))
+                                            :preferences [0.0 1.0] :horizon 4 :recognition %}))]]
+    (is (every? true? (map close? (vals (run 0.7)) (vals (run rows)))) [seed states])))
+
 (deftest sees-as-far-as-asked
   ;; a chain with the prize at its end, 30 steps away
   (let [n 31

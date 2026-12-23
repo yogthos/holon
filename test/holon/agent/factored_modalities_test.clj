@@ -456,7 +456,7 @@
   (let [model (informative-factored-model)
         prefs (static-prefs [0.0 0.0 0.0] [0.0 0.0])
         opts {:state-belief [0.5 0.5] :preferences prefs
-              :horizon 2 :gamma 0.9 :costs [0.0 0.0]}
+              :horizon 2 :gamma 0.9 :costs [0.0 0.0] :open-loop? true}
         uniform (efe/rollout model opts)
         s0 (efe/step-efe model 0 [0.5 0.5] prefs {})
         s1 (efe/step-efe model 1 [0.5 0.5] prefs {})]

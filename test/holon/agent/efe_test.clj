@@ -104,7 +104,7 @@
   (let [m (informative-model)
         opts {:state-belief [0.5 0.5] :preferences [0.0 0.0]
               :horizon 2 :gamma 0.95 :costs [0.0 0.0]}
-        sel (efe/select-action m opts)
+        sel (efe/select-action m (assoc opts :open-loop? true))
         s0 (get-in sel [:candidate-scores 0])
         s1 (get-in sel [:candidate-scores 1])
         d1 (efe/step-efe m 1 [0.5 0.5] [0.0 0.0] opts)
@@ -133,44 +133,6 @@
         (is (= [1] (:action-vector sel2)))
         (is (= [1] (sm/decode-action-sdr as (:action-sdr sel2))))
         (is (= (vec (:action-sdr sel2)) (vec (sm/encode-action-sdr as [1]))))))))
-
-(defn- reactive-test-model []
-  (assoc
-   (model-from
-    [[[0.5 0.5] [0.9 0.1] [0.1 0.9]]
-     [[0.5 0.5] [0.1 0.9] [0.9 0.1]]]
-    [[[0.0 0.5 0.5] [0.0 1.0 0.0] [0.0 0.0 1.0]]
-     [[1.0 0.0 0.0] [0.0 1.0 0.0] [0.0 0.0 1.0]]])
-   :prior 1e-9))
-
-(deftest efe-reactive-policy-selects-different-continuations-after-different-observations
-  (let [m (reactive-test-model)
-        opts {:state 0 :preferences [2.0 0.0] :horizon 2 :gamma 1.0
-              :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0
-              :beam-width 2 :reactive? true}
-        result (efe/rollout m opts)
-        candidate (get-in result [:candidate-scores 0])
-        policy (:policy candidate)
-        branches (:branches policy)
-        branch0 (first (filter #(= 0 (:observation %)) branches))
-        branch1 (first (filter #(= 1 (:observation %)) branches))]
-    (is (= :reactive-efe-rollout (:method result)))
-    (is (= 2 (count branches)))
-    (is (= 0 (:action branch0)))
-    (is (= 1 (:action branch1)))
-    (is (approx= 0.9 (nth (:state-belief branch0) 1)))
-    (is (approx= 0.1 (nth (:state-belief branch0) 2)))
-    (is (approx= 0.1 (nth (:state-belief branch1) 1)))
-    (is (approx= 0.9 (nth (:state-belief branch1) 2)))
-    (is (approx= (+ (* 0.5 (double (:value branch0)))
-                    (* 0.5 (double (:value branch1))))
-                 (double (:total policy))))
-    (is (= result (efe/rollout m opts)))
-    (is (= [0 0] (:continuation candidate))
-        "the maximum-probability primary path remains a flat action sequence")
-    (let [open-loop (efe/rollout m (dissoc opts :reactive?))]
-      (is (= :recursive-efe-rollout (:method open-loop)))
-      (is (nil? (get-in open-loop [:candidate-scores 0 :policy]))))))
 
 (deftest efe-preferences-costs-and-horizon-rollout
   (let [m (model-from
@@ -210,7 +172,7 @@
                                       (= s 1) (if (= s' 1) 1.0 0.0)
                                       :else 0.0))))))
             prefs [0.0 2.0]
-            sel2 (efe/select-action m3 {:state 0 :preferences prefs
+            sel2 (efe/select-action m3 {:state 0 :preferences prefs :open-loop? true
                                         :horizon 2 :planning-temperature 1.0})
             c2 (get-in sel2 [:candidate-scores 1])]
         (is (= 1 (:chosen sel2))
@@ -308,9 +270,9 @@
       (let [m6 (b/make-action-model {:actions 6 :states 2 :outcomes 2
                                      :prior 1.0 :forget 1.0})
             prep (efe/prepare-model m6)
-            res (efe/rollout m6 {:state 0 :preferences [0.0 0.0]
+            res (efe/rollout m6 {:state 0 :preferences [0.0 0.0] :open-loop? true
                                  :horizon 5 :beam-width 4})
-            res1 (efe/rollout m6 {:state 0 :preferences [0.0 0.0]
+            res1 (efe/rollout m6 {:state 0 :preferences [0.0 0.0] :open-loop? true
                                   :horizon 5 :beam-width 1})]
         (is (= 6 (count (:transition-rows prep))))
         (is (= 6 (count (:outcome-likelihoods prep))))
@@ -352,7 +314,7 @@
 (deftest efe-continuation-strips-root-intrinsic-bonus
   (let [m (informative-model)
         base {:state-belief [0.5 0.5] :preferences [0.0 0.0]
-              :horizon 2 :gamma 0.95 :costs [0.0 0.0]}
+              :horizon 2 :gamma 0.95 :costs [0.0 0.0] :open-loop? true}
         no-bonus (efe/rollout m base)
         with-bonus (efe/rollout m (assoc base :intrinsic-bonus {0 10.0}))
         c0-no (get-in no-bonus [:candidate-scores 0])
@@ -393,7 +355,7 @@
 (deftest efe-duration-aware-planning
   (let [m (informative-model)
         base {:state-belief [0.5 0.5] :preferences [0.0 0.0]
-              :horizon 3 :gamma 0.5 :costs {0 2.0 1 4.0}}
+              :horizon 3 :gamma 0.5 :costs {0 2.0 1 4.0} :open-loop? true}
         s0 (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] base)
         base-roll (efe/rollout m base)
         d1-opts (assoc base :action-durations 1.0)

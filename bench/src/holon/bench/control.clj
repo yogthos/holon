@@ -109,10 +109,10 @@
               :gamma 0.9 :costs [0.0 0.0]}]
     (case arm
       (:legacy-efe :current-hierarchy)
-      (assoc base :state (long state) :reactive? false)
+      (assoc base :state (long state) :open-loop? true)
       (merge base
              {:state-belief (soft-belief (:states cfg) state)
-              :reactive? (boolean (= arm :new-inference))
+              :open-loop? (not= arm :new-inference)
               :transition-novelty-weight (if (= arm :new-inference) 1.0 0.0)
               :anti-dwell-weight 1.0 :anti-dwell-scale 0.2
               :anti-dwell-drive 0.0}
