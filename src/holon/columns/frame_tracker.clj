@@ -733,6 +733,24 @@
         at (:at (first positions))]
     (if (contains? region (place-key at)) (in-frame folded a (there at)) folded)))
 
+(defn- fold-copy
+  "Folds two copies on the current map, `region` onto its image or the other
+  way round. Steps to the places around become links, so the way that needs
+  fewer of them is the one that takes off the scrap. Otherwise the room the
+  scrap is a copy of would be torn, and drawn again from there."
+  [{:keys [frame places learner positions] :as tracker} relation region]
+  (let [mine (get places frame) [k to] (first (sort region))
+        onto (fold tracker frame relation region)
+        back (when-let [relation (displacement/relation learner (:at (get mine to)) (:at (get mine k)))]
+               (let [region (into {} (map (fn [[k to]] [to k])) region)]
+                 ;; poses are rounded: it has to be the same the other way round
+                 (when (every? (fn [[to k]] (= k (some-> (displacement/related learner relation (:at (get mine to))) place-key))) region)
+                   [(fold tracker frame relation region) region])))
+        [folded off] (if (and back (< (count (:links (first back))) (count (:links onto)))) back [onto region])
+        left (filterv #(not (and (= frame (:frame %)) (contains? off (place-key (:at %))))) positions)]
+    ;; the agent was at one of the two, or is still finding out at which
+    (cond-> folded (seq left) (assoc :positions left))))
+
 (defn- shifted-copy
   "Whether the place `k` and those around it are on this map a second time,
   somewhere else on it. That happens when a way that fits no map was drawn on
@@ -752,7 +770,30 @@
         ;; taking places off the map takes more than recognizing one
         needed (+ (* 2.0 (double (:sure config))) (Math/log (max 1.0 (double (count options)))))
         {:keys [relation patch odds]} (first (sort-by (comp - :odds) options))]
-    (if (and odds (< needed (double odds))) (fold tracker frame relation patch) tracker)))
+    (if (and odds (< needed (double odds))) (fold-copy tracker relation patch) tracker)))
+
+(defn- same-rivals
+  "The agent may be at two places of one map that are the same place, mapped
+  twice. Both fit whatever it does, so it would never find out where it is,
+  and `check-again` waits for that. If the places around them match beyond
+  doubt, folds the one onto the other."
+  [{:keys [frame places positions config learner] :as tracker}]
+  (let [[best & rivals] positions
+        mine (get places frame) k (some-> (:at best) place-key)]
+    (or (when (and rivals frame (= frame (:frame best)) (contains? mine k))
+          (some (fn [{:keys [at] :as rival}]
+                  (let [k' (place-key at)]
+                    (when (and (= frame (:frame rival)) (not= k k') (contains? mine k'))
+                      (when-let [relation (displacement/relation learner at (:at best))]
+                        (let [region (same-region tracker k' frame relation)]
+                          ;; not as much as in `shifted-copy`: that these two may
+                          ;; be the same was not found by looking for it
+                          (when (and (contains? region k')
+                                     (< (+ (double (:sure config)) (Math/log (double (count positions))))
+                                        (same-places tracker frame region)))
+                            (fold-copy tracker relation region)))))))
+                rivals))
+        tracker)))
 
 (defn- check-again
   "What a place is a copy of may have been mapped only after it. So when the
@@ -1051,7 +1092,7 @@
     (-> (if (and (:frame tracker) action)
           (follow tracker action sensed learn?)
           (search (cond-> tracker (and learn? (:frame tracker)) leave-frame) action sensed learn?))
-        (cond-> learn? (-> settle-branch check-again))
+        (cond-> learn? (-> settle-branch same-rivals check-again))
         (assoc :sensed sensed))))
 
 (defn observe
