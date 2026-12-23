@@ -986,7 +986,11 @@
   "If only the place had changed, the new frame would lie on the old one in a
   way that is known, and the places around would look as they do there. The
   first that tell decide: then the two are merged, or stay apart. If the agent
-  is gone before that, the new frame is kept if it could be known again."
+  is gone before that, the new frame is kept if it could be known again.
+
+  Rooms can overlap when drawn on one map, so that some places are the same and
+  others clash. Then only what is the same goes to the old map. The rest stays
+  where it is, linked to it, and nothing is written over."
   [{:keys [branch frame learner places config now] :as tracker}]
   (let [{:keys [of at relation]} branch origin (place-key (displacement/origin learner))]
     (cond
@@ -1000,8 +1004,19 @@
                 (forget-frame tracker (:frame branch)))
               :branch)
       :else
-      (let [odds (agreement tracker of (vals (dissoc (get places frame) origin)) relation)]
+      (let [mine (get places frame) there #(displacement/related learner relation %)
+            odds (agreement tracker of (vals (dissoc mine origin)) relation)
+            clashing (for [[k {:keys [at sensed]}] (dissoc mine origin)
+                           :let [known (get-in places [of (place-key (there at))])]
+                           :when (and known (not (fits? tracker (:sensed known) sensed)))]
+                       k)]
         (cond
+          (and (< (double (:sure config)) odds) (seq clashing))
+          (-> (fold tracker of relation (into {} (for [[k {:keys [at sensed]}] mine
+                                                       :let [to (place-key (there at)) known (get-in places [of to])]
+                                                       :when (and known (fits? tracker (:sensed known) sensed))]
+                                                   [k to])))
+              (dissoc :branch))
           (< (double (:sure config)) odds)
           (-> (witness tracker of (place-key at) now true)
               (merge-frames of frame relation)
