@@ -30,7 +30,7 @@
     (+ lane (sensory/bucket mag buckets))))
 
 (defn- delta-block [mod d buckets]
-  {:modality mod :width (* 2 (long buckets))
+  {:modality mod :change? true :width (* 2 (long buckets))
    :sdr (sdr/sdr [(signed-index d buckets)])})
 
 (defn- bucket-block [mod width bit]

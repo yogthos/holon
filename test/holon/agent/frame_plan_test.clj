@@ -206,3 +206,56 @@
     (is (<= 7 (count (filter :arrived? hungry))))
     (is (<= (reduce + (map :steps hungry)) (+ 8 (reduce + (map :shortest hungry)))))
     (is (< (count (filter :arrived? sated)) (count (filter :arrived? hungry))))))
+
+(deftest a-lost-agent-finds-out-where-it-is
+  ;; Two rows of places that look the same, but for one place on the way east.
+  ;; West is a wall in both.
+  (let [row (fn [id odd] (into {} (for [i (range 4)]
+                                    [[id i] {:sensed [(if (= i 1) odd 0)]
+                                             :next {:west [id (max 0 (dec i))] :east [id (min 3 (inc i))]}}])))
+        chart {:here {[:a 0] 0.5 [:b 0] 0.5} :sensed [0] :places (merge (row :a 1) (row :b 2))}
+        known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) [0 1 2])
+        opts (merge {:preferences {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}}
+                    holon.agent.efe-math/no-parameter-learning)
+        efes (fn [chart]
+               (let [{:keys [actions]} (fp/outlook known chart model opts {:west 0 :east 1})]
+                 (mapv (fn [a] (+ (get-in actions [a :step :terms :total-efe])
+                                  (* 0.95 (get-in actions [a :ahead])))) [0 1])))
+        [west east] (efes chart)
+        [west' east'] (efes (assoc chart :here {[:a 0] 1.0}))]
+    (is (< east (- west 0.02)) "towards the place that tells the rows apart")
+    (is (< (Math/abs (- west' east')) 1.0e-6) "which is worth nothing once it is known")
+    (testing "pushing a wall tells nothing, whatever the maps say of this place"
+      (let [[west'' _] (efes (assoc-in chart [:places [:b 0] :sensed] [7]))]
+        (is (< (Math/abs (- west west'')) 0.02))))))
+
+(deftest a-doubted-wall-is-tried-when-there-is-nothing-better
+  (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))
+        opts {:preferences {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}}
+        chart (fn [doubt]
+                {:here {0 1.0}
+                 :places {0 {:sensed [0] :next {:west 0 :east 1} :perhaps {:west [:unmapped doubt]}}
+                          1 {:sensed [1] :next {:west 0 :east 1}}
+                          2 {:sensed [2] :next {:west 1 :east 1}}}})
+        gain (fn [doubt]
+               (let [{:keys [actions]} (fp/outlook known (chart doubt) model opts {:west 0 :east 1})
+                     efe (fn [a] (+ (get-in actions [a :step :terms :total-efe]) (* 0.95 (get-in actions [a :ahead]))))]
+                 (- (efe 1) (efe 0))))]
+    (is (< (gain 0.0) 0.01) "a sure wall is worth nothing")
+    (is (< (gain 0.05) (gain 0.3)))
+    (is (pos? (gain 0.3)))
+    ;; what a place looks like is worth at most log 4 with three known looks,
+    ;; however often the wall could be tried
+    (is (< (gain 0.3) (* 0.3 (+ (Math/log 4.0) 1.0))))))
+
+(deftest what-is-off-the-map-is-worth-more-the-less-one-can-guess
+  (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))
+        prefs {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}
+        gain (fn [chart opts]
+               (let [{:keys [actions]} (fp/outlook known chart model (merge {:preferences prefs} opts) {:west 0 :east 1})
+                     efe (fn [a] (+ (get-in actions [a :step :terms :total-efe]) (* 0.95 (get-in actions [a :ahead]))))]
+                 (- (efe 0) (efe 1))))
+        varied (line-chart 5)
+        dull (update varied :places update-vals #(assoc % :sensed [0]))]
+    (is (< 0.0 (gain dull {}) (gain varied {})))
+    (is (< (Math/abs (gain varied holon.agent.efe-math/no-parameter-learning)) (gain varied {})))))

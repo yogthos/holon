@@ -34,10 +34,23 @@
                     :width (long (:n e)) :encoder e})
                  (throw (ex-info "unknown feature block kind" {:block b :kind kind})))]
        (-> acc
-           (update :blocks assoc id (cond-> blk (:modality b) (assoc :modality (:modality b))))
+           (update :blocks assoc id (cond-> blk
+                                       (:modality b) (assoc :modality (:modality b))
+                                       (:change? b) (assoc :change? true)))
            (update :n + (:width blk))
            (update :offset + (:width blk)))))
    {:n 0 :offset 0 :blocks {}} blocks))
+
+(defn lasting
+  "Those of `features` that tell what is there, without those that tell what
+  just changed. The latter depend on where the agent came from."
+  [space features]
+  (let [changes (filter :change? (vals (:blocks space)))]
+    (if (empty? changes)
+      (vec features)
+      (vec (remove (fn [f] (some (fn [{:keys [offset width]}] (< -1 (- (long f) (long offset)) (long width)))
+                                 changes))
+                   features)))))
 
 (defn- block [space id]
   (or (get (:blocks space) id)

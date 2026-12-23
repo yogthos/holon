@@ -10,8 +10,8 @@
 
   Values are found by sweeping backwards over the map (Paul et al. 2023,
   arXiv:2307.00504), which costs places x actions per sweep. Places off the
-  map count as an average place that nothing is known about, so that going to
-  look is worth something, and more so if nothing better is known.
+  map count as an average place that nothing is known about. Going to look is
+  worth what it teaches: what is there, and what it does to the agent.
 
   What a sensation leads to is counted per look, not per place. That applies
   at once to a new place that looks the same, and it is wrong where the same
@@ -19,7 +19,8 @@
 
   Limits: preferences stay as they are now during the whole look-ahead, and a
   place is expected to do the same on every visit."
-  (:require [holon.agent.efe-math :as efe-math]))
+  (:require [holon.agent.efe-math :as efe-math]
+            [holon.columns.likeness :as likeness]))
 
 (set! *unchecked-math* true)
 
@@ -27,6 +28,7 @@
   {:looks 512        ; how many kinds of sensation to keep outcomes for
    :fit 0.8          ; overlap that makes two sensations the same kind
    :prior-strength 1.0
+   :unsure-steps 4   ; steps planned on what the agent will know by then
    :sweeps 200 :tolerance 1.0e-6})
 
 (defn make-outcomes
@@ -38,13 +40,12 @@
   [{:keys [looks config]} sensed]
   (if (contains? looks sensed)
     sensed
-    (let [now (set sensed)
-          shared (fn [look] (count (filter now look)))
-          best (when (seq looks) (apply max-key shared (keys looks)))]
-      (when (and best (seq sensed)
-                 (<= (* (double (:fit config)) (max (count best) (count sensed)))
-                     (shared best)))
-        best))))
+    (when (and (seq looks) (seq sensed))
+      (let [telling (likeness/weights (update-vals looks :visits))
+            alike (fn [look] (min (likeness/share telling look sensed)
+                                  (likeness/share telling sensed look)))
+            best (apply max-key alike (keys looks))]
+        (when (<= (double (:fit config)) (double (alike best))) best)))))
 
 (defn- modality-outcomes
   "An outcome as {modality index}. A flat one has a single modality."
@@ -121,24 +122,86 @@
 
 (defn- sweep
   "Expected free energy still to come at every place, acting as well as
-  possible. `cost` is that of arriving, `:unmapped` included."
-  [places cost ^double elsewhere ^double gamma {:keys [sweeps tolerance]}]
+  possible. `cost` is that of arriving, `:unmapped` included.
+
+  Without `firm`, every wall is taken for one. With it, the result of that, a
+  plan may try one wall that is in doubt, and all others are walls. What there
+  is to learn from trying is learned once: a plan that could try again and
+  again would expect to learn it each time."
+  [places cost ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
-    (let [value' (reduce-kv
-                  (fn [acc k {:keys [next]}]
+    (let [worth (fn ^double [value to] (+ (double (cost to)) (* gamma (double (value to)))))
+          value' (reduce-kv
+                  (fn [acc k {:keys [next perhaps]}]
                     (if (empty? next)
                       acc
-                      (assoc acc k (reduce (fn [best to]
-                                             (min (double best)
-                                                  (+ (double (cost to))
-                                                     (* gamma (double (value to))))))
-                                           Double/POSITIVE_INFINITY (vals next)))))
+                      (assoc acc k (reduce-kv (fn [best a to]
+                                                (let [[other p] (when firm (get perhaps a))]
+                                                  (min (double best) (double (worth value to))
+                                                       (if other
+                                                         (+ (* (- 1.0 (double p)) (double (worth firm to)))
+                                                            (* (double p) (double (worth firm other))))
+                                                         Double/POSITIVE_INFINITY))))
+                                              Double/POSITIVE_INFINITY next))))
                   value places)
           change (reduce-kv (fn [m k v] (max (double m) (Math/abs (- (double v) (double (value k))))))
                             0.0 value')]
       (if (or (< change (double tolerance)) (<= (long sweeps) (inc i)))
         value'
         (recur (inc i) value')))))
+
+(defn- entropy ^double [ps]
+  (- (double (reduce + 0.0 (map (fn [p] (let [p (double p)] (if (pos? p) (* p (Math/log p)) 0.0))) ps)))))
+
+(defn- mass ^double [belief] (double (reduce + 0.0 (vals belief))))
+
+(defn- split
+  "Where `action` leads from the places of `belief`, grouped by what will be
+  sensed there, as {look {place probability}}. An action that leads nowhere
+  shows what is sensed `now`, whatever the map says of the place."
+  [{:keys [places look-at firm]} belief now action]
+  (let [add (fn [m k to p]
+              (if (pos? (double p))
+                (let [look (cond (= k to) now (= :unmapped to) to :else (look-at to))]
+                  (update-in m [look to] (fnil + 0.0) p))
+                m))]
+    (reduce-kv (fn [m k p]
+                 (let [{:keys [next perhaps]} (places k)
+                       [other doubt] (when firm (get perhaps action)) doubt (double (or doubt 0.0))]
+                   (-> m
+                       (add k (get next action k) (* (double p) (- 1.0 doubt)))
+                       (add k other (* (double p) doubt)))))
+               {} belief)))
+
+(declare still-to-come)
+
+(defn- acting
+  "Expected free energy of `action` and all that follows, for an agent that is
+  at one of the places of `belief`. What it senses tells some of them apart.
+  That is worth something by itself, and later steps can only depend on what
+  was told by then."
+  ^double [{:keys [cost gamma info-weight] :as plan} belief now action ^long steps]
+  (let [groups (split plan belief now action)
+        total (mass belief)
+        ;; one wall in doubt is tried in a plan, see `sweep`
+        plan (if (and (:firm plan) (some #(get-in plan [:places % :perhaps action]) (keys belief)))
+               (assoc plan :value (:firm plan) :firm nil)
+               plan)]
+    (reduce (fn [acc [look group]]
+              (let [p (/ (mass group) total)]
+                (+ (double acc)
+                   (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
+                   (* (double info-weight) p (Math/log p))
+                   (* (double gamma) p (double (still-to-come plan group look (dec steps)))))))
+            0.0 groups)))
+
+(defn- still-to-come
+  "The same for the best action. After `steps` more, or once it is settled
+  where the agent is, every place counts by what the map says of it."
+  ^double [{:keys [value actions] :as plan} belief now ^long steps]
+  (if (or (< steps 1) (= 1 (count belief)))
+    (/ (double (reduce-kv (fn [a k p] (+ (double a) (* (double p) (double (value k))))) 0.0 belief)) (mass belief))
+    (double (reduce min (map #(acting plan belief now % steps) actions)))))
 
 (defn outlook
   "For every action of `chart` (see `frame-tracker/chart`) what it leads to,
@@ -147,8 +210,7 @@
   in `model`. nil without a chart, or if preferences change on the way.
 
   If the agent may be at several places, `:step` is that of the likeliest, and
-  `:ahead` makes the sum right for the average over all of them. That does not
-  credit an action with telling the places apart."
+  `:ahead` makes the sum right for all of them together (see `acting`)."
   [state {:keys [here places] :as chart} model opts action-index]
   (let [likeliest (when chart (key (apply max-key val here)))]
     (when (and chart (seq (:next (places likeliest)))
@@ -160,27 +222,36 @@
             predict (predictor state model prefs)
             counts-of (memoize (fn [sensed] (get-in state [:looks (look-of state sensed) :counts])))
             arriving (memoize (fn [counts] (total (predict counts plain))))
-            cost (assoc (update-vals places #(arriving (counts-of (:sensed %))))
-                        :unmapped (arriving nil))
+            look-at (memoize (fn [k] (let [sensed (:sensed (places k))] (or (look-of state sensed) sensed))))
+            ;; Going where the map ends teaches what is there: as much as one
+            ;; does not know what a place will look like. That is novelty of
+            ;; the map, as there is novelty of outcomes.
+            unseen (let [looks (conj (vals (frequencies (map look-at (keys places)))) 1)
+                         n (double (reduce + looks))]
+                     (* (double (or (:parameter-novelty-weight opts) 1.0))
+                        (entropy (map #(/ (double %) n) looks))))
+            met (assoc (update-vals places #(arriving (counts-of (:sensed %))))
+                       :unmapped (arriving nil))
+            cost (update met :unmapped #(- (double %) unseen))
             gamma (double (or (:gamma opts) efe-math/default-gamma))
             ;; once nothing is left to learn, off the map is as anywhere
             average (total (predict nil (merge plain efe-math/no-parameter-learning)))
             elsewhere (/ average (- 1.0 (min gamma 0.999)))
-            value (sweep places cost elsewhere gamma (:config state))
-            expect (fn [f] (reduce-kv (fn [acc k p] (+ (double acc) (* (double p) (double (f k)))))
-                                      0.0 here))]
-        {:here (expect value)
+            firm (sweep places cost elsewhere gamma nil (:config state))
+            value (sweep places cost elsewhere gamma firm (:config state))
+            here (into {} (filter (comp pos? val)) here)
+            actions (keys (:next (places likeliest)))
+            plan {:places places :cost cost :value value :firm firm :gamma gamma :actions actions
+                  :look-at look-at
+                  :info-weight (double (or (:info-gain-weight opts) 1.0))}
+            now (if-let [sensed (:sensed chart)] (or (look-of state sensed) sensed) (look-at likeliest))
+            steps (long (:unsure-steps (:config state)))]
+        {:here (still-to-come plan here now 0)
          :actions
          (into {}
                (map (fn [[action to]]
-                      (let [a (action-index action)
-                            rest-of (fn [k]
-                                      (let [to (get-in places [k :next action])]
-                                        (+ (double (value to))
-                                           (/ (- (double (cost to))
-                                                 (double (cost (get-in places [likeliest :next action]))))
-                                              gamma))))]
+                      (let [a (action-index action)]
                         [a {:step (predict (when-not (= :unmapped to) (counts-of (:sensed (places to))))
                                            (assoc opts :action a))
-                            :ahead (expect rest-of)}])))
+                            :ahead (/ (- (acting plan here now action steps) (double (met to))) gamma)}])))
                (:next (places likeliest)))}))))

@@ -2895,7 +2895,8 @@
 
 (deftest the-agent-notices-by-itself-that-it-is-in-another-frame
   (let [r (rng/make-rng 11)
-        looks (vec (repeatedly 15 #(vec (sort (rng/sample-indices r 150 10)))))
+        width (:n (:feature-space (two-room-opts {})))
+        looks (vec (repeatedly 15 #(vec (sort (rng/sample-indices r width 10)))))
         halls (vec (repeatedly 2 (fn [] (vec (repeatedly 30 #(looks (rng/next-int! r 15)))))))
         move {[0] 1 [1] -1}
         walk (fn [tracker hall start steps]
@@ -2903,12 +2904,20 @@
                  (if (= i steps) t
                      (let [a [(rng/next-int! r 2)] to (max 0 (min 29 (+ at (move a))))]
                        (recur (inc i) to (frame-tracker/observe t a (get-in halls [hall to])))))))
-        trained (-> (frame-tracker/make-tracker) (walk 0 5 900) (walk 0 20 700) (walk 1 5 700) (walk 1 20 700))
+        trained (-> (frame-tracker/make-tracker {:minicolumns width}) (walk 0 5 900) (walk 0 20 700) (walk 1 5 700) (walk 1 20 700))
         opts (-> (two-room-opts {})
                  (update :config dissoc :reference-frame-fn)
                  (assoc-in [:initial :frame-tracker] trained)
                  (update-in [:initial :htm] (fn [{:keys [params]}]
                                               (tm/sequence-memory (assoc params :column-count 150))))
+                 ;; one sense that shows where in the hall the agent is
+                 (assoc :adapters [{:id :cam :adapter {:id :cam :modalities [:touch]
+                                                       :observe (fn [_ look] {:blocks {:look {:modality :touch :width width
+                                                                                              :bits look}}})}}]
+                        :feature-space (holon.agent.features/make-space [{:id :cam/look :width width :modality :touch}]))
+                 (assoc-in [:env :observe]
+                           (fn [{:keys [hall at health ammo]}]
+                             {:inputs {:cam (get-in halls [hall at])} :need-values {:health health :ammo ammo}}))
                  (assoc-in [:env :initial] {:hall 0 :at 8 :step 0 :health 0.1 :ammo 1.0})
                  (assoc-in [:env :step]
                            (fn [env {:keys [action]}]
@@ -2940,13 +2949,13 @@
     (is (some? (peek frames)))
     (is (not= (frames 11) (peek frames)))
     (is (= 1 (count saved)) "the first hall was saved once, when the second was recognized")
-    (testing "decisions look ahead on the map while there is one"
+    (testing "decisions look ahead on the map, also while the agent finds out where it is"
       (let [method #(get-in % [:decision :efe :method])]
         (is (= :frame-efe-sweep (method (steps 11))))
-        (is (= :efe-sweep (method (first (filter #(and (:frame-tracker %) (:decision %)
-                                                                   (pos? (:step %))
-                                                                   (nil? (get-in % [:frame-tracker :frame])))
-                                                             steps)))))
+        (is (= :frame-efe-sweep
+               (method (first (filter #(and (:decision %) (pos? (:step %))
+                                            (nil? (get-in % [:frame-tracker :frame])))
+                                      steps)))))
         (is (seq (get-in (steps 11) [:frame-outcomes :looks])))))
     (testing "a snapshot goes on the same"
       (let [copy (rt/restore (rt/snapshot (steps 25)))]

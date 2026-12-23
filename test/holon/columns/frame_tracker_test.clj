@@ -163,3 +163,66 @@
                        (cons [nil [0 0]] (for [x (range 1 6)] [:east [x 0]])))]
     (is (= 1 (count (:frames frozen))))
     (is (nil? (:frame frozen)))))
+
+(deftest a-map-grows-from-short-stretches
+  ;; the agent is put somewhere else every 15 steps, so it never sees much of
+  ;; the room in one go
+  (doseq [seed [1 2 3]]
+    (let [world (make-world seed {:rooms 1 :sides [4 4] :pool 9})
+          {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 900 :jump 15})
+          sizes (map count (vals (:places tracker)))]
+      (println "frame tracker, short stretches: places mapped" sizes "of 16")
+      (is (<= 12 (reduce max 0 sizes))))))
+
+(deftest a-wall-can-be-doubted
+  (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 700})
+        frame (first (keys (:frames tracker)))
+        go (fn [t steps] (reduce (fn [t [a p]] (ft/observe t a (look world 0 p))) t steps))
+        ;; in the middle of the west side, with a wall to the west of it
+        t (go tracker (into [[nil [5 3]]] (for [x [4 3 2 1 0]] [:west [x 3]])))
+        k (key (first (:here (ft/chart t))))
+        doubt (fn [t] (second (get-in (ft/chart t) [:places k :perhaps :west])))
+        tried (go t (repeat 3 [:west [0 3]]))]
+    (is (ft/located? t))
+    (is (< 0.0 (doubt t) 0.5))
+    (is (< (doubt tried) (doubt t)) "every time it is met, it is surer")
+    (testing "the more often walls turned out wrong, the less they are trusted"
+      (is (< (doubt t) (doubt (assoc t :walls-met [20 10])))))
+    (testing "a wall that is not there is taken off the map"
+      (let [wrong (assoc-in t [:places frame k :walls :east] true)
+            after (go wrong [[:east [1 3]] [:east [2 3]] [:west [1 3]] [:west [0 3]]])]
+        (is (= k (get-in (ft/chart wrong) [:places k :next :east])))
+        (is (some? (get-in (ft/chart after) [:places k :next :east])))
+        (is (not= k (get-in (ft/chart after) [:places k :next :east])))))))
+
+(deftest what-was-noted-while-unsure-is-kept-when-the-stretch-ends
+  ;; Beyond the east side is a place the agent has never been to. It runs into
+  ;; two walls there, or it moved to places that look the same: it cannot tell.
+  ;; Then it is put somewhere else.
+  (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 700})
+        places (fn [t] (count (get-in t [:places (first (keys (:frames t)))])))
+        new-look (vec (range 140 150))
+        walk (fn [t steps] (reduce (fn [t [a s]] (ft/observe t a s)) t steps))
+        at #(look world 0 %)
+        there (walk tracker (into [[nil (at [0 0])]] (concat (for [x (range 1 6)] [:east (at [x 0])])
+                                                             [[:east new-look] [:north new-look] [:south new-look]])))
+        after (walk there [[nil (at [2 2])]])]
+    (is (= 1 (count (:frames tracker))))
+    (is (< 1 (count (:positions there))) "it is not sure where it is")
+    (is (< (places tracker) (places after)))))
+
+(deftest a-lost-agent-has-a-chart-of-where-it-may-be
+  (let [world (make-world 1 {:rooms 1 :sides [5 5] :pool 6})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 900})
+        lost (ft/observe tracker nil (look world 0 [1 1]) false)
+        {:keys [here places sensed]} (ft/chart lost)]
+    (is (not (ft/located? lost)))
+    (is (< 2 (count here)))
+    (is (< (Math/abs (- 1.0 (reduce + (vals here)))) 1.0e-9))
+    (is (contains? (set (map first (keys here))) :own) "it may also be somewhere unknown")
+    (is (every? #(= sensed (:sensed (places %))) (keys here)))
+    (testing "what it runs into is on all of them"
+      (let [bumped (ft/chart (ft/observe lost :north (look world 0 [1 1]) false))]
+        (is (some (fn [k] (= k (get-in bumped [:places k :next :north]))) (keys (:here bumped))))))))

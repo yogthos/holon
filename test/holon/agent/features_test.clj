@@ -1,5 +1,7 @@
 (ns holon.agent.features-test
   (:require [clojure.test :refer [deftest is]]
+            [holon.sensory :as sensory]
+            [holon.sensory.visual :as visual]
             [holon.agent.features :as f]
             [holon.sdr :as sdr]))
 
@@ -31,3 +33,16 @@
     (is (thrown? clojure.lang.ExceptionInfo (f/encode-bits sp :a [4])))
     (is (thrown? clojure.lang.ExceptionInfo (f/encode-bits sp :a [-1])))
     (is (thrown? clojure.lang.ExceptionInfo (f/encode-bits sp :nope [0])))))
+
+(deftest what-changed-is-told-apart-from-what-is-there
+  (let [picture (fn [v] (vec (concat (repeat 8 v) (repeat 8 0.2))))
+        pipeline (fn [] (sensory/make-pipeline
+                         [{:id :eye :adapter (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                                                              :active-bits 2 :event-threshold 1.0})}]))
+        see (fn [p v] (sensory/pipeline-observe p {:eye (picture v)}))
+        space (f/make-space (sensory/observation->feature-blocks (second (see (pipeline) 0.2))))
+        after (fn [before] (sensory/observation->features (second (see (first (see (pipeline) before)) 0.9)) space))
+        [same other] [(after 0.9) (after 0.1)]]
+    (is (not= (vec same) (vec other)) "the same picture after another one")
+    (is (= (f/lasting space same) (f/lasting space other)))
+    (is (seq (f/lasting space same)))))
