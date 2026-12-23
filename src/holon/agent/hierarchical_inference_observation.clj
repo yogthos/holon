@@ -164,17 +164,23 @@
         raw (or (:active-state-indices inf) (range n))]
     (filterv #(and (integer? %) (<= 0 (long %) (dec (long n)))) raw)))
 
-(defn- state-block-ll [em state block bits]
-  (get (em/block-log-likelihoods em state [block] bits) (:id block) 0.0))
+(defn- expected-block-lls
+  "Log likelihood of what is sensed in every block, over the believed states."
+  [inf ctx blocks]
+  (let [q (attention-belief inf ctx)
+        bits (into [] (comp (mapcat #(attention-bits ctx %)) (distinct)) blocks)]
+    (reduce (fn [total s]
+              (let [weight (double (get q s 0.0))]
+                (if (zero? weight)
+                  total
+                  (merge-with + total
+                              (update-vals (em/block-log-likelihoods (:emission inf) s blocks bits)
+                                           #(* weight (double %)))))))
+            {} (attention-active inf))))
 
 (defn- block-attention
-  [{:keys [em active q block bits pi burst-rate prediction-error
-           observation-precision]}]
-  (let [ll (reduce + 0.0
-                   (for [s active]
-                     (* (double (get q s 0.0))
-                        (state-block-ll em s block bits))))
-        nll-rate (/ (max 0.0 (- (double ll)))
+  [{:keys [ll block pi burst-rate prediction-error observation-precision]}]
+  (let [nll-rate (/ (max 0.0 (- (double ll)))
                     (double (max 1 (long (:width block 1)))))
         surprise (max (min 1.0 nll-rate)
                       (double (or burst-rate 0.0))
@@ -184,17 +190,12 @@
                                        (- 1.0 (min 1.0 surprise)))))]
     [precision surprise]))
 
-(defn- block-attention-entry [inf ctx b]
-  (let [desc (attention-descriptor inf ctx)
-        block (get desc b)
-        bits (if block (attention-bits ctx block) [])
+(defn- block-attention-entry [inf ctx desc lls b]
+  (let [block (get desc b)
         m (:last-metrics inf)
         [p s] (block-attention
-               {:em (:emission inf)
-                :active (attention-active inf)
-                :q (attention-belief inf ctx)
+               {:ll (get lls (:id block) 0.0)
                 :block block
-                :bits bits
                 :pi (double (or (:pi-control m) 1.0))
                 :burst-rate (get-in ctx [:observation-packet :burst-rate])
                 :prediction-error (get-in ctx [:observation-packet
@@ -204,9 +205,10 @@
 
 (defn attention-maps [inf ctx]
   (let [seq-obs (:sensory-observation ctx)
-        blocks (or (:block-order seq-obs)
-                   (some->> (attention-descriptor inf ctx) keys vec))
-        maps (into {} (for [b blocks] (block-attention-entry inf ctx b)))]
+        desc (attention-descriptor inf ctx)
+        blocks (or (:block-order seq-obs) (some->> desc keys vec))
+        lls (expected-block-lls inf ctx (vec (keep #(get desc %) blocks)))
+        maps (into {} (for [b blocks] (block-attention-entry inf ctx desc lls b)))]
     {:precision (into {} (map (fn [[b v]] [b (:precision v)]) maps))
      :surprise (into {} (map (fn [[b v]] [b (:surprise v)]) maps))
      :burst-rate (double (get-in ctx [:observation-packet :burst-rate] 0.0))

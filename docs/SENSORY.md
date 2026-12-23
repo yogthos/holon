@@ -165,6 +165,11 @@ turned to the right, in radians: `{:samples [l r l r ...] :yaw 0.5}`. Without
   and back are open. `:bearing` is the same as seen from the head.
 - Scalars `:source-direction`, `:source-bearing` and `:source-certainty` are of
   the likeliest source. All are in the metadata under `:sources`.
+- Some games give the ears different levels but no delay (ViZDoom does). No
+  option is needed for that: the levels outweigh the missing delay. Leaving
+  timing out was tried on such sounds, white and low, with the head still and
+  turning, and made no difference beyond 0.01 in how far to the side a sound is
+  heard (mean error 0.15 to 0.17, where 1 is a quarter turn).
 - `:elsewhere? true` in an input says that the agent was put somewhere else. The
   belief starts anew. Else it fades slowly (`:forget`).
 

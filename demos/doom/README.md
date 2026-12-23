@@ -43,6 +43,11 @@ stays domain-free.
   protocols (`MODEL-SIZE-SWEEP-PREREGISTRATION.md`,
   `DIAGNOSIS-R1-PREREGISTRATION.md`, artifacts under
   `results/model-size-sweep/` and `results/diagnosis-r1/`).
+- `src/doom/senses.clj`, `sidecar/doom_senses.py`: Doom as raw senses for the
+  generic runtime: the picture, both ears, own turning, pain and health. No
+  labels, objects, positions or compass angle. Kills and rewards are kept apart
+  for scoring and never reach the agent. The other adapters here still use
+  labels and hand-made summaries (issue 39).
 - `src/doom/scenarios.clj`: scenario loader, content-hash, defaults.
 - `scenarios/*.edn`: pre-registered scenarios and thresholds
   (`PREREGISTRATION.md`).
