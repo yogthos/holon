@@ -125,15 +125,17 @@
   possible. `cost` is that of arriving, `:unmapped` included."
   [places cost ^double elsewhere ^double gamma {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
-    (let [value' (reduce-kv
-                  (fn [acc k {:keys [next]}]
+    (let [worth (fn ^double [to] (+ (double (cost to)) (* gamma (double (value to)))))
+          value' (reduce-kv
+                  (fn [acc k {:keys [next perhaps]}]
                     (if (empty? next)
                       acc
-                      (assoc acc k (reduce (fn [best to]
-                                             (min (double best)
-                                                  (+ (double (cost to))
-                                                     (* gamma (double (value to))))))
-                                           Double/POSITIVE_INFINITY (vals next)))))
+                      (assoc acc k (reduce-kv (fn [best a to]
+                                                (let [[other p] (get perhaps a) p (double (or p 0.0))]
+                                                  (min (double best)
+                                                       (+ (* (- 1.0 p) (double (worth to)))
+                                                          (if other (* p (double (worth other))) 0.0)))))
+                                              Double/POSITIVE_INFINITY next))))
                   value places)
           change (reduce-kv (fn [m k v] (max (double m) (Math/abs (- (double v) (double (value k))))))
                             0.0 value')]
@@ -151,11 +153,18 @@
   sensed there, as {look {place probability}}. An action that leads nowhere
   shows what is sensed `now`, whatever the map says of the place."
   [{:keys [places look-at]} belief now action]
-  (reduce-kv (fn [m k p]
-               (let [to (get-in places [k :next action] k)
-                     look (cond (= k to) now (= :unmapped to) to :else (look-at to))]
-                 (update-in m [look to] (fnil + 0.0) p)))
-             {} belief))
+  (let [add (fn [m k to p]
+              (if (pos? (double p))
+                (let [look (cond (= k to) now (= :unmapped to) to :else (look-at to))]
+                  (update-in m [look to] (fnil + 0.0) p))
+                m))]
+    (reduce-kv (fn [m k p]
+                 (let [{:keys [next perhaps]} (places k)
+                       [other doubt] (get perhaps action) doubt (double (or doubt 0.0))]
+                   (-> m
+                       (add k (get next action k) (* (double p) (- 1.0 doubt)))
+                       (add k other (* (double p) doubt)))))
+               {} belief)))
 
 (declare still-to-come)
 

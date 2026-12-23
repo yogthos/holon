@@ -172,6 +172,27 @@
 (defn- note-wall [{:keys [at] :as position} action blocked?]
   (assoc-in position [:walls [(place-key at) action]] {:at at :action action :blocked? blocked?}))
 
+(defn- map-wall
+  "Put on the map that `action` was `blocked?` at a place, or was not. Tallies
+  how often a wall on the map turned out wrong when it was met again."
+  [{:keys [walls-met] :as tracker} frame k action blocked?]
+  (let [known? (get-in tracker [:places frame k :walls action])
+        tracker (update-in tracker [:places frame k]
+                           #(-> %
+                                (assoc-in [:walls action] blocked?)
+                                (update-in [:bumps action] (fn [n] (if blocked? (inc (long (or n 0))) 0)))))]
+    (if known?
+      (assoc tracker :walls-met [(inc (long (nth walls-met 0 0))) (+ (long (nth walls-met 1 0)) (if blocked? 0 1))])
+      tracker)))
+
+(defn- doubt
+  "How likely a wall that was met `bumps` times is not there. The agent may
+  have been wrong about where it was, and things change. How often that is so
+  is learned."
+  ^double [{:keys [walls-met]} bumps]
+  (let [[met wrong] (or walls-met [0 0])]
+    (Math/pow (/ (+ 1.0 (double wrong)) (+ 2.0 (double met))) (double (or bumps 1)))))
+
 (defn- note-place [position at sensed & [instead?]]
   (assoc-in position [:notes (place-key at)] {:at at :sensed sensed :instead? (boolean instead?)}))
 
@@ -213,9 +234,9 @@
                           (update :lead + miss))
                 true (assoc :at to))
         stayed (when still?
-                 (cond-> (update position :lead - (Math/log (chance tracker sensed)))
-                   (not wall?) (-> (note-wall action true)
-                                   (update :lead + (Math/log (blocked-rate tracker action))))))]
+                 (cond-> (-> (note-wall position action true)
+                             (update :lead - (Math/log (chance tracker sensed))))
+                   (not wall?) (update :lead + (Math/log (blocked-rate tracker action)))))]
     (cond
       ;; a wall may have been learned by mistake, between places that look alike
       (and still? wall? (not (and (seq there) (fits? tracker there sensed)))) [stayed]
@@ -369,9 +390,7 @@
                           tracker (sort-by key notes))
           tracker (reduce (fn [t [_ {:keys [at action blocked?]}]]
                             (let [to (there at)]
-                              (cond-> t
-                                (placed t to)
-                                (assoc-in [:places frame (place-key to) :walls action] blocked?))))
+                              (if (placed t to) (map-wall t frame (place-key to) action blocked?) t)))
                           tracker (sort-by (comp str key) walls))
           grown (count (get-in tracker [:places frame]))
           tracker (in-frame tracker frame (there at))]
@@ -605,19 +624,21 @@
 
 (defn- as-graph
   "`places` with where every action leads from them, each named by `k->name`."
-  [{:keys [learner actions]} places k->name]
+  [{:keys [learner actions] :as tracker} places k->name]
   (into {}
-        (map (fn [[k {:keys [at sensed walls]}]]
-               [(k->name k)
-                {:at at :sensed sensed
-                 :next (into {}
-                             (keep (fn [a]
-                                     (when-let [to (some-> (displacement/after learner at a) place-key)]
-                                       (when (not= to k)
-                                         [a (cond (get walls a) (k->name k)
-                                                  (contains? places to) (k->name to)
-                                                  :else :unmapped)]))))
-                             actions)}]))
+        (map (fn [[k {:keys [at sensed walls bumps]}]]
+               (let [beyond (into {}
+                                  (keep (fn [a]
+                                          (when-let [to (some-> (displacement/after learner at a) place-key)]
+                                            (when (not= to k)
+                                              [a (if (contains? places to) (k->name to) :unmapped)]))))
+                                  actions)]
+                 [(k->name k)
+                  {:at at :sensed sensed
+                   :next (into {} (map (fn [[a to]] [a (if (get walls a) (k->name k) to)])) beyond)
+                   :perhaps (into {} (keep (fn [[a to]]
+                                             (when (get walls a) [a [to (doubt tracker (get bumps a))]])))
+                                  beyond)}])))
         places))
 
 (def ^:private charted
@@ -640,7 +661,11 @@
   [places {:keys [notes walls]}]
   (let [noted (reduce-kv (fn [ps k {:keys [at sensed]}] (update ps k merge {:at at :sensed sensed})) places notes)]
     (reduce-kv (fn [ps [k action] {:keys [blocked?]}]
-                 (cond-> ps (contains? ps k) (assoc-in [k :walls action] blocked?)))
+                 (cond-> ps
+                   (contains? ps k)
+                   (-> (assoc-in [k :walls action] blocked?)
+                       ;; what it just ran into is not worth trying again now
+                       (assoc-in [k :bumps action] Double/POSITIVE_INFINITY))))
                noted walls)))
 
 (defn- chart-lost
@@ -674,7 +699,9 @@
   places the agent may be at, what is `:sensed` now, and `:places` {key {:at pose, :sensed
   minicolumns, :next {action key}}}. A place facing another way is another
   entry, and turning leads from one to the other. A blocked action leads back
-  to the same place, and one that leads off the map to `:unmapped`. Actions
+  to the same place, and one that leads off the map to `:unmapped`. For each
+  blocked one, `:perhaps` has {action [key p]}: where it leads if there is no
+  wall after all, and how likely that is. Actions
   that change nothing are left out. While the agent is lost, these are the
   maps of all frames it may be in, and of what it passed since, with keys
   [frame key]. nil if it does not know yet what its actions do."

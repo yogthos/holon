@@ -229,6 +229,22 @@
       (let [[west'' _] (efes (assoc-in chart [:places [:b 0] :sensed] [7]))]
         (is (< (Math/abs (- west west'')) 0.02))))))
 
+(deftest a-doubted-wall-is-tried-when-there-is-nothing-better
+  (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))
+        opts {:preferences {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}}
+        chart (fn [doubt]
+                {:here {0 1.0}
+                 :places {0 {:sensed [0] :next {:west 0 :east 1} :perhaps {:west [:unmapped doubt]}}
+                          1 {:sensed [1] :next {:west 0 :east 1}}
+                          2 {:sensed [2] :next {:west 1 :east 1}}}})
+        gain (fn [doubt]
+               (let [{:keys [actions]} (fp/outlook known (chart doubt) model opts {:west 0 :east 1})
+                     efe (fn [a] (+ (get-in actions [a :step :terms :total-efe]) (* 0.95 (get-in actions [a :ahead]))))]
+                 (- (efe 1) (efe 0))))]
+    (is (< (gain 0.0) 0.01) "a sure wall is worth nothing")
+    (is (< (gain 0.05) (gain 0.3)))
+    (is (pos? (gain 0.3)))))
+
 (deftest what-is-off-the-map-is-worth-more-the-less-one-can-guess
   (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))
         prefs {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}
