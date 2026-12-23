@@ -22,6 +22,8 @@
                 bias (conj s))
         known (if active-state-indices known (set (range states)))
         unseen (- states (count known))
+        k (when bias (/ (* prior (count known)) (reduce + bias)))
+        bias (when bias [(* k (first bias)) (/ (* k (second bias)) (dec (count known)))])
         alphas (mapv (fn [i]
                        (if (known i)
                          (+ (counts i) (if bias (nth bias (if (= i s) 0 1)) prior))

@@ -403,6 +403,20 @@
       (is (thrown? Exception (b/shock-discount-action-model-row m1 0.5 5 0))))))
 
 
+(deftest a-saved-tendency-to-move-does-not-grow-with-the-map
+  (let [plain (fn [n] (-> (b/make-action-model {:actions 1 :states 40 :outcomes 2 :prior 1.0
+                                                :forget 1.0 :active-state-indices (range n)})
+                          (as-> m (reduce (fn [m _] (b/action-model-update m 0 0 1 0)) m (range 10)))))
+        saved (fn [n] (assoc (plain n) :prior-table
+                             {:group-of {0 :g} :stay-bias {:g {0 [0.4 1.6]}}}))
+        seen (fn [m] (nth (b/transition-probs m 0 0) 1))
+        stays (fn [m] (first (b/transition-probs m 0 0)))]
+    (doseq [n [2 5 12 30]]
+      (is (< (Math/abs (- (/ (stays (saved n)) (stays (plain n))) (* 0.2 n))) 1e-9)
+          "a fifth of the prior weight is on staying")
+      (is (<= (* 0.9 (seen (plain n))) (seen (saved n)))
+          "what was seen ten times is not drowned"))))
+
 (deftest structured-prior-tables-drive-predictions-and-novelty
   (let [opts {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0}
         scalar (b/make-action-model opts)
@@ -415,8 +429,8 @@
     (is (= scalar (b/make-action-model (assoc opts :prior-table nil))))
     (is (= [1.5 0.5] (b/outcome-row-alphas model 0 0)))
     (is (approx= 0.75 (first (b/outcome-probs model 0 0))))
-    (is (approx= 0.6 (first (b/transition-probs model 0 0))))
-    (is (approx= 0.4 (second (b/transition-probs model 0 0)))
+    (is (approx= (/ 3.0 7.0) (first (b/transition-probs model 0 0))))
+    (is (approx= (/ 4.0 7.0) (second (b/transition-probs model 0 0)))
         "unseen state retains its separate novelty allowance")
     (let [with-exit (b/set-active-state-indices model [0 1])]
       (is (approx= 0.75 (first (b/transition-probs with-exit 0 0))))

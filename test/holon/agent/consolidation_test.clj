@@ -22,7 +22,8 @@
                       rejected (map realized (range 80)))]
     (is (= 1 (get-in rejected [:counters :rejected-recalled])))
     (is (= 64 (count (:pending state))))
-    (is (= 16 (count (:baseline state))))
+    (is (empty? (:baseline state)) "nothing has been saved yet")
+    (is (= (range 64 80) (map :tick (:baseline (consolidation/mark-consolidated! state 80)))))
     (is (= 16 (:tick (first (:pending state)))))
     (is (= 79 (:tick (last (:pending state)))))
     (is (= 80 (get-in state [:counters :realized-enqueued])))
@@ -33,29 +34,33 @@
                          :consolidated-count :priors-consolidated?}
                        (set (keys entry)))))))
 
-(deftest quiet-boundaries-honor-cadence-and-consolidation-cap
-  (let [state (consolidation/enqueue-realized!
+(deftest quiet-boundaries-come-at-a-limited-rate-but-never-stop
+  (let [boundary consolidation/quiet-boundary?
+        option {:kind :option-terminated}
+        state (consolidation/enqueue-realized!
                (consolidation/make-state {:enabled? true}) (realized 0))]
-    (is (= :terminal (consolidation/quiet-boundary? state {:terminal? true :tick 1})))
-    (is (= :macro-option
-           (consolidation/quiet-boundary?
-            state {:kind :option-terminated :tick 1})))
-    (is (nil? (consolidation/quiet-boundary? state {:tick 0})))
-    (is (nil? (consolidation/quiet-boundary? state {:tick 499})))
-    (is (= :idle (consolidation/quiet-boundary? state {:tick 500})))
-    (let [done (consolidation/mark-consolidated! state 500)
-          capped (reduce (fn [s _] (consolidation/mark-consolidated! s 501)) done (range 2))]
-      (is (empty? (:pending done)))
-      (is (= 1 (get-in done [:counters :consolidations])))
-      (is (false? (:priors-consolidated? done)))
-      (testing "the cap limits options, never the end of a context"
-        (let [more (consolidation/enqueue-realized! capped (realized 501))]
-          (is (nil? (consolidation/quiet-boundary?
-                     more {:kind :option-terminated :tick 502})))
-          (is (= :terminal (consolidation/quiet-boundary? more {:terminal? true :tick 502})))
-          (is (= :frame-change
-                 (consolidation/quiet-boundary? more {:frame-changed? true :tick 502})))))
-      (is (= 3 (get-in capped [:counters :consolidations])))))
+    (is (= :terminal (boundary state {:terminal? true :tick 1})))
+    (is (nil? (boundary state (assoc option :tick 63))))
+    (is (= :macro-option (boundary state (assoc option :tick 64))))
+    (is (nil? (boundary state {:tick 499})))
+    (is (= :idle (boundary state {:tick 500})))
+    (let [run (fn [ended?]
+                (loop [st (consolidation/make-state {:enabled? true}) t 1 saved []]
+                  (if (= t 3000)
+                    saved
+                    (let [st (consolidation/enqueue-realized! st (realized t))]
+                      (if-let [why (boundary st {:tick t :kind (when (ended? t) :option-terminated)})]
+                        (recur (consolidation/mark-consolidated! st t) (inc t) (conj saved [t why]))
+                        (recur st (inc t) saved))))))]
+      (is (= [500 1000 1500 2000 2500] (map first (run (constantly false)))))
+      (is (= (range 70 3000 70) (map first (run #(zero? (mod % 10)))))
+          "options end every 10 ticks"))
+    (testing "the rate limits options, never the end of a context"
+      (let [more (consolidation/enqueue-realized!
+                  (consolidation/mark-consolidated! state 500) (realized 501))]
+        (is (nil? (boundary more (assoc option :tick 502))))
+        (is (= :terminal (boundary more {:terminal? true :tick 502})))
+        (is (= :frame-change (boundary more {:frame-changed? true :tick 502}))))))
   (testing "opt-in leaves quiet scheduling disabled"
     (let [state (consolidation/enqueue-realized!
                  (consolidation/make-state) (realized 0))]
@@ -191,29 +196,21 @@
     (is (some? (get-in result [:semimarkov :group-duration-priors
                                :priors :global :stay])))))
 
-(deftest consolidation-replay-count-is-capped-at-three
-  (let [result (reduce (fn [out i]
-                         (let [state (consolidation/enqueue-realized!
-                                      (:state out) (wing-trajectory i))]
-                           (consolidation/consolidate!
-                            (assoc out :state state))))
-                       {:state (consolidation/make-state {:enabled? true})
-                        :replay-fn (fn [tm _ _] tm)}
-                       (range 4))]
-    (is (= 3 (get-in result [:state :counters :consolidations])))
-    (is (= 1 (count (get-in result [:state :pending]))))))
+(deftest a-trajectory-that-goes-on-replaces-its-earlier-version
+  (let [grow (fn [st n] (consolidation/enqueue-realized!
+                         st (assoc (realized n) :trajectory-id :t
+                                   :steps (mapv realized (range (inc n))))))
+        st (reduce grow (consolidation/make-state {:enabled? true}) (range 5))]
+    (is (= [5] (map (comp count :steps) (:pending st))))
+    (is (= [5] (map (comp count :steps) (:baseline (consolidation/mark-consolidated! st 5)))))))
 
-(deftest consolidation-honors-configured-per-episode-cap
-  (let [result (reduce (fn [out i]
-                         (let [state (consolidation/enqueue-realized!
-                                      (:state out) (wing-trajectory i))]
-                           (consolidation/consolidate! (assoc out :state state))))
-                       {:state (consolidation/make-state
-                                {:enabled? true :max-consolidations-per-ep 1})
-                        :replay-fn (fn [tm _ _] tm)}
-                       (range 2))]
-    (is (= 1 (get-in result [:state :counters :consolidations])))
-    (is (= 1 (count (get-in result [:state :pending]))))))
+(deftest durations-are-learned-from-failures-too
+  (let [st (reduce consolidation/enqueue-realized! (consolidation/make-state)
+                   (for [i (range 4)]
+                     (assoc (realized i) :kind :reach :duration (+ 3.0 i)
+                            :damage 0.5 :failure? true :realized-utility -1.0)))]
+    (is (= {:n 4 :mean 4.5} (select-keys (get-in st [:wing-statistics [:global :reach]])
+                                         [:n :mean])))))
 
 (deftest shock-sweep-rejects-stale-evidence-and-discounts-affected-models
   (let [action-model (belief/action-model-update
@@ -272,25 +269,6 @@
                 {:state state :replay? false :replay-fn (fn [tm _ _] tm)})]
     (is (not= seed (get-in result [:state :rng-state])))
     (is (nil? (:tm result)))))
-
-
-(deftest failed-trajectories-do-not-contaminate-duration-priors
-  (let [bad (map #(assoc (wing-trajectory %)
-                         :damage 1.0 :failure? true :reward -1.0
-                         :realized-utility -1.0 :drive-reduction 0.0
-                         :log-score-lift 0.0)
-                 (range 2))
-        state (reduce consolidation/enqueue-realized!
-                      (consolidation/make-state {:enabled? true}) bad)
-        stay (sm/stay-option-id :a)
-        model (-> (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
-                  (sm/set-local-options :a []))
-        result (consolidation/consolidate!
-                {:state state :semimarkov model :replay-fn (fn [tm _ _] tm)})]
-    (is (empty? (:wing-statistics state)))
-    (is (nil? (get-in result [:semimarkov :group-duration-priors
-                              :priors :wing-a :stay])))
-    (is (= 1.0 (double (:shape (sm/duration-node (:semimarkov result) :a stay)))))))
 
 
 (deftest failures-are-remembered-but-do-not-become-habits

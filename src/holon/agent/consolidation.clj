@@ -11,11 +11,14 @@
 
 (set! *unchecked-math* true)
 
-(declare update-wing-statistics! eligible-trajectory?)
+(declare update-wing-statistics!)
 
 (def defaults
   {:enabled? false :queue-cap 64 :baseline-cap 16
-   :max-consolidations-per-ep 3 :max-replay-steps 64
+   :save? true         ; false collects steps but never saves them
+   :min-interval 64    ; ticks between saves within one context
+   :idle-interval 500  ; saves at least that often
+   :max-replay-steps 64
    :prior-cap 2.0 :prior-shrink 5.0 :prior-floor 1.0e-3
    :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
    :duration-prior-cap 2.0 :distill-rate 0.15 :distill-discount 0.9
@@ -34,12 +37,12 @@
                  :consolidations 0 :last-tick nil}})))
 
 (defn enqueue-realized!
-  "Append one direct realized trajectory; recalled provenance is rejected."
+  "Append one direct realized trajectory; recalled provenance is rejected.
+  A trajectory that is still going on replaces its earlier version."
   [state trajectory]
   (if (not= :realized (:provenance trajectory))
     (update-in state [:counters :rejected-recalled] (fnil inc 0))
     (let [queue-cap (long (get-in state [:config :queue-cap]))
-          baseline-cap (long (get-in state [:config :baseline-cap]))
           sequence (long (get-in state [:counters :realized-enqueued] 0))
           item (assoc trajectory
                       :trajectory-id (or (:trajectory-id trajectory)
@@ -47,46 +50,48 @@
                       :consolidated-count (get-in state [:counters :consolidations] 0)
                       :priors-consolidated? (boolean (:priors-consolidated? state)))]
       (cond-> (-> state
-                  (update :pending #(vec (take-last queue-cap (conj (vec %) item))))
-                  (update :baseline #(vec (take-last baseline-cap (conj (vec %) item))))
+                  (update :pending
+                          (fn [pending]
+                            (vec (take-last queue-cap
+                                            (conj (filterv #(not= (:trajectory-id item)
+                                                                  (:trajectory-id %))
+                                                           pending)
+                                                  item)))))
                   (update-in [:counters :realized-enqueued] (fnil inc 0)))
-        (and (eligible-trajectory? item)
-             (canon/finite-number? (:duration item))
+        ;; how long something takes does not depend on whether it went well
+        (and (canon/finite-number? (:duration item))
              (>= (double (:duration item)) 1.0))
         (update-wing-statistics! [(or (:wing item) :global) (:kind item :stay)]
                                  (double (:duration item)))))))
 
 (def context-boundaries
   "Boundaries after which the current context is gone. What was learned in it
-  has to be saved then, however many runs there were before."
+  has to be saved then, however recent the last save was."
   #{:terminal :frame-change})
 
 (defn quiet-boundary?
   "Return :terminal, :frame-change, :macro-option, :idle, or nil when no quiet
-  consolidation is allowed. :max-consolidations-per-ep limits only the last
-  two, between context boundaries; 0 turns all of them off. Idle boundaries
-  occur only on 500-tick cadence."
+  consolidation is allowed. The last two come no more often than every
+  :min-interval ticks. :idle comes when nothing else did for :idle-interval."
   [state {:keys [terminal? frame-changed? kind tick]}]
   (let [cfg (:config state)
-        count (get-in state [:counters :consolidations] 0)
         tick (long (or tick 0))
-        last-idle (:last-quiet-tick state)]
-    (when (and (:enabled? cfg)
-               (seq (:pending state))
-               (pos? (long (:max-consolidations-per-ep cfg))))
+        since (- tick (long (or (:last-quiet-tick state) 0)))]
+    (when (and (:enabled? cfg) (:save? cfg) (seq (:pending state)))
       (cond
         terminal? :terminal
         frame-changed? :frame-change
-        (>= (long count) (long (:max-consolidations-per-ep cfg))) nil
-        (= :option-terminated kind) :macro-option
-        (and (pos? tick) (zero? (mod tick 500))
-             (not= last-idle tick)) :idle))))
+        (and (= :option-terminated kind)
+             (>= since (long (:min-interval cfg)))) :macro-option
+        (>= since (long (:idle-interval cfg))) :idle))))
 
 (defn mark-consolidated!
-  "Record one quiet consolidation, clear pending replay work, and preserve the
-  bounded realized baseline for future trajectories."
+  "Record one quiet consolidation. What was pending joins the bounded baseline
+  that later replays mix in, so that new things do not wash out the old."
   [state tick]
   (-> state
+      (update :baseline #(vec (take-last (long (get-in state [:config :baseline-cap]))
+                                         (concat % (:pending state)))))
       (assoc :pending [] :last-quiet-tick (long tick))
       (update-in [:counters :consolidations] (fnil inc 0))
       (assoc-in [:counters :last-tick] (long tick))))
@@ -363,13 +368,14 @@
   (if (nil? model)
     model
     (let [external-groups (reduce (fn [groups trajectory]
-                                    (let [step (first (trajectory-steps trajectory))]
-                                      (cond-> groups
-                                        (:state-id step)
-                                        (assoc (:state-id step) (or (:wing step) :global))
-                                        (:next-state-id step)
-                                        (assoc (:next-state-id step) (or (:wing step) :global)))))
-                                  {} (filter eligible-trajectory? (:pending state)))
+                                    (reduce (fn [groups step]
+                                              (cond-> groups
+                                                (:state-id step)
+                                                (assoc (:state-id step) (or (:wing step) :global))
+                                                (:next-state-id step)
+                                                (assoc (:next-state-id step) (or (:wing step) :global))))
+                                            groups (trajectory-steps trajectory)))
+                                  {} (:pending state))
           model (update model :group-duration-priors
                         (fn [table]
                           (-> (or table {})
@@ -448,11 +454,6 @@
 
       (:shock? components)
       (shock-sweep components cfg)
-
-      (and (not (contains? context-boundaries (:quiet-reason state)))
-           (>= (long (get-in state [:counters :consolidations] 0))
-               (long (:max-consolidations-per-ep cfg))))
-      components
 
       :else
       (let [[action-model state] (consolidate-action-priors
