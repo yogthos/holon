@@ -1,0 +1,126 @@
+(ns holon.columns.frame-tracker-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.arrays :as arrays]
+            [holon.columns.frame-tracker :as ft]
+            [holon.rng :as rng]))
+
+(def ^:private compass {:north [0 1] :south [0 -1] :east [1 0] :west [-1 0]})
+
+(defn- make-world
+  "`rooms` rooms whose places each look like one of `pool` things."
+  [seed {:keys [rooms sides pool]}]
+  (let [r (rng/make-rng seed)
+        places (reduce (fn [ps n] (vec (for [p ps x (range n)] (conj p x)))) [[]] sides)]
+    {:r r :sides sides
+     :looks (vec (repeatedly pool #(vec (sort (rng/sample-indices r 150 10)))))
+     :rooms (vec (repeatedly rooms (fn [] (into {} (map (fn [p] [p (rng/next-int! r pool)])) places))))}))
+
+(defn- look [{:keys [looks rooms]} room p] (looks ((rooms room) p)))
+
+(defn- wander
+  "Move at random for `steps`. Every `jump` steps, if given, the agent finds
+  itself somewhere in the next room. Calls `on-step` with what the tracker
+  imagined, the tracker after the move, the action, and where it went from and
+  to."
+  [{:keys [r rooms sides] :as world} actions tracker {:keys [steps jump on-step room at]
+                                                     :or {room 0 on-step (fn [& _])}}]
+  (let [names (vec (sort (keys actions)))
+        somewhere (fn [] (mapv #(rng/next-int! r %) sides))
+        start (or at (somewhere))]
+    (loop [i 1 room room p start t (ft/observe tracker nil (look world room start))]
+      (cond
+        (> i steps) {:tracker t :room room :at p}
+        (and jump (zero? (rem i jump)))
+        (let [room (rem (inc room) (count rooms)) p (somewhere)]
+          (recur (inc i) room p (ft/observe t nil (look world room p))))
+        :else
+        (let [a (names (rng/next-int! r (count names)))
+              to (mapv + p (actions a)) to (if (contains? (rooms room) to) to p)
+              guess (first (ft/imagine t [a]))
+              t' (ft/observe t a (look world room to))]
+          (on-step {:guess guess :after t' :room room :action a :from p :to to})
+          (recur (inc i) room to t'))))))
+
+(defn- score
+  "Predictions of moves that were not blocked, to places seen before. Kept
+  apart are moves never made from that place."
+  [world]
+  (let [tally (atom {}) made (atom #{}) seen (atom #{})]
+    {:tally tally
+     :on-step (fn [{:keys [guess after room action from to]}]
+                (when (and guess (not= from to) (@seen [room to]))
+                  (swap! tally update [(if (@made [room from action]) :repeated :new)
+                                       (= (set guess) (set (look world room to)))]
+                         (fnil inc 0)))
+                (when (:frame after)
+                  (swap! made conj [room from action]) (swap! seen conj [room to])))}))
+
+(deftest moves-never-made-are-predicted
+  (doseq [[what actions world steps]
+          [["a room" compass {:rooms 1 :sides [8 8] :pool 20} 900]
+           ["a line" {:next [1] :previous [-1]} {:rooms 1 :sides [30] :pool 15} 900]
+           ["a cube" {:n [0 1 0] :s [0 -1 0] :e [1 0 0] :w [-1 0 0] :up [0 0 1] :down [0 0 -1]}
+            {:rooms 1 :sides [4 4 4] :pool 20} 1300]]]
+    (let [world (make-world 1 world) {:keys [tally on-step]} (score world)
+          {:keys [tracker]} (wander world actions (ft/make-tracker) {:steps steps :on-step on-step})
+          {right [:new true] wrong [:new false] :or {right 0 wrong 0}} @tally]
+      (println "frame tracker," what "- predictions" @tally "frames" (count (:frames tracker)))
+      (testing what
+        (is (= 1 (count (:frames tracker))) "one room is one frame")
+        (is (< 5 right))
+        (is (<= (* 0.95 (+ right wrong)) right))
+        (is (<= (* 0.95 (reduce + (vals @tally))) (+ right (get @tally [:repeated true] 0))))))))
+
+(deftest rooms-are-told-apart-and-known-again
+  (let [results
+        (for [seed [2 3 5]]
+          (let [world (make-world seed {:rooms 2 :sides [8 8] :pool 20})
+                named (atom {})
+                {:keys [tracker]} (wander world compass (ft/make-tracker {:seed seed})
+                                          {:steps 2100 :jump 300
+                                           :on-step (fn [{:keys [after room]}]
+                                                      (when (ft/located? after)
+                                                        (swap! named update-in [(:frame after) room] (fnil inc 0))))})]
+            ;; a jump soon after a frame was begun leaves a stray one behind
+            [(count (filter #(< 20 (reduce + (vals %))) (vals @named))) @named]))]
+    (println "frame tracker, two rooms: [frames {frame {room steps}}]" (vec results))
+    (is (<= 2 (count (filter #(= 2 (first %)) results))) "mostly one frame per room")
+    (doseq [[_ named] results [_ by-room] named]
+      (is (<= (* 0.97 (reduce + (vals by-room))) (reduce max (vals by-room)))
+          "no frame stands for both rooms"))))
+
+(deftest a-place-that-changed-is-learned-again
+  (let [world (make-world 5 {:rooms 1 :sides [6 6] :pool 20})
+        {:keys [tracker at]} (wander world compass (ft/make-tracker) {:steps 900})
+        place [3 3]
+        changed (update-in world [:rooms 0 place] #(mod (+ 7 %) 20))
+        guesses (atom [])]
+    (wander changed compass tracker
+            {:steps 700 :at at
+             :on-step (fn [{:keys [guess from to]}]
+                        (when (and guess (= place to) (not= from to)) (swap! guesses conj (set guess))))})
+    (is (= (set (look world 0 place)) (first @guesses)) "what used to be there is expected first")
+    (is (= (set (look changed 0 place)) (peek @guesses)) "and what is there now in the end")))
+
+(deftest imagining-changes-nothing
+  (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
+        {:keys [tracker at]} (wander world compass (ft/make-tracker) {:steps 500})
+        copy (arrays/clone-value tracker)
+        plan (vec (take 1000 (cycle [:north :east :south :west])))
+        dreams (ft/imagine tracker plan)
+        after (fn [t] (reduce (fn [t [a p]] (ft/observe t a (look world 0 p))) t
+                              [[:north at] [:south at]]))
+        view (fn [t] [(:frame t) (ft/located? t) (ft/imagine t [:north :north :east :south])])]
+    (is (ft/located? tracker))
+    (is (some some? dreams))
+    (is (= (view copy) (view tracker)))
+    (is (= (view (after copy)) (view (after tracker))))))
+
+(deftest a-frozen-tracker-finds-its-way-but-learns-nothing
+  (let [world (make-world 6 {:rooms 2 :sides [6 6] :pool 20})
+        {:keys [tracker]} (wander world compass (ft/make-tracker) {:steps 700})
+        ;; the other room, which it has never seen
+        frozen (reduce (fn [t [a p]] (ft/observe t a (look world 1 p) false)) tracker
+                       (cons [nil [0 0]] (for [x (range 1 6)] [:east [x 0]])))]
+    (is (= 1 (count (:frames frozen))))
+    (is (nil? (:frame frozen)))))

@@ -20,6 +20,8 @@
             [holon.agent.working-context :as working-context]
             [holon.columns.checkpoint :as ck]
             [holon.columns.spatial-pooler :as sp]
+            [holon.columns.frame-tracker :as frame-tracker]
+            [holon.rng :as rng]
             [holon.columns.temporal-memory :as tm]
             [holon.region.checkpoint :as rcp]
             [holon.region.decision :as region-decision]
@@ -2745,3 +2747,54 @@
         reasons (map #(get-in % [:consolidation :quiet-reason])
                      (take 31 (iterate rt/step (rt/make-runtime opts))))]
     (is (= 10 (count (filter #{:frame-change} reasons))))))
+
+(deftest the-agent-notices-by-itself-that-it-is-in-another-frame
+  (let [r (rng/make-rng 11)
+        looks (vec (repeatedly 15 #(vec (sort (rng/sample-indices r 150 10)))))
+        halls (vec (repeatedly 2 (fn [] (vec (repeatedly 30 #(looks (rng/next-int! r 15)))))))
+        move {[0] 1 [1] -1}
+        walk (fn [tracker hall start steps]
+               (loop [i 0 at start t (frame-tracker/observe tracker nil (get-in halls [hall start]))]
+                 (if (= i steps) t
+                     (let [a [(rng/next-int! r 2)] to (max 0 (min 29 (+ at (move a))))]
+                       (recur (inc i) to (frame-tracker/observe t a (get-in halls [hall to])))))))
+        trained (-> (frame-tracker/make-tracker) (walk 0 5 900) (walk 0 20 700) (walk 1 5 700) (walk 1 20 700))
+        opts (-> (two-room-opts {})
+                 (update :config dissoc :reference-frame-fn)
+                 (assoc-in [:initial :frame-tracker] trained)
+                 (update-in [:initial :htm] (fn [{:keys [params]}]
+                                              (tm/sequence-memory (assoc params :column-count 150))))
+                 (assoc-in [:env :initial] {:hall 0 :at 8 :step 0 :health 0.1 :ammo 1.0})
+                 (assoc-in [:env :step]
+                           (fn [env {:keys [action]}]
+                             (let [env (update env :step inc)
+                                   env (if (= 12 (:step env))
+                                         (assoc env :hall 1 :at 15)
+                                         (update env :at #(max 0 (min 29 (+ % (move [action]))))))]
+                               {:env env :reward 0.0 :need-values {:health 0.1 :ammo 1.0}
+                                :transition {:action action :state 0 :next-state 0 :outcome 0}})))
+                 (assoc-in [:collaborators :spatial-pooler]
+                           (fn [state ctx] [state {:active-columns
+                                                   (get-in halls [(get-in ctx [:env :hall]) (get-in ctx [:env :at])])}]))
+                 ;; the scope of this test has 16 columns
+                 ((fn [opts]
+                    (let [std (rt/standard-collaborators
+                               {:action-space (:action-space opts) :feature-space (:feature-space opts)
+                                :descriptor (:descriptor opts) :config (:config opts)})]
+                      (update opts :collaborators merge
+                         (into {} (for [k [:scope]]
+                                    [k (fn [state ctx]
+                                         ((std k) state
+                                          (update ctx :spatial-columns
+                                                  (fn [cols] (vec (sort (distinct (map #(mod % 16) cols))))))))])))))))
+        steps (vec (take 26 (iterate rt/step (rt/make-runtime opts))))
+        frames (mapv #(get-in % [:frame-tracker :frame]) steps)
+        saved (keep-indexed (fn [i s] (when (= :frame-change (get-in s [:consolidation :quiet-reason])) i)) steps)]
+    (println "runtime frames" frames "saved at" (vec saved))
+    (is (some? (frames 11)))
+    (is (some? (peek frames)))
+    (is (not= (frames 11) (peek frames)))
+    (is (= 1 (count saved)) "the first hall was saved once, when the second was recognized")
+    (testing "a snapshot goes on the same"
+      (let [copy (rt/restore (rt/snapshot (steps 25)))]
+        (is (= (get-in (rt/step copy) [:frame-tracker :frame]) (peek frames)))))))
