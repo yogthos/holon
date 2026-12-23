@@ -95,7 +95,7 @@
   (loop [n 1 current (lifecycle-model)]
     (if (> n 20)
       {:cycles 20 :max-active (count (get-in current [:registry :active]))
-       :transition-total (reduce + 0.0 (:transition-counts (:action-model current)))}
+       :transition-total (reduce + 0.0 (vals (:transition-counts (:action-model current))))}
       (let [retired (keyword (str "s" n))
             next-id (keyword (str "s" (inc n)))
             merged (grounding/merge-and-recycle
