@@ -147,13 +147,18 @@
   [places cost ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
     (let [worth (fn ^double [value to] (+ (double (cost to)) (* gamma (double (value to)))))
+          ;; a step never taken may lead off the map
+          untried-worth (fn ^double [value to p]
+                          (let [p (double (or p 0.0))]
+                            (if (zero? p) (worth value to)
+                                (+ (* (- 1.0 p) (double (worth value to))) (* p (double (worth value :unmapped)))))))
           value' (reduce-kv
-                  (fn [acc k {:keys [next perhaps]}]
+                  (fn [acc k {:keys [next perhaps untried]}]
                     (if (empty? next)
                       acc
                       (assoc acc k (reduce-kv (fn [best a to]
                                                 (let [[other p] (when firm (get perhaps a))]
-                                                  (min (double best) (double (worth value to))
+                                                  (min (double best) (double (untried-worth value to (get untried a)))
                                                        (if other
                                                          (+ (* (- 1.0 (double p)) (double (worth firm to)))
                                                             (* (double p) (double (worth firm other))))
@@ -182,8 +187,9 @@
                   (update-in m [look to] (fnil + 0.0) p))
                 m))]
     (reduce-kv (fn [m k p]
-                 (let [{:keys [next perhaps]} (places k)
-                       [other doubt] (when firm (get perhaps action)) doubt (double (or doubt 0.0))]
+                 (let [{:keys [next perhaps untried]} (places k)
+                       [other doubt] (if-let [p (get untried action)] [:unmapped p] (when firm (get perhaps action)))
+                       doubt (double (or doubt 0.0))]
                    (-> m
                        (add k (get next action k) (* (double p) (- 1.0 doubt)))
                        (add k other (* (double p) doubt)))))
