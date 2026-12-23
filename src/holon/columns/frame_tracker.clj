@@ -429,21 +429,67 @@
                      (assoc (blank tracker) :sensed nil)
                      (displacement/record learner' (:replay config)))))))
 
+(defn- imagined-move
+  "Move, and sense what is expected there. As with real sensations, that keeps
+  the position from drifting over a long way."
+  [tracker column move]
+  (let [ahead (fc/move column move) there (expected ahead)]
+    [(if (seq there)
+       (update ahead :column lc/sense there false (get-in tracker [:frames (:frame tracker)]))
+       ahead)
+     there]))
+
+(defn- blocked? [{:keys [walls action-numbers]} column action]
+  (contains? (blocked-actions walls column) (action-numbers action)))
+
 (defn imagine
   "What the agent would sense after `actions` from here, as minicolumns, one
   entry per action. nil where the map has nothing, or if it does not know where
   it is. Uses the map only, including where actions are known to be blocked."
-  [{:keys [column learner walls action-numbers] :as tracker} actions]
+  [{:keys [column learner] :as tracker} actions]
   (if-not (located? tracker)
     (mapv (constantly nil) actions)
-    (loop [column column actions (seq actions) out []]
+    (loop [column column here (expected column) actions (seq actions) out []]
       (if-not actions
         out
         (let [action (first actions)
-              move (displacement/displacement learner action)
-              column (cond
-                       (not (and column move)) nil
-                       (contains? (blocked-actions walls column) (action-numbers action)) column
-                       :else (fc/move column move))]
-          (recur column (next actions)
-                 (conj out (when column (not-empty (expected column))))))))))
+              move (when column (displacement/displacement learner action))
+              [column here] (cond (nil? move) nil
+                                  (blocked? tracker column action) [column here]
+                                  :else (imagined-move tracker column move))]
+          (recur column here (next actions) (conj out (not-empty here))))))))
+
+(defn- place-cells
+  "What identifies a place, however the agent got there."
+  [column]
+  (vec (lc/sensed-location-cells (:column column))))
+
+(defn route
+  "The shortest series of actions that leads to a place where `goal?` holds for
+  what the map expects to be sensed, found by imagining. Goes through mapped
+  places only. nil if there is none, or if the agent does not know where it is.
+  An empty route means it is there already."
+  [{:keys [column learner action-numbers] :as tracker} goal?]
+  (when (located? tracker)
+    (let [moves (for [[a _] (sort-by val action-numbers)
+                      :let [m (displacement/displacement learner a)]
+                      :when (and m (moves? m))]
+                  [a m])]
+      (if (goal? (expected column))
+        []
+        (loop [front [[column []]] seen #{}]
+          (when (seq front)
+            (let [[found next-front seen]
+                  (reduce
+                   (fn [[_ out seen :as acc] [column path action move]]
+                     (if (blocked? tracker column action)
+                       acc
+                       (let [[ahead there] (imagined-move tracker column move)
+                             k (place-cells ahead) path (conj path action)]
+                         (cond
+                           (or (empty? there) (seen k)) acc
+                           (goal? there) (reduced [path])
+                           :else [nil (conj out [ahead path]) (conj seen k)]))))
+                   [nil [] seen]
+                   (for [place front [action move] moves] (conj place action move)))]
+              (or found (recur next-front seen)))))))))

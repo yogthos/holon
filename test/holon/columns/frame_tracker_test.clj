@@ -4,9 +4,9 @@
             [holon.columns.frame-tracker :as ft]
             [holon.rng :as rng]))
 
-(def ^:private compass {:north [0 1] :south [0 -1] :east [1 0] :west [-1 0]})
+(def compass {:north [0 1] :south [0 -1] :east [1 0] :west [-1 0]})
 
-(defn- make-world
+(defn make-world
   "`rooms` rooms whose places each look like one of `pool` things."
   [seed {:keys [rooms sides pool]}]
   (let [r (rng/make-rng seed)
@@ -15,9 +15,9 @@
      :looks (vec (repeatedly pool #(vec (sort (rng/sample-indices r 150 10)))))
      :rooms (vec (repeatedly rooms (fn [] (into {} (map (fn [p] [p (rng/next-int! r pool)])) places))))}))
 
-(defn- look [{:keys [looks rooms]} room p] (looks ((rooms room) p)))
+(defn look [{:keys [looks rooms]} room p] (looks ((rooms room) p)))
 
-(defn- wander
+(defn wander
   "Move at random for `steps`. Every `jump` steps, if given, the agent finds
   itself somewhere in the next room. Calls `on-step` with what the tracker
   imagined, the tracker after the move, the action, and where it went from and
