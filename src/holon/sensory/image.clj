@@ -12,7 +12,7 @@
   the same values one pixel further. Being even, it peaks inside things and
   beside edges, never on them. Edges are left to a gradient.
 
-  `luma` and the colour tensor in `edge-planes` are from splat-painter."
+  `luma` and the color tensor in `edge-planes` are from splat-painter."
   (:require [jolt.native :refer [native defnative]]))
 
 (set! *unchecked-math* true)
@@ -32,7 +32,7 @@
       out)))
 
 (defn chroma
-  "Colour without brightness, in [-0.5,0.5]: how blue (`which` 0) or how red
+  "Color without brightness, in [-0.5,0.5]: how blue (`which` 0) or how red
   (`which` 1) interleaved RGB values are."
   ^doubles [^doubles px ^long which]
   (native [^doubles px ^long which]
@@ -169,7 +169,7 @@
   45 degrees from right to down. A strength between two directions is shared.
 
   `px` has `channels` interleaved values per pixel. Their Sobel gradients are
-  joined in one tensor (Di Zenzo), so an edge between two colours of the same
+  joined in one tensor (Di Zenzo), so an edge between two colors of the same
   brightness counts too. A step from 0 to 1 in one channel has strength 1."
   ^doubles [^doubles px ^long h ^long w ^long channels]
   (native [^doubles px ^long h ^long w ^long channels]

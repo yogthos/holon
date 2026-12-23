@@ -67,7 +67,7 @@ schema versions and malformed observations.
   bucket-0 bits, so static frames produce empty change SDRs instead of
   constant background bits drowning moving targets; higher-threshold/moving
   behavior remains configurable. Decoding returns approximate tile grids.
-  `:features`, `:colour` add more, see below.
+  `:features`, `:color` add more, see below.
 - `holon.sensory.audio/adapter` — framed mono/multichannel audio encoder with
   configurable `:frame-size`/`:hop` buffering, deterministic Goertzel spectral
   band energies (normalized relative shape) and amplitude-weighted onset
@@ -101,10 +101,10 @@ by default, adds blocks that do. `holon.sensory.image` has the operations.
   and sign. The points are also in the metadata under `:salient`, strongest
   first, for whoever wants to direct attention.
 
-With `:colour :rgb` (3 channels) luminance is weighted by BT.601, and the
+With `:color :rgb` (3 channels) luminance is weighted by BT.601, and the
 wavelet also looks at the blue and red difference (`:wavelet-blue`,
 `:wavelet-red`). Edges use the gradients of all channels in any case, so a
-border between two colours of the same brightness is seen.
+border between two colors of the same brightness is seen.
 
 Strength is relative to what is usual in the frame, with a floor. So the bits
 change little with the light, and an empty frame has none.
@@ -129,7 +129,7 @@ neighbors by overlap and for a linear readout, on frames as they are, dimmed to
 | grey, as before | 192 | 0.43 0.36 0.44 | 0.46 0.38 0.47 | 0.42 |
 | three channels, as before | 768 | 0.60 0.37 0.55 | 0.57 0.43 0.58 | 0.52 |
 | grey, all features | about 360 | 0.74 0.69 0.67 | 0.81 0.70 0.69 | 0.72 |
-| `:colour :rgb`, all features | about 990 | 0.78 0.75 0.69 | 0.82 0.76 0.70 | 0.75 |
+| `:color :rgb`, all features | about 990 | 0.78 0.75 0.69 | 0.82 0.76 0.70 | 0.75 |
 
 The features were chosen on other frames, except for color and the main
 directions. What kind of monster it is stays hard for the linear readout when

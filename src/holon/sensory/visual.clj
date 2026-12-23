@@ -89,11 +89,11 @@
       (sensory/fail! "visual :max-salient must be a positive integer"
                      {:max-salient max-salient}))))
 
-(defn- check-colour [{:keys [colour channels luminance-channels]}]
-  (when-not (contains? #{nil :rgb} colour)
-    (sensory/fail! "visual :colour must be :rgb or absent" {:colour colour}))
-  (when (and colour (not (and (= 3 channels) (nil? luminance-channels))))
-    (sensory/fail! "visual :colour :rgb needs 3 channels and sets the luminance itself"
+(defn- check-color [{:keys [color channels luminance-channels]}]
+  (when-not (contains? #{nil :rgb} color)
+    (sensory/fail! "visual :color must be :rgb or absent" {:color color}))
+  (when (and color (not (and (= 3 channels) (nil? luminance-channels))))
+    (sensory/fail! "visual :color :rgb needs 3 channels and sets the luminance itself"
                    {:channels channels :luminance-channels luminance-channels})))
 
 (defn- validate-opts [opts]
@@ -120,7 +120,7 @@
                            {:luminance-channels luma-ch :channels channels}))]
     (check-grid grid width height)
     (check-look (assoc o :active-bits active-bits))
-    (check-colour o)
+    (check-color o)
     (check-features o)
     {:id id :width (long width) :height (long height) :channels (long channels)
      :grid [(long cols) (long rows)] :buckets (long buckets) :pooling pooling
@@ -129,7 +129,7 @@
      :luminance-channels (mapv long luma-ch)
      :event-threshold (double event-threshold)
      :change-threshold (double change-threshold)
-     :colour (:colour o) :features (:features o)
+     :color (:color o) :features (:features o)
      :scales (:scales o) :max-salient (:max-salient o)}))
 
 (defn- normalize-value ^double [x [^double lo ^double hi]]
@@ -192,9 +192,9 @@
 (defn- luma-plane
   "Brightness of normalized values `px`: weighted if they are RGB, else the
   plain mean of the luminance channels."
-  ^doubles [{:keys [colour channels luminance-channels]} ^doubles px]
+  ^doubles [{:keys [color channels luminance-channels]} ^doubles px]
   (cond
-    colour (image/luma px)
+    color (image/luma px)
     (= 1 channels) px
     :else (double-array (for [i (range (quot (alength px) (long channels)))]
                           (pixel-luma px channels i luminance-channels)))))
@@ -202,7 +202,7 @@
 (defn- pool-luma [cfg data luma]
   (let [luma-ch (:luminance-channels cfg)
         channels (:channels cfg)]
-    (if (:colour cfg)
+    (if (:color cfg)
       (pool-planes (assoc cfg :value-range [0.0 1.0]) luma (fn [idx _ _] (nth luma idx)))
       (pool-planes cfg data
                    (fn [idx _ _] (pixel-luma data channels idx luma-ch))))))
@@ -359,25 +359,25 @@
 
 (defn- structure
   "The blocks asked for with :features, and the salient points if those were."
-  [{:keys [features height width scales colour max-salient] :as cfg} px luma]
+  [{:keys [features height width scales color max-salient] :as cfg} px luma]
   (let [bands #(image/wavelet-bands % height width scales)
         detail (when (some features [:wavelet :salient]) (bands luma))
         points (when (:salient features) (image/salient detail height width scales max-salient))]
     {:points points
      :blocks (cond-> {}
                (:wavelet features) (assoc :wavelet (wavelet-block cfg detail))
-               (and colour (:wavelet features))
+               (and color (:wavelet features))
                (assoc :wavelet-blue (wavelet-block cfg (bands (image/chroma px 0)))
                       :wavelet-red (wavelet-block cfg (bands (image/chroma px 1))))
                (:edges features) (assoc :edges (edges-block cfg px))
                (:salient features) (assoc :salient (salient-block cfg points)))}))
 
-(defn- structure-widths [{:keys [features scales colour grid buckets] :as cfg}]
+(defn- structure-widths [{:keys [features scales color grid buckets] :as cfg}]
   (let [tiles (* (long (first grid)) (long (second grid)))
         wavelet (* 2 (long scales) tiles (long buckets))]
     (cond-> {}
       (:wavelet features) (assoc :wavelet wavelet)
-      (and colour (:wavelet features)) (assoc :wavelet-blue wavelet :wavelet-red wavelet)
+      (and color (:wavelet features)) (assoc :wavelet-blue wavelet :wavelet-red wavelet)
       (:edges features) (assoc :edges (* (long directions) tiles (long buckets)))
       (:salient features) (assoc :salient (* 2 (long scales) (salient-cells cfg))))))
 
@@ -393,7 +393,7 @@
 
 (defn- observe-frame [cfg state input]
   (let [data (validate-frame cfg input (sensory/raw-values input [:data :frame] "visual input needs numeric frame data"))
-        px (when (or (:colour cfg) (seq (:features cfg))) (normalized cfg data))
+        px (when (or (:color cfg) (seq (:features cfg))) (normalized cfg data))
         plane (when px (luma-plane cfg px))
         luma (pool-luma cfg data plane)
         structure (when (seq (:features cfg)) (structure cfg px plane))
@@ -482,7 +482,7 @@
   :luminance? (default true; emit :tile-* blocks), :luminance-channels
   (channel indices used for luminance, default all channels). Each input
   channel gets its own channel-<c>-mean/contrast/change blocks; no color
-  transform or semantic channel rule is applied unless :colour is :rgb. Then
+  transform or semantic channel rule is applied unless :color is :rgb. Then
   luminance is weighted as the eye does, and :wavelet also looks at how blue
   and how red things are (:wavelet-blue, :wavelet-red).
   :features, a set of :wavelet, :edges and :salient (default none), adds blocks
@@ -507,7 +507,7 @@
               :change-threshold (:change-threshold cfg)
               :pooling (:pooling cfg) :luminance? (:luminance? cfg)
               :luminance-channels (:luminance-channels cfg)
-              :colour (:colour cfg) :features (:features cfg)
+              :color (:color cfg) :features (:features cfg)
               :blocks (into (structure-widths cfg)
                             (map (fn [id] [id block-width]) block-ids))}]
     {:id (:id cfg)

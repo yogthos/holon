@@ -71,7 +71,7 @@
     (let [e (image/edge-planes (plane (fn [x _] (if (< x 16) 0.0 1.0))) h w 1)]
       (is (near? 1.0 (aget e (+ (* 12 w) 16)))))))
 
-(deftest edges-where-only-the-colour-changes
+(deftest edges-where-only-the-color-changes
   (let [[r g] [0.4 (/ (* 0.4 0.299) 0.587)]
         px (double-array (mapcat (fn [i] (if (< (mod i w) 16) [r 0.0 0.0] [0.0 g 0.0])) (range (* h w))))]
     (is (every? #(near? (* 0.299 r) %) (image/luma px)) "same brightness everywhere")

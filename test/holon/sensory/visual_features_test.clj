@@ -69,11 +69,11 @@
     (is (and (<= 18 (:x best) 21) (<= 9 (:y best) 12) (:bright? best)))
     (is (= (count found) (count (bits (look {:features #{:salient} :max-salient 2} thing) :salient))))))
 
-(deftest colour-is-opt-in
+(deftest color-is-opt-in
   ;; red on a green of the same brightness
   (let [[r g] [0.4 (/ (* 0.4 0.299) 0.587)]
         px (vec (mapcat (fn [v] (if (= 0.9 v) [r 0.0 0.0] [0.0 g 0.0])) thing))
-        obs (look {:channels 3 :colour :rgb :features all} px)]
+        obs (look {:channels 3 :color :rgb :features all} px)]
     (is (empty? (bits obs :wavelet)))
     (is (seq (bits obs :wavelet-red)))
     (is (empty? (bits obs :wavelet-blue)) "neither is blue")
@@ -84,15 +84,15 @@
   (testing "luminance is weighted as the eye does"
     (let [green (vec (mapcat (fn [_] [0.0 1.0 0.0]) (range (* 32 24))))
           mean #(double (get-in (look (merge {:channels 3} %) green) [:scalars :mean]))]
-      (is (< (Math/abs (- 0.587 (mean {:colour :rgb}))) 1e-9))
+      (is (< (Math/abs (- 0.587 (mean {:color :rgb}))) 1e-9))
       (is (< (Math/abs (- (/ 1.0 3.0) (mean {}))) 1e-9))))
-  (is (thrown? Exception (visual/adapter (assoc base :channels 1 :colour :rgb))))
-  (is (thrown? Exception (visual/adapter (assoc base :channels 3 :colour :rgb :luminance-channels [0])))))
+  (is (thrown? Exception (visual/adapter (assoc base :channels 1 :color :rgb))))
+  (is (thrown? Exception (visual/adapter (assoc base :channels 3 :color :rgb :luminance-channels [0])))))
 
 (deftest options-are-checked
   (doseq [bad [{:features #{:nonsense}} {:features :edges} {:features #{:wavelet} :scales 0}
                {:features #{:wavelet} :scales 9} {:features #{:salient} :max-salient 0}
-               {:features #{:edges} :width 2 :height 2 :grid [1 1]} {:colour :hsv}]]
+               {:features #{:edges} :width 2 :height 2 :grid [1 1]} {:color :hsv}]]
     (is (thrown? Exception (visual/adapter (merge base bad))) (str bad)))
   (is (some? (visual/adapter {:width 4 :height 4 :grid [2 2] :features all}))
       "scales default to what fits"))
