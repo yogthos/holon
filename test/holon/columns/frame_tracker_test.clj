@@ -209,6 +209,18 @@
         (let [a (names (rng/next-int! r 4)) at (go at a)] (recur (inc i) at (ft/observe t a (see at))))
         (is (= 50 (reduce + (map count (vals (:places t))))) "every place of the two rooms once")))))
 
+(deftest a-frame-on-trial-is-not-lost-on-the-way-out
+  ;; the agent maps most of a room behind a passage, and walks out again before
+  ;; it is settled whether that is another room
+  (let [{:keys [r go see]} (joined-rooms 113 3) names (vec (sort (keys compass)))]
+    (loop [i 0 at [0 [2 2]] t (ft/observe (ft/make-tracker) nil (see at)) most 0]
+      (if (< i 400)
+        (let [a (names (rng/next-int! r 4)) at (go at a) t (ft/observe t a (see at))
+              mapped (reduce + (map count (vals (:places t))))]
+          (is (< (- most mapped) 10) (str "step " i))
+          (recur (inc i) at t (max most mapped)))
+        (is (< 1 (count (:places t))) "the rooms have maps of their own")))))
+
 (deftest ways-that-fit-no-map
   (let [{:keys [r looks rooms go see]} (joined-rooms 1 3)
         names (vec (sort (keys compass)))
