@@ -713,15 +713,12 @@
         measured (hobs/observation-packet inf (assoc ctx :activation-burst 0.25))]
     (is (= [0 1] (:emission-bits packet))
         "raw feature coordinates match the emission width and block offsets")
-    (is (= [1] (:predicted-columns packet))
-        "TM predictions remain separate prior/error signals")
     (is (= [4 5] (:context-bits packet))
         "winner-cell trajectory context is not observation evidence")
     (is (= 1.0 (double (:burst-rate packet))))
     (is (= 0.25 (double (:burst-rate measured)))
         "runtime's measured activation burst reaches the observation packet")
     (is (= 1.0 (double (:prediction-error packet))))
-    (is (not-any? #{2 3 4 5} (:predicted-columns packet)))
     (is (not-any? #{0 1} (:context-bits packet)))
     (is (every? #{0 1} (:emission-bits packet)))))
 
@@ -753,7 +750,7 @@
     (is (not= (first missing-psi) (first present-psi))
         "missing and realized observations produce different potentials")))
 
-(deftest predicted-cells-never-update-emission-counts
+(deftest context-never-updates-emission-counts
   (let [am (belief/make-action-model
             {:actions 2 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
         cfg (hinf/normalize-config {})
@@ -761,14 +758,13 @@
         ctx (-> (inference-ctx am cfg)
                 (assoc :observation-packet
                        {:emission-bits [1]
-                        :predicted-columns [2 3]
                         :context-bits [4 5]
                         :burst-rate 1.0}))
         st (:state (hinf/step inf0 ctx))]
     (is (= #{1} (set (keys (get-in st [:emission :states 0 :counts]))))
         "only realized observation bits update emission evidence")
-    (is (not-any? #{2 3} (keys (get-in st [:emission :states 0 :counts])))
-        "predicted cells stay out of the learned emission model")))
+    (is (not-any? #{4 5} (keys (get-in st [:emission :states 0 :counts])))
+        "context cells stay out of the learned emission model")))
 
 
 (deftest observation-packet-drives-bounded-alias-proposal
@@ -779,7 +775,7 @@
                                :registry (:registry (inference-ctx am cfg))})
         base (-> (inference-ctx am cfg)
                  (assoc :observation-packet
-                        {:emission-bits [1] :predicted-columns []
+                        {:emission-bits [1]
                          :context-bits [4 5] :burst-rate 1.0}))
         results (vec (reductions
                       (fn [inf i]

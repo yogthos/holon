@@ -93,20 +93,19 @@
       :else state)))
 
 (defn- weighted-block-log-likelihood
-  [emission state blocks bits predicted-bits observation-precision precisions]
+  [emission state blocks bits observation-precision precisions]
   (reduce-kv
    (fn [acc block-id ll]
      (let [weight (double (get precisions block-id observation-precision))]
        (+ acc (* weight (double ll)))))
    0.0
    (em/block-log-likelihoods
-    emission state blocks bits {:predicted-bits predicted-bits})))
+    emission state blocks bits)))
 
 (defn- emission-base [opts state ekey]
   (let [emission (:emission opts)
         bits (:bits opts)
         blocks (:blocks opts)
-        predicted-bits (:predicted-bits opts)
         precision (em/sdr-precision emission bits)
         observation-precision
         (double (or (:observation-precision opts) 1.0))
@@ -116,7 +115,7 @@
                       {:observation-precision observation-precision}))
         ll (if (seq blocks)
              (weighted-block-log-likelihood
-              emission ekey blocks bits predicted-bits observation-precision
+              emission ekey blocks bits observation-precision
               (:observation-precisions opts))
              (* observation-precision
                 (em/log-likelihood emission ekey bits)))]
@@ -144,13 +143,6 @@
                                      :prev-q (:prev-q opts)
                                      :floor floor})]
     (mapv + base prior)))
-
-(defn temporal-prediction-context
-  "Return TM prior/prediction-error inputs separately from observation evidence.
-  Predicted columns and burst rate must not be added to emission bit sets."
-  [{:keys [predicted-columns burst-rate]}]
-  {:predicted-columns (vec (or predicted-columns []))
-   :burst-rate (double (or burst-rate 0.0))})
 
 (defn sojourn-hazard
   "Gamma-Poisson sojourn exit hazard h = rate/(shape+rate), the plug-in

@@ -21,7 +21,7 @@
     (let [policies (case id
                      :cue [identity #(- 1 %)]
                      :corridor [(constantly 0) (constantly 1)]
-                     (:memory :feel) [:cue #(- 1 (:cue %))])
+                     (:memory :feel :murky) [:cue #(- 1 (:cue %))])
           rates (map #(play-policy id seed 40 %) policies)]
       (is (= 1 (apply max rates)) (str id " has a perfect policy"))
       (is (> 1/2 (apply min rates)) (str id " punishes the opposite one")))))
@@ -55,6 +55,10 @@
                                                           :predictions? predictions?})))]
     (is (< 0.9 (score true)))
     (is (> 0.7 (score false)) "without predictions the choice is a guess")))
+
+(deftest what-is-predicted-stands-in-for-what-is-seen-badly
+  ;; half of the choices are right if spoiled views are taken as they are
+  (is (< 0.85 (:trained (learning/run-seed :murky 571 {:train 240 :test 48})))))
 
 (deftest the-agent-believes-it-is-where-it-is
   ;; also in a state it meets for the first time, which nothing known fits
