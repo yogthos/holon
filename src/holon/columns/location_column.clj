@@ -138,6 +138,10 @@
   "Active cells of all the locations that are still possible."
   ^longs [column] (all-cells column :active-cells))
 
+(defn learning-location-cells
+  "The cells that stand for the current location in what is learned about it."
+  ^longs [column] (all-cells column :learning-cells))
+
 (defn sensed-location-cells
   "Location cells that the last sensation itself points to."
   ^longs [column] (all-cells column :sensory-associated-cells))

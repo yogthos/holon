@@ -29,7 +29,7 @@
 (def defaults
   {:max-return 24          ; longest path considered as a return
    :history 4096           ; steps kept
-   :first-fit 128          ; steps before the first attempt, doubled after each
+   :first-fit 64           ; steps before the first attempt, doubled after each
    :moves 0.05             ; an action moves if it changes the senses this often
    :return-rate 0.9        ; how often a real return looks the same
    :candidates 32})        ; constraints weighed against each other per round
@@ -293,6 +293,15 @@
       (adopt (assoc learner :next-fit (+ (long (:steps learner))
                                          (min (long (:steps learner)) (long (:history config)))))
              (fit (:sensed learner) (:actions learner) config)))))
+
+(defn record
+  "The last `n` steps as [action sensed], with nil for the action where a new
+  stretch begins."
+  [{:keys [sensed actions]} n]
+  (let [from (max 0 (- (count sensed) (long n)))]
+    (mapv (fn [i] (let [a (when (< from (long i)) (nth actions (dec (long i))))]
+                    [(when (not= ::gap a) a) (nth sensed i)]))
+          (range from (count sensed)))))
 
 (defn sure? [learner] (some? (:displacements learner)))
 
