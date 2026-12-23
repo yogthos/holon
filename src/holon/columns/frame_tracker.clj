@@ -106,7 +106,7 @@
   [{:keys [config learner] :as tracker}]
   (assoc tracker :column (new-column config (some->> (seq (:sensed learner)) (map count) (filter pos?) seq (reduce min)))
          :frames {} :origins {} :places {} :extent {} :frame nil :search nil :positions nil
-         :links {} :trail [] :found-by {} :branch nil))
+         :links {} :trail [] :found-by {} :branch nil :taken-off #{}))
 
 (defn make-tracker
   "Options: see `defaults`; `:column` goes to `frame-column/make-frame-column`
@@ -146,8 +146,10 @@
 (defn- predicted
   "What the column expects at a pose of a known frame, or nil."
   [tracker id at]
-  ;; the column may still expect what was taken off the map
-  (when (contains? (get-in tracker [:places id]) (place-key at))
+  ;; the column may still expect what was taken off the map. What it expects at
+  ;; other places that are not on it does count: it speaks against being there
+  (when-not (and (contains? (:taken-off tracker) [id (place-key at)])
+                 (not (contains? (get-in tracker [:places id]) (place-key at))))
     (not-empty (lc/expected-features (:column (column-at tracker id at))))))
 
 (defn- lasts
@@ -643,6 +645,7 @@
                                   (seq walls) (update-in [:places a (place-key to) :walls] #(merge walls %)))))
                             without (map mine (sort ks)))
             tracker (-> (update tracker :found-by dissoc place)
+                        (update :taken-off (fnil into #{}) (map (fn [k] [frame k])) ks)
                         (moved #(and (= frame (first %)) (contains? ks (second %))) (fn [at] [a (there at)]) before)
                         (cond-> (not guessed?) (add-link from action [a (there (:at (get mine (second place))))])))]
         (in-frame tracker a (there (:at (first positions)))))
@@ -829,6 +832,7 @@
 
 (defn- forget-frame [tracker id]
   (-> (reduce (fn [t k] (update t k dissoc id)) tracker [:frames :origins :places :extent])
+      (update :taken-off (fn [off] (into #{} (remove #(= id (first %))) off)))
       (update :links (fn [links] (into {} (remove (fn [[[from] {[to] :to}]] (or (= id from) (= id to)))) links)))
       (update :found-by (fn [by] (into {} (remove (fn [[[in] {[from] :from}]] (or (= id in) (= id from)))) by)))))
 
