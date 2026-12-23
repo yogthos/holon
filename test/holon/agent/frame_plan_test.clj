@@ -223,27 +223,33 @@
     (testing "one and the same look may lead to different things"
       (is (= {1 3 2 3} (counts (-> (fp/make-outcomes) (see plain 1 3) (see plain 2 3)) plain))))))
 
-(deftest a-lost-agent-finds-out-where-it-is
-  ;; Two rows of places that look the same, but for one place on the way east.
-  ;; West is a wall in both.
-  (let [row (fn [id odd] (into {} (for [i (range 4)]
-                                    [[id i] {:sensed [(if (= i 1) odd 0)]
-                                             :next {:west [id (max 0 (dec i))] :east [id (min 3 (inc i))]}}])))
-        chart {:here {[:a 0] 0.5 [:b 0] 0.5} :sensed [0] :places (merge (row :a 1) (row :b 2))}
-        known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) [0 1 2])
-        opts (merge {:preferences {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}}
+(deftest a-lost-agent-looks-first-if-it-matters
+  ;; A junction with an arm to each side, in two rooms that look the same. Only
+  ;; a sign next to the junction differs. Food is at the end of one arm.
+  (let [steps (range -3 4)
+        room (fn [id sign food]
+               (into {[id :sign] {:sensed [sign] :next {:west [id :sign] :east [id :sign] :up [id 0] :down [id :sign]}}}
+                     (for [x steps]
+                       [[id x] {:sensed [(cond (= x food) 5 (= 3 (abs (long x))) 4 :else 0)]
+                                :next {:west [id (max -3 (dec (long x)))] :east [id (min 3 (inc (long x)))]
+                                       :up [id x] :down (if (zero? (long x)) [id :sign] [id x])}}])))
+        chart (fn [food-b & {:keys [here] :or {here {[:a 0] 0.5 [:b 0] 0.5}}}]
+                {:here here :sensed [0] :places (merge (room :a 1 3) (room :b 2 food-b))})
+        known (reduce (fn [o [look energy]] (nth (iterate #(fp/observe % [look] {:need/energy energy}) o) 30))
+                      (fp/make-outcomes) {0 1 1 1 2 1 4 1 5 2})
+        opts (merge {:preferences {:need/energy (mapv #(Math/log (double %)) [0.05 0.15 0.8])}}
                     holon.agent.efe-math/no-parameter-learning)
-        efes (fn [chart]
-               (let [{:keys [actions]} (fp/outlook known chart model opts {:west 0 :east 1})]
-                 (mapv (fn [a] (+ (get-in actions [a :step :terms :total-efe])
-                                  (* 0.95 (get-in actions [a :ahead])))) [0 1])))
-        [west east] (efes chart)
-        [west' east'] (efes (assoc chart :here {[:a 0] 1.0}))]
-    (is (< east (- west 0.02)) "towards the place that tells the rows apart")
-    (is (< (Math/abs (- west' east')) 1.0e-6) "which is worth nothing once it is known")
-    (testing "pushing a wall tells nothing, whatever the maps say of this place"
-      (let [[west'' _] (efes (assoc-in chart [:places [:b 0] :sensed] [7]))]
-        (is (< (Math/abs (- west west'')) 0.02))))))
+        best (fn [chart opts]
+               (let [actions [:west :east :up :down]
+                     out (:actions (fp/outlook known chart model opts (zipmap actions (range))))]
+                 (apply min-key (fn [a] (let [{:keys [step ahead]} (out (.indexOf actions a))]
+                                          (+ (get-in step [:terms :total-efe]) (* 0.95 ahead))))
+                        actions)))]
+    (is (= :down (best (chart -3) opts)) "the sign tells which arm")
+    (is (= :east (best (chart 3) opts)) "the same arm in both, so why look")
+    (is (= :east (best (chart -3 :here {[:a 0] 1.0}) opts)) "nothing to find out")
+    (is (= :down (best (chart 3) (assoc opts :parameter-novelty-weight 1.0e-6 :info-gain-weight 5.0)))
+        "unless it learns, so that knowing is worth something by itself")))
 
 (deftest a-doubted-wall-is-tried-when-there-is-nothing-better
   (let [known (reduce (fn [o i] (nth (iterate #(fp/observe % [i] {:need/energy 1}) o) 30)) (fp/make-outcomes) (range 5))
