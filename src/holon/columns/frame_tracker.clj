@@ -748,11 +748,11 @@
                       :when relation
                       :let [region (same-region tracker k frame relation)]
                       :when (< 2 (count region))]
-                  {:relation relation :region region :odds (same-places tracker frame region)})
+                  {:relation relation :patch region :odds (same-places tracker frame region)})
         ;; taking places off the map takes more than recognizing one
         needed (+ (* 2.0 (double (:sure config))) (Math/log (max 1.0 (double (count options)))))
-        {:keys [relation region odds]} (first (sort-by (comp - :odds) options))]
-    (if (and odds (< needed (double odds))) (fold tracker frame relation region) tracker)))
+        {:keys [relation patch odds]} (first (sort-by (comp - :odds) options))]
+    (if (and odds (< needed (double odds))) (fold tracker frame relation patch) tracker)))
 
 (defn- check-again
   "What a place is a copy of may have been mapped only after it. So when the
