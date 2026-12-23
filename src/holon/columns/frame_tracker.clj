@@ -106,7 +106,7 @@
   [{:keys [config learner] :as tracker}]
   (assoc tracker :column (new-column config (some->> (seq (:sensed learner)) (map count) (filter pos?) seq (reduce min)))
          :frames {} :origins {} :places {} :extent {} :frame nil :search nil :positions nil
-         :links {} :trail [] :found-by {} :branch nil :taken-off #{}))
+         :links {} :trail [] :branch nil :taken-off #{}))
 
 (defn make-tracker
   "Options: see `defaults`; `:column` goes to `frame-column/make-frame-column`
@@ -440,10 +440,9 @@
     (when (and best (< needed (agreement tracker a (vals (get places b)) best))) best)))
 
 (defn- moved
-  "Links and discoveries, after the places for which `gone?` holds, as
-  [frame key], went to `there` of their pose. `before` are the places that were
-  on that map already: how those were discovered stays as it is."
-  [{:keys [links found-by learner places] :as tracker} gone? there before]
+  "Links, after the places for which `gone?` holds, as [frame key], went to
+  `there` of their pose."
+  [{:keys [links learner] :as tracker} gone? there]
   (let [to-there (fn [[id at :as place]] (if (gone? [id (place-key at)]) (there at) place))
         named (fn [[id at]] [id (place-key at)])]
     (assoc tracker
@@ -457,20 +456,11 @@
                                 ;; two copies of one way: keep the one that held more often
                                 (update m [id' (place-key at') action]
                                         #(if (and % (<= (long (:held l)) (long (:held %)))) % l)))))
-                          {} (sort-by (comp str key) links))
-           :found-by (reduce (fn [m [[id _ :as place] {:keys [at from] :as by}]]
-                               (let [to (to-there [id at])]
-                                 (cond
-                                   (not (gone? place)) (assoc m place (assoc by :from (to-there from)))
-                                   (contains? before (second (named to))) m
-                                   ;; poses that were rounded apart
-                                   (not (contains? (get places (first to)) (second (named to)))) m
-                                   :else (assoc m (named to) (assoc by :at (second to) :from (to-there from))))))
-                             {} found-by))))
+                          {} (sort-by (comp str key) links)))))
 
 (defn- merge-frames
   "Add the map of `b` to that of `a`."
-  [{:keys [learner frame positions places] :as tracker} a b relation]
+  [{:keys [learner frame positions] :as tracker} a b relation]
   (let [there #(displacement/related learner relation %)
         tracker (reduce (fn [t {:keys [at sensed walls changed watched] seen :when}]
                           (let [to (there at) k (place-key to) other (get-in t [:places a k])]
@@ -481,7 +471,7 @@
                                                                  (update :watched (fnil + 0) (or watched 0))))
                               (seq walls) (update-in [:places a k :walls] #(merge walls %)))))
                         tracker (map val (sort-by key (get-in tracker [:places b]))))
-        tracker (moved tracker #(= b (first %)) (fn [at] [a (there at)]) (get places a))
+        tracker (moved tracker #(= b (first %)) (fn [at] [a (there at)]))
         tracker (reduce (fn [t k] (update t k dissoc b)) tracker [:frames :origins :places :extent])]
     (cond-> (assoc tracker :search nil)
       (= b frame) (in-frame a (there (:at (first positions)))))))
@@ -497,24 +487,6 @@
               (sort (remove #{id} (keys places))))
         tracker)))
 
-(defn- discovered-together
-  "The places `ks` came onto the map at once, from notes. Each is taken to have
-  been discovered from a place next to it, those next to older places first.
-  That is a guess, so no link is made of such a step."
-  [{:keys [frame learner actions] :as tracker} ks]
-  (let [at-of #(get-in tracker [:places frame % :at])]
-    (loop [tracker tracker left (set ks) front (sort (remove (set ks) (keys (get-in tracker [:places frame]))))]
-      (let [[tracker left found]
-            (reduce (fn [[t left found] [k action]]
-                      (let [from (at-of k) to (some-> (displacement/after learner from action) place-key)]
-                        (if (contains? left to)
-                          [(assoc-in t [:found-by [frame to]] {:at (at-of to) :from [frame from] :action action :guessed? true})
-                           (disj left to) (conj found to)]
-                          [t left found])))
-                    [tracker left []] (for [k front action actions] [k action]))]
-        (if (and (seq found) (seq left)) (recur tracker left found)
-            tracker)))))
-
 (defn- absorb
   "Add what was noted on the way to the frame the agent now knows it is in.
   `relation` is how the notes lie to the frame."
@@ -523,8 +495,7 @@
     tracker
     (let [there #(displacement/related learner relation %)
           placed (fn [t to] (get-in t [:places frame (place-key to)]))
-          known (get-in tracker [:places frame])
-          before (count known)
+          before (count (get-in tracker [:places frame]))
           tracker (reduce (fn [t [_ {:keys [at sensed instead?] seen :when}]]
                             (let [to (there at) before (placed t to) new? (nil? before) seen (or seen (:now t))]
                               (cond-> t
@@ -537,9 +508,7 @@
                               (if (placed t to) (map-wall t frame (place-key to) action blocked?) t)))
                           tracker (sort-by (comp str key) walls))
           grown (count (get-in tracker [:places frame]))
-          together (remove (set (keys known)) (keys (get-in tracker [:places frame])))
-          tracker (cond-> (in-frame tracker frame (there at))
-                    (seq together) (discovered-together together))]
+          tracker (in-frame tracker frame (there at))]
       ;; now and then, see whether this is a frame that is known already
       (if (and (< before grown) (or (< grown 10) (not= (quot before 10) (quot grown 10))))
         (merge-same tracker frame)
@@ -587,69 +556,100 @@
                   (add-link tracker from action [frame there]))))))
         tracker)))
 
-(defn- discovered-beyond
-  "The places of a frame that were discovered beyond `place`, itself included,
-  as keys. `children` holds what was discovered from each place."
-  [children place]
-  (loop [seen #{} front [place]]
-    (if-let [place (peek front)]
-      (recur (conj seen (second place)) (into (pop front) (remove #(seen (second %))) (get children place)))
-      seen)))
+(defn- leads
+  "Where `action` was seen to lead from a place, as [frame key], if the agent
+  went that way."
+  [{:keys [places learner] :as tracker} [id k] action]
+  (if-let [[to-frame at] (link tracker id k action)]
+    [to-frame (place-key at)]
+    (when (contains? (get-in places [id k :ways]) action)
+      [id (some-> (displacement/after learner (get-in places [id k :at]) action) place-key)])))
+
+(defn- same-region
+  "The places around `k` of the current frame that look like those of frame `a`
+  that lie to them like `relation`, as {key key-there}. None is on both sides."
+  [{:keys [frame places learner actions] :as tracker} k a relation]
+  (let [mine (get places frame) theirs (get places a)
+        image (fn [k] (let [{:keys [at sensed]} (get mine k)
+                            to (some->> at (displacement/related learner relation) place-key)
+                            there (get theirs to)]
+                        (when (and there (fits? tracker (:sensed there) sensed)) to)))]
+    (loop [region {} used #{} seen #{k} front [k]]
+      (if-let [k (peek front)]
+        (let [to (image k) front (pop front)]
+          (if (or (nil? to) (and (= a frame) (or (= to k) (contains? region to) (contains? used k))))
+            (recur region used seen front)
+            (let [beside (remove seen (keep #(some-> (displacement/after learner (:at (get mine k)) %) place-key) actions))
+                  beside (filterv #(contains? mine %) (distinct beside))]
+              (recur (assoc region k to) (conj used to) (into seen beside) (into front beside)))))
+        region))))
+
+(defn- same-places
+  "Log odds that every place of `region` is the one it looks like. It speaks
+  against it if the agent took the same step from both and found something
+  else."
+  ^double [{:keys [frame places config] :as tracker} a region]
+  (let [hit (double (:hit config)) look (fn [[id k]] (get-in places [id k :sensed]))
+        differs (Math/log (- 1.0 hit))]
+    (reduce-kv (fn [odds k to]
+                 (let [sensed (:sensed (get-in places [a to]))
+                       apart (count (filter (fn [action]
+                                              (let [x (some->> (leads tracker [frame k] action) look)
+                                                    y (some->> (leads tracker [a to] action) look)]
+                                                (and x y (not (fits? tracker x y)))))
+                                            (:actions tracker)))]
+                   (+ (double odds) (Math/log (/ hit (chance tracker sensed))) (* apart differs))))
+               0.0 region)))
+
+(defn- fold
+  "Takes the places of `region` off the current frame, as they are those of
+  frame `a` that they look like. Steps the agent took between them and the
+  places around become links."
+  [{:keys [frame places learner positions] :as tracker} a relation region]
+  (let [mine (get places frame)
+        there #(displacement/related learner relation %)
+        gone? (fn [[id k]] (and (= id frame) (contains? region k)))
+        now-at (fn [[id k :as place]] (if (gone? place) [a (there (:at (get mine k)))] [id (get-in places [id k :at])]))
+        ;; steps over the edge of the region, either way
+        steps (for [[k {:keys [ways]}] (sort-by key mine) action (sort-by str ways)
+                    :when (not (link tracker frame k action))
+                    :let [to (leads tracker [frame k] action)]
+                    :when (and to (contains? mine (second to)) (not= (gone? to) (gone? [frame k])))]
+                [(now-at [frame k]) action (now-at to) (gone? [frame k])])
+        folded (reduce-kv (fn [t k to]
+                            (let [{:keys [walls ways] seen :when} (get mine k)]
+                              (update-in t [:places a to]
+                                         #(cond-> (update % :when (fnil max 0) (or seen 0))
+                                            (seq walls) (update :walls (fn [w] (merge walls w)))
+                                            (seq ways) (update :ways (fnil into #{}) ways)))))
+                          (update-in tracker [:places frame] #(apply dissoc % (keys region))) region)
+        folded (-> (update folded :taken-off (fnil into #{}) (map (fn [k] [frame k])) (keys region))
+                   (moved gone? (fn [at] [a (there at)])))
+        folded (reduce (fn [t [[id at :as from] action to out?]]
+                         ;; the place it is already knows where that step leads
+                         (if (and out? (contains? (get-in places [a (place-key at) :ways]) action)) t (add-link t from action to)))
+                       folded steps)
+        at (:at (first positions))]
+    (if (contains? region (place-key at)) (in-frame folded a (there at)) folded)))
 
 (defn- known-elsewhere
-  "The agent just discovered the place `k`. If it and others discovered beyond
-  some step are ones that were known already, elsewhere on this map or on
-  another: takes them off the map, and links that step to where it led. It does
-  not matter in how many visits they were discovered."
-  [{:keys [frame places positions config learner found-by] :as tracker} k]
+  "Whether the place `k` and those around it are on the map twice, here and
+  elsewhere on this frame or on another. Grows the region in which the two look
+  the same, and folds the one onto the other if that is beyond doubt."
+  [{:keys [frame places config learner actions] :as tracker} k]
   (let [mine (get places frame)
-        ;; the steps by which the agent once got here, the last one first
-        chain (->> (iterate (fn [place] (let [[id at] (:from (get found-by place))] (when id [id (place-key at)]))) [frame k])
-                   (take-while #(and (= frame (first %)) (contains? found-by %)))
-                   (take (:trail config)) vec)
-        children (reduce (fn [m [place {[id at] :from}]] (update m [id (place-key at)] (fnil conj []) place))
-                         {} (sort-by key (filter (fn [[[id k]]] (and (= id frame) (contains? mine k))) found-by)))
-        ;; a map this could be a copy of has to agree close by already
-        near (keep #(get mine (second %)) (take 8 chain))
         {:keys [at sensed]} (get mine k)
-        options (for [a (sort (keys places)) there (map val (sort-by key (get places a)))
-                      :when (and (= sensed (:sensed there)) (not (and (= a frame) (= k (place-key (:at there))))))
+        options (for [a (sort (keys places)) [to there] (sort-by key (get places a))
+                      :when (and (= sensed (:sensed there)) (not (and (= a frame) (= k to))))
                       :let [relation (displacement/relation learner at (:at there))]
-                      :when (and relation
-                                 (<= 2 (count (filter (fn [p] (= (:sensed p) (:sensed (get-in places [a (place-key (displacement/related learner relation (:at p)))])))) near))))]
-                  [a relation])
-        groups (when (seq options)
-                 (filter #(<= 3 (count (second %))) (map (juxt identity #(discovered-beyond children %)) chain)))
+                      :when relation
+                      :let [region (same-region tracker k a relation)]
+                      :when (< 2 (count region))]
+                  {:a a :relation relation :region region :odds (same-places tracker a region)})
         ;; taking places off the map takes more than recognizing one
-        needed (+ (* 2.0 (double (:sure config))) (Math/log (max 1.0 (double (* (count options) (count groups))))))
-        ;; of groups that say as much the smallest: the others hold places that are not known elsewhere
-        rated (for [[place ks] groups
-                    :let [without (update-in tracker [:places frame] #(apply dissoc % ks))]
-                    [a relation] options]
-                {:odds (agreement without a (map mine ks) relation) :place place :ks ks :a a :relation relation :without without})
-        {:keys [odds place ks a relation without]} (first (sort-by (juxt (comp - :odds) (comp count :ks)) rated))]
-    (if (and odds (< needed (double odds)))
-      (let [there #(displacement/related learner relation %)
-            {:keys [from action guessed?]} (get found-by place)
-            before (get-in without [:places a])
-            ;; what does not look like the place it would become is not a copy of it, and stays
-            other? (fn [k] (when-let [old (get before (place-key (there (:at (get mine k)))))]
-                             (not (fits? tracker (:sensed old) (:sensed (get mine k))))))
-            stay (into #{} (filter other?) (disj ks (second place) k))
-            ks (reduce disj ks stay)
-            without (update-in without [:places frame] merge (select-keys mine stay))
-            tracker (reduce (fn [t {:keys [at sensed walls] seen :when}]
-                              (let [to (there at)]
-                                (cond-> t
-                                  (not (contains? before (place-key to))) (learn-place a to sensed seen)
-                                  (seq walls) (update-in [:places a (place-key to) :walls] #(merge walls %)))))
-                            without (map mine (sort ks)))
-            tracker (-> (update tracker :found-by dissoc place)
-                        (update :taken-off (fnil into #{}) (map (fn [k] [frame k])) ks)
-                        (moved #(and (= frame (first %)) (contains? ks (second %))) (fn [at] [a (there at)]) before)
-                        (cond-> (not guessed?) (add-link from action [a (there (:at (get mine (second place))))])))]
-        (in-frame tracker a (there (:at (first positions)))))
-      tracker)))
+        needed (+ (* 2.0 (double (:sure config))) (Math/log (max 1.0 (double (count options)))))
+        {:keys [a relation region odds]} (first (sort-by (juxt (comp - :odds) :a) options))]
+    (if (and odds (< needed (double odds))) (fold tracker a relation region) tracker)))
 
 (defn- check-again
   "What a place is a copy of may have been mapped only after it. So when the
@@ -658,17 +658,8 @@
   [{:keys [frame positions places] :as tracker}]
   (let [k (when (located? tracker) (place-key (:at (first positions))))
         mapped (reduce + (map count (vals places)))]
-    (if (and k (contains? (:found-by tracker) [frame k])
-             (not= mapped (get-in tracker [:found-by [frame k] :checked])))
-      (known-elsewhere (assoc-in tracker [:found-by [frame k] :checked] mapped) k)
-      tracker)))
-
-(defn- discovered
-  "Remembers by which step a place was discovered: `action` from `from`."
-  [{:keys [frame positions] :as tracker} from action]
-  (let [at (:at (first positions)) k (place-key at)]
-    (if (contains? (get-in tracker [:places frame]) k)
-      (assoc-in tracker [:found-by [frame k]] {:at at :from from :action action})
+    (if (and k (contains? (get places frame) k) (not= mapped (get-in places [frame k :checked])))
+      (known-elsewhere (assoc-in tracker [:places frame k :checked] mapped) k)
       tracker)))
 
 ;; ---------------------------------------------------------------- search
@@ -707,7 +698,6 @@
                     (update :origins #(assoc (select-keys % kept) id (mapv lc/phases starts)))
                     (update :places select-keys kept)
                     (update :links (fn [links] (into {} (filter (fn [[[from] {[to] :to}]] (and (some #{from} kept) (some #{to} kept)))) links)))
-                    (update :found-by (fn [by] (into {} (filter (fn [[[id] {[from] :from}]] (and (some #{id} kept) (some #{from} kept)))) by)))
                     (update :extent #(assoc (select-keys % kept) id {:steps 0}))
                     (update :next-frame inc)
                     (assoc :column (assoc column :column (last starts))))
@@ -834,8 +824,7 @@
 (defn- forget-frame [tracker id]
   (-> (reduce (fn [t k] (update t k dissoc id)) tracker [:frames :origins :places :extent])
       (update :taken-off (fn [off] (into #{} (remove #(= id (first %))) off)))
-      (update :links (fn [links] (into {} (remove (fn [[[from] {[to] :to}]] (or (= id from) (= id to)))) links)))
-      (update :found-by (fn [by] (into {} (remove (fn [[[in] {[from] :from}]] (or (= id in) (= id from)))) by)))))
+      (update :links (fn [links] (into {} (remove (fn [[[from] {[to] :to}]] (or (= id from) (= id to)))) links)))))
 
 (defn- settle-branch
   "If only the place had changed, the new frame would lie on the old one in a
@@ -907,8 +896,7 @@
                     ;; a place found as it was
                     (if (and learn? (:frame t) (not (contains? (:notes best) k)) (= frame (:frame t)))
                       (witness t frame k (:now t) false)
-                      t)))
-          (cond-> (and learn? new? (not crossed) (settled? tracker positions)) (discovered from action)))
+                      t))))
       :else (assoc tracker :positions after))))
 
 (defn- leave-frame
