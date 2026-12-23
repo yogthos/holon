@@ -175,6 +175,36 @@
     (is (> (lasts tracker calm 200) (lasts tracker restless 200)) "each place at its own pace")
     (is (< 0.99 (lasts {:changes [0 5000]} {:when 100 :watched 50} 200)) "where nothing ever changed, it is sure")))
 
+(deftest ways-that-fit-no-map
+  ;; three rooms, joined by passages that come out somewhere inside the next one
+  (let [n 3
+        {:keys [r looks rooms]} (make-world 1 {:rooms n :sides [5 5] :pool 60})
+        names (vec (sort (keys compass)))
+        inside (fn [] [(rng/next-int! r 4) (rng/next-int! r 4)])
+        passages (into {} (mapcat (fn [i] [[[i [4 (rng/next-int! r 5)] :east] [(mod (inc i) n) (inside)]]
+                                           [[i [(rng/next-int! r 4) 4] :north] [(mod (dec (+ n i)) n) (inside)]]])
+                                  (range n)))
+        go (fn [[room p] a] (or (passages [room p a])
+                                (let [to (mapv + p (compass a))] [room (if (contains? (rooms room) to) to p)])))
+        see (fn [[room p]] (looks ((rooms room) p)))
+        steps 3000]
+    (loop [i 0 at [0 [2 2]] t (ft/observe (ft/make-tracker) nil (see at)) known 0]
+      (if (< i steps)
+        (let [a (names (rng/next-int! r 4)) at (go at a) t (ft/observe t a (see at))]
+          (recur (inc i) at t (if (and (< (quot steps 2) i) (ft/located? t)) (inc known) known)))
+        (let [share (/ (double known) (quot steps 2)) mapped (reduce + (map count (vals (:places t))))
+              common (frequencies (mapcat vals rooms))
+              routes (for [[room ps] (map-indexed vector rooms) :when (not= room (first at))
+                           [p look] (sort ps) :when (= 1 (common look))
+                           :let [path (ft/route t #(= (set %) (set (looks look))))]]
+                       (when path (= [room p] (reduce go at path))))]
+          (println "passages: knows where it is" share "places mapped" mapped "of 75, routes to other rooms" (frequencies routes))
+          (is (< 0.9 share) "0.81 without links")
+          (is (< mapped 125) "187 without links, as every passage led to another copy of the room")
+          (is (ft/located? t))
+          (is (< 0.75 (/ (double (count (filter true? routes))) (count routes))) "it finds the way to things in the other rooms")
+          (is (contains? (ft/context t) (:frame t))))))))
+
 (deftest imagining-changes-nothing
   (let [world (make-world 4 {:rooms 1 :sides [6 6] :pool 20})
         {:keys [tracker at]} (wander world compass (ft/make-tracker) {:steps 500})
