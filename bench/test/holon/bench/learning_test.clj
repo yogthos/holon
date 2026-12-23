@@ -154,3 +154,21 @@
     (testing "and it goes on as if nothing had been"
       (let [on (fn [r] (map (comp first :prev-action) (take 30 (iterate rt/step r))))]
         (is (= (on (rt/restore (rt/snapshot @trained-in-two-doors))) (on agent)))))))
+
+(deftest a-sign-is-read-if-it-matters
+  ;; Two rooms that look the same but for a sign, one step off the way.
+  (doseq [[same? wanted] [[false 12] [true 0]]]
+    (let [seed 64 world ((get learning/seeded-worlds :signpost) seed :same? same?)
+          private #(var-get (resolve (symbol "holon.bench.learning" %)))
+          opts (assoc ((private "agent-opts") world seed {:frames? true}) :env (env-spec world seed 0))
+          agent ((private "moved-to") (first ((private "play") (rt/make-runtime opts) 60)) (env-spec world seed 1000000))
+          runs (loop [r agent path [] runs []]
+                 (if (= 12 (count runs))
+                   runs
+                   (let [path (conj path (second (:state (:env r)))) r (rt/step r)]
+                     (if (rt/episode-end? r)
+                       (recur r [] (conj runs [(boolean (:success? (:env r))) (second path)]))
+                       (recur r path runs)))))]
+      (println "sign" (if same? "of no use" "matters") "food found" (count (filter first runs)) "read first" (count (filter #(= [0 -1] (second %)) runs)))
+      (is (= 12 (count (filter first runs))))
+      (is (= wanted (count (filter #(= [0 -1] (second %)) runs)))))))

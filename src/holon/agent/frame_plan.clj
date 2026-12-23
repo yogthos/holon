@@ -193,9 +193,12 @@
 
 (defn- acting
   "Expected free energy of `action` and all that follows, for an agent that is
-  at one of the places of `belief`. What it senses tells some of them apart.
-  That is worth something by itself, and later steps can only depend on what
-  was told by then."
+  at one of the places of `belief`. What it senses tells some of them apart,
+  and later steps can depend on what was told by then. So knowing where it is
+  counts for as much as it changes what the agent does. While it learns, it is
+  worth something by itself: what is sensed can only go on the map once the
+  place is known. An agent that does not learn would only go to look at what
+  makes no difference."
   ^double [{:keys [cost gamma info-weight] :as plan} belief now action ^long steps]
   (let [groups (split plan belief now action)
         total (mass belief)
@@ -259,7 +262,9 @@
             actions (keys (:next (places likeliest)))
             plan {:places places :cost cost :value value :firm firm :gamma gamma :actions actions
                   :look-at look-at
-                  :info-weight (double (or (:info-gain-weight opts) 1.0))}
+                  :info-weight (if (zero? (double (or (:parameter-novelty-weight opts) 1.0)))
+                                 0.0
+                                 (double (or (:info-gain-weight opts) 1.0)))}
             now (if-let [sensed (:sensed chart)] (or (look-of state sensed) sensed) (look-at likeliest))
             steps (long (:unsure-steps (:config state)))]
         {:here (still-to-come plan here now 0)
