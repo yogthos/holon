@@ -462,13 +462,14 @@
   "Add the map of `b` to that of `a`."
   [{:keys [learner frame positions] :as tracker} a b relation]
   (let [there #(displacement/related learner relation %)
-        tracker (reduce (fn [t {:keys [at sensed walls changed watched] seen :when}]
+        tracker (reduce (fn [t {:keys [at sensed walls changed watched ways] seen :when}]
                           (let [to (there at) k (place-key to) other (get-in t [:places a k])]
                             (cond-> t
                               ;; of two times a place was seen, the later one counts
                               (or (nil? other) (< (long (:when other 0)) (long (or seen 0)))) (learn-place a to sensed (or seen 0))
                               true (update-in [:places a k] #(-> % (update :changed (fnil + 0) (or changed 0))
                                                                  (update :watched (fnil + 0) (or watched 0))))
+                              (seq ways) (update-in [:places a k :ways] (fnil into #{}) ways)
                               (seq walls) (update-in [:places a k :walls] #(merge walls %)))))
                         tracker (map val (sort-by key (get-in tracker [:places b]))))
         tracker (moved tracker #(= b (first %)) (fn [at] [a (there at)]))
@@ -558,11 +559,13 @@
 
 (defn- leads
   "Where `action` was seen to lead from a place, as [frame key], if the agent
-  went that way."
+  went that way or was stopped."
   [{:keys [places learner] :as tracker} [id k] action]
   (if-let [[to-frame at] (link tracker id k action)]
     [to-frame (place-key at)]
-    (when (contains? (get-in places [id k :ways]) action)
+    (cond
+      (get-in places [id k :walls action]) [id k]
+      (contains? (get-in places [id k :ways]) action)
       [id (some-> (displacement/after learner (get-in places [id k :at]) action) place-key)])))
 
 (defn- same-region
@@ -587,18 +590,22 @@
 (defn- same-places
   "Log odds that every place of `region` is the one it looks like. It speaks
   against it if the agent took the same step from both and found something
-  else."
-  ^double [{:keys [frame places config] :as tracker} a region]
+  else. If it did not take both, places that lie next to them and differ speak
+  against it less, as they may not be next to them at all. They have to count,
+  or a region that is grown from what matches would always seem to match."
+  ^double [{:keys [frame places learner config] :as tracker} a region]
   (let [hit (double (:hit config)) look (fn [[id k]] (get-in places [id k :sensed]))
-        differs (Math/log (- 1.0 hit))]
+        beside (fn [id k action] [id (some-> (displacement/after learner (get-in places [id k :at]) action) place-key)])]
     (reduce-kv (fn [odds k to]
-                 (let [sensed (:sensed (get-in places [a to]))
-                       apart (count (filter (fn [action]
-                                              (let [x (some->> (leads tracker [frame k] action) look)
-                                                    y (some->> (leads tracker [a to] action) look)]
-                                                (and x y (not (fits? tracker x y)))))
-                                            (:actions tracker)))]
-                   (+ (double odds) (Math/log (/ hit (chance tracker sensed))) (* apart differs))))
+                 (let [sensed (:sensed (get-in places [a to]))]
+                   (reduce (fn [odds action]
+                             (let [from-here (leads tracker [frame k] action) from-there (leads tracker [a to] action)
+                                   x (look (or from-here (beside frame k action))) y (look (or from-there (beside a to action)))]
+                               (cond (or (nil? x) (nil? y) (fits? tracker x y)) odds
+                                     (and from-here from-there) (+ (double odds) (Math/log (- 1.0 hit)))
+                                     :else (- (double odds) (Math/log 2.0)))))
+                           (+ (double odds) (Math/log (/ hit (chance tracker sensed))))
+                           (:actions tracker))))
                0.0 region)))
 
 (defn- fold
