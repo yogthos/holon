@@ -18,9 +18,9 @@
             {:actions 1 :states 4 :outcomes 2 :prior 1.0
              :active-state-indices [0] :novelty-prior 1.0})
         m1 (belief/action-model-update m0 0 0 2 1)
-        p1 (vec (belief/transition-probs m1 0 0))
+        p1 (belief/transition-probs m1 0 0)
         stale (assoc m0 :transition-counts (vec [3.0 0.0 5.0 0.0]))
-        p2 (vec (belief/transition-probs stale 0 0))]
+        p2 (belief/transition-probs stale 0 0)]
     (is (= [0 2] (:active-state-indices m1)))
     (is (approx= 1.0 (reduce + 0.0 p1)))
     (is (> (nth p1 2) (nth p1 0)))
@@ -52,15 +52,14 @@
         (is (nil? (some-> (belief/prepared-cache-holder m1) deref))
             "active-set change invalidates cached prepared matrices")
         (let [prep1 (efe/prepare-model m1)]
-          (is (= (get-in prep1 [:transition-matrices 0 0])
-                 (vec (belief/transition-probs m1 0 0))))
-          (is (approx= 1.0 (reduce + 0.0
-                                   (get-in prep1 [:transition-matrices 0 0])))))
+          (is (= (get-in prep1 [:transition-rows 0 0])
+                 (belief/transition-row m1 0 0)))
+          (is (approx= 1.0 (reduce + 0.0 (belief/row-probs m1 (get-in prep1 [:transition-rows 0 0]))))))
         (let [m2 (belief/action-model-update m1 0 0 3 1)
               prep2 (efe/prepare-model m2)]
           (is (= [0 3] (:active-state-indices m2)))
-          (is (= (get-in prep2 [:transition-matrices 0 0])
-                 (vec (belief/transition-probs m2 0 0))))
+          (is (= (get-in prep2 [:transition-rows 0 0])
+                 (belief/transition-row m2 0 0)))
           (is (identical? (get-in (efe/prepare-model m1)
                                   [:outcome-likelihoods 1 1])
                           (get-in prep2 [:outcome-likelihoods 1 1]))
@@ -131,8 +130,8 @@
           "restore reattaches prepared cache metadata after clone")
       (is (identical? prep-now (efe/prepare-model am-restored))
           "restored model reuses cached prepared matrices")
-      (is (identical? (get-in prep-now [:transition-matrices 0 0])
+      (is (identical? (get-in prep-now [:transition-rows 0 0])
                       (get-in (efe/prepare-model am-restored)
-                              [:transition-matrices 0 0])))
+                              [:transition-rows 0 0])))
       (is (= am-now am-restored))
       (is (= am-restored (edn/read-string (pr-str am-restored)))))))

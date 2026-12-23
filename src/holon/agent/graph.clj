@@ -3,7 +3,8 @@
   partitioning: edge/count normalization, weak components, stationary
   distribution via lazy power iteration, symmetric normalized transition
   matrix, Jacobi symmetric eigendecomposition and unweighted diameter."
-  (:require [holon.canonical :as canon]))
+  (:require [holon.canonical :as canon]
+            [holon.region.belief :as belief]))
 
 (set! *unchecked-math* true)
 
@@ -55,25 +56,18 @@
                      (when (sequential? sraw) sraw)
                      (range S)))]
     {:A (long (:actions model)) :S S :ids ids
-     :tc (vec (:transition-counts model))}))
-
-(defn- add-dense-row [counts ctx a s]
-  (let [{:keys [S ids tc]} ctx]
-    (reduce (fn [m sp]
-              (let [idx (+ (* (+ (* (long a) (long S)) (long s)) (long S))
-                           (long sp))]
-                (add-edge-count m (nth ids s) (nth ids sp) (nth tc idx))))
-            counts (range (long S)))))
+     :tc (:transition-counts model)}))
 
 (defn dense-action-counts
-  "Marginalize a dense action-model transition-count table over actions into
+  "Marginalize the transition counts of an action model over actions into
   nested `{from {to count}}` form using explicit state IDs or 0..S-1."
   [model opts]
-  (let [ctx (dense-model-meta model opts)]
-    (reduce (fn [counts a]
-              (reduce (fn [m s] (add-dense-row m ctx a s))
-                      counts (range (long (:S ctx)))))
-            {} (range (long (:A ctx))))))
+  (let [{:keys [S ids tc]} (dense-model-meta model opts)
+        S (long S)]
+    (reduce-kv (fn [counts i c]
+                 (let [i (long i)]
+                   (add-edge-count counts (nth ids (rem (quot i S) S)) (nth ids (rem i S)) c)))
+               {} (into (sorted-map) (belief/sparse-counts tc)))))
 
 (defn- semimarkov-evidence? [evidence]
   (or (= :semi-markov-model (:type evidence))
@@ -84,7 +78,7 @@
       (let [m (:model evidence)]
         (when (= :action-model (:type m)) m))
       (when (and (= :action-model (:type evidence))
-                 (vector? (:transition-counts evidence)))
+                 (:transition-counts evidence))
         evidence)))
 
 (defn- evidence-direct-counts [evidence]
@@ -99,8 +93,7 @@
 (defn- evidence-counts [evidence opts]
   (let [evidence (if (map? evidence) evidence {:edges evidence})
         model (evidence-model evidence)
-        dense? (and model (vector? (:transition-counts model))
-                    (some? (:actions model)))
+        dense? (and model (:transition-counts model) (some? (:actions model)))
         dense-opts (merge (select-keys evidence [:state-ids])
                           (select-keys opts [:state-ids]))
         counts (if dense? (dense-action-counts model dense-opts)

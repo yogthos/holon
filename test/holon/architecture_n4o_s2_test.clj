@@ -408,8 +408,9 @@
           "confident policy posterior distills into habitual weights")
       (let [sel (get-in on [:decision :selection])
             last-distill (:last-distill (:habitual on))]
-        (is (= (apply max (vals (:scores sel)))
-               (double (:confidence last-distill)))
+        (is (< (Math/abs (- (double (apply max (vals (:scores sel))))
+                            (double (:confidence last-distill))))
+               1e-12)
             "runtime distillation targets the unified policy posterior")
         (is (= (:planning-uncertainty sel)
                (double (:uncertainty last-distill)))))))

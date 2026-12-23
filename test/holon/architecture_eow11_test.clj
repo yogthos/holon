@@ -83,9 +83,9 @@
         last-g (:last-grounded (:grounding r2))]
     (is (= 0 i0b))
     (is (= 1 i1b))
-    (is (> (double (nth tc (tidx action1 i0 i1))) 0.0)
+    (is (> (double (get tc (tidx action1 i0 i1) 0.0)) 0.0)
         "step-1 transition closes from s_t to observed s_{t+1}")
-    (is (zero? (double (nth tc (tidx action1 i0 i0))))
+    (is (zero? (double (get tc (tidx action1 i0 i0) 0.0)))
         "scope-grounded transitions are not self-loops")
     (is (= :fine/a (:state-id last-g))
         "last-grounded transition is closed on the next step")
@@ -99,9 +99,9 @@
           S3 (long (:states a-model3))
           tidx3 (fn [a s sp] (+ (* (+ (* (long a) S3) (long s)) S3) (long sp)))
           action2 (long (get-in r2 [:decision :action]))]
-      (is (> (double (nth tc3 (tidx3 action2 i1 i0))) 0.0)
+      (is (> (double (get tc3 (tidx3 action2 i1 i0) 0.0)) 0.0)
           "step-2 transition closes from s_1 back to s_0")
-      (is (zero? (double (nth tc3 (tidx3 action2 i1 i1))))))))
+      (is (zero? (double (get tc3 (tidx3 action2 i1 i1) 0.0)))))))
 
 (deftest hierarchy-coordinator-consumes-aligned-closed-transition
   (let [base (e11-synthetic-opts)

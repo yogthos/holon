@@ -388,14 +388,14 @@
         O (long (:outcomes model))
         transition-index (+ (* (+ (* (long action) S) (long state)) S) (long next-state))
         outcome-index (+ (* (+ (* (long action) S) (long state)) O) (long outcome))
-        before [(get-in model [:transition-counts transition-index])
+        before [(get-in model [:transition-counts transition-index] 0.0)
                 (get-in model [:outcome-counts outcome-index])]
         seen (atom nil)
         original hierarchy-runtime/attach-inference
         r2 (with-redefs [hierarchy-runtime/attach-inference
                          (fn [ctx runtime]
                            (let [m (get-in ctx [:beliefs :action-model])]
-                             (reset! seen [(get-in m [:transition-counts transition-index])
+                             (reset! seen [(get-in m [:transition-counts transition-index] 0.0)
                                            (get-in m [:outcome-counts outcome-index])]))
                            (original ctx runtime))]
              (rt/step r1))
@@ -407,9 +407,9 @@
         after-outcome (long (:outcome after-tr))
         after-ti (+ (* (+ (* after-action S) after-state) S) after-next)
         after-oi (+ (* (+ (* after-action S) after-state) O) after-outcome)
-        before-current [(get-in model [:transition-counts after-ti])
+        before-current [(get-in model [:transition-counts after-ti] 0.0)
                         (get-in model [:outcome-counts after-oi])]
-        after [(get-in after-model [:transition-counts after-ti])
+        after [(get-in after-model [:transition-counts after-ti] 0.0)
                (get-in after-model [:outcome-counts after-oi])]]
     (is (= before @seen)
         "inference sees the model before the current transition is committed")
@@ -459,10 +459,10 @@
         O (long (:outcomes before-model))
         ti (+ (* (+ (* (long action) S) (long state)) S) (long next-state))
         oi (+ (* (+ (* (long action) S) (long state)) O) (long outcome))
-        before [(get-in before-model [:transition-counts ti])
+        before [(get-in before-model [:transition-counts ti] 0.0)
                 (get-in before-model [:outcome-counts oi])]
         after-model (get-in result [:beliefs :action-model])
-        after [(get-in after-model [:transition-counts ti])
+        after [(get-in after-model [:transition-counts ti] 0.0)
                (get-in after-model [:outcome-counts oi])]]
     (is (:terminal? result))
     (is (= (mapv inc before) after))
@@ -501,7 +501,7 @@
       opts)))
 
 (defn- total-transitions [model]
-  (reduce + 0.0 (:transition-counts model)))
+  (reduce + 0.0 (vals (:transition-counts model))))
 
 (deftest deferred-terminal-commits-the-closing-and-the-terminal-transition
   (let [r (rt/advance (rt/make-runtime (terminal-opts {:deferred? true})) 3)
@@ -511,7 +511,7 @@
         {:keys [action state next-state]} (:pending-transition r)
         S (long (:states model))
         at (fn [a s s'] (get-in model [:transition-counts
-                                       (+ (* (+ (* (long a) S) (long s)) S) (long s'))]))]
+                                       (+ (* (+ (* (long a) S) (long s)) S) (long s'))] 0.0))]
     (is (:terminal? r))
     (is (some? terminal) "episode end is its own latent state")
     (is (= terminal next-state) "ending an episode is not staying put")
