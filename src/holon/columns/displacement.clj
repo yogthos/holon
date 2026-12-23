@@ -74,7 +74,8 @@
 
 (defn- net-moves
   "For each net number of moves: per starting sensation, how often it was
-  tried and how often it led back. A moving action that changed nothing was
+  tried, how often it led back, and which steps each path that did went over,
+  as numbers, the same in both directions. A moving action that changed nothing was
   probably blocked, so no path goes across it.
 
   With `turns`, {action steps round a ring of `headings`}, every other action
@@ -86,7 +87,10 @@
    (let [movers (vec (remove turns moving))
          headings (long headings)
          index (zipmap movers (range)) moving (set moving) n (count actions)
-         none (vec (repeat (* headings (count movers)) 0))]
+         none (vec (repeat (* headings (count movers)) 0))
+         numbers (zipmap (distinct sensed) (range)) size (count numbers)
+         steps (mapv (fn [a b] (let [a (long (numbers a)) b (long (numbers b))] (+ (* size (min a b)) (max a b))))
+                     sensed (rest sensed))]
      (loop [i 0 table (transient {})]
        (if (>= i n)
          (persistent! table)
@@ -108,14 +112,29 @@
                              (if (or (= j (inc i)) (= net none) (not (zero? heading)))
                                table
                                (let [places (get table net {})
-                                     [tried back] (get places start [0 0])]
+                                     [tried back over] (get places start [0 0 nil])]
                                  (assoc! table net
                                          (assoc places start
-                                                [(inc (long tried))
-                                                 (if (= start here) (inc (long back)) back)])))))))))))))))))
+                                                (if (= start here)
+                                                  [(inc (long tried)) (inc (long back)) (conj over (distinct (subvec steps i j)))]
+                                                  [(inc (long tried)) back over]))))))))))))))))))
 
 (defn- merge-places [a b]
-  (merge-with (fn [[t k] [t' k']] [(+ (long t) (long t')) (+ (long k) (long k'))]) a b))
+  (merge-with (fn [[t k over] [t' k' over']] [(+ (long t) (long t')) (+ (long k) (long k')) (into over over')]) a b))
+
+(defn- shared
+  "The largest part of the returns, counted in places, that goes over one and
+  the same step. `groups` is a sequence of places."
+  ^double [groups]
+  (reduce max 0.0
+          (vals (reduce (fn [m places]
+                          (reduce-kv (fn [m _ [tried _ over]]
+                                       (let [part (/ 1.0 (double tried))]
+                                         (reduce (fn [m steps]
+                                                   (reduce (fn [m step] (assoc m step (+ part (double (get m step 0.0))))) m steps))
+                                                 m over)))
+                                     m places))
+                        {} groups))))
 
 (defn- return-evidence
   "Log odds that these moves lead back rather than resemble it by chance,
@@ -188,6 +207,14 @@
                      (if (< (- size along) (* 1.0e-9 size)) (+ gain (aget odds i)) gain)))))
         gain))))
 
+(defn- explained-by
+  "Indices of the `ends` that lead back when the directions `us` are taken out."
+  [ends us]
+  (keep-indexed (fn [i end]
+                  (let [size (double (norm2 end)) along (double (reduce + 0.0 (map #(let [a (double (reduce + 0.0 (map * end %)))] (* a a)) us)))]
+                    (when (and (<= 1.0e-9 size) (< (- size along) (* 1.0e-9 size))) i)))
+                ends))
+
 (defn- unit [v] (let [size (Math/sqrt (double (norm2 v)))] (mapv #(/ (double %) size) v)))
 
 (defn- take-out
@@ -222,9 +249,14 @@
 (defn- constrain
   "Add constraints while they pay. Returns the directions taken out, and the
   evidence they brought. `ends` is a sequence of [end places]. What holds in
-  one heading holds in all, so a constraint comes with its `rotations`."
-  [ends d evidence candidates rotations]
-  (loop [groups (by-end ends) directions [] total 0.0]
+  one heading holds in all, so a constraint comes with its `rotations`.
+
+  One step that leads elsewhere, a passage, is enough for a way round that
+  really leads back, and it does so from every place on it, once round or
+  twice. All that is a single witness, worth `witness`: what holds everywhere
+  has others, that do not go over the same step."
+  [ends d evidence witness candidates rotations]
+  (loop [groups (vec (by-end ends)) directions [] total 0.0]
     (let [ends (mapv first groups) n (count ends)
           odds (double-array (map (comp evidence second) groups))
           flat (double-array (mapcat identity ends))
@@ -232,12 +264,18 @@
           likely (take candidates (sort-by (fn [i] [(- (aget odds (long i))) i]) (range n)))
           [gain us] (reduce (fn [[best _ :as acc] i]
                               (let [us (orbit (ends i) rotations)
-                                    gain (constraint-gain flat odds d (double-array (mapcat identity us)) (count us))]
+                                    gain (constraint-gain flat odds d (double-array (mapcat identity us)) (count us))
+                                    repeated (fn [] (- (/ (shared (map #(second (nth groups %)) (explained-by ends us)))
+                                                          (inc (count rotations)))
+                                                       1.0))
+                                    gain (if (> gain (double best))
+                                           (- gain (* (double witness) (max 0.0 (double (repeated)))))
+                                           gain)]
                                 (if (> gain (double best)) [gain us] acc)))
                             [cost nil] likely)]
       (if (nil? us)
         {:directions directions :evidence total}
-        (recur (by-end (map (fn [[end places]] [(reduce take-out end us) places]) groups))
+        (recur (vec (by-end (map (fn [[end places]] [(reduce take-out end us) places]) groups)))
                (into directions us) (+ total (- (double gain) cost)))))))
 
 (defn- coordinates
@@ -335,7 +373,8 @@
                         (mat-mul inverse (mat-mul (mapv #(nth (turned % headings) by) unit-rows) basis)))
             {:keys [directions evidence]}
             (constrain (map (fn [[net places]] [(first (mat-mul [net] basis)) places]) paths)
-                       d #(/ (return-evidence % base config) headings) candidates rotations)
+                       d #(/ (return-evidence % base config) headings)
+                       (Math/log (/ (double (:return-rate config)) base)) candidates rotations)
             dimensions (- d (count directions))]
         (when (and (or (seq directions) (seq turns)) (pos? dimensions))
           {:displacements (merge (zipmap still (repeat (vec (repeat dimensions 0.0))))

@@ -50,7 +50,7 @@
   (doseq [[what actions dimensions world needed]
           [["5 looks" compass 2 {:size 8 :pool 5 :steps 1100} 4]
            ["walls and slips" compass 2 {:size 10 :pool 20 :steps 1100 :walls 0.1 :slips 0.1} 4]
-           ["8 actions" many 2 {:size 10 :pool 20 :steps 4200 :walls 0.1} 3]
+           ["8 actions" many 2 {:size 10 :pool 20 :steps 8400 :walls 0.1} 3]
            ["a line" {:next [1] :previous [-1]} 1 {:size 20 :pool 10 :steps 600} 4]
            ["3 dimensions" solid 3 {:size 5 :pool 20 :steps 4200} 3]
            ["4 dimensions" (along 4) 4 {:size 3 :pool 40 :steps 8400} 3]
@@ -63,6 +63,23 @@
         (is (<= needed (count sure)))
         (is (every? #(= dimensions (:dimensions %)) sure))
         (is (every? #(> 0.05 (double (worst-error % actions))) sure))))))
+
+(deftest one-passage-is-one-witness
+  ;; East of the far corner is the near one. The way round really leads back,
+  ;; from every place on it, though five steps east and four north are no way
+  ;; back anywhere else. As a law that would make the room a line.
+  (let [go (fn [p a] (let [q (mapv + p (compass a))]
+                       (cond (and (= p [4 4]) (= a :east)) [0 0]
+                             (every? #(< -1 % 5) q) q
+                             :else p)))
+        round (concat (repeat 4 :east) (repeat 4 :north) [:east])
+        learned (fn [seed]
+                  (let [r (rng/make-rng seed) names (vec (sort (keys compass)))
+                        path (concat round round (repeatedly 1100 #(names (rng/next-int! r 4))))]
+                    (learn (displacement/make-learner)
+                           (cons [nil [0 0]] (map vector path (rest (reductions go [0 0] path)))))))]
+    (doseq [seed (range 4)]
+      (is (= 2 (:dimensions (learned seed))) (str "seed " seed)))))
 
 (deftest nothing-is-claimed-without-evidence
   (let [noise (fn [seed pool]
