@@ -20,7 +20,7 @@
    :min-interval 64    ; ticks between saves within one context
    :idle-interval 500  ; saves at least that often
    :max-replay-steps 64  ; longest trajectory
-   :replay-steps 320     ; replayed at one consolidation
+   :replay-steps 64      ; replayed at one consolidation
    :max-instances 256  ; states whose own evidence is kept per action
    :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
    :duration-prior-cap 2.0 :distill-rate 0.15 :distill-discount 0.9
