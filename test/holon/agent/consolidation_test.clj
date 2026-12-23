@@ -108,14 +108,26 @@
     (is (= 2 (count (distinct (map :trajectory-id selected)))))))
 
 
-(deftest empirical-bayes-priors-shrink-to-bounded-total-mass
-  (let [uniform (consolidation/shrunk-dirichlet-prior [0.0 0.0])
-        learned (consolidation/shrunk-dirichlet-prior [8.0 2.0])]
-    (is (= [1.0 1.0] uniform))
-    (is (< (Math/abs (- 2.0 (reduce + learned))) 1.0e-12))
-    (is (> (first learned) (second learned)))
-    (is (< 1.0 (first learned) 2.0))
-    (is (thrown? Exception (consolidation/shrunk-dirichlet-prior [])))))
+(deftest a-saved-rule-counts-states-not-visits
+  (let [step (fn [s o] {:provenance :realized :tick 0 :action 0 :outcome o :wing :g
+                        :state-id s :state-index s :next-state-id s :next-state-index s})
+        rule (fn [n] (let [st (reduce consolidation/enqueue-realized!
+                                      (consolidation/make-state {:enabled? true :max-instances 5})
+                                      (concat (repeat n (step 0 1)) (map #(step % 0) [1 2 3 4])))
+                           out (consolidation/consolidate!
+                                {:state st :replay-fn (fn [tm _ _] tm)
+                                 :action-model (belief/make-action-model
+                                                {:actions 1 :states 8 :outcomes 2 :prior 1.0})})]
+                       [(get-in out [:action-model :prior-table :outcomes :g 0]) (:state out)]))
+        expects (fn [[a b]] (/ a (+ a b)))]
+    (doseq [n [1 5 20 50]]
+      (is (< (Math/abs (- 0.75 (expects (first (rule n))))) 0.01) (str n " visits to the odd one")))
+    (testing "folded states are one, and what is kept is bounded"
+      (let [state (second (rule 3))
+            tables (fn [st] (get-in st [:prior-evidence :outcomes :g 0]))
+            folded (consolidation/rename-states state #(if (= % 4) 1 %))]
+        (is (= 5 (count (tables state))))
+        (is (= {0 [0.0 3.0] 1 [2.0 0.0] 2 [1.0 0.0] 3 [1.0 0.0]} (tables folded)))))))
 
 (deftest quiet-pi0-update-trims-and-bounds-log-ema
   (let [samples (conj (vec (repeat 9 1.0)) 100.0)
@@ -169,7 +181,6 @@
                        {:state second-state :action-model (:action-model result)
                         :replay-fn (fn [tm _ _] tm)})]
     (is (= 3 (count (get-in table [:outcomes :wing-a 0]))))
-    (is (= 2.0 (reduce + (get-in table [:outcomes :wing-a 0]))))
     (is (> (second (get-in table [:outcomes :wing-a 0]))
            (first (get-in table [:outcomes :wing-a 0]))))
     (is (> (first (get-in table [:stay-bias :wing-a 0]))
@@ -177,8 +188,8 @@
     (is (true? (get-in result [:state :priors-consolidated?])))
     (let [second-table (get-in second-result [:action-model :prior-table])]
       (is (not= table second-table))
-      (is (> (first (get-in second-table [:outcomes :wing-a 0]))
-             (first (get-in table [:outcomes :wing-a 0])))
+      (is (> (let [xs (get-in second-table [:outcomes :wing-a 0])] (/ (first xs) (reduce + xs)))
+             (let [xs (get-in table [:outcomes :wing-a 0])] (/ (first xs) (reduce + xs))))
           "new realized outcome evidence updates the existing wing prior"))))
 
 (deftest ungrouped-realized-evidence-uses-global-wing-priors

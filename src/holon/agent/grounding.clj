@@ -7,7 +7,8 @@
   IDs are discretized per-need drive-delta bins plus optional event
   categories; EFE preference distributions derive from goals/log-preference
   drive reduction. Default-off, EDN-safe/checkpointable, no domain tokens."
-  (:require [holon.agent.emission :as emission]
+  (:require [holon.agent.distill :as distill]
+            [holon.agent.emission :as emission]
             [holon.agent.goals :as goals]
             [holon.agent.inference-model :as inference-model]
             [holon.agent.state-discovery :as state-discovery]
@@ -309,6 +310,52 @@
                :cache-invalidated true
                :freed-index (long ri))))))
 
+(defn- visits
+  "How often something was counted to follow the state in slot `idx`."
+  ^double [model idx]
+  (let [S (long (:states model 0)) A (long (:actions model 0))
+        counts (:transition-counts model)]
+    (if (and idx counts (pos? S) (pos? A))
+      (double (reduce + 0.0 (for [a (range A) next-state (range S)]
+                              (double (get counts (+ (* (+ (* (long a) S) (long idx)) S)
+                                                     (long next-state))
+                                           0.0)))))
+      0.0)))
+
+(def ^:private rule-sample
+  "Enough states to tell what usually follows an action."
+  64)
+
+(defn- worth-keeping
+  "Function of a state ID: what would be lost without it. That is how much its
+  outcomes differ from what usually follows the same actions, in nats, plus how
+  much of the time the agent is there, up to 1. So a state where something
+  happened once is worth more than one where nothing ever does, and among
+  those the least visited goes first."
+  [model registry]
+  (let [S (long (:states model 0))
+        ids (:active registry)
+        total (max 1.0 (double (reduce + 0.0 (map #(visits model (state-index registry %)) ids))))
+        tables (if-let [by-modality (:modality-counts model)]
+                 (for [{:keys [id K]} (:modalities model)] [(get by-modality id) (long K)])
+                 (when (and (:outcome-counts model) (:outcomes model))
+                   [[(:outcome-counts model) (long (:outcomes model))]]))
+        rows (for [[counts K] tables a (range (long (:actions model 0)))]
+               (let [row (fn [idx] (mapv (fn [o] (double (get counts (+ (* (+ (* (long a) S) (long idx)) (long K)) (long o)) 0.0)))
+                                         (range K)))
+                     by-id (into {} (keep (fn [id]
+                                            (when-let [idx (state-index registry id)]
+                                              (let [r (row idx)]
+                                                (when (pos? (double (reduce + r))) [id r])))))
+                                 ids)]
+                 [by-id (distill/general (take rule-sample (vals by-id)))]))
+        rows (vec rows)]
+    (fn [id]
+      (+ (/ (double (visits model (state-index registry id))) total)
+         (double (reduce + 0.0 (for [[by-id rule] rows
+                                     :let [r (by-id id)] :when (and r rule)]
+                                 (max 0.0 (double (distill/surprise r rule))))))))))
+
 (defn fold-state
   "Fold one state into another in every model that indexes states."
   [{:keys [registry merge-level] :as current} survivor retired]
@@ -330,19 +377,7 @@
   augmented with :index. Merge selection is deterministic and never uses basins."
   [current id]
   (letfn [(evidence-score [registry id]
-            (let [idx (state-index registry id)
-                  S (long (:states (:action-model current) 0))
-                  A (long (:actions (:action-model current) 0))
-                  counts (:transition-counts (:action-model current))]
-              (if (and idx counts (pos? S) (pos? A))
-                (reduce + 0.0
-                        (for [a (range A) next-state (range S)]
-                          (double
-                           (get counts
-                                (+ (* (+ (* (long a) S) (long idx)) S)
-                                   (long next-state))
-                                0.0))))
-                0.0)))
+            (visits (:action-model current) (state-index registry id)))
           (connectivity-score [registry left right]
             (let [left-idx (state-index registry left)
                   right-idx (state-index registry right)
@@ -397,11 +432,8 @@
               (assoc current :registry registry' :index (long idx)))
             (let [protected-ids (conj (or protected-ids #{}) terminal-state-id)
                   candidates (sort-by str (remove protected-ids (:active registry)))
-                  retired (first
-                           (sort-by (fn [candidate]
-                                      [(evidence-score registry candidate)
-                                       (str candidate)])
-                                    candidates))
+                  worth (worth-keeping (:action-model current) registry)
+                  retired (first (sort-by (juxt worth str) candidates))
                   survivor (survivor-for registry retired)]
               (when-not survivor
                 (throw (ex-info "state registry active state capacity exhausted"

@@ -2,6 +2,7 @@
   "Provenance-safe realized-trajectory queue, quiet-boundary scheduler, and
   deterministic HTM replay for complementary-learning consolidation."
   (:require [clojure.edn :as edn]
+            [holon.agent.distill :as distill]
             [holon.agent.habitual :as habitual]
             [holon.agent.semimarkov :as semimarkov]
             [holon.canonical :as canon]
@@ -19,7 +20,7 @@
    :min-interval 64    ; ticks between saves within one context
    :idle-interval 500  ; saves at least that often
    :max-replay-steps 64
-   :prior-cap 2.0 :prior-shrink 5.0 :prior-floor 1.0e-3
+   :max-instances 256  ; states whose own evidence is kept per action
    :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
    :duration-prior-cap 2.0 :distill-rate 0.15 :distill-discount 0.9
    :min-confidence 0.75 :min-margin 0.1 :max-uncertainty 0.25 :max-delta 0.1
@@ -156,27 +157,6 @@
                     :max-delta (:max-delta cfg)})))
               habitual-state (map-indexed vector steps)))))
 
-(defn shrunk-dirichlet-prior
-  ([counts] (shrunk-dirichlet-prior counts {}))
-  ([counts opts]
-   (let [cfg (merge defaults opts)
-         cs (mapv double counts)
-         k (count cs)
-         cap (double (:prior-cap cfg))
-         shrink (double (:prior-shrink cfg))
-         floor (double (:prior-floor cfg))]
-     (when (or (zero? k)
-               (not-every? #(and (canon/finite-number? %) (>= (double %) 0.0)) cs))
-       (throw (ex-info "shrunk Dirichlet prior needs finite non-negative counts"
-                       {:counts counts})))
-     (let [total (reduce + 0.0 cs)
-           w (/ total (+ total shrink))
-           ps (mapv (fn [c]
-                      (+ (/ (- 1.0 w) k)
-                         (* w (/ (+ c floor) (+ total (* k floor)))))) cs)
-           mass (reduce + 0.0 ps)]
-       (mapv #(* cap (/ (double %) mass)) ps)))))
-
 (defn- trimmed-median [xs]
   (let [xs (vec (sort (map double xs)))
         trim (long (Math/floor (* 0.1 (count xs))))
@@ -285,8 +265,12 @@
   (let [v (or v (vec (repeat n 0.0)))]
     (update v (long i) (fnil inc 0.0))))
 
-(defn- prior-evidence-step [acc step]
-  (let [wing (or (:wing step) :global)
+(defn- prior-evidence-step
+  "Counts by state, so that what holds in general can be told from what is so
+  in the state that was visited most."
+  [acc step]
+  (let [instance (or (:state-id step) (:state-index step) :unknown)
+        wing (or (:wing step) :global)
         action (:action step)
         state (:state-index step)
         next-state (:next-state-index step)
@@ -301,43 +285,63 @@
                   (some? (:next-state-id step))
                   (assoc-in [:external-group-of (:next-state-id step)] wing))
             acc (if (and (integer? state) (integer? next-state))
-                  (update-in acc [:stay-counts [wing action]]
+                  (update-in acc [:stay-counts [wing action] instance]
                              bump-index (if (= state next-state) 0 1) 2)
                   acc)]
         (cond
           (and (integer? outcome) (:flat-K acc))
-          (update-in acc [:outcomes wing action] bump-index outcome
+          (update-in acc [:outcomes wing action instance] bump-index outcome
                      (long (:flat-K acc 2)))
 
           (map? outcome)
           (reduce (fn [a [mid o]]
                     (if (integer? o)
-                      (update-in a [:modalities wing mid action] bump-index o
+                      (update-in a [:modalities wing mid action instance] bump-index o
                                  (long (get-in acc [:modality-K mid] 2)))
                       a))
                   acc outcome)
           :else acc)))))
 
-(defn- evidence-prior-table [evidence]
-  (let [vectors (fn [m]
-                  (into {}
-                        (for [[wing rows] m]
-                          [wing (into {}
-                                      (for [[action counts] rows]
-                                        [action (shrunk-dirichlet-prior counts)]))])))]
+(defn- evidence-prior-table
+  "What to expect of a state not known yet, from all states of its kind."
+  [evidence]
+  (let [by-action (fn [rows] (update-vals rows (comp distill/general vals)))]
     {:group-of (:group-of evidence)
-     :outcomes (vectors (:outcomes evidence))
-     :modalities (into {}
-                       (for [[wing modalities] (:modalities evidence)]
-                         [wing (into {}
-                                     (for [[mid rows] modalities]
-                                       [mid (into {}
-                                                  (for [[action counts] rows]
-                                                    [action (shrunk-dirichlet-prior counts)]))]))]))
-     :stay-bias (reduce-kv
-                 (fn [table [wing action] counts]
-                   (assoc-in table [wing action] (shrunk-dirichlet-prior counts)))
-                 {} (:stay-counts evidence))}))
+     :outcomes (update-vals (:outcomes evidence) by-action)
+     :modalities (update-vals (:modalities evidence) #(update-vals % by-action))
+     :stay-bias (reduce-kv (fn [table [wing action] by-state]
+                             (assoc-in table [wing action] (distill/general (vals by-state))))
+                           {} (:stay-counts evidence))}))
+
+(defn- each-table
+  "Apply `f` to every table {state counts} in the evidence."
+  [evidence f]
+  (cond-> evidence
+    (:outcomes evidence) (update :outcomes update-vals #(update-vals % f))
+    (:modalities evidence) (update :modalities update-vals
+                                   (fn [ms] (update-vals ms #(update-vals % f))))
+    (:stay-counts evidence) (update :stay-counts update-vals f)))
+
+(defn- limit-instances
+  "Forget the evidence of the states that say least."
+  [evidence cap]
+  (each-table evidence
+              (fn [by-state]
+                (if (<= (count by-state) (long cap))
+                  by-state
+                  (into {} (take cap (sort-by (fn [[id counts]] [(- (double (reduce + counts))) (str id)])
+                                              by-state)))))))
+
+(defn rename-states
+  "Evidence of states that are folded into others belongs to those."
+  [state canonical]
+  (cond-> state
+    (seq (:prior-evidence state))
+    (update :prior-evidence each-table
+            (fn [by-state]
+              (reduce-kv (fn [m id counts]
+                           (update m (canonical id) #(if % (mapv + % counts) counts)))
+                         {} by-state)))))
 
 (defn- merge-prior-evidence [old new]
   (cond
@@ -357,7 +361,8 @@
                                                     [(:id m) (:K m)]))}
                                (:pending state))
           new-evidence (dissoc new-evidence :flat-K :modality-K)
-          evidence (merge-prior-evidence (:prior-evidence state {}) new-evidence)]
+          evidence (limit-instances (merge-prior-evidence (:prior-evidence state {}) new-evidence)
+                                    (get-in state [:config :max-instances] (:max-instances defaults)))]
       (if (empty? evidence)
         [model state]
         [(belief/reset-prepared-cache
