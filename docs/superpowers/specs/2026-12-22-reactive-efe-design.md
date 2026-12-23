@@ -1,5 +1,9 @@
 # Transition-Parameter Novelty and Observation-Reactive EFE
 
+> Replaced: the policy tree described here conditioned the wrong state on outcomes and counted
+> pruned futures as free (#24). `holon.agent.efe-sweep` does what it was meant to do, by sweeping
+> values backwards and planning only the next few steps on beliefs (#45).
+
 ## Intent
 
 Issue #6 makes transition learning valuable in its own right and lets multi-step plans react to the observations they predict. The change belongs in the existing prepared-model and EFE rollout path so runtime and hierarchical callers share the same math.
