@@ -189,7 +189,7 @@
                         {:error :invalid-efe-input :state-belief state-belief})))
       (mapv #(/ (double %) bsum) b))))
 
-(defn- term-weights [opts]
+(defn term-weights [opts]
   (let [rw (double (or (:risk-weight opts) 1.0))
         iw (double (or (:info-gain-weight opts) 1.0))
         cw (double (or (:cost-weight opts) 1.0))
@@ -274,7 +274,7 @@
   (- (* (double (:rw w)) (double (:pragmatic pv)))
      (* (double (:iw w)) (double info))))
 
-(defn- step-cost-duration [opts action]
+(defn step-cost-duration [opts action]
   (let [cost (cost-of-action (:costs opts) action)
         gamma (double (or (:gamma opts) default-gamma))
         dp (ext/duration-plan opts action gamma cost)]
@@ -372,7 +372,7 @@
                   :fb? fb? :method method :dp (:dp cd) :terms terms
                   :modality-terms (:modality-terms ctx)})))
 
-(defn- factored-prep? [prep]
+(defn factored-prep? [prep]
   (= :factored (:mode prep)))
 
 (defn- check-pref-map-keys [mods prefs]
@@ -495,7 +495,7 @@
                       {:error :invalid-efe-input :modality mid :weight raw-w})))
     w))
 
-(defn- modality-weights [prep opts]
+(defn modality-weights [prep opts]
   (let [mods (:modalities prep)
         raw (or (:modality-weights opts) {})]
     (canon/check-nonneg-keyed-map (map :id mods) raw efe-input-fail)

@@ -714,6 +714,13 @@
           base-opts (merge base-opts (preference-provider-opts config ctx))
           opts (cond-> (hierarchy-runtime/decision-efe-opts config ctx base-opts)
                  (not (learning? (:config ctx))) (merge efe-math/no-parameter-learning))
+          ;; how often the next state will be recognized: as perception has it, or
+          ;; always if the state is simply given
+          opts (merge {:recognition
+                       (if belief
+                         (double (get-in ctx [:inference :config :state-id-reliability] 1.0))
+                         1.0)}
+                      opts)
           opts (if-let [ahead (frame-outlook ctx model opts action-space)]
                  (assoc opts :outlook ahead)
                  opts)

@@ -819,27 +819,24 @@
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
 
-(deftest runtime-plans-open-loop-unless-asked
-  (is (= :recursive-efe-rollout
-         (get-in (rt/step (rt/make-runtime (integration-opts)))
-                 [:decision :efe :method]))))
-
-(deftest runtime-decision-can-use-reactive-policy
-  (let [runtime (rt/make-runtime (assoc-in (integration-opts)
-                                           [:config :efe-opts :reactive?] true))
+(deftest runtime-plans-on-what-it-will-see
+  (let [runtime (rt/make-runtime (integration-opts))
         snapshot (rt/snapshot runtime)
         direct (rt/step runtime)
         restored (rt/step (rt/restore snapshot))
         efe (get-in direct [:decision :efe])
-        candidate (get-in efe [:candidate-scores (:chosen efe)])
-        terms (get-in candidate [:trace 0 :terms])]
-    (is (= :reactive-efe-rollout (:method efe)))
-    (is (seq (get-in candidate [:policy :branches])))
-    (is (number? (:outcome-novelty terms)))
-    (is (number? (:transition-novelty terms)))
-    (is (>= (double (:outcome-novelty terms)) 0.0))
-    (is (>= (double (:transition-novelty terms)) 0.0))
+        terms (get-in efe [:candidate-scores (:chosen efe) :terms])]
+    (is (= :efe-sweep (:method efe)))
+    (is (<= 0.0 (double (:recognition-gain terms))))
+    (is (<= 0.0 (double (:outcome-novelty terms))))
+    (is (<= 0.0 (double (:transition-novelty terms))))
     (is (= (runtime-key direct) (runtime-key restored)))))
+
+(deftest runtime-tries-fixed-sequences-if-asked
+  (is (= :recursive-efe-rollout
+         (get-in (rt/step (rt/make-runtime (assoc-in (integration-opts)
+                                                     [:config :efe-opts :open-loop?] true)))
+                 [:decision :efe :method]))))
 
 (defn- capacity-integration-opts [{:keys [deferred? terminal-step rooms]}]
   (let [base (integration-opts)
@@ -2798,7 +2795,7 @@
     (testing "decisions look ahead on the map while there is one"
       (let [method #(get-in % [:decision :efe :method])]
         (is (= :frame-efe-sweep (method (steps 11))))
-        (is (= :recursive-efe-rollout (method (first (filter #(and (:frame-tracker %) (:decision %)
+        (is (= :efe-sweep (method (first (filter #(and (:frame-tracker %) (:decision %)
                                                                    (pos? (:step %))
                                                                    (nil? (get-in % [:frame-tracker :frame])))
                                                              steps)))))
