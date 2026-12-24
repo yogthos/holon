@@ -82,42 +82,58 @@
 
 (defn- at-place
   "The look that explains best what was sensed at a place that has shown the
-  looks `shown`, {look count}. What a place shows it is likely to show again.
-  Without a place it is as likely as the look is anywhere."
-  [{:keys [n looks] :as known} sensed shown]
-  (let [n (inc (double n)) met (inc (double (reduce + (vals shown))))
+  looks `shown`, {look count}. `places` says at how many places each look is.
+  A place mostly shows what it has shown, and else what other places do."
+  [{:keys [looks] :as known} sensed shown places]
+  (let [all (inc (double (reduce + (vals places))))
         costs (map (fn [[look c]]
-                     (let [often (double (:n (get looks look) 1)) share (/ often n)]
-                       [look (- (+ (double c) (Math/log often)) (Math/log (/ (+ share (double (get shown look 0))) met)))]))
+                     (let [often (double (:n (get looks look) 1)) at (double (if (= :new look) 1 (get places look 0)))]
+                       [look (- (+ (double c) (Math/log often)) (Math/log (+ (/ at all) (double (get shown look 0)))))]))
                    (surprises known sensed))]
     (first (apply min-key second (sort-by (comp str first) costs)))))
 
+(defn- log-factorial ^double [^long n] (reduce + 0.0 (map #(Math/log (double %)) (range 2 (inc n)))))
+
 (defn- evidence
-  "Log probability of all that was sensed as one look."
-  ^double [rates {:keys [n inputs]}]
+  "Log probability of all that was sensed as one look, and of meeting it `at`
+  these places, {place count}, of `all` places looks were met at. A look is
+  taken by one place after the other, the more easily the more have it. And a
+  place that has shown it shows it again. So it is unlikely that one place
+  shows one thing or another by chance. (This is a hierarchical Dirichlet
+  process: Teh et al. 2006, doi 10.1198/016214506000000302.)"
+  ^double [rates all {:keys [n inputs]} at]
   (reduce-kv (fn [sum input rate]
                (let [c (long (get inputs input 0))]
                  (+ (double sum) (fe/log-evidence [c (- (long n) c)] [rate (- 1.0 (double rate))]))))
-             ;; the more often a look was met, the more easily it is met again
-             (reduce + 0.0 (map #(Math/log (double %)) (range 1 n))) rates))
+             (+ (- (log-factorial (dec (count at))) (* (count at) (Math/log (double all))))
+                (double (reduce + 0.0 (map #(log-factorial (dec (long %))) (vals at)))))
+             rates))
+
+(defn- rates-of [{:keys [inputs] :as known}] (into {} (map (fn [i] [i (usual known i)])) (keys inputs)))
+
+(defn- places-of
+  "{look {place count}}"
+  [names places] (reduce (fn [m [id place]] (update-in m [id place] (fnil inc 0))) {} (map vector names places)))
 
 (defn- join
   "Takes looks for the same that are better explained as one, the clearest case
   first: [known {old name, new name}]. One sensation after the other never gets
   there, as each is best explained by the half it is in."
-  [{:keys [inputs] :as known}]
-  (let [rates (into {} (map (fn [i] [i (usual known i)])) (keys inputs))
-        both (fn [a b] {:n (+ (long (:n a)) (long (:n b))) :inputs (merge-with + (:inputs a) (:inputs b))})
+  [known names places]
+  (let [rates (rates-of known) at (places-of names places) all (reduce + (map count (vals at)))
+        worth (fn [{:keys [at] :as look}] (evidence rates all look at))
+        both (fn [a b] {:n (+ (long (:n a)) (long (:n b))) :inputs (merge-with + (:inputs a) (:inputs b)) :at (merge-with + (:at a) (:at b))})
         gains (fn [looks alone id others]
                 (for [o others :when (not= o id)]
-                  [(- (evidence rates (both (looks id) (looks o))) (double (alone id)) (double (alone o))) (min id o) (max id o)]))]
-    (loop [looks (:looks known) alone (update-vals looks #(evidence rates %)) names {}
+                  [(- (double (worth (both (looks id) (looks o)))) (double (alone id)) (double (alone o))) (min id o) (max id o)]))
+        looks (into {} (map (fn [[id look]] [id (assoc look :at (get at id {}))])) (:looks known))]
+    (loop [looks looks alone (update-vals looks worth) same {}
            pairs (let [ids (sort (keys looks))] (vec (mapcat (fn [i id] (gains looks alone id (drop (inc (long i)) ids))) (range) ids)))]
       (let [[gain a b] (when (seq pairs) (apply max-key first pairs))]
         (if (or (nil? gain) (<= (double gain) 0.0))
-          [(assoc known :looks looks) names]
-          (let [one (both (looks a) (looks b)) looks (-> looks (dissoc b) (assoc a one)) alone (-> alone (dissoc b) (assoc a (evidence rates one)))]
-            (recur looks alone (assoc (update-vals names #(if (= b %) a %)) b a)
+          [(assoc known :looks (update-vals looks #(dissoc % :at))) same]
+          (let [one (both (looks a) (looks b)) looks (-> looks (dissoc b) (assoc a one)) alone (-> alone (dissoc b) (assoc a (worth one)))]
+            (recur looks alone (assoc (update-vals same #(if (= b %) a %)) b a)
                    (into (filterv (fn [[_ x y]] (not (some #{a b} [x y]))) pairs) (gains looks alone a (sort (keys looks)))))))))))
 
 (defn- halves
@@ -140,23 +156,24 @@
 
 (defn- split
   "Takes a look for two where that explains better what was sensed. If it was
-  met at several `places`, one of them may be where the other one is."
-  [{:keys [inputs] :as known} sensations names places]
-  (let [rates (into {} (map (fn [i] [i (usual known i)])) (keys inputs))
+  met at several places, one of them may be where the other one is."
+  [known sensations names places]
+  (let [rates (rates-of known) all (reduce + (map count (vals (places-of names places))))
         look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (nth sensations %2) 1) {} is)})
-        gain (fn [whole parts] (- (double (reduce + (map #(evidence rates (look-of %)) parts))) (double whole)))]
-    (loop [known known names names [[id numbers] & more :as all] (sort-by key (group-by names (range (count names))))]
-      (if (empty? all)
+        worth (fn [is] (evidence rates all (look-of is) (frequencies (map places is))))]
+    (loop [known known names names [[id numbers] & more :as left] (sort-by key (group-by names (range (count names))))]
+      (if (empty? left)
         [known names]
         (let [look (get-in known [:looks id])
               ;; what is not remembered any more cannot be told apart
-              whole (when (= (:n look) (count numbers)) (evidence rates look))
-              here (when (and whole places) (vals (into (sorted-map-by #(compare (str %1) (str %2))) (group-by places numbers))))
-              ways (when whole
-                     (concat (when-let [two (halves known rates look sensations numbers)] [two])
-                             (when (next here) (for [is here :let [is? (set is)]] [(vec (remove is? numbers)) is]))))
-              [more-likely [one other]] (when (seq ways) (apply max-key first (map (fn [parts] [(gain whole parts) parts]) ways)))]
-          (if (and one (pos? (double more-likely)))
+              here (when (= (:n look) (count numbers)) (vals (group-by places numbers)))
+              ways (concat (when here (when-let [two (halves known rates look sensations numbers)] [two]))
+                           ;; a place that it was met at once tells no more than the sensation
+                           (when (next here) (for [is here :when (next is) :let [is? (set is)]] [(vec (remove is? numbers)) is])))
+              [gain [one other]] (when (seq ways)
+                                   (let [whole (double (worth numbers))]
+                                     (apply max-key first (map (fn [parts] [(- (double (reduce + (map worth parts))) whole) parts]) ways))))]
+          (if (and one (pos? (double gain)))
             (let [new (:next known)]
               (recur (-> known (update :next inc) (assoc-in [:looks id] (look-of one)) (assoc-in [:looks new] (look-of other)))
                      (reduce #(assoc %1 %2 new) names other) (concat [[id one] [new other]] more)))
@@ -173,20 +190,20 @@
   alone may not tell which of two looks it is, but what else was sensed there
   does. In the cortex a feature is likewise learned at a location, which
   predicts it."
-  ([known sensations names] (reconsider known sensations names nil))
+  ([known sensations names] (reconsider known sensations names (vec (range (count names)))))
   ([known sensations names places]
-   (let [shown-by (fn [names] (when places (reduce (fn [m [place id]] (update-in m [place id] (fnil inc 0))) {} (map vector places names))))]
-     (loop [known known names (vec names) shown (shown-by names) i 0 changed 0 passes 0]
-       (cond
-         (< i (count names))
-         (let [s (nth sensations i) old (nth names i) place (when places (nth places i))
-               known (forget known old s) shown (when places (update shown place count-in [old] -1))
-               [known id] (learn known s (at-place known s (get shown place)))]
-           (recur known (assoc names i id) (when places (update shown place count-in [id] 1)) (inc i) (if (= id old) changed (inc changed)) passes))
-         (= passes 9) [known names]
-         :else
-         (let [[known' names'] (split known sensations names places) [known' same] (join known') names' (mapv #(get same % %) names')]
-           (if (and (zero? changed) (= names names')) [known names] (recur known' names' (shown-by names') 0 0 (inc passes)))))))))
+   (loop [known known names (vec names) at (places-of names places) i 0 changed 0 passes 0]
+     (cond
+       (< i (count names))
+       (let [s (nth sensations i) old (nth names i) place (nth places i) known (forget known old s)
+             at (update at old count-in [place] -1)
+             shown (into {} (keep (fn [[look at]] (when-let [n (get at place)] [look n]))) at)
+             [known id] (learn known s (at-place known s shown (update-vals at count)))]
+         (recur known (assoc names i id) (update at id count-in [place] 1) (inc i) (if (= id old) changed (inc changed)) passes))
+       (= passes 9) [known names]
+       :else
+       (let [[known' names'] (split known sensations names places) [known' same] (join known' names' places) names' (mapv #(get same % %) names')]
+         (if (and (zero? changed) (= names names')) [known names] (recur known' names' (places-of names' places) 0 0 (inc passes))))))))
 
 (defn pattern
   "What is usually sensed with a look, as sorted inputs."
