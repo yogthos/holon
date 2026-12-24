@@ -1008,10 +1008,10 @@
      :context-split? (states are what is sensed, split by sequence context
      only where the context changes what follows; the scope then takes the
      feature space's width, not the column count),
-     :reference-frame-fn (ctx -> id of the frame we are in, or nil if
-     unknown; when it changes, what was learned in the old frame is
-     consolidated before the new one takes over; the default is the frame
-     found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
+     :reference-frames-fn (ctx -> all frames we are in, from the smallest to
+     the largest, or nil if unknown; what was learned in a frame is
+     consolidated when it is left, while the frames around it stay as they
+     are; the default are the frames found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
      maps frames from actions and sensed features alone; its :minicolumns
      is the width of the feature space),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
@@ -1323,7 +1323,7 @@
      :state-index (:state grounded) :next-state-index (:next-state grounded)
      :state-id (:state-id grounded) :next-state-id (:next-state-id grounded)
      :wing (or (:wing ctx) (get-in ctx [:spacetime-frame :cell-p1]))
-     :reference-frame (:reference-frame ctx)
+     :reference-frame (first (:reference-frames ctx))
      :regime-epoch (long (or (get-in ctx [:spacetime-frame :regime-epoch])
                              (get-in ctx [:hierarchy :shock :shock-count]) 0))
      :kind option-kind
@@ -1353,9 +1353,11 @@
 (defn- enqueue-realized-step [state item]
   (let [previous (last (:pending state))
         max-steps (long (get-in state [:config :max-replay-steps] 64))
-        ;; steps in different frames belong to different contexts, and a long
-        ;; way is kept in pieces rather than losing its beginning
+        ;; steps in different frames belong to different contexts, also if the
+        ;; agent comes back, and a long way is kept in pieces rather than
+        ;; losing its beginning
         previous (when (and (= (:reference-frame previous) (:reference-frame item))
+                            (= (inc (long (:tick previous -1))) (long (:tick item 0)))
                             (< (count (:steps previous)) max-steps))
                    previous)
         item (if previous
@@ -1368,14 +1370,26 @@
                item)]
     (consolidation/enqueue-realized! state item)))
 
+(defn- frames-of
+  "All frames the agent is in, from the smallest to the largest. While it knows
+  the map but not the place, they are the ones it was in `before`."
+  [{:keys [frame] :as tracker} before]
+  (or (frame-tracker/whereabouts tracker)
+      (when frame (if (some #{[frame]} before) before [[frame]]))))
+
+(defn- left?
+  "Whether `trajectory` is from a frame that is not one of `frames`, those the
+  agent is in now."
+  [frames {:keys [reference-frame]}]
+  (and (some? reference-frame) (not-any? #{reference-frame} frames)))
+
 (defn- frame-changed?
-  "Whether this step was sensed in another reference frame than the ones
-  waiting to be saved."
+  "Whether the agent left a frame with steps waiting to be saved. Going into
+  another one inside of it is not leaving it."
   [state ctx]
-  ;; while the agent searches, it does not know which frame it is in
-  (let [previous (last (keep :reference-frame (:pending state)))]
-    (boolean (and (some? (:reference-frame ctx)) (some? previous)
-                  (not= previous (:reference-frame ctx))))))
+  ;; while the agent searches, it does not know which frames it is in
+  (let [frames (:reference-frames ctx)]
+    (boolean (and (seq frames) (some #(left? frames %) (:pending state))))))
 
 (defn- with-current-slots
   "Steps waiting to be saved, or saved before, with the states that hold their
@@ -1403,13 +1417,23 @@
     (enqueue-realized-step (dissoc state :first-of-frame) item)
     state))
 
+(defn- consolidate-left
+  "Save the frames that were left. What waits in the frames that the agent is
+  still in goes on waiting."
+  [{:keys [state] :as components}]
+  (let [frames (:frames-now state)
+        stays? #(and (some? (:reference-frame %)) (not (left? frames %)))
+        waiting (filterv stays? (:pending state))]
+    (-> (consolidation/consolidate!
+         (assoc components :shock? false :state (update state :pending #(vec (remove stays? %)))))
+        (update :state #(-> (assoc % :pending waiting) (dissoc :frames-now) resume-frame)))))
+
 (defn- consolidate
   "Save the old frame before anything else, also when the new one comes as a
   surprise. The surprise is about the new frame and is handled after that."
   [{:keys [state shock?] :as components}]
   (if (= :frame-change (:quiet-reason state))
-    (let [saved (update (consolidation/consolidate! (assoc components :shock? false))
-                        :state resume-frame)]
+    (let [saved (consolidate-left components)]
       (if shock?
         (assoc-in (consolidation/consolidate! (assoc saved :shock? true))
                   [:state :quiet-reason] :frame-change)
@@ -1425,7 +1449,7 @@
           changed? (and (not terminal?) (frame-changed? state ctx))
           item (realized-trajectory ctx step-no)
           state (if changed?
-                  (assoc state :first-of-frame item)
+                  (assoc state :first-of-frame item :frames-now (vec (:reference-frames ctx)))
                   (enqueue-realized-step state item))
           kind (cond terminal? :terminal (ended-option ctx) :option-terminated)
           quiet (consolidation/quiet-boundary?
@@ -2019,7 +2043,7 @@
         ctx1 (cond-> ctx1
                frame-tracker' (assoc :frame-tracker frame-tracker'
                                      :frame-outcomes frame-outcomes'
-                                     :reference-frame (:frame frame-tracker')))
+                                     :reference-frames (frames-of frame-tracker' (:reference-frames runtime))))
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (tm/with-code-share (:htm runtime) code-share)
                                  ctx1))
@@ -2321,8 +2345,8 @@
         consolidation' (update-consolidation
                         (:consolidation runtime)
                         (cond-> ctx5'
-                          (:reference-frame-fn ecfg)
-                          (assoc :reference-frame ((:reference-frame-fn ecfg) ctx5')))
+                          (:reference-frames-fn ecfg)
+                          (assoc :reference-frames ((:reference-frames-fn ecfg) ctx5')))
                         ended? step-no)
         consolidation' (with-current-slots consolidation' (:registry grounding'))
         eff-fn (require-collab collab :efference-copy)
@@ -2450,6 +2474,7 @@
                  layout-final (assoc :spatial-layout layout-final)
                  fill-in-final (assoc :fill-in fill-in-final)
                  frame-tracker' (assoc :frame-tracker frame-tracker'
+                                       :reference-frames (:reference-frames ctx1)
                                        :frame-outcomes frame-outcomes')
                  hierarchy-final (assoc :hierarchy hierarchy-final)
                  inference-final (assoc :inference inference-final)
