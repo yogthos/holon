@@ -502,13 +502,13 @@
       (contains? done (named (whereat here))) (recur more done)
       :else
       (let [me (named (whereat here))
-            steps (keep (fn [a] (when-let [{:keys [wall] :as step} (imagined here a nil)] [a (arrived frame here (:frame step)) (double wall)])) actions)
-            leads (fn [f] (if (known? f) (named (whereat f)) :unmapped))]
-        (recur (into more (keep (fn [[_ f _]] (when (known? f) f)) steps))
+            steps (map (fn [a] (if-let [{:keys [wall] :as step} (imagined here a nil)] [a (arrived frame here (:frame step)) (double wall)] [a nil 0.0])) actions)
+            leads (fn [f] (if (and f (known? f)) (named (whereat f)) :unmapped))]
+        (recur (into more (keep (fn [[_ f _]] (when (and f (known? f)) f)) steps))
                (assoc done me {:at (:at here) :sensed (seen here (place-key (:at here)) nil)
                                :next (into {} (map (fn [[a f wall]] [a (if (= 1.0 wall) me (leads f))])) steps)
                                ;; a step never taken, onto what is known: a wall may be there
-                               :untried (into {} (keep (fn [[a f wall]] (when (= 0.5 wall) [a (if (known? f) 0.0 0.5)]))) steps)}))))))
+                               :untried (into {} (keep (fn [[a f wall]] (when (= 0.5 wall) [a (if (and f (known? f)) 0.0 0.5)]))) steps)}))))))
 
 (defn- believed
   "Every possibility that is still open with how likely it is, best first."
@@ -530,10 +530,10 @@
 (defn chart
   "What it knows as a graph to plan on: `:here` {place probability}, what is
   `:sensed`, and all `:places` (see `graph`), of every possibility that is
-  still open. nil while it does not know what its actions do."
+  still open. Without a grid it is the ways it has gone."
   [{:keys [record known] :as frame}]
-  (let [open (believed frame) one? (= 1 (count open)) actions (distinct (keep first (sensed-in record)))]
-    (when (and (seq open) (:moves (ffirst open)))
+  (let [open (filter (comp known? first) (believed frame)) one? (= 1 (count open)) actions (distinct (keep first (sensed-in record)))]
+    (when (seq open)
       (let [named (fn [i] (fn [path] (let [k (if (next path) path (first path))] (if one? k [i k]))))]
         {:here (into {} (map-indexed (fn [i [f p]] [((named i) (whereat f)) p]) open))
          :sensed (:sensed frame) :frames (count open) :outer () :back [] :ways #{}

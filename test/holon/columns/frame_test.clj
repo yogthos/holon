@@ -202,3 +202,23 @@
     (println "  another one, of the first 10 acts right" same "and with something unlike it" unlike)
     (is (<= 8 same) "all but where it stands is known from the first look")
     (is (<= unlike 7) "which is not because it is easy")))
+
+(deftest no-two-sensations-need-to-be-the-same
+  (doseq [[kinds swapped] [[20 2] [10 2] [10 3]]]
+    (let [r (rng/make-rng 2) cells (vec (for [x (range 5) y (range 4)] [x y])) looks (vec (vals (looks-of r (range kinds))))
+          shown (zipmap (sort-by (fn [_] (rng/next-double! r)) cells) (concat looks (repeatedly #(nth looks (rng/next-int! r kinds)))))
+          ;; how sure it is of a single input depends on the noise it met
+          nearest (fn [guess] (apply max-key #(count (filter (set guess) %)) looks))
+          noisy (fn [look] (let [gone (set (rng/sample-indices r 10 swapped))]
+                             (loop [out (set (keep-indexed #(when-not (gone %1) %2) look))]
+                               (if (= 10 (count out)) (vec (sort out)) (recur (conj out (rng/next-int! r 150)))))))
+          [frame [k wrong no-idea]]
+          (loop [i 0 at [0 0] f (frame/observe (frame/make-frame) nil (noisy (shown [0 0]))) right [0 0 0]]
+            (if (= i 800)
+              [f right]
+              (let [a (nth [:a :b :c :d] (rng/next-int! r 4)) to (mapv + at (walk a)) to (if (shown to) to at) guess (frame/expected f a)]
+                (recur (inc i) to (frame/observe f a (noisy (shown to)))
+                       (if (< i 400) right (mapv + right (cond (nil? guess) [0 0 1] (= (nearest guess) (shown to)) [1 0 0] :else [0 1 0])))))))]
+      (println "  noise" kinds "looks," swapped "of 10 inputs swapped" (frame/outline frame) [k wrong no-idea])
+      (is (= [20 2 []] (shape (frame/outline frame))))
+      (is (<= 390 k) "it expects the right look") (is (<= wrong 4)))))
