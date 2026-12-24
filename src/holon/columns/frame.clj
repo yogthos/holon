@@ -364,6 +364,84 @@
         understand
         (assoc :looks looks))))
 
+;; ------------------------------------------------------------------- thinking
+
+(defn- imagined
+  "The frame after `action`, as far as is known, without doing it: as
+  {:frame, :wall how likely it is blocked}. nil if it is not known where that
+  leads. It is the same step as a real one, only that nothing is sensed."
+  [{:keys [at places links things moves] :as frame} action from]
+  (let [k (place-key at) {:keys [thing]} (get places k) to (move-to frame action)
+        on? (handed-on? frame action) link (when-not on? (get links [k action]))]
+    (cond
+      to {:frame (assoc frame :at to) :wall (case (blocked? frame from action) true 1.0 false 0.0 0.5)}
+      link {:frame (assoc frame :at (get-in places [link :at])) :wall 0.0}
+      thing (when-let [step (imagined (get things thing) action [from k])] (update step :frame #(assoc-in frame [:things thing] %)))
+      (or moves on?) {:frame frame :wall 0.0})))
+
+(defn- whereat
+  "The place of the agent in the frame, in the one that shows, and so on."
+  [{:keys [at places things]}]
+  (let [k (place-key at) thing (:thing (get places k))] (if thing (into [k] (whereat (get things thing))) [k])))
+
+(defn- known? [{:keys [at places things]}]
+  (when-let [{:keys [thing]} (get places (place-key at))] (or (nil? thing) (known? (get things thing)))))
+
+(defn- arrived
+  "`imagined` when it is thought of from `frame`: what is at other places than
+  where something was done is as it is now, or else every way that all things
+  together may stand would be a place of its own."
+  [{:keys [places things] :as frame} before after]
+  (let [thing #(:thing (get places (place-key (:at %)))) id (thing after)]
+    (if (= id (thing before)) after (assoc after :things things))))
+
+(defn- graph
+  "All places of a frame, and those in the frames they show, with where every
+  one of `actions` leads: {place {:at :sensed :next :perhaps :untried}}."
+  [{:keys [places] :as frame} actions named]
+  (loop [[here & more] (map #(assoc frame :at (:at %)) (vals places)) done {}]
+    (cond
+      (nil? here) done
+      (contains? done (named (whereat here))) (recur more done)
+      :else
+      (let [me (named (whereat here))
+            steps (keep (fn [a] (when-let [{:keys [wall] :as step} (imagined here a nil)] [a (arrived frame here (:frame step)) (double wall)])) actions)
+            leads (fn [f] (if (known? f) (named (whereat f)) :unmapped))]
+        (recur (into more (keep (fn [[_ f _]] (when (known? f) f)) steps))
+               (assoc done me {:at (:at here) :sensed (seen here (place-key (:at here)) nil)
+                               :next (into {} (map (fn [[a f wall]] [a (if (= 1.0 wall) me (leads f))])) steps)
+                               ;; a step never taken, onto what is known: a wall may be there
+                               :untried (into {} (keep (fn [[a f wall]] (when (= 0.5 wall) [a (if (known? f) 0.0 0.5)]))) steps)}))))))
+
+(defn- believed
+  "Every possibility that is still open with how likely it is, best first."
+  [{:keys [rivals]}]
+  (when (seq rivals) (filter #(< 0.01 (double (second %))) (map vector (map first rivals) (fe/belief (map (comp - second) rivals))))))
+
+(defn located? [frame] (let [[[_ p]] (believed frame)] (boolean (and p (< 0.95 (double p))))))
+
+(defn whereabouts
+  "All frames the agent is in, from the smallest to the largest. nil while it
+  does not know where it is."
+  [frame]
+  (when (located? frame)
+    (loop [{:keys [at places things]} (ffirst (believed frame)) path [:world] all (list [:world])]
+      (if-let [thing (:thing (get places (place-key at)))]
+        (let [path (conj path thing)] (recur (get things thing) path (conj all path)))
+        all))))
+
+(defn chart
+  "What it knows as a graph to plan on: `:here` {place probability}, what is
+  `:sensed`, and all `:places` (see `graph`), of every possibility that is
+  still open. nil while it does not know what its actions do."
+  [{:keys [record] :as frame}]
+  (let [open (believed frame) one? (= 1 (count open)) actions (distinct (keep first (sensed-in record)))]
+    (when (and (seq open) (:moves (ffirst open)))
+      (let [named (fn [i] (fn [path] (let [k (if (next path) path (first path))] (if one? k [i k]))))]
+        {:here (into {} (map-indexed (fn [i [f p]] [((named i) (whereat f)) p]) open))
+         :sensed (second (peek (sensed-in record))) :frames (count open) :outer () :back [] :ways #{}
+         :places (into {} (mapcat (fn [[i [f _]]] (graph f actions (named i))) (map-indexed vector open)))}))))
+
 (defn outline
   "The frame as places and the frames they show, `:shown-at` how many."
   [{:keys [places moves things]}]
