@@ -230,8 +230,11 @@
   [{:keys [record] :as frame} try-it]
   (let [record (sensed-in record) sensed (mapv (fn [[_ s from]] [from s]) record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
         judge (memoize (fn [inward]
-                         (when-let [moves (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {:rings 0})]
-                           (try-it {:moves moves :inward inward}))))
+                         ;; also whether some actions change what others do is a way to see it
+                         (least (for [rings [0 (:rings displacement/defaults)]
+                                      :let [moves (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {:rings rings})]
+                                      :when (and moves (or (zero? rings) (displacement/oriented? moves)))]
+                                  (try-it {:moves moves :inward inward})))))
         others (fn [{:keys [moves inward]}] (sort-by str (remove (into (into #{::displacement/gap} inward) (reduce into #{} (along moves))) (distinct actions))))
         thinned (fn [inward]
                   (loop [now (judge inward) tried []]
