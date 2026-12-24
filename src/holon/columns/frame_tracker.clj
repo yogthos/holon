@@ -174,11 +174,12 @@
        (long (get-in learner [:inside :headings] 1))))
 
 (defn- supposed
-  "What is expected at a pose, given which connected frames have moved."
-  [tracker turned id at]
+  "What is expected at a pose, given which connected frames have moved: by the
+  column, or by the place cell if `recalled?`, which holds what was seen last."
+  [tracker turned id at & [recalled?]]
   (let [inner (get-in tracker [:places id (place-key at) :inner])]
     (or (when inner (get-in inner [:looks (standing tracker inner turned)]))
-        (predicted tracker id at))))
+        (if recalled? (get-in tracker [:places id (place-key at) :sensed]) (predicted tracker id at)))))
 
 (defn- turns-inside
   "How far `action` leads round in a frame connected to the place."
@@ -542,13 +543,13 @@
   "Where the agent may be after `action`, given that it may have been at
   `position`, see `leads-to`. What was noted in a frame that is not known is
   kept with it when it leaves."
-  [tracker {:keys [frame at notes] :as position} action sensed]
+  [tracker {:keys [frame at notes] :as position} action sensed & [recalled?]]
   (let [here [frame (place-key at)] changed? (not= sensed (:sensed tracker))]
     (for [{:keys [to p outer across?]} (leads-to tracker position action changed?)
           :let [[id there :as target] (or to [frame (displacement/after (moves-in tracker frame) at action)])
                 known? (fn [id' at'] (and (= id id') (= (place-key there) (place-key at'))))]
           {:keys [turned look fresh unseen?] stands :p :as standing} (or (when (and id there) (seq (standings tracker position target action changed?))) [nil])
-          next (positions-by tracker (fn [id' at'] (if (and standing (known? id' at')) look (supposed tracker (:turned position) id' at')))
+          next (positions-by tracker (fn [id' at'] (if (and standing (known? id' at')) look (supposed tracker (:turned position) id' at' recalled?)))
                              (cond-> position standing (update :notes dissoc (place-key there))) action sensed to)
           ;; an action that may have been blocked did not get there
           :let [{:keys [frame at] :as next} (if (and standing (known? (:frame next) (:at next)))
@@ -1145,7 +1146,7 @@
         needed (fn [tries recalled] (+ sure (Math/log (double (max 1 tries))) (Math/log (double recalled))))
         step (fn [c]
                (let [leaving (news tracker c)]
-                 (for [{:keys [frame at] :as p} (next-positions tracker c action sensed)]
+                 (for [{:keys [frame at] :as p} (next-positions tracker c action sensed true)]
                    (if (contains? (get-in tracker [:places frame]) (place-key at))
                      p
                      (-> p (update :odds + leaving) (update :lead + leaving))))))

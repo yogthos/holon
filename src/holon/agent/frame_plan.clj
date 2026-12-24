@@ -230,6 +230,34 @@
     (/ (double (reduce-kv (fn [a k p] (+ (double a) (* (double p) (double (value k))))) 0.0 belief)) (mass belief))
     (double (reduce min (map #(acting plan belief now % steps) actions)))))
 
+(defn- with-connected
+  "The places of a chart, and those that are there once a frame connected to
+  one of them was led on, as a door that was opened. Such a place has the key
+  [place thing at]. A plan may lead one of these frames after the other, and
+  takes the last one it led to stay as it is, so there are as many more
+  places as those frames have, and not as there are ways to combine them."
+  [places]
+  (let [things (reduce (fn [m {{:keys [thing now at]} :stands}] (if thing (update m thing (fnil into (sorted-set)) (remove #{now}) (keys at)) m))
+                       {} (vals places))
+        led (fn [k {:keys [thing at]} from by size now]
+              (let [to (mod (+ (long from) (long by)) (long size))]
+                (cond (= to now) k (contains? at to) [k thing to] :else :unmapped)))
+        on (fn [next k {:keys [thing now leads size] :as stands} from]
+             (reduce-kv (fn [m action by] (assoc m action (led k stands from by size now))) next (if thing leads {})))]
+    (if (empty? things)
+      places
+      (into (reduce-kv (fn [m k {:keys [stands]}] (cond-> m stands (update-in [k :next] on k stands (:now stands)))) places places)
+            (for [[thing ats] things at ats [k {:keys [stands] :as place}] places
+                  :let [mine? (= thing (:thing stands)) known (get-in stands [:at at])
+                        there (fn [to] (if (= :unmapped to) to [to thing at]))]
+                  :when (or known (not mine?))]
+              [[k thing at]
+               (if mine?
+                 (-> (assoc place :sensed (:sensed known) :next (on (update-vals (:next known) there) k stands at))
+                     (dissoc :perhaps))
+                 (-> (update place :next #(on (update-vals % there) k stands (:now stands)))
+                     (update :perhaps update-vals (fn [[to p]] [(there to) p]))))])))))
+
 (defn outlook
   "For every action of `chart` (see `frame-tracker/chart`) what it leads to,
   as `:actions` {action {:step expected-free-energy-step :ahead value}}, and as
@@ -239,7 +267,8 @@
   If the agent may be at several places, `:step` is that of the likeliest, and
   `:ahead` makes the sum right for all of them together (see `acting`)."
   [state {:keys [here places] :as chart} model opts action-index]
-  (let [likeliest (when chart (key (apply max-key val here)))]
+  (let [places (some-> places with-connected)
+        likeliest (when chart (key (apply max-key val here)))]
     (when (and chart (seq (:next (places likeliest)))
                (not (efe-math/dynamic-preferences? opts)))
       (let [prefs (:preferences opts)
