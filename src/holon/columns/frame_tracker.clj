@@ -67,6 +67,7 @@
   (:require [holon.columns.displacement :as displacement]
             [holon.columns.frame-column :as fc]
             [holon.columns.likeness :as likeness]
+            [holon.columns.evidence :as evidence]
             [holon.columns.location-column :as lc]
             [holon.columns.parts :as parts]))
 
@@ -232,12 +233,19 @@
   [tracker id]
   (assoc tracker :frame id :learner (moves-in tracker id)))
 
-(defn- link
-  "Where the link of `action` at a place leads, as [frame pose], if it led
-  there more often than not."
+(defn- connected
+  "The link of `action` at a place, as {:to [frame pose], :evidence}, however
+  often it held."
   [{:keys [links places]} frame k action]
-  (when-let [{:keys [to held failed]} (get links [frame k action])]
-    (when (and (> (double held) (double failed)) (contains? places (first to))) to)))
+  (when-let [{:keys [to] :as known} (get links [frame k action])]
+    (when (contains? places (first to)) known)))
+
+(defn- link
+  "Where the link of `action` at a place leads, as [frame pose], if it is
+  likelier than not that it leads there."
+  [tracker frame k action]
+  (when-let [{:keys [to evidence]} (connected tracker frame k action)]
+    (when (< 0.5 (evidence/likely evidence)) to)))
 
 (defn- known-wall? [{:keys [places]} {:keys [frame at walls]} action]
   (let [k (place-key at) noted (get walls [k action])]
@@ -428,8 +436,9 @@
         ;; a frame that has no name yet cannot be gone back to
         inside (if frame (doall (take 32 (cons [frame at] outer))) outer)
         share (fn [n all] (/ (+ 1.0 (double (or n 0))) (+ 2.0 (double (or all 0)))))
-        linked (when frame (link tracker frame (place-key at) action))
-        p-link (if linked (let [{:keys [held failed]} (get links [frame (place-key at) action])] (share held (+ (double held) (double failed)))) 0.0)
+        ;; one that mostly fails is known as well, and says that
+        {linked :to by-now :evidence} (when frame (connected tracker frame (place-key at) action))
+        p-link (if linked (evidence/likely by-now) 0.0)
         left (- 1.0 p-link)
         gone (if changed? 1.0 (- 1.0 (blocked-rate tracker action)))
         back (when way? (seq outer))
@@ -526,7 +535,8 @@
   on that map already: how those were discovered stays as it is."
   [{:keys [links found-by places] :as tracker} gone? there before]
   (let [to-there (fn [[id at :as place]] (if (gone? [id (place-key at)]) (there at) place))
-        named (fn [[id at]] [id (place-key at)])]
+        named (fn [[id at]] [id (place-key at)])
+        held (fn [{:keys [evidence]}] (* (evidence/likely evidence) (evidence/experience evidence)))]
     (assoc tracker
            :outer (map to-there (:outer tracker))
            :links (reduce (fn [m [[id _ action] {:keys [from to] :as l}]]
@@ -538,7 +548,7 @@
                                 m
                                 ;; two copies of one way: keep the one that held more often
                                 (update m [id' (place-key at') action]
-                                        #(if (and % (<= (double (:held l)) (double (:held %)))) % l)))))
+                                        #(if (and % (<= (double (held l)) (double (held %)))) % l)))))
                           {} (sort-by (comp str key) links))
            :found-by (reduce (fn [m [[id _ :as place] {:keys [at from] :as by}]]
                                (let [to (to-there [id at])]
@@ -634,9 +644,15 @@
 
 ;; ---------------------------------------------------------------- links
 
+(defn- tried
+  "The link `id` was tried, and held with probability `p`."
+  [tracker id p]
+  (update-in tracker [:links id] #(-> % (update :evidence evidence/observe p) (assoc :tried (:now tracker)))))
+
 (defn- add-link
   "`action` at pose `from` of a frame led to the place `to`, a [frame pose].
-  No link is needed where the action does what it does elsewhere."
+  No link is needed where the action does what it does elsewhere. One that led
+  elsewhere before stays until it is likelier that it no longer does."
   [tracker [frame from] action [to-frame to-pose :as to]]
   (let [learner (moves-in tracker frame)
         id [frame (place-key from) action]
@@ -644,9 +660,10 @@
         same? (fn [[f p]] (and (= f to-frame) (= (place-key p) (place-key to-pose))))]
     (cond
       (same? [frame (displacement/after learner from action)]) tracker
-      (and known (same? (:to known))) (update-in tracker [:links id :held] inc)
-      (and known (> (double (:held known)) (double (:failed known)))) (update-in tracker [:links id :failed] inc)
-      :else (assoc-in tracker [:links id] {:from from :to to :held 1 :failed 0}))))
+      (and known (= (:tried known) (:now tracker)) (or (same? (:to known)) (< 0.5 (evidence/likely (:evidence known))))) tracker
+      (and known (or (same? (:to known)) (< 0.5 (evidence/likely (:evidence known)))))
+      (tried tracker id (if (same? (:to known)) 1.0 0.0))
+      :else (assoc-in tracker [:links id] {:from from :to to :tried (:now tracker) :evidence (evidence/observe evidence/nothing 1.0)}))))
 
 (defn- walked
   "Poses reached by the steps of `trail`, starting at the origin of a map of
@@ -1217,8 +1234,7 @@
         came-by (connection tracker id (first outer))]
     (cond-> tracker
       (contains? links known)
-      (update-in [:links known] (fn [{:keys [to] :as link}]
-                                  (let [p (double (at-one-of [to]))] (-> link (update :held + p) (update :failed + (- 1.0 p))))))
+      (tried known (at-one-of [(:to (get links known))]))
       (and changed? came-by (displacement/way? learner action))
       (update-in [:links came-by :undone action]
                  (fn [[n all]] [(+ (double (or n 0)) (double (at-one-of outer))) (inc (double (or all 0)))])))))

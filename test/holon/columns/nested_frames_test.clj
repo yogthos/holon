@@ -178,7 +178,8 @@
    :place-known #{[:house 32] [:mixed 31]}
    :rare-ways #{[:things 31] [:things 33]}
    :thought #{[:mixed 31]}
-   :sent #{[:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
+   :own-dimensions #{[:mixed 33]}
+   :sent #{[:calls 32] [:house 32]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
@@ -265,6 +266,48 @@
         (is (< 500 (count steps)))
         (is (< 5 (count (filter first steps))))
         (is (every? (fn [[really thinks]] (= really thinks)) steps))))))
+
+(defn- tried-a-lot
+  "Goes on from a life of `things`, and tries again and again to go in at one
+  place, which now works at a `rate`. `elsewhere` says whether it leads to
+  another frame than before. For each try from a place the agent was sure of:
+  whether it went in, and how likely it took that to be."
+  [seed {:keys [rate elsewhere?]} tries]
+  (let [{:keys [see names tracker was at] w :world} (live :things seed {})
+        r (rng/make-rng 11) q (rng/make-rng 12) actions (vec (sort (keys names)))
+        [[gate goal] [_ other]] (sort-by first (filter (fn [[[f] _]] (= 0 f)) (:holds w)))
+        goal (if elsewhere? other goal)]
+    (loop [i 0 t tracker was was at at out []]
+      (if (or (= i 6000) (= tries (count out)))
+        out
+        (let [here? (= gate (first at))
+              a (if (and here? (< (rng/next-double! r) 0.5)) :in (one-of r actions))
+              to (if (and here? (= a :in)) (if (< (rng/next-double! q) rate) (cons goal at) at) (go w at a))
+              expected (when (and here? (= a :in) (ft/located? t))
+                         (let [ways (@#'ft/leads-to t (first (:positions t)) (names :in) false)
+                               there? (fn [{[f pose :as to] :to}] (and f (= goal (was (get-in t [:places f (@#'ft/place-key pose) :when])))))]
+                           (/ (reduce + 0.0 (map :p (filter there? ways))) (reduce + 0.0 (map :p ways)))))
+              t (ft/observe t (names a) (see to))]
+          (recur (inc i) t (assoc was (:now t) (first to)) to
+                 (cond-> out expected (conj [(not= to at) expected]))))))))
+
+(deftest what-fails-is-learned-as-well-as-what-holds
+  (doseq [rate [0.3 0.7]]
+    (let [tries (tried-a-lot 31 {:rate rate} 80)
+          late (drop 40 tries)
+          expected (/ (reduce + (map second late)) (count late))]
+      (println "  holds" rate "of the time, expected" expected "experience of" (count tries))
+      (is (= 80 (count tries)))
+      (is (< (abs (- expected rate)) 0.2) "it knows how often it holds")
+      (is (every? #(< (abs (- (double (second %)) rate)) 0.4) late) "and does not jump from one belief to another"))))
+
+(deftest a-way-that-leads-elsewhere-now-is-learned-anew
+  (doseq [seed [31 32 33]]
+    (let [tries (tried-a-lot seed {:rate 1.0 :elsewhere? true} 60)
+          late (count (take-while #(< (double (second %)) 0.5) tries))]
+      (println "  leads elsewhere," seed "expected after" late "tries, in the end" (second (peek tries)))
+      (is (<= late 12) "it believed the old for years")
+      (is (< 0.9 (double (second (peek tries))))))))
 
 (deftest a-frame-has-the-dimensions-of-its-own-relations
   (each :own-dimensions [:things] {} (fn [life] (is (every? #{2} (vals (dimensions-of life))))))
