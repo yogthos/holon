@@ -334,6 +334,10 @@
         guesses (->> (for [i (range d) [n places] (around i) :let [e (judge places)] :when (pos? (double e))]
                        [e i n])
                      (sort-by (fn [[e i n]] [(- (double e)) i n]))
+                     ;; going round twice is the same ring
+                     (reduce (fn [kept [_ i n :as guess]]
+                               (if (some (fn [[_ i' n']] (and (= i i') (zero? (mod (long n) (long n'))))) kept) kept (conj kept guess)))
+                             [])
                      (take rings))]
     (for [[_ ring n] guesses]
       (let [pairs (fn [i] (filter (fn [net] (and (pos? (long (nth net i)))

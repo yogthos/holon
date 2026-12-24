@@ -190,21 +190,22 @@
   "The frame, had it been seen like this from the start, and how surprising
   what it sensed would have been then: the sum of -log p. What it has no place
   for yet could be anything it knows. A map that has to learn the same thing
-  more than once is surprised more often."
+  more than once is surprised more often. A view that did worse than knowing
+  nothing is given up, and counts as knowing nothing from there on."
   [{:keys [record] :as frame} {:keys [moves inward as]}]
-  (let [looks (vocabulary record)]
-    (reduce (fn [[f surprise] entry]
-              (if (map? entry)
-                [(note-wall f (:from entry) (:action entry) (:wall? entry)) surprise]
-              (let [[action sensed from] entry k (place-key (:at f)) guess (if action (expected f action from) (seen f k from))]
-                [(step f action sensed from)
-                 (+ (double surprise)
-                    (cond (nil? guess) (Math/log looks)
-                          (= guess sensed) (- (Math/log hit))
-                          :else (- (Math/log looks) (Math/log (- 1.0 hit)))))])))
-            [(assoc frame :moves moves :inward inward :as (or as {}) :places {} :links {} :things {}
-                    :at nil :home nil) 0.0]
-            record)))
+  (let [unknown (Math/log (vocabulary record)) wrong (- unknown (Math/log (- 1.0 (double hit)))) right (- (Math/log hit))
+        steps (count (sensed-in record))]
+    (loop [f (assoc frame :moves moves :inward inward :as (or as {}) :places {} :links {} :things {} :at nil :home nil)
+           surprise 0.0 n 0 [entry & more] record]
+      (cond
+        (nil? entry) [f surprise]
+        (map? entry) (recur (note-wall f (:from entry) (:action entry) (:wall? entry)) surprise n more)
+        (and (:trying? (:config frame)) (< (+ (* n unknown) (* 20.0 unknown)) surprise)) [f (+ surprise (* (- steps n) unknown))]
+        :else (let [[action sensed from] entry
+                    guess (if action (expected f action from) (seen f (place-key (:at f)) from))]
+                (recur (step f action sensed from)
+                       (+ surprise (cond (nil? guess) unknown (= guess sensed) right :else wrong))
+                       (inc n) more))))))
 
 (defn- along
   "The actions of `moves` in groups that go along the same line, or round."
@@ -228,14 +229,19 @@
   believed now, and with what seems to move here taken for the inside instead
   of the outside. The same without a grid."
   [{:keys [record] :as frame} try-it]
-  (let [record (sensed-in record) sensed (mapv (fn [[_ s from]] [from s]) record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
+  (let [record (sensed-in record) actions (distinct (keep first (rest record)))
+        ;; what is done inside of a place leaves the agent there: the path goes on
+        path (fn [inward] (reduce (fn [path [action :as entry]] (if (contains? inward action) (conj (pop path) (assoc entry 0 (first (peek path)))) (conj path entry)))
+                                  [(first record)] (rest record)))
         judge (memoize (fn [inward]
                          ;; also whether some actions change what others do is a way to see it
+                         (let [path (path inward) sensed (mapv (fn [[_ s from]] [from s]) path)
+                               done (mapv #(if-some [a (first %)] a ::displacement/gap) (rest path))]
                          (least (for [rings [0 (:rings displacement/defaults)]
-                                      :let [moves (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {:rings rings})]
+                                      :let [moves (displacement/fit sensed done {:rings rings})]
                                       :when (and moves (or (zero? rings) (displacement/oriented? moves)))]
-                                  (try-it {:moves moves :inward inward})))))
-        others (fn [{:keys [moves inward]}] (sort-by str (remove (into (into #{::displacement/gap} inward) (reduce into #{} (along moves))) (distinct actions))))
+                                  (try-it {:moves moves :inward inward}))))))
+        others (fn [{:keys [moves inward]}] (sort-by str (remove (into (set inward) (reduce into #{} (along moves))) actions)))
         thinned (fn [inward]
                   (loop [now (judge inward) tried []]
                     (if (nil? now)
@@ -243,7 +249,7 @@
                       (recur (least (keep #(judge (into (:inward now) %)) (concat (along (:moves now)) (map hash-set (others now))))) (conj tried now)))))
         all (thinned #{})]
     (concat all (mapcat #(thinned (into (:inward %) (others %))) (take 1 all)) (thinned (:inward frame)) (mapcat thinned (distinct (map #(reduce into #{} (along (:moves %))) all)))
-            (loop [now (try-it {:moves nil :inward #{}}) left (set (remove #{::displacement/gap} actions)) tried []]
+            (loop [now (try-it {:moves nil :inward #{}}) left (set actions) tried []]
               (let [other (when (next left) (least (map #(try-it {:moves nil :inward (conj (:inward now) %)}) (sort-by str left))))]
                 (if (and other (< (double (:surprise other)) (double (:surprise now))))
                   (recur other (reduce disj left (:inward other)) (conj tried now))
