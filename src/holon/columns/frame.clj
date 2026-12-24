@@ -130,17 +130,22 @@
     frame
     (let [sensed (mapv second record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
           fit-without (fn [inward] (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {}))
-          judge (fn [inward] (when-let [moves (fit-without inward)] (let [[f surprise] (replayed frame moves)] {:frame f :surprise surprise :inward inward :moves moves})))
+          judge (memoize (fn [inward] (when-let [moves (fit-without inward)] (let [[f surprise] (replayed frame moves)] {:frame f :surprise surprise :inward inward :moves moves}))))
           ;; one group after the other goes, down to none: that two have to go may
           ;; only show when both have
-          tried (loop [now (judge #{}) tried []]
-                  (if (nil? now)
-                    tried
-                    (let [others (keep #(judge (into (:inward now) %)) (along (:moves now)))]
-                      (recur (when (seq others) (apply min-key :surprise others)) (conj tried now)))))
+          thinned (fn [inward]
+                    (loop [now (judge inward) tried []]
+                      (if (nil? now)
+                        tried
+                        (let [others (keep #(judge (into (:inward now) %)) (along (:moves now)))]
+                          (recur (when (seq others) (apply min-key :surprise others)) (conj tried now))))))
+          ;; begins with all of them, with what it believes now, and with what
+          ;; seems to move here taken for the inside instead of the outside
+          all (thinned #{})
+          tried (concat all (thinned (:inward frame #{})) (mapcat thinned (distinct (map #(reduce into #{} (along (:moves %))) all))))
           best (when (seq tried) (apply min-key :surprise tried))
           [as-is surprise] (replayed frame nil)
-          best (if (and best (< (double (:surprise best)) (double surprise))) (:frame best) as-is)]
+          best (if (and best (< (double (:surprise best)) (double surprise))) (assoc (:frame best) :inward (:inward best)) as-is)]
       (assoc best :next-fit (* 2 (long next-fit))))))
 
 (defn observe
