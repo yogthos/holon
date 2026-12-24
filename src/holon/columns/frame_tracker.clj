@@ -1155,10 +1155,15 @@
 
 (defn- returns?
   "Whether `action` leads out of a frame, to the place it was entered from. No
-  link can tell where that is, as a frame can be entered from many places."
-  [{:keys [returns learner]} action]
+  link can tell where that is, as a frame can be entered from many places.
+  It has to be beyond doubt that it usually does, 3 times in 4, and not just
+  seldom, 1 in 4: a place may look like the one outside by chance. An action
+  taken for a way out by mistake is no longer seen to lead into anything, so
+  nothing would correct that."
+  [{:keys [returns learner config]} action]
   (let [[back all] (get returns action [0 0])]
-    (and (displacement/way? learner action) (< (long all) (* 2 (long back))))))
+    (and (displacement/way? learner action)
+         (<= (double (:sure config)) (* (Math/log 3.0) (- (* 2 (long back)) (long all)))))))
 
 (defn- not-inside
   "If a way out changed nothing, though the place it should lead to looks
