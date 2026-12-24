@@ -73,8 +73,9 @@
           action-of (into {} (map (fn [[a n]] [n a])) names)]
       (testing (str "seed " seed)
         (println "  door" seed "maps" (mapv count (vals (:places tracker))) "at the door expects right" (count (filter :right? at-door)) "of" (count at-door))
-        (is (= {:dimensions 2 :headings 2} (select-keys (:learner tracker) [:dimensions :headings])) "a plane, and a state")
-        (is (= [64] (mapv count (vals (:places tracker)))) "every place in both states, and none twice")
+        (is (= {:dimensions 2 :headings 1 :inside {:turns {(names :e) 1} :headings 2}} (select-keys (:learner tracker) [:dimensions :headings :inside]))
+            "a plane, and frames connected to it in which one action goes round")
+        (is (= 32 (reduce + (map count (vals (:places tracker))))) "every place once, however the door stands")
         (is (< 50 (count at-door)))
         (is (<= 0.95 (/ (count (filter :right? at-door)) (count at-door))) "it knows what opening does, and closing, and walking against the door")
         (loop [i 0 now [tracker state]]
@@ -96,3 +97,78 @@
               (is (some #{(names :e)} (plan t)) "it plans to open the door, from away from it")
               (is (= goal (see world (second there))) "and gets to the other room")
               (recur (inc i) there))))))))
+
+;; ---------------------------------------------------------------- two doors
+
+(defn- three-rooms
+  "Three rooms in a row, 3 x 4 each, with a door in each wall. The same action
+  opens and closes the one the agent is beside."
+  [r]
+  (let [k1 (rng/next-int! r 4) k2 (rng/next-int! r 4)
+        looks (vec (repeatedly 60 #(vec (sort (rng/sample-indices r 150 10)))))
+        sides [[2 k1] [3 k1] [5 k2] [6 k2]]]
+    {:door-of (zipmap sides [0 0 1 1]) :ajar (zipmap sides (subvec looks 56))
+     :shown (into {} (for [x (range 9) y (range 4)] [[x y] (looks (rng/next-int! r 56))]))}))
+
+(defn- see-2 [{:keys [door-of ajar shown]} {:keys [at open]}]
+  (if (contains? open (door-of at)) (ajar at) (shown at)))
+
+(defn- go-2 [{:keys [door-of shown]} {:keys [at open] :as state} action]
+  (let [door (door-of at)]
+    (if (= action :e)
+      (cond (nil? door) state (open door) (update state :open disj door) :else (update state :open conj door))
+      (let [to (mapv + at (moves action)) room #(quot (long (first %)) 3)
+            through? (and door (= door (door-of to)) (open door))]
+        (if (or (not (shown to)) (and (not= (room at) (room to)) (not through?))) state (assoc state :at to))))))
+
+(defn- fewest-to
+  "The fewest actions to a state for which `done?` holds."
+  [w state done?]
+  (loop [front (conj clojure.lang.PersistentQueue/EMPTY [state []]) seen #{state}]
+    (let [[state path] (peek front)]
+      (if (done? state)
+        path
+        (let [on (remove (comp seen first) (map (fn [a] [(go-2 w state a) (conj path a)]) [:a :b :c :d :e]))]
+          (recur (into (pop front) on) (into seen (map first on))))))))
+
+(deftest two-doors-are-not-mixed-up
+  (doseq [seed [2 4 6]]
+    (let [r (rng/make-rng seed) {:keys [door-of shown] :as w} (three-rooms r) actions [:a :b :c :d :e]
+          names (zipmap actions (map #(+ 100 (long %)) (sort-by (fn [_] (rng/next-double! r)) (range 5))))
+          action-of (into {} (map (fn [[a n]] [n a])) names) steps 5000
+          room #(quot (long (first %)) 3)
+          step (fn [[t state] a] (let [state (go-2 w state a)] [(ft/observe t (names a) (see-2 w state)) state]))
+          start {:at [0 0] :open #{}}
+          ;; coming back to a door: does it expect it as it was left, after the other was used?
+          [now back]
+          (loop [i 0 now [(ft/observe (ft/make-tracker) nil (see-2 w start)) start] used {} back []]
+            (if (= i steps)
+              [now back]
+              (let [[t state] now door (door-of (:at state)) a (nth actions (rng/next-int! r 5))
+                    a (if (and door (< (rng/next-double! r) 0.3)) :e a)
+                    [_ to :as now] (step now a) door' (door-of (:at to))]
+                (recur (inc i) now
+                       (cond-> used (and door (= a :e)) (assoc (- 1 (long door)) true) door' (assoc door' false))
+                       (cond-> back
+                         (and (< 2500 i) door' (not= door door') (used door'))
+                         (conj (= (see-2 w to) (first (ft/imagine t [(names a)])))))))))]
+      (testing (str "seed " seed)
+        (println "  two doors" seed "maps" (mapv count (vals (:places (first now)))) "remembers a door after using the other" (count (filter true? back)) "of" (count back))
+        (is (< 5 (count back)))
+        (is (<= 0.95 (/ (count (filter true? back)) (count back))))
+        (loop [i 0 now now]
+          (when (< i 10)
+            (let [ready? (fn [{:keys [at open]}] (and (empty? open) (not (door-of at)) (not= 1 (room at))))
+                  [_ state :as now] (reduce step now (fewest-to w (second now) ready?))
+                  seen (frequencies (vals shown))
+                  goals (vec (sort (for [[p look] shown :when (and (= 1 (seen look)) (not (door-of p)) (= (- 2 (long (room (:at state)))) (room p)))] p)))
+                  goal (nth goals (rng/next-int! r (count goals)))
+                  best (count (fewest-to w state #(= goal (:at %))))
+                  [_ there :as now] (loop [[t state :as now] now left best]
+                                      (if (or (= goal (:at state)) (zero? (long left)))
+                                        now
+                                        (if-let [a (action-of (first (ft/route t #(= (shown goal) (vec %)))))]
+                                          (recur (step now a) (dec (long left)))
+                                          now)))]
+              (is (= goal (:at there)) "opens both doors on the way to the third room, in as few steps as can be")
+              (recur (inc i) now))))))))
