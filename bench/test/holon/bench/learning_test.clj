@@ -128,6 +128,15 @@
       (is (<= 0.8 trained))
       (is (<= (:trained without) (- trained 0.4))))))
 
+(deftest a-shut-door-is-opened-to-get-to-the-food
+  ;; one of the actions opens the door between the rooms, from beside it. That
+  ;; is of no use by itself: the food is some steps behind it
+  (doseq [seed [41 44]]
+    (let [{:keys [trained random]} (learning/run-seed :shut-door seed {:train 40 :test 16 :frames? true})]
+      (println "shut door" seed "trained" trained "random" random)
+      (is (<= 0.8 trained))
+      (is (< random 0.1)))))
+
 (def ^:private trained-in-two-doors
   (delay (let [world (make-world :two-doors 203)
                opts (assoc ((var-get (resolve 'holon.bench.learning/agent-opts)) world 203 {:frames? true})
