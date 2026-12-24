@@ -65,3 +65,65 @@
         (is (= [20 2 inside] found) "the room is a plane, and the thing a frame of its own at its place")
         (doseq [[kind [k n]] right]
           (is (<= 0.98 (/ k n)) (str kind)))))))
+
+(defn- wander
+  "Random steps in a world that `go` and `see` describe, `:e` more often where
+  it does something. Gives the frame, and [right all] for the second half, by
+  the `kind` of step."
+  [{:keys [start go see near? kind]} r steps]
+  (let [actions [:a :b :c :d :e] names (zipmap actions (sort-by (fn [_] (rng/next-double! r)) (range 100 105)))]
+    (loop [i 0 w start f (frame/observe (frame/make-frame) nil (see start)) right {}]
+      (if (= i steps)
+        {:frame f :right right}
+        (let [a (if (and (near? w) (< (rng/next-double! r) 0.3)) :e (nth actions (rng/next-int! r 5))) to (go w a)
+              hit (if (= (see to) (frame/expected f (names a))) 1 0)]
+          (recur (inc i) to (frame/observe f (names a) (see to))
+                 (cond-> right (<= (quot steps 2) i) (update (kind w a to) (fn [[k n]] [(+ (or k 0) hit) (inc (or n 0))])))))))))
+
+(defn- looks-of [r places] (zipmap places (repeatedly #(vec (sort (rng/sample-indices r 150 10))))))
+
+(defn- inside-world
+  "A room of 4 x 3, where :e leads from one place into something else, and back
+  out from where it came in: `:stairs` to a room, `:call` to a line of steps."
+  [what r]
+  (let [stairs? (= what :stairs)
+        shown (looks-of r (concat (for [x (range 4) y (range 3)] [:out x y]) (if stairs? (for [x (range 3) y (range 3)] [:in x y]) (for [x (range 5)] [:in x 0]))))
+        spot [:out (rng/next-int! r 4) (rng/next-int! r 3)] entry (if stairs? [:in 1 1] [:in 0 0])]
+    {:start [:out 0 0] :see shown :near? #{spot entry} :kind (fn [from _ to] [(first from) (first to)])
+     :go (fn [[w x y :as at] a]
+           (if (= a :e)
+             (condp = at spot entry entry spot at)
+             (let [[dx dy] (if (and (not stairs?) (= w :in)) ({:a [1 0] :b [-1 0]} a [0 0]) (walk a)) to [w (+ x dx) (+ y dy)]] (if (shown to) to at))))}))
+
+(defn- doors-world
+  "Two rooms of 3 x 4 with two doors between them, so that a door can be come
+  back to from behind after it was changed from the other side."
+  [r]
+  (let [k1 (rng/next-int! r 2) k2 (+ 2 (rng/next-int! r 2)) cells (for [x (range 6) y (range 4)] [x y])
+        door-of {[2 k1] 0 [3 k1] 0 [2 k2] 1 [3 k2] 1} shown (looks-of r cells) ajar (looks-of r (sort (keys door-of)))
+        open? (fn [{:keys [at open]}] (contains? open (door-of at)))]
+    {:start {:at [0 0] :open #{}} :near? (comp door-of :at)
+     :see (fn [{:keys [at] :as w}] (if (open? w) (ajar at) (shown at)))
+     :kind (fn [w a to] (cond (and (door-of (:at w)) (= a :e)) :switch (not= (< (first (:at w)) 3) (< (first (:at to)) 3)) :through :else :walk))
+     :go (fn [{:keys [at open] :as w} a]
+           (if (= a :e)
+             (if-let [d (door-of at)] (assoc w :open (if (open d) (disj open d) (conj open d))) w)
+             (let [to (mapv + at (walk a))]
+               (if (and (shown to) (or (= (< (first at) 3) (< (first to) 3)) (and (= (door-of at) (door-of to)) (open? w)))) (assoc w :at to) w))))}))
+
+(defn- sure? [right] (every? (fn [[_ [k n]]] (<= 0.98 (/ k n))) right))
+
+(deftest where-an-action-leads-into-is-a-frame-like-any-other
+  (doseq [[what inside] {:stairs [9 2 []] :call [5 1 []]}]
+    (let [r (rng/make-rng 5) {:keys [frame right]} (wander (inside-world what r) r 1700) found (shape (frame/outline frame))]
+      (println "  leads into" what found right)
+      (testing (str what)
+        (is (= [13 2 [inside]] found) "the room, and what is behind one more place")
+        (is (sure? right))))))
+
+(deftest both-sides-of-a-door-show-the-same-frame
+  (let [r (rng/make-rng 5) {:keys [frame right]} (wander (doors-world r) r 3200) found (frame/outline frame)]
+    (println "  doors" found right)
+    (is (= [24 2 [[2 nil []] [2 nil []]]] (shape found)))
+    (is (= [2 2] (map :shown-at (:inside found))) "each door from two places")
+    (is (sure? right))))

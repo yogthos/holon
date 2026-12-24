@@ -67,11 +67,21 @@
   (let [k (place-key at) {:keys [thing walls]} (get places k) inner (when thing (blocked? (get things thing) [from k] action))]
     (if (some? inner) inner (get walls [from action]))))
 
-(defn- note-wall [{:keys [places at] :as frame} from action wall?]
+(defn- remember [{:keys [config] :as frame} entry]
+  (update frame :record #(let [r (conj % entry) n (long (:history config))]
+                           ;; the first one is where the agent came in
+                           (if (< (* 2 n) (count r)) (into [(first r)] (take-last n r)) r))))
+
+(defn- note-wall
+  "Whether `action` was blocked here. How a thing stands may decide that, so
+  the innermost frame is told, and remembers it like what it sensed itself."
+  [{:keys [places at] :as frame} from action wall?]
   (let [k (place-key at)]
     (if-let [thing (:thing (get places k))]
-      (update-in frame [:things thing] note-wall [from k] action wall?)
+      (update-in frame [:things thing] #(-> % (note-wall [from k] action wall?) (remember {:from [from k] :action action :wall? wall?})))
       (assoc-in frame [:places k :walls [from action]] wall?))))
+
+(defn- sensed-in [record] (filterv vector? record))
 
 (defn- move?
   "Whether the action is a move of this frame, wherever the agent is."
@@ -167,13 +177,13 @@
 
 (def ^:private hit "How sure a frame is of what it expects." 0.97)
 
-(defn- vocabulary [record] (double (inc (count (set (map second record))))))
+(defn- vocabulary [record] (double (inc (count (set (map second (sensed-in record)))))))
 
 (defn- unavoidable
   "How surprised a frame is at least, however it is seen: nothing can be
   expected that was never sensed before."
   [{:keys [record]}]
-  (let [new (count (set (map rest record)))]
+  (let [record (sensed-in record) new (count (set (map rest record)))]
     (+ (* new (Math/log (vocabulary record))) (* (- (count record) new) (- (Math/log hit))))))
 
 (defn- replayed
@@ -183,13 +193,15 @@
   more than once is surprised more often."
   [{:keys [record] :as frame} {:keys [moves inward as]}]
   (let [looks (vocabulary record)]
-    (reduce (fn [[f surprise] [action sensed from]]
-              (let [k (place-key (:at f)) guess (if action (expected f action from) (seen f k from))]
+    (reduce (fn [[f surprise] entry]
+              (if (map? entry)
+                [(note-wall f (:from entry) (:action entry) (:wall? entry)) surprise]
+              (let [[action sensed from] entry k (place-key (:at f)) guess (if action (expected f action from) (seen f k from))]
                 [(step f action sensed from)
                  (+ (double surprise)
                     (cond (nil? guess) (Math/log looks)
                           (= guess sensed) (- (Math/log hit))
-                          :else (- (Math/log looks) (Math/log (- 1.0 hit)))))]))
+                          :else (- (Math/log looks) (Math/log (- 1.0 hit)))))])))
             [(assoc frame :moves moves :inward inward :as (or as {}) :places {} :links {} :things {}
                     :at nil :home nil) 0.0]
             record)))
@@ -216,7 +228,7 @@
   believed now, and with what seems to move here taken for the inside instead
   of the outside. The same without a grid."
   [{:keys [record] :as frame} try-it]
-  (let [sensed (mapv (fn [[_ s from]] [from s]) record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
+  (let [record (sensed-in record) sensed (mapv (fn [[_ s from]] [from s]) record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
         judge (memoize (fn [inward]
                          (when-let [moves (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {:rings 0})]
                            (try-it {:moves moves :inward inward}))))
@@ -281,10 +293,10 @@
   may find it as it was or not. `from` is the place of the frame around this
   one from which it is seen."
   ([frame action sensed] (observe frame action sensed nil))
-  ([{:keys [config] :as frame} action sensed from]
+  ([frame action sensed from]
    (-> frame
        (step action sensed from)
-       (update :record #(let [r (conj % [action sensed from])] (if (< (* 2 (long (:history config))) (count r)) (into [(first r)] (take-last (:history config) r)) r)))
+       (remember [action sensed from])
        (update :steps inc)
        understand)))
 
