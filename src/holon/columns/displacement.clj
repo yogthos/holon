@@ -592,17 +592,32 @@
             [best f] (when (seq rated) (apply max-key first rated))]
         (when (and f (> (double best) (double as-way))) f)))))
 
-(defn fit
-  "Displacements from a record of sensations and the actions between them.
-  Returns {:displacements {action vector} :dimensions :evidence}, or nil if
-  nothing suggests a frame. If some actions may go round a ring, the frames
-  with and without it compete.
+(defn- inwards
+  "If the moves of `fitted` do the same in every heading, see `fit-alike`,
+  what turns there is no part of this frame. It is a move in frames of their
+  own, that are connected to places of this one: here it leads nowhere, and
+  there it goes round. `:inside` has the `:turns` and `:headings` of those."
+  [{:keys [state? turns headings dimensions displacements] :as fitted}]
+  (if-not state?
+    fitted
+    (-> (dissoc fitted :state?)
+        (assoc :turns {} :headings 1 :inside {:turns turns :headings headings}
+               :displacements (merge (into {} (for [[a v] displacements :when (not (and (vector? a) (= 2 (count a)) (pos? (long (peek a)))))]
+                                                [(if (and (vector? a) (= 2 (count a))) (first a) a) v]))
+                                     (zipmap (keys turns) (repeat (vec (repeat dimensions 0.0)))))))))
 
-  Actions that change something but are no moves of the frame are its `:ways`:
-  they lead into another frame, or out of this one. Paths do not go across
-  them. `:known-ways` are those of other frames. They are taken for ways here
-  too, unless paths lead back over them. What seems to be a way may be a state
-  of the world instead, see `state-instead`."
+(defn- outwards
+  "The same frame the way it was fitted, to be compared with others."
+  [{:keys [inside displacements] :as fitted}]
+  (if-not inside
+    fitted
+    (let [{:keys [turns headings]} inside]
+      (-> (dissoc fitted :inside)
+          (assoc :turns turns :headings headings
+                 :displacements (into {} (for [[a v] displacements :when (not (contains? turns a)) h (range headings)] [[a h] v])))))))
+
+(defn- fit-poses
+  "See `fit`."
   [sensed actions {:keys [known-ways] :or {known-ways #{}} :as opts}]
   (let [config (merge defaults opts)]
     (loop [actions actions ways #{}]
@@ -629,6 +644,23 @@
             (assoc stateful :ways (reduce disj (into ways (remove (set moving)) known-ways) (keys (:turns stateful))))
             (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group)))
           (some-> fitted (assoc :ways (into ways (remove (set moving)) known-ways))))))))
+
+(defn fit
+  "Displacements from a record of sensations and the actions between them.
+  Returns {:displacements {action vector} :dimensions :evidence}, or nil if
+  nothing suggests a frame. If some actions may go round a ring, the frames
+  with and without it compete.
+
+  Actions that change something but are no moves of the frame are its `:ways`:
+  they lead into another frame, or out of this one. Paths do not go across
+  them. `:known-ways` are those of other frames. They are taken for ways here
+  too, unless paths lead back over them. What seems to be a way may be a state
+  of the world instead, see `state-instead`.
+
+  An action that changes something while the agent stays where it is moves it
+  in a frame that is connected to the place, see `inwards`."
+  [sensed actions opts]
+  (some-> (fit-poses sensed actions opts) inwards))
 
 ;; ---------------------------------------------------------------- over time
 
@@ -676,7 +708,7 @@
   "Take over a fit. Keeps the axes in use, and starts a new `:revision` only
   if actions turn out to do something else than was thought."
   [learner fitted]
-  (let [shape (juxt :dimensions :headings :turns :ways)
+  (let [shape (juxt :dimensions :headings :turns :ways :inside)
         steady? (and fitted (= (shape fitted) (:last-shape learner)))
         old (:displacements learner)
         aligned (when (and steady? old (= (shape fitted) (shape learner)))
@@ -686,11 +718,11 @@
       (not steady?) learner
       (and aligned (agrees? old aligned)) (assoc learner :displacements (merge aligned old))
       :else (-> learner
-                (merge (select-keys fitted [:displacements :dimensions :turns :headings :ways]))
-                (assoc :rotations (rotations-of fitted) :state? (boolean (:state? fitted)))
+                (merge (select-keys (merge {:inside nil} fitted) [:displacements :dimensions :turns :headings :ways :inside]))
+                (assoc :rotations (rotations-of fitted))
                 (update :revision inc)))))
 
-(defn- shape [learner] [(:dimensions learner) (:headings learner) (:turns learner) (or (:ways learner) #{})])
+(defn- shape [learner] [(:dimensions learner) (:headings learner) (:turns learner) (or (:ways learner) #{}) (:inside learner)])
 
 (defn heir
   "A learner for a frame of its own. Until it has evidence, its actions are
@@ -734,6 +766,7 @@
   (let [ways (into (or (:ways old) #{}) (:ways new))
         actions (mapv #(if (contains? ways %) ::gap %) actions)
         moving (moving-actions sensed actions (:moves config))
+        old (outwards old) new (outwards new)
         knows? (fn [{:keys [displacements turns]}] (every? #(or (contains? turns %) (contains? displacements %) (contains? displacements [% 0])) moving))]
     (or (not (knows? old))
         (and (knows? new)
@@ -750,7 +783,7 @@
 (defn take-from
   "What `other` knows of the actions, with the steps of `learner`."
   [learner other]
-  (let [learner (merge learner (select-keys other [:displacements :dimensions :turns :headings :ways :rotations]))]
+  (let [learner (merge learner (select-keys other [:displacements :dimensions :turns :headings :ways :rotations :inside]))]
     (assoc learner :last-shape (shape learner))))
 
 (defn observe
@@ -768,7 +801,7 @@
                   learner)]
     (if (< (long (:steps learner)) (long (:next-fit learner)))
       learner
-      (let [before (or (:last-shape learner) [nil 1 {} #{}])
+      (let [before (or (:last-shape learner) [nil 1 {} #{} nil])
             fitted (fit (:sensed learner) (:actions learner)
                         (cond-> config (:heir? learner) (assoc :known-ways (or (:ways learner) #{}))))
             adopted (adopt learner fitted)
@@ -802,12 +835,12 @@
   "Whether `action` leads into another frame, or out of this one."
   [learner action] (contains? (:ways learner #{}) action))
 
-(defn in-every-state
-  "`pose` in the other states of the world, if what turns here is one, see
-  `fit-alike`. nil if it is a direction."
-  [{:keys [state? headings]} pose]
-  (when state?
-    (for [by (range 1 (long headings))] (conj (pop pose) (mod (+ (long (peek pose)) (long by)) (long headings))))))
+(defn within
+  "What actions do in a frame that is met at a place of this one: they go
+  round. nil if no action does that."
+  [{:keys [inside]}]
+  (when inside
+    (assoc inside :dimensions 1 :displacements {} :ways #{} :rotations {})))
 
 (defn turn
   "By how many steps `action` changes the heading. Zero if it does not."
