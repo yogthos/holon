@@ -1231,7 +1231,14 @@
         drawn (merge drawn (select-keys tracker [:sensed :trail :now :everywhere])
                      {:outer (filter #(contains? (:places drawn) (first %)) outer)})]
     (cond
-      (not= id frame) (in-moves (merge drawn (select-keys tracker [:positions :search :branch])) frame)
+      ;; it was elsewhere, or looking for its place. The old map is gone, and
+      ;; others may have become one with the new one
+      (and (not= id frame) (or (nil? frame) (contains? (:places drawn) frame)))
+      (let [there? #(contains? (:places drawn) %) {:keys [positions search branch]} tracker]
+        (in-moves (assoc drawn :positions positions
+                         :search (some-> search (update :candidates (fn [cs] (filterv (comp there? :frame) cs))))
+                         :branch (when (and (there? (:frame branch)) (there? (:of branch))) branch))
+                  frame))
       (and at (= at largest)) (in-moves drawn at)
       :else (assoc (in-moves drawn nil) :positions nil :search nil :branch nil))))
 
