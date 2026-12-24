@@ -113,7 +113,12 @@
   (let [k (place-key at) {:keys [looks thing] :as place} (get-in frame [:places k]) look (get looks from)
         frame (-> frame (assoc :at at) (update :home #(if (some? %) % k)))]
     (cond
-      thing (update-in frame [:things thing] observe action sensed [from k])
+      ;; what several places show is no feature of one of them, from the first look
+      (or thing (contains? as k))
+      (let [id (or thing (get as k))]
+        (-> frame
+            (assoc-in [:places k] (assoc place :at at :thing id))
+            (update-in [:things id] #(observe (or % (make-frame config)) action sensed [from k]))))
       (nil? look) (assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed)))
       (= look sensed) frame
       :else (let [id (get as k k)]
@@ -160,13 +165,24 @@
 
       :else (-> (note-wall frame from action false) (sense-at to nil sensed from)))))
 
+(def ^:private hit "How sure a frame is of what it expects." 0.97)
+
+(defn- vocabulary [record] (double (inc (count (set (map second record))))))
+
+(defn- unavoidable
+  "How surprised a frame is at least, however it is seen: nothing can be
+  expected that was never sensed before."
+  [{:keys [record]}]
+  (let [new (count (set (map rest record)))]
+    (+ (* new (Math/log (vocabulary record))) (* (- (count record) new) (- (Math/log hit))))))
+
 (defn- replayed
   "The frame, had it been seen like this from the start, and how surprising
   what it sensed would have been then: the sum of -log p. What it has no place
   for yet could be anything it knows. A map that has to learn the same thing
   more than once is surprised more often."
   [{:keys [record] :as frame} {:keys [moves inward as]}]
-  (let [looks (double (inc (count (set (map second record))))) hit 0.97]
+  (let [looks (vocabulary record)]
     (reduce (fn [[f surprise] [action sensed from]]
               (let [k (place-key (:at f)) guess (if action (expected f action from) (seen f k from))]
                 [(step f action sensed from)
@@ -218,26 +234,47 @@
                   (recur other (reduce disj left (:inward other)) (conj tried now))
                   (conj tried now)))))))
 
+(defn- view-of [seen] (select-keys seen [:moves :inward :as]))
+
 (defn- shared
   "Lets two of the frames that places show be the same, one pair after the
   other, as long as that would have been less surprising."
   [{:keys [as frame] :as best} try-it]
   (let [ids (sort-by str (keys (:things frame)))
         other (least (for [a ids b ids :when (neg? (compare (str a) (str b)))]
-                       (try-it (assoc (select-keys best [:moves :inward]) :as (assoc (update-vals (or as {}) #(if (= b %) a %)) b a)))))]
+                       (try-it (assoc (view-of best) :as (assoc (update-vals (or as {}) #(if (= b %) a %)) a a b a)))))]
     (if (and other (< (double (:surprise other)) (double (:surprise best)))) (recur other try-it) best)))
+
+(defn- best-view
+  "The way to see this frame with which it would have been surprised least,
+  and `:gain`, how much less than with the present one. The frames in it count
+  with their own best view: what a thing is in itself must not speak against
+  the way it was told apart from what is around it."
+  [frame]
+  (let [try-it (memoize (fn [view]
+                          (let [[f surprise] (replayed (assoc-in frame [:config :trying?] true) view)] (assoc view :frame f :surprise surprise))))
+        now (try-it (view-of frame))
+        inner (fn [seen] (filter #(<= (long (:first-fit (:config %))) (long (:steps %))) (vals (:things (:frame seen)))))
+        at-best (fn [seen] (reduce - (:surprise seen) (map #(- (double (second (replayed % (view-of %)))) (unavoidable %)) (inner seen))))
+        views (distinct (cons now (divisions frame try-it)))
+        ;; to tell things apart has to be better than not to
+        plain (:surprise (try-it {:moves nil :inward #{}}))
+        deep (fn [seen] (assoc seen :deep (reduce - (:surprise seen) (map (comp :gain best-view) (inner seen)))))
+        best (reduce (fn [best seen]
+                       (if (and best (<= (double (:deep best)) (double (at-best seen))))
+                         best
+                         (let [seen (deep seen)] (if (and best (<= (double (:deep best)) (double (:deep seen)))) best seen))))
+                     nil (sort-by :surprise (filter #(<= (double (:surprise %)) (double plain)) views)))
+        together (shared best try-it)]
+    (assoc together :gain (- (double (:surprise now)) (- (double (:deep best)) (- (double (:surprise best)) (double (:surprise together))))))))
 
 (defn- understand
   "Now and then, sees whether the steps so far would have been less surprising
-  if things were seen another way. Every frame judges for itself: those that
-  its places show only do so once it has decided."
+  if things were seen another way."
   [{:keys [steps next-fit config] :as frame}]
   (if (or (:trying? config) (< (long steps) (long next-fit)))
     frame
-    (let [try-it (memoize (fn [view]
-                            (let [[f surprise] (replayed (assoc-in frame [:config :trying?] true) view)] (assoc view :frame f :surprise surprise))))
-          best (shared (least (divisions frame try-it)) try-it)]
-      (assoc (first (replayed frame best)) :next-fit (* 2 (long next-fit))))))
+    (assoc (first (replayed frame (best-view frame))) :next-fit (* 2 (long next-fit)))))
 
 (defn observe
   "`action` led to `sensed`. Without an action the agent just came here, and
