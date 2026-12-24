@@ -16,7 +16,7 @@
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.efe-math :as math]
             [holon.agent.efe-sweep :as sweep]
-            [holon.agent.preference :as preference]
+            [holon.free-energy :as fe]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]))
@@ -347,7 +347,7 @@
                  0.0
                  (- (double (second sorted-efes)) (double (first sorted-efes))))
         [probs n] (rollout-softmax total-efes (:temp ctx))
-        entropy (preference/entropy probs)
+        entropy (fe/entropy probs)
         uncertainty (if (<= n 1)
                       0.0
                       (max 0.0 (min 1.0 (/ entropy (Math/log (double n))))))]

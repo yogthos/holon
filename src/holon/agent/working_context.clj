@@ -3,6 +3,7 @@
   tables contain episode evidence only; live models are updated separately."
   (:require [holon.canonical :as canon]
             [holon.experts.blend :as blend]
+            [holon.free-energy :as fe]
             [holon.region.belief :as belief]
             [holon.store :as store]))
 
@@ -119,10 +120,7 @@
 (defn blend-context-scale
   "Return context-expert mixture share scaled to [0,1] from two log weights."
   [log-weights]
-  (let [[a b] (map double (take 2 (concat log-weights [0.0 0.0])))
-        mx (max a b)
-        z (+ (Math/exp (- a mx)) (Math/exp (- b mx)))
-        share (/ (Math/exp (- b mx)) z)]
+  (let [share (double (second (fe/belief (take 2 (concat log-weights [0.0 0.0])))))]
     (min 1.0 (max 0.0 (* 2.0 share)))))
 
 (defn- normalized [probs]

@@ -3,6 +3,7 @@
   action-model rollouts and sparse option-aware predictive steps."
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.preference :as preference]
+            [holon.free-energy :as fe]
             [holon.canonical :as canon]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]))
@@ -71,21 +72,6 @@
                       {:error :invalid-efe-input :action action :cost c})))
     c))
 
-(defn- kl-divergence
-  "KL(q || p) for finite probability vectors, skipping zero q terms."
-  ^double [q p]
-  (loop [i 0 acc 0.0]
-    (if (< i (count q))
-      (let [qi (double (nth q i))
-            pi (double (nth p i))]
-        (cond
-          (and (<= qi 0.0) (<= pi 1e-300)) (recur (inc i) acc)
-          (<= qi 0.0) (recur (inc i) acc)
-          (<= pi 0.0) (recur (inc i) (+ acc 1.0e12))
-          :else (recur (inc i)
-                       (+ acc (* qi (Math/log (/ qi pi)))))))
-      acc)))
-
 (defn- digamma ^double [^double x]
   (loop [v x acc 0.0]
     (if (< v 8.0)
@@ -116,7 +102,7 @@
   [alphas]
   (let [total (reduce + 0.0 alphas)
         q (mapv #(/ (double %) total) alphas)
-        h (preference/entropy q)
+        h (fe/entropy q)
         psi-total (digamma (+ total 1.0))
         e-term (reduce + 0.0
                        (for [o (range (count q))
@@ -233,12 +219,12 @@
         p-g (preference-distribution prefs beta)
         scaled (mapv #(* beta (double %)) prefs)
         exp-util (preference/expected-utility q-o scaled)
-        risk (kl-divergence q-o p-g)
+        risk (fe/divergence q-o p-g)
         ambiguity (reduce + 0.0
                           (for [s (range (count b))]
                             (* (double (nth b s))
-                               (preference/entropy (nth rows s)))))
-        entropy-q (preference/entropy q-o)]
+                               (fe/entropy (nth rows s)))))
+        entropy-q (fe/entropy q-o)]
     {:q-o q-o :exp-util exp-util :pragmatic (- (double exp-util))
      :risk risk :ambiguity ambiguity :entropy-q entropy-q}))
 
@@ -609,9 +595,9 @@
   (let [p-g (preference-distribution prefs beta)
         scaled (mapv #(* beta (double %)) prefs)
         exp-util (preference/expected-utility q-o scaled)
-        ambiguity (preference/entropy q-o)]
+        ambiguity (fe/entropy q-o)]
     {:q-o q-o :exp-util exp-util :pragmatic (- (double exp-util))
-     :risk (kl-divergence q-o p-g) :ambiguity ambiguity
+     :risk (fe/divergence q-o p-g) :ambiguity ambiguity
      :entropy-q ambiguity}))
 
 
