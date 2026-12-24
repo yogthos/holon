@@ -1150,7 +1150,7 @@
   would never get certain. Learns how often the link from there holds, and how
   often `action` leads back to a place the agent came in from, of the times it
   led anywhere from a frame within another."
-  [{:keys [outer learner links config] :as tracker} [id at] after action changed?]
+  [{:keys [outer learner links] :as tracker} [id at] after action changed?]
   (let [best (double (:lead (first after)))
         weigh (fn [ps] (reduce + 0.0 (map #(Math/exp (- (double (:lead %)) best)) ps)))
         ;; how likely it is at one of these places
@@ -1163,12 +1163,7 @@
       (update-in [:links known] (fn [{:keys [to] :as link}]
                                   (let [p (double (at-one-of [to]))] (-> link (update :held + p) (update :failed + (- 1.0 p))))))
       (and changed? (seq outer) (displacement/way? learner action))
-      ;; what was not on a map yet could not be found again, so what counts is
-      ;; how it went lately
-      (update-in [:returns action]
-                 (fn [[n all]]
-                   (let [all (double (or all 0)) keep (min 1.0 (/ (dec (double (:recent config))) (max 1.0 all)))]
-                     [(+ (* keep (double (or n 0))) (double (at-one-of outer))) (inc (* keep all))]))))))
+      (update-in [:returns action] (fn [[n all]] [(+ (double (or n 0)) (double (at-one-of outer))) (inc (double (or all 0)))])))))
 
 (defn- follow
   "One step inside a known frame. What is noted on the way goes into the map.

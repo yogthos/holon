@@ -93,11 +93,14 @@
               to (go w at action)
               t (ft/observe t (names action) (see to))
               was (assoc was (:now t) (first to))
-              here (when (ft/located? t)
-                     (get-in t [:places (:frame t) (@#'ft/place-key (:at (first (:positions t)))) :when]))]
+              ;; the place it is most likely at
+              likeliest (first (:positions t))
+              here (when (:frame likeliest)
+                     (get-in t [:places (:frame likeliest) (@#'ft/place-key (:at likeliest)) :when]))
+              right? (boolean (and here (= (was here) (first to))))]
           (recur (inc i) to t was
                  (conj log {:step i :action action :from (first at) :to (first to)
-                            :knows? (boolean (and here (= (was here) (first to))))})))))))
+                            :guess? right? :knows? (and right? (ft/located? t)) :wrong? (and (ft/located? t) (not right?))})))))))
 
 (def ^:private lived (memoize (fn [kind seed opts] (live kind seed opts))))
 
@@ -154,18 +157,19 @@
   (let [steps (later life) crossing (filter #(not= (first (:from %)) (first (:to %))) steps)]
     (println "frames" kind "seed" seed "maps" (mapv count (vals (:places (:tracker life))))
              "apart" (format "%.2f" (apart life)) "together" (format "%.2f" (together life)) "dimensions" (dimensions-of life)
-             "knows" (format "%.2f" (share :knows? steps)) "after crossing" (format "%.2f" (share :knows? crossing)) "of" (count crossing))))
+             "knows" (format "%.2f" (share :knows? steps)) "after crossing" (format "%.2f" (share :knows? crossing)) "of" (count crossing)
+             "| guesses" (format "%.2f" (share :guess? steps)) "after crossing" (format "%.2f" (share :guess? crossing)) "| sure and wrong" (count (filter :wrong? steps)))))
 
 (def ^:private seeds [31 32 33])
 
 (def ^:private not-yet
   "What does not work yet, as {behaviour #{[kind seed]}}. These have to fail:
   one that starts to work has to come off the list."
-  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 33]}
+  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:things 33]}
    :own-dimensions #{[:mixed 32]}
-   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:house 32] [:mixed 31] [:mixed 33]}
+   :place-known #{[:house 32] [:mixed 31]}
    :rare-ways #{[:things 31] [:things 33]}
-   :thought #{[:mixed 31] [:mixed 32] [:mixed 33]}
+   :thought #{[:mixed 31]}
    :sent #{[:things 31] [:things 33] [:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
 
 (defn- outcome
@@ -207,16 +211,20 @@
   (each :own-dimensions [:mixed] {:rare 3 :steps 5000} (fn [life] (is (= {0 2 1 1} (dimensions-of life))))))
 
 (deftest the-place-is-known-after-changing-frame
+  ;; the likeliest place has to be right, and it must never be sure of a wrong
+  ;; one. It may take a step until it is sure, see #131
   (each :place-known [:things :calls :mixed :house :anywhere] {}
         (fn [life]
           (let [crossing (filter #(not= (first (:from %)) (first (:to %))) (later life))]
             (is (< 10 (count crossing)))
-            (is (<= 0.9 (share :knows? crossing)))
-            (is (<= 0.9 (share :knows? (later life))))))))
+            (is (<= 0.9 (share :guess? crossing)))
+            (is (<= 0.9 (share :guess? (later life))))
+            (is (not-any? :wrong? (later life)))))))
 
 (deftest ways-that-are-seldom-used-are-found-as-well
   (each :rare-ways [:things :calls] {:rare 3 :steps 4000}
-        (fn [life] (is (<= 0.9 (share :knows? (filter #(not= (first (:from %)) (first (:to %))) (later life))))))))
+        (fn [life] (is (<= 0.9 (share :guess? (filter #(not= (first (:from %)) (first (:to %))) (later life)))))
+          (is (not-any? :wrong? (later life))))))
 
 (deftest a-thought-goes-through-frames-as-a-walk-does
   ;; Into a frame, about in it, and out again, without a step taken. What it
