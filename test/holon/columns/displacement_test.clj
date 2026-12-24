@@ -196,3 +196,29 @@
             (is (= 2 dimensions) (str "seed " seed))
             (is (= #{:in :out} ways) (str "seed " seed))
             (is (= #{:a :b :c :d} (set (keys (apply dissoc displacements ways)))) (str "seed " seed))))))))
+
+(defn- with-a-door
+  "[sensed actions] of a random walk through two rooms, with a door between
+  them that the fifth action opens and closes, from both sides of it."
+  [seed steps]
+  (let [r (rng/make-rng seed) k (rng/next-int! r 4)
+        shown (into {} (for [x (range 8) y (range 4)] [[x y] (rng/next-int! r 60)]))
+        moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]} actions [:a :b :c :d :door]
+        door? #{[3 k] [4 k]}
+        look (fn [{:keys [at open]}] (if (and open (door? at)) [:open (first at)] (shown at)))
+        act (fn [{:keys [at open] :as w} a]
+              (if (= a :door)
+                (if (door? at) (update w :open not) w)
+                (let [to (mapv + at (moves a)) through? (not= (< (long (first at)) 4) (< (long (first to)) 4))]
+                  (if (and (shown to) (or (not through?) (and open (door? at) (door? to)))) (assoc w :at to) w))))]
+    (loop [i 0 w {:at [0 0] :open false} sensed [(look w)] acted []]
+      (if (= i steps)
+        [sensed acted]
+        (let [a (if (and (door? (:at w)) (< (rng/next-double! r) 0.3)) :door (nth actions (rng/next-int! r 5))) w (act w a)]
+          (recur (inc i) w (conj sensed (look w)) (conj acted a)))))))
+
+(deftest an-action-may-change-the-world-and-not-the-place
+  ;; such an action has no direction. Working out what it is went on for ever
+  (doseq [seed (range 1 13)]
+    (let [[sensed actions] (with-a-door seed 128)]
+      (is (not= :never (deref (future (displacement/fit sensed actions {})) 20000 :never))))))

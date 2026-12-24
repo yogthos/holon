@@ -570,7 +570,9 @@
             moving (moving-actions sensed actions (:moves config))
             ;; what turns decides about other actions, so it can not be swapped
             groups (when (and fitted (= 1 (long headings)) (< 1 (long (:dimensions fitted))))
-                     (distinct (for [a moving] (set (filter #(collinear? (displacements a) (displacements %)) moving)))))
+                     ;; one that changes what is sensed, and stays where it is, as
+                     ;; a switch does, is in no group
+                     (distinct (keep (fn [a] (not-empty (set (filter #(collinear? (displacements a) (displacements %)) moving)))) moving)))
             base (when (seq groups) (return-rate (net-moves sensed actions moving (:max-return config))))
             rated (for [group groups] [(swaps sensed actions moving base config fitted group) group])
             settle (fn [doubtful swapped?] (not-empty (due sensed actions displacements groups doubtful config swapped?)))
