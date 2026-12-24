@@ -445,14 +445,16 @@
 
 (defn- next-positions
   "Where the agent may be after `action`, given that it may have been at
-  `position`, see `leads-to`."
-  [tracker expect {:keys [frame at] :as position} action sensed]
+  `position`, see `leads-to`. What was noted in a frame that is not known is
+  kept with it when it leaves."
+  [tracker expect {:keys [frame at notes] :as position} action sensed]
   (let [here [frame (place-key at)] changed? (not= sensed (:sensed tracker))]
     (for [{:keys [to p outer across?]} (leads-to tracker position action changed?)
           {:keys [frame at] :as next} (positions-by tracker expect position action sensed to)
           :let [there [frame (place-key at)]]]
       (cond-> (update next :lead + (Math/log (max 1.0e-9 (double p))))
-        (and across? (or (nil? frame) (not= there here))) (assoc :outer outer)))))
+        (and across? (or (nil? frame) (not= there here))) (assoc :outer outer)
+        (and across? (nil? (:frame position)) (seq notes)) (update :left (fnil conj []) {:notes notes :at (:at position) :now (:now tracker)})))))
 
 (defn- advance
   "All positions that are possible after an action, best first."
@@ -1195,6 +1197,20 @@
       (update-in [:links came-by :undone action]
                  (fn [[n all]] [(+ (double (or n 0)) (double (at-one-of outer))) (inc (double (or all 0)))])))))
 
+(defn- keep-left
+  "The agent is at `best`, and sure of it now. So what it noted on the way in
+  frames that are not known, and has left since, are maps of their own."
+  [{:keys [positions trail now] :as tracker} {:keys [frame at left]}]
+  (reduce (fn [t {:keys [notes] :as mine}]
+            (let [;; what it did up to the step by which it left
+                  then (vec (drop-last (- (long now) (long (:now mine))) trail))
+                  {:keys [places] :as kept} (leave-map (assoc (in-moves t nil) :trail then) [(dissoc mine :now)])]
+              ;; the maps may have been joined, and that place be on another one now
+              (if (contains? (get places frame) (place-key at))
+                (assoc (in-moves kept frame) :positions positions :trail trail)
+                t)))
+          tracker (when frame left)))
+
 (defn- follow
   "One step inside a known frame. What is noted on the way goes into the map.
   Without learning it is kept with the position instead, until the agent
@@ -1232,8 +1248,8 @@
           (search (in-notes tracker before) action sensed learn?)
           (search (in-notes tracker best) nil sensed learn?)))
       (settled? tracker after)
-      (-> tracker
-          (assoc :positions [(cond-> (dissoc best :outer) learn? (assoc :notes {} :walls {}))])
+      (-> (cond-> tracker learn? (keep-left best))
+          (assoc :positions [(cond-> (dissoc best :outer :left) learn? (assoc :notes {} :walls {}))])
           (update-in [:extent frame :steps] inc)
           (absorb best [(pop (displacement/origin there)) 0] learn?)
           (as-> t
