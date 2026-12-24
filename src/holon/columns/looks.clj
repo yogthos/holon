@@ -22,30 +22,61 @@
   ^double [{:keys [n inputs]} input]
   (/ (+ 0.5 (double (get inputs input 0))) (+ 1.0 (double n))))
 
-(defn- explains
-  "How much better a look explains the sensation than chance does, as a log
-  ratio. Before it was seen often a look is taken to be like everything else,
-  which counts as much as having seen it once."
-  ^double [known rates {:keys [n inputs]} sensed]
+(defn- both
+  "Log of the mean of two probabilities, given as logs."
+  ^double [^double a ^double b]
+  (let [most (max a b)] (+ most (Math/log (* 0.5 (+ (Math/exp (- a most)) (Math/exp (- b most))))))))
+
+(defn- as-usual
+  "Log probability that an input came `c` of `n` times if the look has nothing
+  to do with it."
+  ^double [^double c ^double n ^double rate]
+  (+ (* c (Math/log rate)) (* (- n c) (Math/log (- 1.0 rate)))))
+
+(defn- as-its-own
+  "The same if it comes with the look at a rate of its own."
+  ^double [^double c ^double n ^double rate]
+  (fe/log-evidence-of c n rate))
+
+(defn- coming
+  "How likely an input is to come with a look it came with `c` of `n` times.
+  Most inputs have nothing to do with a look: they come as often as ever, and
+  what they do tells nothing about it. Which those are shows in the counts, as
+  in the cortex only some inputs get a synapse."
+  ^double [^double c ^double n ^double rate]
+  (let [own (/ (+ c rate) (inc n)) more (- (as-usual c n rate) (as-its-own c n rate))]
+    (+ rate (/ (- own rate) (+ 1.0 (Math/exp (min 700.0 more)))))))
+
+(defn- weights
+  "What each input says for a look, as a log ratio to chance: `:none` if none
+  comes, and how much more it is for each that does. As with synapses this only
+  changes if the look learns. Before it was seen often a look is taken to be
+  like everything else, which counts as much as having seen it once."
+  [rates {:keys [n inputs]}]
   (let [n (double n)]
-    (reduce-kv (fn [sum input rate]
-                 (let [rate (double rate) c (double (get inputs input 0))]
-                   (+ (double sum)
-                      (if (contains? sensed input)
-                        (Math/log (/ (+ c rate) (* (inc n) rate)))
-                        (Math/log (/ (+ (- n c) (- 1.0 rate)) (* (inc n) (- 1.0 rate))))))))
-               0.0 rates)))
+    (loop [none 0.0 on (transient {}) [[input rate] & more :as left] (seq rates)]
+      (if left
+        (let [rate (double rate) p (coming (double (get inputs input 0)) n rate) missing (Math/log (/ (- 1.0 p) (- 1.0 rate)))]
+          (recur (+ none missing) (assoc! on input (- (Math/log (/ p rate)) missing)) more))
+        {:none none :on (persistent! on)}))))
+
+(defn- explains
+  "How much better a look explains the sensation than chance does."
+  ^double [{:keys [none on]} sensed]
+  (reduce (fn [sum input] (+ (double sum) (double (get on input 0.0)))) none sensed))
+
+(defn- rates-of [{:keys [inputs] :as known}] (into {} (map (fn [i] [i (usual known i)])) (keys inputs)))
+
+(defn- costs [looks weighed sensed]
+  (into {:new 0.0} (map (fn [[id {:keys [n]}]] [id (- (+ (Math/log (double n)) (explains (get weighed id) sensed)))])) looks))
 
 (defn surprises
   "How surprising the sensation is if it is each of the known looks, or a
   `:new` one: {look -log p}, up to what all have in common. A look that was met
   often is met again more easily."
-  [{:keys [inputs looks] :as known} sensed]
-  (let [sensed (set sensed)
-        rates (into {} (map (fn [i] [i (usual known i)])) (into sensed (keys inputs)))]
-    (into {:new 0.0}
-          (map (fn [[id look]] [id (- (+ (Math/log (double (:n look))) (double (explains known rates look sensed))))]))
-          looks)))
+  [{:keys [looks] :as known} sensed]
+  (let [sensed (set sensed) rates (into (rates-of known) (map (fn [i] [i (usual known i)])) sensed)]
+    (costs looks (update-vals looks #(weights rates %)) sensed)))
 
 (defn- count-in [m sensed ^long d] (reduce (fn [m i] (let [c (+ d (long (get m i 0)))] (if (pos? c) (assoc m i c) (dissoc m i)))) m sensed))
 
@@ -60,14 +91,14 @@
 
 (defn recognize
   "The look that explains the sensation best, `:new` if none does."
-  [known sensed]
-  (key (apply min-key val (sort-by (comp str key) (surprises known sensed)))))
+  ([known sensed] (recognize (surprises known sensed)))
+  ([costs] (key (apply min-key val (sort-by (comp str key) costs)))))
 
 (defn doubts
   "Which other looks it may be, if it was taken for `id`: {look how much more
   surprising that is}. Nil if none comes within `margin`."
-  [known sensed id margin]
-  (let [costs (surprises known sensed) best (double (reduce min (vals costs)))]
+  [costs id margin]
+  (let [best (double (reduce min (vals costs)))]
     (not-empty (into {} (keep (fn [[look c]] (let [more (- (double c) best)]
                                                (when (and (not= look id) (not= look :new) (< more (double margin))) [look more]))))
                      costs))))
@@ -84,13 +115,13 @@
   "The look that explains best what was sensed at a place that has shown the
   looks `shown`, {look count}. `places` says at how many places each look is.
   A place mostly shows what it has shown, and else what other places do."
-  [{:keys [looks] :as known} sensed shown places]
+  [looks weighed sensed shown places]
   (let [all (inc (double (reduce + (vals places))))
-        costs (map (fn [[look c]]
+        ways (map (fn [[look c]]
                      (let [often (double (:n (get looks look) 1)) at (double (if (= :new look) 1 (get places look 0)))]
                        [look (- (+ (double c) (Math/log often)) (Math/log (+ (/ at all) (double (get shown look 0)))))]))
-                   (surprises known sensed))]
-    (first (apply min-key second (sort-by (comp str first) costs)))))
+                   (costs looks weighed sensed))]
+    (first (apply min-key second (sort-by (comp str first) ways)))))
 
 (defn- log-factorial ^double [^long n] (reduce + 0.0 (map #(Math/log (double %)) (range 2 (inc n)))))
 
@@ -104,13 +135,11 @@
   process: Teh et al. 2006, doi 10.1198/016214506000000302.)"
   ^double [rates all {:keys [n inputs]} at]
   (reduce-kv (fn [sum input rate]
-               (let [c (long (get inputs input 0))]
-                 (+ (double sum) (fe/log-evidence [c (- (long n) c)] [rate (- 1.0 (double rate))]))))
+               (let [c (double (get inputs input 0)) n (double n) rate (double rate)]
+                 (+ (double sum) (both (as-usual c n rate) (as-its-own c n rate)))))
              (+ (- (log-factorial (dec (count at))) (* (inc (count at)) (Math/log (double all))))
                 (double (reduce + 0.0 (map #(log-factorial (dec (long %))) (vals at)))))
              rates))
-
-(defn- rates-of [{:keys [inputs] :as known}] (into {} (map (fn [i] [i (usual known i)])) (keys inputs)))
 
 (defn- places-of
   "{look {place count}}"
@@ -141,15 +170,15 @@
   "The two looks that the sensations of one would make, begun with the one that
   fits it least and the one least like that: the numbers of the sensations of
   each. nil if they are all the same."
-  [known rates look sensations numbers]
+  [rates look sensations numbers]
   (let [sensed (into {} (map (fn [i] [i (set (nth sensations i))])) numbers) different (vals (into {} (map (fn [[i s]] [s i])) sensed))]
     (when (next different)
       (let [look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (sensed %2) 1) {} is)})
-            least (fn [look] (apply min-key #(explains known rates look (sensed %)) (sort different)))
+            least (fn [look] (let [w (weights rates look)] (apply min-key #(explains w (sensed %)) (sort different))))
             b (least look) a (least (look-of [b]))]
         (loop [one [a] other [b] passes 0]
-          (let [x (look-of one) y (look-of other)
-                parts (group-by (fn [i] (< (double (explains known rates x (sensed i))) (double (explains known rates y (sensed i))))) numbers)
+          (let [x (weights rates (look-of one)) y (weights rates (look-of other))
+                parts (group-by (fn [i] (< (explains x (sensed i)) (explains y (sensed i)))) numbers)
                 one' (parts false) other' (parts true)]
             (cond (or (empty? one') (empty? other')) nil
                   (or (= passes 5) (= [one other] [one' other'])) [one' other']
@@ -168,7 +197,7 @@
         (let [look (get-in known [:looks id])
               ;; what is not remembered any more cannot be told apart
               here (when (= (:n look) (count numbers)) (vals (group-by places numbers)))
-              ways (concat (when here (when-let [two (halves known rates look sensations numbers)] [two]))
+              ways (concat (when here (when-let [two (halves rates look sensations numbers)] [two]))
                            ;; a place that it was met at once tells no more than the sensation
                            (when (next here) (for [is here :when (next is) :let [is? (set is)]] [(vec (remove is? numbers)) is])))
               [gain [one other]] (when (seq ways)
@@ -193,18 +222,24 @@
   predicts it."
   ([known sensations names] (reconsider known sensations names (vec (range (count names)))))
   ([known sensations names places]
-   (loop [known known names (vec names) at (places-of names places) i 0 changed 0 passes 0]
-     (cond
-       (< i (count names))
-       (let [s (nth sensations i) old (nth names i) place (nth places i) known (forget known old s)
-             at (update at old count-in [place] -1)
-             shown (into {} (keep (fn [[look at]] (when-let [n (get at place)] [look n]))) at)
-             [known id] (learn known s (at-place known s shown (update-vals at count)))]
-         (recur known (assoc names i id) (update at id count-in [place] 1) (inc i) (if (= id old) changed (inc changed)) passes))
-       (= passes 9) [known names]
-       :else
-       (let [[known' names'] (split known sensations names places) [known' same] (join known' names' places) names' (mapv #(get same % %) names')]
-         (if (and (zero? changed) (= names names')) [known names] (recur known' names' (places-of names' places) 0 0 (inc passes))))))))
+   ;; who sensed what does not change how often each input came
+   (let [rates (rates-of known) weigh (fn [known] (update-vals (:looks known) #(weights rates %)))]
+     (loop [known known weighed (weigh known) names (vec names) at (places-of names places) i 0 changed 0 passes 0]
+       (cond
+         (< i (count names))
+         (let [s (nth sensations i) old (nth names i) place (nth places i)
+               without (forget known old s) weighed' (if-let [look (get-in without [:looks old])] (assoc weighed old (weights rates look)) (dissoc weighed old))
+               at' (update at old count-in [place] -1)
+               shown (into {} (keep (fn [[look at]] (when-let [n (get at place)] [look n]))) at')
+               id (at-place (:looks without) weighed' s shown (update-vals at' count))]
+           (if (= id old)
+             (recur known weighed names at (inc i) changed passes)
+             (let [[known id] (learn without s id)]
+               (recur known (assoc weighed' id (weights rates (get-in known [:looks id]))) (assoc names i id) (update at' id count-in [place] 1) (inc i) (inc changed) passes))))
+         (= passes 9) [known names]
+         :else
+         (let [[known' names'] (split known sensations names places) [known' same] (join known' names' places) names' (mapv #(get same % %) names')]
+           (if (and (zero? changed) (= names names')) [known names] (recur known' (weigh known') names' (places-of names' places) 0 0 (inc passes)))))))))
 
 (defn pattern
   "What is usually sensed with a look, as sorted inputs."

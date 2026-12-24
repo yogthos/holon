@@ -459,7 +459,7 @@
   (if (< (long steps) (long next-fit))
     (understand frame)
     (let [[known names] (looks/reconsider known sensations (mapv second record) (mapv first (:trail frame)))]
-      (understand (assoc frame :known known :record (mapv (fn [[action _ from] sensed look] [action look from (looks/doubts known sensed look (:margin config))]) record sensations names))))))
+      (understand (assoc frame :known known :record (mapv (fn [[action _ from] sensed look] [action look from (looks/doubts (looks/surprises known sensed) look (:margin config))]) record sensations names))))))
 
 (defn observe
   "`action` led to `sensed`, the inputs that are active. Without an action
@@ -470,7 +470,7 @@
   behind them (see `looks`)."
   ([frame action sensed] (observe frame action sensed true))
   ([{:keys [config rivals known sensations] :or {known looks/nothing sensations []} :as frame} action sensed learn?]
-   (let [alone (looks/recognize known sensed) look (if (= :new alone) (:next known) alone) doubts (looks/doubts known sensed look (:margin config))
+   (let [costs (looks/surprises known sensed) alone (looks/recognize costs) look (if (= :new alone) (:next known) alone) doubts (looks/doubts costs look (:margin config))
          believed (next-outcomes config (or rivals [[frame 0.0]]) [action look nil doubts] (Math/log (+ (if (= :new alone) 2 1) (count (:looks known)))) learn?)
          least (double (second (first believed)))
          ;; it is what is to be seen where the agent is, if it can be that
