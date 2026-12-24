@@ -22,6 +22,8 @@
   - :rooms     food is always at one place in the next room. Most places look
                like others, and the agent is put somewhere without being told
                where. Needs a map (`:frames? true`).
+  - :shut-door the same, but the door between the rooms is shut, and one of
+               the actions opens it. Needs to know what an action changes.
 
   Runner: jolt -A:bench -m holon.bench.learning [seeds] [train] [test] [world].
   Prints one EDN map."
@@ -212,6 +214,29 @@
              (let [to (mapv + at (directions (act a))) to (if (open? to) to at)]
                {:state to :ended? (= food to) :energy (if (= food to) fed hungry)}))}))
 
+(defn- shut-world
+  "The two rooms with one door, that is shut when an episode begins. A fifth
+  action opens it, and closes it again, from the places on both sides of it.
+  Only from there can it be seen whether it is open. With `:nothing?` the food is in
+  the room where the agent starts, and the door is of no use."
+  [seed & {:keys [nothing?]}]
+  (let [act (shuffled (+ 17 (long seed)) 5)
+        door [3 1] beside #{[2 1] [4 1]}
+        food (if nothing? [0 (mod (long seed) 3)] [6 (mod (long seed) 3)])
+        places (into (sorted-set) (for [x (range 7) y (range 3) :when (or (not= x 3) (= y 1))] [x y]))
+        near (filterv #(and (< (long (first %)) 3) (not= food %)) places)
+        looks (assoc (zipmap places (map #(mod (long %) 8) (shuffled (+ 23 (long seed)) (count places)))) food 8)]
+    {:actions 5 :max-steps 24
+     :start (fn [n] {:at (nth near (mod n (count near))) :open? false})
+     :picture (fn [{:keys [at open?]}] (if (and open? (beside at)) (if (= [2 1] at) 9 10) (looks at)))
+     :food food :opens (first (keep-indexed (fn [i a] (when (= 4 a) i)) act))
+     :move (fn [{:keys [at open?]} a]
+             (let [a (act a)
+                   to (if (= 4 a) at (mapv + at (directions a)))
+                   to (if (and (places to) (or open? (not= door to))) to at)
+                   open? (if (and (= 4 a) (beside at)) (not open?) open?)]
+               {:state {:at to :open? open?} :ended? (= food to) :energy (if (= food to) fed hungry)}))}))
+
 (defn- signpost-world
   "Two rooms shaped like a T, met in turn. A step down from the junction is a
   sign that differs between them, all else on the way looks the same. The food
@@ -244,6 +269,7 @@
   unless they are named."
   {:rooms (partial rooms-world #{1})
    :two-doors (partial rooms-world #{0 2})
+   :shut-door shut-world
    :signpost signpost-world
    :sounds (fn [seed] (sounds-world (shuffled (+ 17 (long seed)) 3)))})
 
