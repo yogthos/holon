@@ -400,12 +400,13 @@
       (loop [i 0 at start t (ft/observe (ft/make-tracker) nil (see start)) back [0 0]]
         (if (< i 3000)
           (let [a (names (rng/next-int! r 6)) to (go at a) t (ft/observe t a (see to))
-                k (when (ft/located? t) (@#'ft/place-key (:at (first (:positions t)))))
-                knows? (and k (= (see to) (get-in t [:places (:frame t) k :sensed])))]
+                {:keys [frame] pose :at} (first (:positions t))
+                ;; at the likeliest place, whether it is sure of that or not
+                right? (and frame (= (see to) (get-in t [:places frame (@#'ft/place-key pose) :sensed])))]
             (recur (inc i) to t
                    ;; back in the outer frame, once there was time to learn
                    (if (and (< 1500 i) (= a :out) (next at))
-                     [(+ (first back) (if knows? 1 0)) (inc (second back))] back)))
+                     [(+ (first back) (if right? 1 0)) (inc (second back))] back)))
           (do (is (= 2 (:dimensions (:learner t))) (str "seed " seed))
               (is (< 10 (second back)) (str "seed " seed))
               (is (<= (* 0.95 (second back)) (first back)) (str "seed " seed " " back))
