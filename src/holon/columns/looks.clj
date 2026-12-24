@@ -63,6 +63,15 @@
   [known sensed]
   (key (apply min-key val (sort-by (comp str key) (surprises known sensed)))))
 
+(defn doubts
+  "Which other looks it may be, if it was taken for `id`: {look how much more
+  surprising that is}. Nil if none comes within `margin`."
+  [known sensed id margin]
+  (let [costs (surprises known sensed) best (double (reduce min (vals costs)))]
+    (not-empty (into {} (keep (fn [[look c]] (let [more (- (double c) best)]
+                                               (when (and (not= look id) (not= look :new) (< more (double margin))) [look more]))))
+                     costs))))
+
 (defn learn
   "Learns the sensation as the look it is: [known look]."
   [known sensed]

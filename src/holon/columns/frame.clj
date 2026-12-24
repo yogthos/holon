@@ -141,7 +141,7 @@
   "How surprised a frame is at least, however it is seen: nothing can be
   expected that was never sensed before."
   [{:keys [record]}]
-  (let [record (sensed-in record) new (count (set (map rest record)))]
+  (let [record (sensed-in record) new (count (set (map (fn [[_ look from]] [look from]) record)))]
     (+ (* new (Math/log (vocabulary record))) (* (- (count record) new) (- (Math/log hit))))))
 
 (defn- weigh [p outcomes] (map (fn [[frame c]] [frame (+ (double c) (cost p))]) outcomes))
@@ -198,8 +198,13 @@
         x (sort-by str (seen-from known))
         :let [ks (filter #(= look (seen known % x)) (sort-by str (keys (:places known))))]
         k ks]
-    [(-> (brought known x from) (assoc :at (get-in known [:places k :at])) (remember [nil look from]) (assoc :next-fit (* 2 (max (long (:next-fit known)) (long (:steps known))))))
+    [(-> (brought known x from) (assoc :at (get-in known [:places k :at])) (remember [nil look from nil]) (assoc :next-fit (* 2 (max (long (:next-fit known)) (long (:steps known))))))
      (Math/log (max 1 (count (:places known))))]))
+
+(defn- misread
+  "How much more surprising it is that the look is `look` and not the `sensed`
+  one it was taken for. nil if that is out of the question."
+  [{:keys [doubts]} look sensed] (if (= look sensed) 0.0 (get doubts look)))
 
 (defn- sense-at
   "The outcomes if the agent is at the place `at` and senses `sensed` there,
@@ -213,23 +218,26 @@
                  ;; the first guess is that moves do there what they do here
                  (and moves (not (vector? at))) (assoc :moves moves :inward inward))
         shows (fn [id inner] (-> frame (assoc-in [:places k] (-> (dissoc place :looks) (assoc :at at :thing id))) (assoc-in [:things id] inner)))
-        within (fn [id inner]
+        within (fn [id inner memory]
                  (for [[inner c] (outcomes inner action sensed [from k] (assoc memory :known (into (vec known) (vals (dissoc things id))) :part-of (conj (or part-of #{}) (:kind inner))))]
                    [(shows id inner) c]))
         like (fn [look] (let [known (into (vec known) (vals things))]
                           (when (some #(looks-like? % look) known) (another (kinds known (or part-of #{})) look [from k]))))]
     (cond
       ;; what several places show is no feature of one of them, from the first look
-      (or thing (contains? as k)) (let [id (or thing (get as k))] (within id (or (get things id) (fresh))))
+      (or thing (contains? as k)) (let [id (or thing (get as k))] (within id (or (get things id) (fresh)) memory))
       (nil? look) (let [others (like sensed) plain [[(assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed))) unknown]]]
                     (if (empty? others)
                       plain
                       (let [n (count (everything (vals things))) p (/ (inc n) (+ 2.0 n (count places)))]
                         (concat (weigh (- 1.0 p) plain) (for [[inner c] others] [(shows k inner) (+ (double c) (cost (/ p (max 1 n))))])))))
       (= look sensed) [[frame (cost hit)]]
-      :else (let [others (like look) p (/ (- 1.0 (double hit)) (inc (count others)))]
-              (concat (weigh p (within k (ffirst (outcomes (fresh) nil look [from k] memory))))
-                      (mapcat (fn [[inner c]] (weigh p (map (fn [[f c']] [f (+ (double c) (double c'))]) (within k inner)))) others))))))
+      :else (let [others (like look) p (/ (- 1.0 (double hit)) (inc (count others)))
+                  ;; if a thing is there, it is because this was not the same look
+                  sure (update memory :doubts dissoc look)]
+              (concat (when-let [more (misread memory look sensed)] [[frame (+ (double more) (cost hit))]])
+                      (weigh p (within k (ffirst (outcomes (fresh) nil look [from k] memory)) sure))
+                      (mapcat (fn [[inner c]] (weigh p (map (fn [[f c']] [f (+ (double c) (double c'))]) (within k inner sure)))) others))))))
 
 (defn- outcomes
   "All that may have happened if `action` led to `sensed`, as [frame cost].
@@ -237,13 +245,13 @@
   be where it was, or anywhere."
   [{:keys [at moves places links] :as frame} action sensed from memory]
   (let [k (place-key at) to (move-to frame action) here (when (some? at) (seen frame k from))
-        fits? (fn [k] (let [look (seen frame k from)] (or (nil? look) (= look sensed))))]
+        fits? (fn [k] (let [look (seen frame k from)] (or (nil? look) (misread memory look sensed))))]
     (for [[f c] (cond
                   (nil? at) (sense-at frame (if moves (displacement/origin moves) 0) nil sensed from memory)
 
                   to (let [wall? (blocked? frame from action) p (case wall? true hit false (- 1.0 (double hit)) 0.5)]
                        (concat (weigh (- 1.0 (double p)) (sense-at (note-wall frame from action false) to nil sensed from memory))
-                               (when (= here sensed) (weigh p [[(note-wall frame from action true) (cost hit)]]))))
+                               (when-let [more (when (some? here) (misread memory here sensed))] (weigh p [[(note-wall frame from action true) (+ (double more) (cost hit))]]))))
 
                   (and action (handed-on? frame action)) (sense-at frame at action sensed from memory)
 
@@ -256,7 +264,7 @@
                      (when usual? (weigh hit (sense-at frame (get-in places [usual :at]) (when (nil? link) action) sensed from memory)))
                      (for [k' (sort-by str (keys places)) :when (and (not= k' usual) (fits? k')) o (weigh other (sense-at (go k') (get-in places [k' :at]) nil sensed from memory))] o)
                      (let [k' (count places)] (weigh other (sense-at (go k') k' nil sensed from memory))))))]
-      [(-> f (remember [action sensed from]) (update :steps inc)) c])))
+      [(-> f (remember [action sensed from (:doubts memory)]) (update :steps inc)) c])))
 
 (defn- likely
   "The outcomes that are kept, the best one first."
@@ -275,8 +283,8 @@
   (assoc before :at (:at after)
          :things (into {} (map (fn [[id thing]] [id (if-let [now (get-in after [:things id])] (unlearned thing now) thing)])) (:things before))))
 
-(defn- next-outcomes [config believed [action sensed from] unknown learn?]
-  (likely config (for [[frame c] believed, [f c'] (outcomes frame action sensed from {:unknown unknown})]
+(defn- next-outcomes [config believed [action sensed from doubts] unknown learn?]
+  (likely config (for [[frame c] believed, [f c'] (outcomes frame action sensed from {:unknown unknown :doubts doubts})]
                    [(if learn? f (unlearned frame f)) (+ (double c) (double c'))])))
 
 (defn- price
@@ -430,11 +438,11 @@
 (defn- think-again
   "`understand`, but before that it goes through what it sensed once more: what
   it took for different looks may be one, or the other way round."
-  [{:keys [next-fit steps known sensations record] :as frame}]
+  [{:keys [next-fit steps known sensations record config] :as frame}]
   (if (< (long steps) (long next-fit))
     (understand frame)
     (let [[known names] (looks/reconsider known sensations (mapv second record))]
-      (understand (assoc frame :known known :record (mapv #(assoc %1 1 %2) record names))))))
+      (understand (assoc frame :known known :record (mapv (fn [[action _ from] sensed look] [action look from (looks/doubts known sensed look (:margin config))]) record sensations names))))))
 
 (defn observe
   "`action` led to `sensed`, the inputs that are active. Without an action
@@ -446,7 +454,7 @@
   ([frame action sensed] (observe frame action sensed true))
   ([{:keys [config rivals known sensations] :or {known looks/nothing sensations []} :as frame} action sensed learn?]
    (let [[known' look] (if learn? (looks/learn known sensed) [known (looks/recognize known sensed)])
-         believed (next-outcomes config (or rivals [[frame 0.0]]) [action look nil] (Math/log (inc (count (:looks known')))) learn?)
+         believed (next-outcomes config (or rivals [[frame 0.0]]) [action look nil (looks/doubts known sensed look (:margin config))] (Math/log (inc (count (:looks known')))) learn?)
          least (double (second (first believed)))]
      (-> (ffirst believed)
          (assoc :rivals (mapv (fn [[f c]] [f (- (double c) least)]) believed) :sensed sensed :known known'
