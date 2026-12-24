@@ -227,15 +227,22 @@
   each tried. One group after the other goes, down to none: that two have to
   go may only show when both have. Begins with all of them, with what is
   believed now, and with what seems to move here taken for the inside instead
-  of the outside. The same without a grid."
+  of the outside. The same without a grid, and what that finds with one."
   [{:keys [record] :as frame} try-it]
   (let [record (sensed-in record) actions (distinct (keep first (rest record)))
-        ;; what is done inside of a place leaves the agent there: the path goes on
-        path (fn [inward] (reduce (fn [path [action :as entry]] (if (contains? inward action) (conj (pop path) (assoc entry 0 (first (peek path)))) (conj path entry)))
-                                  [(first record)] (rest record)))
+        ;; What is done inside of a place leaves the agent there. So what it
+        ;; sensed before and after are faces of one place, and the path goes on.
+        path (fn [inward]
+               (let [face (fn [[_ s from]] [from s])
+                     same (reduce (fn [same [before [action :as after]]]
+                                    (let [a (get same (face before) (face before)) b (get same (face after) (face after))]
+                                      (if (or (= a b) (not (contains? inward action))) same
+                                          (assoc (update-vals same #(if (= b %) a %)) (face before) a (face after) a a a b a))))
+                                  {} (partition 2 1 record))]
+                 (into [] (comp (remove #(contains? inward (first %))) (map (fn [entry] [(first entry) (get same (face entry) (face entry))]))) record)))
         judge (memoize (fn [inward]
                          ;; also whether some actions change what others do is a way to see it
-                         (let [path (path inward) sensed (mapv (fn [[_ s from]] [from s]) path)
+                         (let [path (path inward) sensed (mapv second path)
                                done (mapv #(if-some [a (first %)] a ::displacement/gap) (rest path))]
                          (least (for [rings [0 (:rings displacement/defaults)]
                                       :let [moves (displacement/fit sensed done {:rings rings})]
@@ -247,13 +254,14 @@
                     (if (nil? now)
                       tried
                       (recur (least (keep #(judge (into (:inward now) %)) (concat (along (:moves now)) (map hash-set (others now))))) (conj tried now)))))
-        all (thinned #{})]
+        all (thinned #{})
+        loose (loop [now (try-it {:moves nil :inward #{}}) left (set actions) tried []]
+            (let [other (when (next left) (least (map #(try-it {:moves nil :inward (conj (:inward now) %)}) (sort-by str left))))]
+              (if (and other (< (double (:surprise other)) (double (:surprise now))))
+                (recur other (reduce disj left (:inward other)) (conj tried now))
+                (conj tried now))))]
     (concat all (mapcat #(thinned (into (:inward %) (others %))) (take 1 all)) (thinned (:inward frame)) (mapcat thinned (distinct (map #(reduce into #{} (along (:moves %))) all)))
-            (loop [now (try-it {:moves nil :inward #{}}) left (set actions) tried []]
-              (let [other (when (next left) (least (map #(try-it {:moves nil :inward (conj (:inward now) %)}) (sort-by str left))))]
-                (if (and other (< (double (:surprise other)) (double (:surprise now))))
-                  (recur other (reduce disj left (:inward other)) (conj tried now))
-                  (conj tried now)))))))
+            (mapcat (comp thinned :inward) loose) loose)))
 
 (defn- view-of [seen] (select-keys seen [:moves :inward :as]))
 

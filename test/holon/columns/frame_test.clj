@@ -127,3 +127,30 @@
     (is (= [24 2 [[2 nil []] [2 nil []]]] (shape found)))
     (is (= [2 2] (map :shown-at (:inside found))) "each door from two places")
     (is (sure? right))))
+
+(defn- modes-world
+  "Something in which an action changes what another does, and with a drawer
+  at one place. `:body` turns to four sides in a room of 4 x 3, `:links` is a
+  chain of 8 pages, with links that are followed forwards or backwards."
+  [what r]
+  (let [links? (= what :links) dirs (if links? [[1 0] [-1 0]] [[1 0] [0 1] [-1 0] [0 -1]]) n (count dirs)
+        shown (looks-of r (for [x (range (if links? 8 4)) y (range (if links? 1 3)) h (range n)] [x y h])) drawn (looks-of r (range 4))
+        spot (nth (sort (keys shown)) (rng/next-int! r (count shown)))]
+    {:start {:at [0 0 0] :pos 0} :see (fn [{:keys [at pos]}] (if (= at spot) (drawn pos) (shown at)))
+     :near? #(= spot (:at %)) :kind (fn [w a to] (cond (and (= spot (:at w)) (#{:d :e} a)) :thing (= a :a) :go (= a :b) :switch :else :nothing))
+     :go (fn [{:keys [at pos] :as w} a]
+           (let [[x y h] at [dx dy] (dirs h) to [(+ x dx) (+ y dy) h]]
+             (case a
+               :a (if (shown to) (assoc w :at to) w)
+               :b (assoc w :at [x y (mod (inc h) n)])
+               :c w
+               (if (= at spot) (assoc w :pos (if (= a :e) (min 3 (inc pos)) (max 0 (dec pos)))) w))))}))
+
+(deftest an-orientation-is-found-where-actions-change-what-others-do
+  (doseq [[what places dimensions headings] [[:body 48 2 4] [:links 16 1 2]]]
+    (let [r (rng/make-rng 5) {:keys [frame right]} (wander (modes-world what r) r 3000) found (shape (frame/outline frame))]
+      (println "  orientation" what found (get-in frame [:moves :headings]) right)
+      (testing (str what)
+        (is (= [places dimensions [[4 1 []]]] found))
+        (is (= headings (get-in frame [:moves :headings])))
+        (is (sure? right))))))
