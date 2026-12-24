@@ -1,0 +1,73 @@
+(ns holon.bench.objects
+  "Things met one after the other, and swapped without a word: are they known
+  again? The setup follows the unsupervised benchmarks of Monty
+  (thousandbrainsproject/tbp.monty, docs/overview/benchmark-experiments.md).
+  The senses differ, so only the kind of result can be compared.
+
+  A thing has 3 x 3 places, each of which shows one of `:pool` looks. The fewer
+  looks, the more alike the things. In every epoch each thing is visited once,
+  at random, for `:visit` steps of random moves. `:noise` of the 10 inputs of a
+  sensation are others each time. `:turned` turns the thing by any quarter,
+  `:repainted` gives it other looks in the last epoch: the look of each kind is
+  another one then, and what looked the same still does.
+
+  An engine is {:make (fn []) :observe (fn [t action inputs]) :expected (fn [t action])}.
+  The action is nil at the first step of a visit, which is all it is told."
+  (:require [holon.columns.models :as models]
+            [holon.rng :as rng]))
+
+(def engines
+  {"models" {:make (constantly models/nothing) :observe models/observe :expected models/expected :outline models/outline}})
+
+(def ^:private cells (vec (for [x (range 3) y (range 3)] [x y])))
+(def ^:private ways [[0 1] [1 0] [0 -1] [-1 0]])
+(def ^:private actions [100 101 102 103])
+
+(defn- noisy [r look noise]
+  (let [gone (set (rng/sample-indices r 10 noise))]
+    (loop [out (set (keep-indexed #(when-not (gone %1) %2) look))]
+      (if (= 10 (count out)) (vec (sort out)) (recur (conj out (rng/next-int! r 150)))))))
+
+(defn- visit
+  "One visit of `thing`: [engine state, {:known :after :right}]. It is known if
+  nine of the last ten looks were foretold, `:after` as many steps as it took
+  to foretell five in a row."
+  [{:keys [observe expected]} t thing {:keys [r looks noise turned steps]}]
+  (let [turn (if turned (rng/next-int! r 4) 0) start (cells (rng/next-int! r (count cells)))
+        nearest (fn [guess] (apply max-key #(count (filter (set guess) (looks %))) (range (count looks))))
+        sense #(noisy r (looks (thing %)) noise)]
+    (loop [i 0 at start t (observe t nil (sense start)) log []]
+      (if (= i steps)
+        [t {:known (<= 9 (count (filter true? (take-last 10 log)))) :right (count (filter true? log))
+            :after (or (first (keep-indexed (fn [i xs] (when (every? true? xs) i)) (partition 5 1 log))) steps)}]
+        (let [a (rng/next-int! r 4) to (mapv + at (ways (mod (+ a turn) 4))) to (if (thing to) to at) guess (expected t (actions a))]
+          (recur (inc i) to (observe t (actions a) (sense to)) (conj log (boolean (when guess (= (nearest guess) (thing to)))))))))))
+
+(defn run
+  "Per epoch [things known in %, median steps until known, looks foretold in %]."
+  [{:keys [make] :as engine} {:keys [things pool noise turned repainted epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
+  (let [r (rng/make-rng seed) look #(vec (sort (rng/sample-indices r 150 10)))
+        looks (vec (repeatedly pool look)) others (vec (repeatedly pool look))
+        all (vec (repeatedly things (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool))))))]
+    (loop [epoch 0 t (make) out []]
+      (if (= epoch epochs)
+        {:epochs out :state t}
+        (let [setup {:r r :noise noise :turned turned :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
+              [t visits] (reduce (fn [[t visits] i] (let [[t v] (visit engine t (all i) setup)] [t (conj visits v)]))
+                                 [t []] (sort-by (fn [_] (rng/next-double! r)) (range things)))]
+          (recur (inc epoch) t
+                 (conj out [(quot (* 100 (count (filter :known visits))) things)
+                            (nth (sort (map :after visits)) (quot things 2))
+                            (quot (* 100 (reduce + (map :right visits))) (* things steps))])))))))
+
+(def cases
+  {"distinct" {} "similar" {:pool 6} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}})
+
+(defn -main
+  "ENGINE CASE SEED [THINGS EPOCHS]"
+  [engine which seed & [things epochs]]
+  (let [start (System/nanoTime)
+        config (cond-> (assoc (cases which) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)))]
+    (println "OBJECTS" engine which "seed" seed "| known % / steps until / foretold %, per epoch"
+             (let [{:keys [epochs state]} (run (engines engine) config)] [epochs (when-let [outline (:outline (engines engine))] (outline state))])
+             "|" (quot (- (System/nanoTime) start) 1000000000) "s")))

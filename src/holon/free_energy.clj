@@ -62,12 +62,19 @@
 
 ;; ------------------------------------------------------------------- experience
 
+(defn- log-gamma
+  "Stirling's series, right to 1e-9 from 8 on."
+  ^double [^double x]
+  (let [y (/ 1.0 (* x x))]
+    (+ (* (- x 0.5) (Math/log x)) (- x) (/ (- (/ 1.0 12.0) (* y (- (/ 1.0 360.0) (/ y 1260.0)))) x))))
+
 (defn- rising
   "log of a (a+1) ... (a+n-1), also for counts that have faded to fractions."
   ^double [^double a ^double n]
-  (let [whole (long n) part (- n whole)]
-    (loop [i 0 acc (if (pos? part) (* part (Math/log (+ a whole))) 0.0)]
-      (if (< i whole) (recur (inc i) (+ acc (Math/log (+ a i)))) acc))))
+  (let [whole (long n) part (- n whole) few (min whole 8)
+        start (loop [i 0 acc (if (pos? part) (* part (Math/log (+ a whole))) 0.0)]
+                (if (< i few) (recur (inc i) (+ acc (Math/log (+ a i)))) acc))]
+    (if (< few whole) (+ start (- (log-gamma (+ a whole)) (log-gamma (+ a few)))) start)))
 
 (defn log-evidence
   "Log probability of having seen these `counts`, to who did not know the rates
@@ -76,6 +83,12 @@
   ^double [counts alphas]
   (- (double (reduce + 0.0 (map #(rising (double %1) (double %2)) alphas counts)))
      (rising (double (reduce + 0.0 alphas)) (double (reduce + 0.0 counts)))))
+
+(defn log-evidence-of
+  "`log-evidence` of what came `c` of `n` times, to who had seen it come `a`
+  times and stay away `b` times."
+  ^double [^double c ^double n ^double a ^double b]
+  (- (+ (rising a c) (rising b (- n c))) (rising (+ a b) n)))
 
 (defn log-evidence-alike
   "`log-evidence` if all `kinds` of results have the same `alpha`. Those that
