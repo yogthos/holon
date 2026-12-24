@@ -46,7 +46,8 @@
    :return-rate 0.9        ; how often a real return looks the same
    :max-turn 24            ; most steps round a ring
    :rings 4                ; guesses about what turns that are worked out
-   :candidates 32})        ; constraints weighed against each other per round
+   :candidates 32          ; constraints weighed against each other per round
+   :sure 4.6})             ; log odds that settle what is no move
 
 (defn make-learner
   ([] (make-learner {}))
@@ -427,7 +428,7 @@
                                                   table))))))))))))]
     (double (reduce + 0.0 (map #(return-evidence % base config) (vals claimed))))))
 
-(defn fit
+(defn- fit-moves
   "Displacements from a record of sensations and the actions between them.
   Returns {:displacements {action vector} :dimensions :evidence}, or nil if
   nothing suggests a frame. If some actions may go round a ring, the frames
@@ -449,6 +450,130 @@
                         [(- (double (worth f)) (double (cost f))) f])
                 [best with] (when (seq rated) (apply max-key first rated))]
             (if (and with (> (double best) (double (worth without)))) with without)))))))
+
+;; ---------------------------------------------------------------- moves and ways
+
+(defn- collinear? [u v]
+  (let [uv (double (reduce + 0.0 (map * u v))) uu (double (norm2 u)) vv (double (norm2 v))]
+    (and (< 1.0e-9 uu) (< 1.0e-9 vv) (< (- (* uu vv) (* uv uv)) (* 1.0e-6 uu vv)))))
+
+(defn- rank ^long [vectors]
+  (if (empty? vectors)
+    0
+    (let [at (transpose vectors)
+          values (map double (:values (graph/symmetric-eigen (mat-mul at vectors))))
+          top (double (reduce max 0.0 values))]
+      (count (filter #(< (* 1.0e-6 (max 1.0e-6 top)) (double %)) values)))))
+
+(defn- walked-back
+  "How often each of `labels` changed what is sensed, and how often a path that
+  should lead back, by `displacements`, went over it soon after, as
+  {label [changed back]}."
+  [sensed actions displacements labels {:keys [max-return]}]
+  (let [n (count actions) labels (set labels)]
+    (reduce (fn [m i]
+              (let [action (nth actions i)]
+                (if (or (not (labels action)) (= (nth sensed i) (nth sensed (inc (long i)))))
+                  m
+                  (let [back? (loop [j (inc (long i)) at (displacements action)]
+                                (cond
+                                  (< (double (norm2 at)) 1.0e-6) true
+                                  (or (>= j n) (> (- j (long i)) (long max-return))) false
+                                  :else (let [a (nth actions j) move (displacements a)]
+                                          (cond
+                                            (or (nil? move) (= ::gap a)) false
+                                            ;; blocked
+                                            (= (nth sensed j) (nth sensed (inc j))) (recur (inc j) at)
+                                            :else (recur (inc j) (mapv + at move))))))]
+                    (update m action (fn [[t b]] [(inc (long (or t 0))) (+ (long (or b 0)) (if back? 1 0))]))))))
+            {} (range n))))
+
+(defn- alone
+  "Actions with a dimension of their own that no path leads back over."
+  [displacements moving]
+  (let [all (rank (mapv displacements moving))]
+    (set (filter (fn [a] (< (rank (mapv displacements (remove #{a} moving))) all)) moving))))
+
+(defn- due
+  "Those of `doubtful` that were used so often that, as moves, they would have
+  been walked back. Before that it tells nothing that no path supports them.
+  How often a move is walked back is learned from the other ones."
+  [sensed actions displacements moving doubtful {:keys [sure] :as config}]
+  (if (empty? doubtful)
+    #{}
+    (let [walked (walked-back sensed actions displacements moving config)
+          [changed back] (reduce (fn [[c b] a] (let [[t k] (get walked a [0 0])] [(+ (long c) (long t)) (+ (long b) (long k))]))
+                                 [0 0] (remove (set doubtful) moving))
+          missed (- (Math/log (- 1.0 (/ (double back) (+ 1.0 (double changed))))))]
+      (set (filter (fn [a] (<= (double sure) (* missed (double (first (get walked a [0 0])))))) doubtful)))))
+
+(defn- swaps
+  "Evidence that the actions of `group` are moves of this frame. A move does
+  the same everywhere, so it can be swapped with others: there, along, and
+  back leads as far as along alone. Looks at the paths that should lead back
+  and go over actions of the group at different places of the other
+  dimensions. nil if there was no such path. Going there and straight back
+  tells nothing, as that also holds for a way into another frame."
+  [sensed actions moving base {:keys [max-return] :as config} {:keys [displacements dimensions]} group]
+  (let [n (count actions) dimensions (long dimensions)
+        index (zipmap moving (range)) moving (set moving)
+        none (vec (repeat (count index) 0))
+        zero (vec (repeat dimensions 0.0))
+        near? (fn [u v] (< (double (norm2 (map - u v))) 1.0e-6))
+        tried (loop [i 0 table {}]
+                (if (>= i n)
+                  table
+                  (let [start (nth sensed i)]
+                    (recur (inc i)
+                           ;; `beside` is where the path is, but for the group's own moves
+                           (loop [j (inc i) net none at zero beside zero crossed nil apart? false table table]
+                             (if (or (> j n) (> (- j i) (long max-return)))
+                               table
+                               (let [action (nth actions (dec j)) here (nth sensed j)]
+                                 (if (or (= ::gap action) (and (moving action) (= here (nth sensed (dec j)))))
+                                   table
+                                   (let [move (get displacements action zero) in? (contains? group action)
+                                         net (if-let [k (index action)] (update net k inc) net)
+                                         at (mapv + at move)
+                                         apart? (or apart? (boolean (and in? crossed (not (near? crossed beside)))))
+                                         crossed (if in? (or crossed beside) crossed)
+                                         beside (if in? beside (mapv + beside move))]
+                                     (recur (inc j) net at beside crossed apart?
+                                            (if (and apart? (near? at zero))
+                                              (update-in table [net start]
+                                                         (fn [[t b]] [(inc (long (or t 0))) (+ (long (or b 0)) (if (= start here) 1 0))]))
+                                              table)))))))))))]
+    (when (seq tried)
+      (double (reduce + 0.0 (map #(return-evidence % base config) (vals tried)))))))
+
+(defn fit
+  "Displacements from a record of sensations and the actions between them.
+  Returns {:displacements {action vector} :dimensions :evidence}, or nil if
+  nothing suggests a frame. If some actions may go round a ring, the frames
+  with and without it compete.
+
+  Actions that change something but are no moves of the frame are its `:ways`:
+  they lead into another frame, or out of this one. Paths do not go across
+  them."
+  [sensed actions opts]
+  (let [config (merge defaults opts)]
+    (loop [actions actions ways #{}]
+      (let [{:keys [displacements headings] :as fitted} (fit-moves sensed actions opts)
+            moving (moving-actions sensed actions (:moves config))
+            ;; what turns decides about other actions, so it can not be swapped
+            groups (when (and fitted (= 1 (long headings)) (< 1 (long (:dimensions fitted))))
+                     (distinct (for [a moving] (set (filter #(collinear? (displacements a) (displacements %)) moving)))))
+            base (when (seq groups) (return-rate (net-moves sensed actions moving (:max-return config))))
+            ;; the group that swaps speak against most, if any
+            [_ against] (first (sort-by first (for [group groups :let [e (swaps sensed actions moving base config fitted group)]
+                                                    :when (and e (neg? (double e)))]
+                                                [e group])))
+            settle #(due sensed actions displacements moving % config)
+            group (when (seq groups)
+                    (or (not-empty (settle (alone displacements moving))) (not-empty (settle against))))]
+        (if group
+          (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group))
+          (some-> fitted (assoc :ways ways)))))))
 
 ;; ---------------------------------------------------------------- over time
 
@@ -496,7 +621,7 @@
   "Take over a fit. Keeps the axes in use, and starts a new `:revision` only
   if actions turn out to do something else than was thought."
   [learner fitted]
-  (let [shape (juxt :dimensions :headings :turns)
+  (let [shape (juxt :dimensions :headings :turns :ways)
         steady? (and fitted (= (shape fitted) (:last-shape learner)))
         old (:displacements learner)
         aligned (when (and steady? old (= (shape fitted) (shape learner)))
@@ -506,7 +631,7 @@
       (not steady?) learner
       (and aligned (agrees? old aligned)) (assoc learner :displacements (merge aligned old))
       :else (-> learner
-                (merge (select-keys fitted [:displacements :dimensions :turns :headings]))
+                (merge (select-keys fitted [:displacements :dimensions :turns :headings :ways]))
                 (assoc :rotations (rotations-of fitted))
                 (update :revision inc)))))
 
@@ -525,7 +650,7 @@
                   learner)]
     (if (< (long (:steps learner)) (long (:next-fit learner)))
       learner
-      (let [before (or (:last-shape learner) [nil 1 {}])
+      (let [before (or (:last-shape learner) [nil 1 {} #{}])
             learner (adopt learner (fit (:sensed learner) (:actions learner) config))
             ;; What turns was weighed against nothing turning, so when that
             ;; is news, it is worth confirming soon.
@@ -548,6 +673,10 @@
   "Whether what an action does depends on an orientation that others change."
   [learner] (< 1 (long (or (:headings learner) 1))))
 
+(defn way?
+  "Whether `action` leads into another frame, or out of this one."
+  [learner action] (contains? (:ways learner #{}) action))
+
 (defn turn
   "By how many steps `action` changes the heading. Zero if it does not."
   ^long [learner action] (long (get (:turns learner) action 0)))
@@ -556,9 +685,10 @@
   "What `action` does to the position when facing `heading`, or nil while that
   is not known."
   ([learner action] (displacement learner action 0))
-  ([{:keys [displacements headings dimensions turns]} action heading]
+  ([{:keys [displacements headings dimensions turns ways]} action heading]
    (cond
-     (contains? turns action) (vec (repeat dimensions 0.0))
+     ;; a way leads to another frame, if anywhere. In this one it changes nothing
+     (or (contains? turns action) (contains? ways action)) (vec (repeat dimensions 0.0))
      (< 1 (long (or headings 1))) (or (get displacements [action heading]) (get displacements action))
      :else (get displacements action))))
 
