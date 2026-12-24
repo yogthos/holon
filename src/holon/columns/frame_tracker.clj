@@ -1101,6 +1101,20 @@
                   tracker)]
     (merge-same tracker (:frame tracker))))
 
+(defn- crossing?
+  "Whether `action` led to another frame: it is no move of this one, and what
+  is sensed changed. An action that hardly ever does anything is not known to
+  be a way yet. Then it has to be likelier than that the place itself changed."
+  [{:keys [learner frame positions places] :as tracker} action sensed]
+  (and (not= sensed (:sensed tracker))
+       (or (displacement/way? learner action)
+           (and (located? tracker)
+                (let [at (:at (first positions)) k (place-key at) to (displacement/after learner at action)]
+                  (and to (= k (place-key to))
+                       (when-let [known (get-in places [frame k])]
+                         (and (not (fits? tracker (:sensed known) sensed))
+                              (leads-elsewhere? tracker 1 [known])))))))))
+
 (defn- cross
   "`action` is no move of this frame, and it changed what is sensed. So it led
   to another frame. `:outer` holds where the agent was in the frames around
@@ -1151,7 +1165,7 @@
                                                 (conj (or (:trail tracker) []) {:from (when sure? here) :action action :before (:sensed tracker) :sensed sensed})))
                                 []))]
     (-> (cond
-          (and action (displacement/way? learner action) (not= sensed (:sensed tracker)))
+          (and action (crossing? tracker action sensed))
           (cross tracker action sensed learn?)
           (and (:frame tracker) action) (follow tracker action sensed learn?)
           :else (search (cond-> tracker (nil? action) (assoc :outer ()) (and learn? (:frame tracker)) leave-frame) action sensed learn?))

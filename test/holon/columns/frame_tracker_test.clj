@@ -379,3 +379,34 @@
     (is (fits? food food))
     (is (not (fits? food (place 0))) "the food is not there")
     (is (not (fits? (place 0) food)))))
+
+(deftest the-place-in-the-outer-frame-is-kept
+  ;; Frame 0 holds 1 and 2, and both of those hold 3. It may be a table with
+  ;; things on it, or functions that call others. `:in` and `:out` are actions
+  ;; like any other, nothing says that they lead to another frame.
+  (doseq [seed [12 14]]
+    (let [{:keys [r] :as world} (make-world seed {:rooms 4 :sides [4 4] :pool 60})
+          moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}
+          names [:a :b :c :d :in :out]
+          somewhere (fn [] [(rng/next-int! r 4) (rng/next-int! r 4)])
+          holds (into {} (for [[f g] [[0 1] [0 2] [1 3] [2 3]]] [[f (somewhere)] [g (somewhere)]]))
+          go (fn [[[f p] & outer :as at] a]
+               (case a
+                 :in (if-let [to (holds [f p])] (cons to at) at)
+                 :out (or outer at)
+                 (let [q (mapv + p (moves a))] (if (contains? ((:rooms world) f) q) (cons [f q] outer) at))))
+          see (fn [[[f p]]] (look world f p))
+          start (list [0 [1 1]])]
+      (loop [i 0 at start t (ft/observe (ft/make-tracker) nil (see start)) back [0 0]]
+        (if (< i 3000)
+          (let [a (names (rng/next-int! r 6)) to (go at a) t (ft/observe t a (see to))
+                k (when (ft/located? t) (@#'ft/place-key (:at (first (:positions t)))))
+                knows? (and k (= (see to) (get-in t [:places (:frame t) k :sensed])))]
+            (recur (inc i) to t
+                   ;; back in the outer frame, once there was time to learn
+                   (if (and (< 1500 i) (= a :out) (next at))
+                     [(+ (first back) (if knows? 1 0)) (inc (second back))] back)))
+          (do (is (= 2 (:dimensions (:learner t))) (str "seed " seed))
+              (is (< 10 (second back)) (str "seed " seed))
+              (is (<= (* 0.95 (second back)) (first back)) (str "seed " seed " " back))
+              (is (every? #(<= (count %) 16) (vals (:places t))) (str "seed " seed))))))))
