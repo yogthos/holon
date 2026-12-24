@@ -64,10 +64,10 @@
   {"distinct" {} "similar" {:pool 6} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}})
 
 (defn -main
-  "ENGINE CASE SEED [THINGS EPOCHS]"
-  [engine which seed & [things epochs]]
+  "ENGINE CASE SEED [THINGS EPOCHS STEPS]"
+  [engine which seed & [things epochs steps]]
   (let [start (System/nanoTime)
-        config (cond-> (assoc (cases which) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)))]
+        config (cond-> (assoc (cases which) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)) steps (assoc :steps (parse-long steps)))]
     (println "OBJECTS" engine which "seed" seed "| known % / steps until / foretold %, per epoch"
              (let [{:keys [epochs state]} (run (engines engine) config)] [epochs (when-let [outline (:outline (engines engine))] (outline state))])
              "|" (quot (- (System/nanoTime) start) 1000000000) "s")))

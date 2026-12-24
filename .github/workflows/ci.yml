@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6 libsqlite3-0
       - name: Install jolt
         run: |
-          curl -sL "https://raw.githubusercontent.com/jolt-lang/jolt/${JOLT_VERSION}/install" \
+          curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/jolt-lang/jolt/${JOLT_VERSION}/install" \
             | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Engine tests, one part
@@ -44,7 +44,7 @@ jobs:
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6 libsqlite3-0
       - name: Install jolt
         run: |
-          curl -sL "https://raw.githubusercontent.com/jolt-lang/jolt/${JOLT_VERSION}/install" \
+          curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/jolt-lang/jolt/${JOLT_VERSION}/install" \
             | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Benchmark tests
