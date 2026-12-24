@@ -192,14 +192,15 @@
   [{:keys [places] :as tracker} thing now]
   (if (= now (get-in tracker [:things thing :now]))
     tracker
-    (reduce (fn [t [id k {:keys [inner walls]}]]
+    (reduce (fn [t [id k {:keys [inner walls bumps]}]]
               (let [before (standing tracker inner nil) after (standing tracker inner {thing now})]
                 (update-in t [:places id k]
                            (fn [place]
-                             (let [place (assoc-in place [:inner :blocks before] walls)]
+                             (let [place (-> place (assoc-in [:inner :blocks before] walls) (assoc-in [:inner :bumps before] bumps))]
                                (assoc place
                                       :sensed (get-in inner [:looks after] (:sensed place))
-                                      :walls (get-in place [:inner :blocks after] {})))))))
+                                      :walls (get-in place [:inner :blocks after] {})
+                                      :bumps (get-in place [:inner :bumps after] {})))))))
             (assoc-in tracker [:things thing :now] now)
             (for [[id ps] places [k {:keys [inner] :as place}] ps :when (= thing (:thing inner))] [id k place]))))
 
@@ -349,7 +350,9 @@
   [{:keys [walls-met] :as tracker} frame k action blocked? & [stood]]
   (let [inner (get-in tracker [:places frame k :inner])]
    (if (and stood inner (not= stood (standing tracker inner nil)))
-    (assoc-in tracker [:places frame k :inner :blocks stood action] blocked?)
+    (-> tracker
+        (assoc-in [:places frame k :inner :blocks stood action] blocked?)
+        (update-in [:places frame k :inner :bumps stood action] (fn [n] (if blocked? (inc (long (or n 0))) 0))))
   (let [known? (get-in tracker [:places frame k :walls action])
         tracker (update-in tracker [:places frame k]
                            #(-> %
@@ -1420,7 +1423,8 @@
                         (assoc-in [:things thing] {:now by})
                         ;; the walls known so far were met while it stood where it did before
                         (update-in (into [:places] place)
-                                   #(assoc % :sensed sensed :walls {} :inner {:thing thing :from 0 :looks {0 before by sensed} :blocks {0 (or (:walls %) {})}}))))
+                                   #(assoc % :sensed sensed :walls {} :bumps {} :inner {:thing thing :from 0 :looks {0 before by sensed}
+                                                                                        :blocks {0 (or (:walls %) {})} :bumps {0 (or (:bumps %) {})}}))))
                   tracker)
         {:keys [thing] :as inner} (get-in tracker [:places id k :inner])]
     (if-not inner
@@ -1806,6 +1810,10 @@
                                                     :let [blocked (if (= h now) walls (get-in inner [:blocks h] {}))]]
                                                 [(mod (- (long h) (long (:from inner))) n)
                                                  {:sensed look
+                                                  :perhaps (into {} (for [[a blocked?] blocked :when (and blocked? (not (link-of tracker [id k a h])))
+                                                                          :let [to (step a)] :when (and to (not= to k))]
+                                                                      [a [(if (contains? places to) (k->name to) :unmapped)
+                                                                          (doubt tracker (get (if (= h now) bumps (get-in inner [:bumps h])) a))]]))
                                                   :next (into {} (keep (fn [a]
                                                                          (if-let [[to-frame to] (link-of tracker [id k a h])]
                                                                            [a (or (far to-frame (place-key to)) :unmapped)]

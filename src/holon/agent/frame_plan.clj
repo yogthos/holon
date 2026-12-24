@@ -253,8 +253,8 @@
                   :when (or known (not mine?))]
               [[k thing at]
                (if mine?
-                 (-> (assoc place :sensed (:sensed known) :next (on (update-vals (:next known) there) k stands at))
-                     (dissoc :perhaps))
+                 (assoc place :sensed (:sensed known) :next (on (update-vals (:next known) there) k stands at)
+                        :perhaps (update-vals (:perhaps known) (fn [[to p]] [(there to) p])))
                  (-> (update place :next #(on (update-vals % there) k stands (:now stands)))
                      (update :perhaps update-vals (fn [[to p]] [(there to) p]))))])))))
 
