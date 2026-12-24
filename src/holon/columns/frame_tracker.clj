@@ -1196,8 +1196,9 @@
                   (update-in [:returns action] (fn [[n all]] [(+ (long (or n 0)) (if back 1 0)) (inc (long (or all 0)))])))
         arrive (fn [t [id at]] (cond-> (in-frame t id at) learn? (witness id (place-key at) (:now t) false)))
         inside (fn [t] (cond
-                         ;; it went out, but not to where it should have been
-                         (returns? tracker action) (assoc t :outer ())
+                         ;; it went out, but not to where it should have been.
+                         ;; The frames around that one are still the same
+                         (returns? tracker action) (assoc t :outer (rest outer))
                          here (assoc t :outer (take 32 (cons here outer)))
                          :else t))]
     (cond
@@ -1481,16 +1482,21 @@
   that change nothing are left out. Places of other frames that links lead to
   have keys [frame key]. While the agent is lost, these are the
   maps of all frames it may be in, and of what it passed since, with keys
-  [frame key]. nil if it does not know yet what its actions do."
-  [{:keys [frame positions] :as tracker}]
+  [frame key]. `:outer` are the places where the agent is in the frames around
+  this one, the innermost first. The actions in `:back` lead from anywhere to
+  the first of them. Those in `:ways` lead into a frame, `:frames` in all. nil if it does not know yet what its actions do."
+  [{:keys [frame positions outer actions] :as tracker}]
   (if frame
     (when (seq positions)
       (let [places (as-noted tracker) here (belief positions places)]
         (when (seq here)
-          (let [maps (assoc (select-keys (:places tracker) (context tracker)) frame places)
+          (let [maps (assoc (select-keys (:places tracker) (mapcat #(context (assoc tracker :frame %)) (distinct (cons frame (map first outer))))) frame places)
                 named (fn [id k] (if (= id frame) k [id k]))
                 far (fn [id k] (when (contains? (get maps id) k) (named id k)))]
-            {:here here :sensed (:sensed tracker)
+            {:here here :sensed (:sensed tracker) :frames (count maps)
+             :outer (for [[id at] outer] (far id (place-key at)))
+             :back (filterv #(returns? tracker %) actions)
+             :ways (set (filter #(displacement/way? (:learner tracker) %) actions))
              :places (into {} (for [[id ps] maps] (as-graph tracker id ps #(named id %) far)))}))))
     (chart-lost tracker)))
 
@@ -1499,34 +1505,28 @@
   holds for what was sensed there, found on the maps, in this frame or any
   other that ways lead to. A step that was never taken may lead somewhere
   else, and then the agent may have to look all over the map, so it counts for
-  more. nil if there is none, or if the agent does not know where it is. An
-  empty route means it is there already."
-  [{:keys [frame positions actions outer places] :as tracker} goal?]
-  (when (and frame (located? tracker))
-    (let [maps (assoc places frame (as-noted tracker))
-          far (fn [id k] (when (contains? (get maps id) k) [id k]))
-          graph (memoize (fn [id] (as-graph tracker id (get maps id) #(vector id %) far)))
-          size (count (get maps frame))
-          back (filterv #(returns? tracker %) actions)
+  more. Starts from where the agent most likely is: it need not be sure, as the
+  next step will tell. nil if there is no route, or if it does not know at all
+  where it is. An empty route means it is there already."
+  [tracker goal?]
+  (when-let [{:keys [here places outer back ways frames]} (chart tracker)]
+    (let [size (count places)
           ;; a frame may be entered again from within itself
-          deepest (+ (count outer) (count maps))
-          named (fn [outer] (mapv (fn [[id at]] [id (place-key at)]) outer))
-          start (for [k (keys (belief positions (get maps frame)))] [[frame k] outer])]
-      (loop [front (into (sorted-map) (map-indexed (fn [i state] [[0.0 i] [state []]])) start) n (count start) done #{}]
-        (when-let [[[cost _ :as entry] [[[id k :as here] outer] path]] (first front)]
-          (let [front (dissoc front entry) {:keys [at sensed next untried]} (get (graph id) here)]
+          deepest (+ (count outer) (long (or frames 0)))
+          start (into (sorted-map) (map (fn [[k _]] [[0.0 0] [k outer []]])) (take 1 (sort-by (fn [[k p]] [(- (double p)) (str k)]) here)))]
+      ;; a state is a place, and where that leaves the agent in the frames around
+      (loop [front start n (count start) done #{}]
+        (when-let [[[cost _ :as entry] [k outer path]] (first front)]
+          (let [front (dissoc front entry) {:keys [sensed next untried]} (get places k)]
             (cond
-              (done [here (named outer)]) (recur front n done)
+              (done [k outer]) (recur front n done)
               (goal? sensed) path
-              :else (let [on (for [[action to] (apply dissoc next (when (seq outer) back))
-                                   :when (not= :unmapped to)]
-                               [action to (if (displacement/way? (:learner tracker) action) (cons [id at] outer) outer)])
-                          out (when-let [[to-frame to-at] (first outer)]
-                                (when-let [to (far to-frame (place-key to-at))]
-                                  (for [action back] [action to (rest outer)])))
-                          ahead (remove (fn [[_ to outer]] (or (< deepest (count outer)) (done [to (named outer)]))) (concat on out))]
+              :else (let [on (for [[action to] (if (seq outer) (apply dissoc next back) next)]
+                               [action to (if (contains? ways action) (cons k outer) outer)])
+                          out (when (first outer) (for [action back] [action (first outer) (rest outer)]))
+                          ahead (remove (fn [[_ to outer]] (or (= :unmapped to) (< deepest (count outer)) (done [to outer]))) (concat on out))]
                       (recur (into front (map-indexed (fn [i [action to outer]]
                                                         [[(+ (double cost) 1.0 (* size (double (get untried action 0.0)))) (+ n i)]
-                                                         [[to outer] (conj path action)]]))
+                                                         [to outer (conj path action)]]))
                                    ahead)
-                             (+ n (count ahead)) (conj done [here (named outer)]))))))))))
+                             (+ n (count ahead)) (conj done [k outer]))))))))))
