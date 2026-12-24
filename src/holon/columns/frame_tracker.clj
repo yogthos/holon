@@ -106,7 +106,7 @@
   [{:keys [config learner] :as tracker}]
   (assoc tracker :column (new-column config (some->> (seq (:sensed learner)) (map count) (filter pos?) seq (reduce min)))
          :frames {} :origins {} :places {} :extent {} :frame nil :search nil :positions nil
-         :links {} :trail [] :found-by {} :branch nil :taken-off #{} :outer () :moves {} :times {} :returns {}))
+         :links {} :trail [] :found-by {} :branch nil :taken-off #{} :outer () :moves {} :times {}))
 
 (defn make-tracker
   "Options: see `defaults`; `:column` goes to `frame-column/make-frame-column`
@@ -383,17 +383,33 @@
   [tracker]
   (boolean (and (:frame tracker) (settled? tracker (:positions tracker)))))
 
+(defn- undoing
+  "How often `action` went back over a connection, of the times it led anywhere
+  from where that leads to, as [held all]. A link is one connection that can be
+  used in both directions, so what undoes it is learned with it. `known` are
+  links, all of them if it is not given: what holds for connections in general
+  is what to expect of a new one."
+  ([{:keys [links]} action] (undoing nil action (vals links)))
+  ([_ action known]
+   (reduce (fn [[held all] {:keys [undone]}]
+             (let [[h a] (get undone action [0.0 0.0])] [(+ (double held) (double h)) (+ (double all) (double a))]))
+           [0.0 0.0] known)))
+
+(defn- connection
+  "The key of the link by which the agent came into `frame` from the place
+  [id at]."
+  [{:keys [links actions]} frame [id at]]
+  (when id
+    (first (filter #(= frame (first (:to (get links %)))) (map (fn [a] [id (place-key at) a]) actions)))))
+
 (defn- returns?
-  "Whether `action` leads out of a frame, to the place it was entered from. No
-  link can tell where that is, as a frame can be entered from many places.
-  It has to be beyond doubt that it usually does, 3 times in 4, and not just
-  seldom, 1 in 4: a place may look like the one outside by chance. An action
-  taken for a way out by mistake is no longer seen to lead into anything, so
-  nothing would correct that."
-  [{:keys [returns learner config]} action]
-  (let [[back all] (get returns action [0 0])]
-    (and (displacement/way? learner action)
-         (<= (double (:sure config)) (* (Math/log 3.0) (- (* 2.0 (double back)) (double all)))))))
+  "Whether `action` leads out of a frame, to the place it was entered from. It
+  has to be beyond doubt that it usually does, 3 times in 4, and not just
+  seldom, 1 in 4: a place may look like the one outside by chance."
+  [{:keys [learner config] :as tracker} action]
+  (and (displacement/way? learner action)
+       (let [[held all] (undoing tracker action)]
+         (<= (double (:sure config)) (* (Math/log 3.0) (- (* 2.0 (double held)) (double all)))))))
 
 (defn- leads-to
   "Where `action` may lead from `position`, each as {:to [frame pose], :p how
@@ -403,7 +419,7 @@
   known, which has nil for its id. How likely each is was learned: whether it
   leads anywhere, which is certain if what is sensed `changed?`, and if so,
   where."
-  [{:keys [links returns learner places] :as tracker} {:keys [frame at] :as position} action changed?]
+  [{:keys [links learner places] :as tracker} {:keys [frame at] :as position} action changed?]
   (let [outer (filter (fn [[id at]] (contains? (get places id) (place-key at))) (get position :outer (:outer tracker)))
         way? (and frame (displacement/way? (moves-in tracker frame) action))
         share (fn [n all] (/ (+ 1.0 (double (or n 0))) (+ 2.0 (double (or all 0)))))
@@ -413,7 +429,9 @@
         gone (if changed? 1.0 (- 1.0 (blocked-rate tracker action)))
         back (when way? (seq outer))
         far (reduce + (map #(Math/pow 0.5 (double %)) (range (count outer))))
-        p-back (if back (let [[n all] (get returns action)] (share n all)) 0.0)]
+        p-back (if back (let [[n all] (undoing nil action (keep links [(connection tracker frame (first outer))]))
+                           [held tries] (undoing tracker action)]
+                       (/ (+ (double n) (* 2.0 (double (share held tries)))) (+ 2.0 (double all)))) 0.0)]
     (concat
      (when linked [{:to linked :p p-link :outer (if way? (cons [frame at] outer) outer) :across? true}])
      ;; usually to the innermost one
@@ -1147,9 +1165,8 @@
 (defn- learn-ways
   "The agent was at `from`, a [frame pose], and now is at one of `after`. Each
   counts by how likely it is: it need not be certain where the agent is, or it
-  would never get certain. Learns how often the link from there holds, and how
-  often `action` leads back to a place the agent came in from, of the times it
-  led anywhere from a frame within another."
+  would never get certain. Learns how often the link from there holds, and how often
+  `action` goes back over the connection by which it came."
   [{:keys [outer learner links] :as tracker} [id at] after action changed?]
   (let [best (double (:lead (first after)))
         weigh (fn [ps] (reduce + 0.0 (map #(Math/exp (- (double (:lead %)) best)) ps)))
@@ -1157,13 +1174,15 @@
         at-one-of (fn [places]
                     (let [places (into #{} (map (fn [[id at]] [id (place-key at)])) places)]
                       (/ (double (weigh (filter #(places [(:frame %) (place-key (:at %))]) after))) (double (weigh after)))))
-        known [id (place-key at) action]]
+        known [id (place-key at) action]
+        came-by (connection tracker id (first outer))]
     (cond-> tracker
       (contains? links known)
       (update-in [:links known] (fn [{:keys [to] :as link}]
                                   (let [p (double (at-one-of [to]))] (-> link (update :held + p) (update :failed + (- 1.0 p))))))
-      (and changed? (seq outer) (displacement/way? learner action))
-      (update-in [:returns action] (fn [[n all]] [(+ (double (or n 0)) (double (at-one-of outer))) (inc (double (or all 0)))])))))
+      (and changed? came-by (displacement/way? learner action))
+      (update-in [:links came-by :undone action]
+                 (fn [[n all]] [(+ (double (or n 0)) (double (at-one-of outer))) (inc (double (or all 0)))])))))
 
 (defn- follow
   "One step inside a known frame. What is noted on the way goes into the map.
@@ -1270,10 +1289,6 @@
         {:keys [outer]} tracker
         [id at :as here] (when (located? tracker) [(:frame tracker) (:at (first (:positions tracker)))])
         by-link (when (and by-link here) (link tracker id (place-key at) action))
-        ;; whether this way leads into a frame, or back to where it was before
-        tracker (cond-> tracker
-                  (and learn? (seq outer))
-                  (update-in [:returns action] (fn [[n all]] [(+ (long (or n 0)) (if back 1 0)) (inc (long (or all 0)))])))
         arrive (fn [t [id at]] (cond-> (in-frame t id at) learn? (witness id (place-key at) (:now t) false)))
         inside (fn [t] (cond
                          ;; it went out, but not to where it should have been.
