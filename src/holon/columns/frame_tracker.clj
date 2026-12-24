@@ -1331,26 +1331,55 @@
         (cond-> learn? (-> settle-branch same-rivals check-again))
         (assoc :sensed sensed))))
 
+(defn- linked-again
+  "The map `id` of `old` was drawn again, and its places now lie elsewhere on
+  the maps of `drawn`. `went` says where the agent was at each time, so a place
+  is known by when it was seen. Ways into it and out of it lead to the same
+  places as before."
+  [drawn old id went]
+  (let [;; where it was not sure at the time, but the place got on a map later
+        went (into went (for [[to places] (:places drawn) :when (not (contains? (:places old) to)) [_ {:keys [at] seen :when}] places] [seen [to at]]))
+        ;; or else by what is sensed there, if only one place is like that
+        alike (group-by first (for [[to places] (:places drawn) :when (not (contains? (:places old) to)) [_ {:keys [at sensed]}] places] [sensed [to at]]))
+        there (fn [[frame at :as place]]
+                (let [{:keys [sensed] seen :when} (get-in old [:places frame (place-key at)])
+                      [[_ only] & more] (get alike sensed)
+                      [to pose :as now] (if (= id frame) (or (get went seen) (when-not more only)) place)
+                      found (when now (get-in drawn [:places to (place-key pose) :sensed]))]
+                  (when (and found (or (not= id frame) (fits? drawn sensed found))) now)))]
+    (-> (reduce (fn [t [[_ _ action] {:keys [from to] :as link}]]
+                  (let [[a at] (there from) b (there to)]
+                    (cond-> t
+                      (and a b (not (contains? (:links t) [a (place-key at) action]))
+                           (not= [(first b) (place-key (second b))] [a (some-> (displacement/after (moves-in t a) at action) place-key)]))
+                      (assoc-in [:links [a (place-key at) action]] (assoc link :from at :to b)))))
+                drawn
+                (for [[[frame :as k] {:keys [from to] :as link}] (sort-by (comp str key) (:links old))
+                      :when (or (= id frame) (= id (first to)))]
+                  [k (assoc link :from [frame from])]))
+        (assoc :outer (keep there (:outer old))))))
+
 (defn- redraw
   "The steps in frame `id` turned out to do something else than was thought, so
   its places are not where they were drawn. Goes through what is remembered of
   it once more. What does not fit on one map then was not of this frame."
-  [{:keys [frame everywhere outer now moves times config] :as tracker} id]
+  [{:keys [frame everywhere now moves times config] :as tracker} id]
   (let [mine (get moves id)
         steps (displacement/record mine (:replay config))
         steps (map vector steps (take-last (count steps) (get times id)))
         ;; where it went by a way is another frame
         steps (remove (fn [[[a s] _]] (and a (::left (meta s)))) steps)
         before (set (keys (:places tracker)))
-        drawn (reduce (fn [t [[a s] at]] (place (assoc t :now at) a s true))
-                      (assoc (forget-frame tracker id) :everywhere mine :frame nil :learner mine :positions nil :search nil :branch nil :sensed nil)
-                      steps)
+        [drawn went] (reduce (fn [[t went] [[a s] at]]
+                               (let [t (place (assoc t :now at) a s true)]
+                                 [t (if (located? t) (assoc went at [(:frame t) (:at (first (:positions t)))]) went)]))
+                             [(assoc (forget-frame tracker id) :everywhere mine :frame nil :learner mine :positions nil :search nil :branch nil :sensed nil) {}]
+                             steps)
         [largest & scraps] (sort-by (fn [id] [(- (count (get-in drawn [:places id]))) id]) (remove before (keys (:places drawn))))
         at (:frame drawn)
         drawn (cond-> (reduce forget-frame drawn scraps)
                 largest (-> (assoc-in [:moves largest] mine) (assoc-in [:times largest] (get times id))))
-        drawn (merge drawn (select-keys tracker [:sensed :trail :now :everywhere])
-                     {:outer (filter #(contains? (:places drawn) (first %)) outer)})]
+        drawn (merge (linked-again drawn tracker id went) (select-keys tracker [:sensed :trail :now :everywhere]))]
     (cond
       ;; it was elsewhere, or looking for its place. The old map is gone, and
       ;; others may have become one with the new one
