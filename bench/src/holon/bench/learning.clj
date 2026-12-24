@@ -30,7 +30,7 @@
   (:require [holon.agent.features :as features]
             [holon.agent.goals :as goals]
             [holon.agent.habitual :as habitual]
-            [holon.columns.frame-tracker :as frame-tracker]
+            [holon.columns.frame :as frame-tracker]
             [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
@@ -421,7 +421,7 @@
       :habitual (habitual/make-habitual
                  {:actions actions :n-inputs (:n descriptor) :alpha 0.2 :eta 0.2
                   :gamma 0.9 :lambda 0.9 :epsilon 0.0})}
-       frames? (assoc :frame-tracker (frame-tracker/make-tracker
+       frames? (assoc :frame-tracker (frame-tracker/make-frame
                                       {:minicolumns (:n space) :seed (+ 7 (long seed))})))
      :config {:context-split? true :learn? true :needs needs
               :grounding {:max-active model-states :threshold 0.05 :beta 1.0}

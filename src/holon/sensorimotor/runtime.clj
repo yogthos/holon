@@ -31,7 +31,7 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.spacetime :as spacetime]
-            [holon.columns.frame-tracker :as frame-tracker]
+            [holon.columns.frame :as frame-tracker]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
             [holon.columns.sensory-regions :as regions]
@@ -1012,7 +1012,7 @@
      :reference-frames-fn (ctx -> all frames we are in, from the smallest to
      the largest, or nil if unknown; what was learned in a frame is
      consolidated when it is left, while the frames around it stay as they
-     are; the default are the frames found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
+     are; the default are the frames found by :initial {:frame-tracker (frame-tracker/make-frame ...)}, which
      maps frames from actions and sensed features alone; its :minicolumns
      is the width of the feature space),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,

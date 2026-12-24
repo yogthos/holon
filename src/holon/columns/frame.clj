@@ -202,8 +202,15 @@
   ^double [outcomes]
   (- (double (fe/log-sum-exp (map (comp - second) outcomes)))))
 
-(defn- next-outcomes [config believed [action sensed from] unknown]
-  (likely config (mapcat (fn [[frame c]] (map (fn [[f c']] [f (+ (double c) (double c'))]) (outcomes frame action sensed from unknown))) believed)))
+(defn- unlearned
+  "The frame as it was `before`, only that the agent is where it is `after`."
+  [before after]
+  (assoc before :at (:at after)
+         :things (into {} (map (fn [[id thing]] [id (if-let [now (get-in after [:things id])] (unlearned thing now) thing)])) (:things before))))
+
+(defn- next-outcomes [config believed [action sensed from] unknown learn?]
+  (likely config (for [[frame c] believed, [f c'] (outcomes frame action sensed from unknown)]
+                   [(if learn? f (unlearned frame f)) (+ (double c) (double c'))])))
 
 (defn- price
   "What it takes to say what a view claims: which actions belong to the frames
@@ -230,7 +237,7 @@
           (nil? entry) [(assoc (ffirst believed) :record record :steps (:steps frame) :rivals believed) surprise]
           (map? entry) (recur (mapv (fn [[f c]] [(remember (note-wall f (:from entry) (:action entry) (:wall? entry)) entry) c]) believed) n more)
           (and enough (< (double enough) surprise)) [(ffirst believed) (/ (* surprise steps) n)]
-          :else (recur (next-outcomes config believed entry unknown) (inc n) more))))))
+          :else (recur (next-outcomes config believed entry unknown true) (inc n) more))))))
 
 (defn- along
   "The actions of `moves` in groups that go along the same line, or round."
@@ -337,7 +344,7 @@
   if things were seen another way. The frames in it do the same."
   [{:keys [steps next-fit config] :as frame}]
   (let [due? (<= (long next-fit) (long steps))
-        frame (if due? (assoc (first (replayed frame (best-view frame (:ahead config) (atom {})) nil)) :next-fit (* 2 (long steps))) frame)
+        frame (if due? (assoc (merge (select-keys frame [:sensed]) (first (replayed frame (best-view frame (:ahead config) (atom {})) nil))) :next-fit (* 2 (long steps))) frame)
         inner (update-vals (:things frame) #(dissoc (understand %) :rivals))]
     (cond-> (assoc frame :things inner)
       (:rivals frame) (update :rivals (fn [[[f c] & others]] (into [[(assoc f :things inner :next-fit (:next-fit frame)) c]] (map (fn [[f c]] [(assoc f :next-fit (:next-fit frame)) c])) others))))))
@@ -354,15 +361,16 @@
 
 (defn observe
   "`action` led to `sensed`. Without an action nothing is known of how the
-  agent came here."
-  [{:keys [config rivals looks] :as frame} action sensed]
-  (let [looks (conj (or looks #{}) sensed)
-        believed (next-outcomes config (or rivals [[frame 0.0]]) [action sensed nil] (Math/log (inc (count looks))))
-        least (double (second (first believed)))]
-    (-> (ffirst believed)
-        (assoc :rivals (mapv (fn [[f c]] [f (- (double c) least)]) believed))
-        understand
-        (assoc :looks looks))))
+  agent came here. If it is not to `learn?` it only finds out where it is."
+  ([frame action sensed] (observe frame action sensed true))
+  ([{:keys [config rivals looks] :as frame} action sensed learn?]
+   (let [looks (conj (or looks #{}) sensed)
+         believed (next-outcomes config (or rivals [[frame 0.0]]) [action sensed nil] (Math/log (inc (count looks))) learn?)
+         least (double (second (first believed)))]
+     (-> (ffirst believed)
+         (assoc :rivals (mapv (fn [[f c]] [f (- (double c) least)]) believed) :sensed sensed)
+         (cond-> learn? understand)
+         (assoc :looks (if learn? looks (:looks frame)))))))
 
 ;; ------------------------------------------------------------------- thinking
 
@@ -439,7 +447,7 @@
     (when (and (seq open) (:moves (ffirst open)))
       (let [named (fn [i] (fn [path] (let [k (if (next path) path (first path))] (if one? k [i k]))))]
         {:here (into {} (map-indexed (fn [i [f p]] [((named i) (whereat f)) p]) open))
-         :sensed (second (peek (sensed-in record))) :frames (count open) :outer () :back [] :ways #{}
+         :sensed (:sensed frame) :frames (count open) :outer () :back [] :ways #{}
          :places (into {} (mapcat (fn [[i [f _]]] (graph f actions (named i))) (map-indexed vector open)))}))))
 
 (defn outline
