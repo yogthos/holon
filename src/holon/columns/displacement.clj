@@ -696,6 +696,18 @@
                (< (+ (double (explained sensed actions moving base config old)) (double (:sure config)))
                   (double (explained sensed actions moving base config new))))))))
 
+(defn differs?
+  "Whether the steps of this frame's `learner` speak for what it knows, and
+  against what `other` does, that knows more of other frames."
+  [learner other]
+  (and (not (alike? learner other)) (explains-better? learner other learner)))
+
+(defn take-from
+  "What `other` knows of the actions, with the steps of `learner`."
+  [learner other]
+  (let [learner (merge learner (select-keys other [:displacements :dimensions :turns :headings :ways :rotations]))]
+    (assoc learner :last-shape (shape learner))))
+
 (defn observe
   "Record that `action` was followed by `sensed`, any value that is equal when
   the same is sensed. Without an action, a new stretch begins here."
