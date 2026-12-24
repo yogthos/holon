@@ -451,8 +451,9 @@
                              :let [r (displacement/relation learner at (:at there))] :when r]
                          r)
                        (group-by (fn [[offset by]] (place-key (conj offset by)))))
-        ;; every relation that could be tried is a chance to be fooled
-        needed (+ (double (:sure config)) (Math/log (max 1.0 (double (count relations)))))
+        ;; Every way to lay the one on the other is a chance to be fooled, also
+        ;; those in which nothing matched. There are about as many as pairs.
+        needed (+ (double (:sure config)) (Math/log (max 1.0 (* (double (count (get places a))) (count (get places b))))))
         [_ [best]] (first (sort-by (fn [[k rs]] [(- (count rs)) k]) relations))]
     (when (and best (< needed (agreement tracker a (vals (get places b)) best))) best)))
 
@@ -866,8 +867,9 @@
                (map second)))))
 
 (defn- start-frame
-  "Begin a new frame, with its origin here."
-  [{:keys [learner] :as tracker} sensed]
+  "Begin a new frame, with its origin here, where `sensed` was found at time
+  `t`."
+  [{:keys [learner] :as tracker} sensed t]
   (let [id (:next-frame tracker)
         kept (worth-keeping tracker)
         column (fc/start-thing (:column tracker))
@@ -885,7 +887,7 @@
                     (update :extent #(assoc (select-keys % kept) id {:steps 0}))
                     (update :next-frame inc)
                     (assoc :column (assoc column :column (last starts))))
-        tracker (learn-place tracker id here sensed (:now tracker))]
+        tracker (learn-place tracker id here sensed t)]
     (-> tracker
         (assoc-in [:frames id] (fc/thing-cells (:column tracker)))
         (in-frame id here))))
@@ -899,7 +901,7 @@
                (<= (double (get-in tracker [:config :sure])) (telling tracker (vals notes))))
     tracker
     (let [begin (displacement/origin (:learner tracker))
-          tracker (start-frame tracker (:sensed (get notes (place-key at))))
+          tracker (let [{:keys [sensed] seen :when} (get notes (place-key at))] (start-frame tracker sensed (or seen (dec (long (:now tracker))))))
           id (:frame tracker)
           tracker (absorb tracker mine (displacement/relation (:learner tracker) at begin) true)
           tracker (if (= id (:frame tracker)) (merge-same tracker id) tracker)]
@@ -976,7 +978,7 @@
                         ;; a small one, unless a known frame still fits
                         (and (or (empty? candidates) (< 1 (long tries)))
                              (established? tracker {:places (count notes) :steps steps} 2))))))
-      (let [tracker (start-frame tracker sensed)]
+      (let [tracker (start-frame tracker sensed (:now tracker))]
         (cond-> (absorb tracker mine (displacement/relation learner (:at mine) (displacement/origin learner)) learn?)
           ;; entered by a way: that is where it leads
           (some->> (last (filter :from (:trail tracker))) :action (displacement/way? learner)) link-back))
@@ -1012,7 +1014,7 @@
   places there would lie on top of others. It may still have been the place
   that changed, see `settle-branch`."
   [{:keys [frame learner] :as tracker} from action sensed]
-  (let [tracker (update (start-frame tracker sensed) :first-steps
+  (let [tracker (update (start-frame tracker sensed (:now tracker)) :first-steps
                         (fn [[taken wrong]] [(inc (long (or taken 0))) (inc (long (or wrong 0)))]))
         at (displacement/after learner from action)
         relation (displacement/relation learner (displacement/origin learner) at)]
