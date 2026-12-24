@@ -166,11 +166,10 @@
   "What does not work yet, as {behaviour #{[kind seed]}}. These have to fail:
   one that starts to work has to come off the list."
   {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:things 33]}
-   :own-dimensions #{[:mixed 32]}
    :place-known #{[:house 32] [:mixed 31]}
    :rare-ways #{[:things 31] [:things 33]}
    :thought #{[:mixed 31]}
-   :sent #{[:things 31] [:things 33] [:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
+   :sent #{[:things 33] [:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
@@ -311,3 +310,19 @@
       (is (every? #(contains? places (:frame %)) (:candidates search)))
       (is (nil? branch))
       (is (if looking? (nil? frame) (or (nil? frame) (contains? places frame)))))))
+
+(deftest a-map-that-is-drawn-again-keeps-the-ways-into-it-and-out-of-it
+  ;; only the drawing was wrong. Which place a way leads from, and to, was not
+  (doseq [seed [31 32]]
+    (let [{:keys [tracker was]} (live :things seed {}) ; learning changes a model in place, so none is shared
+          size #(count (get-in tracker [:places %]))
+          id (first (sort-by (juxt (comp - size) identity) (keys (:places tracker))))
+          ;; ways as [place action place] in the world
+          ways (fn [{:keys [places links]}]
+                 (set (for [[[from k action] {[to at] :to}] links]
+                        [(was (get-in places [from k :when])) action (was (get-in places [to (@#'ft/place-key at) :when]))])))
+          before (ways tracker) after (ways (@#'ft/redraw tracker id))]
+      (testing (str "seed " seed)
+        (is (seq before))
+        (is (<= 0.8 (share after before)) "the ways are still known")
+        (is (every? before after) "and lead to where they did")))))
