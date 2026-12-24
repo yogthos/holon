@@ -85,9 +85,10 @@
      (rising (double (reduce + 0.0 alphas)) (double (reduce + 0.0 counts)))))
 
 (defn log-evidence-of
-  "`log-evidence` of what came `c` of `n` times, if it was expected at `rate`."
-  ^double [^double c ^double n ^double rate]
-  (- (+ (rising rate c) (rising (- 1.0 rate) (- n c))) (rising 1.0 n)))
+  "`log-evidence` of what came `c` of `n` times, to who had seen it come `a`
+  times and stay away `b` times."
+  ^double [^double c ^double n ^double a ^double b]
+  (- (+ (rising a c) (rising b (- n c))) (rising (+ a b) n)))
 
 (defn log-evidence-alike
   "`log-evidence` if all `kinds` of results have the same `alpha`. Those that
