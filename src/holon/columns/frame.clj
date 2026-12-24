@@ -2,14 +2,16 @@
   "One algorithm that is applied again inside of itself.
 
   A frame has places, knows what actions do between them, and where the agent
-  is in it. A place holds what is sensed there, or a frame. So a frame is all
-  there is: a room, a thing in it, and a part of that thing.
+  is in it. At a place something is sensed, or the place shows another frame.
+  So a frame is all there is: a room, a thing in it, and a part of that thing.
 
   A step goes from the outside in. If the action is a move in a frame, it
-  leads to another place there. If not, it is handed to the frame at the place
-  where the agent is, that does the same with it. If there is none, and
-  something else is sensed than before, there is one now: the place was no
-  mere feature.
+  leads to another place there. If not, it is handed to the frame that the
+  place shows, that does the same with it. If there is none, and something
+  else is sensed than before, there is one now: the place was no mere feature.
+
+  Several places may show one frame, as both sides of a door do. What is
+  sensed in a frame depends on the place in it and on where it is seen from.
 
   What actions do is learned by each frame from the steps taken in it (see
   `displacement`). Until it knows, its places are only known by what is sensed
@@ -17,7 +19,11 @@
   put on its grid.
 
   Where the agent is belongs to the frame, and stays when it leaves. So a
-  thing is expected to be as it was left."
+  thing is expected to be as it was left.
+
+  Nothing says which actions are moves in which frame, or which places show
+  the same one. Of the ways to see it, a frame takes the one with which it
+  would have been surprised least by what it sensed."
   (:require [holon.columns.displacement :as displacement]))
 
 (def defaults
@@ -25,86 +31,119 @@
    :history 2048})  ; and most of them it keeps
 
 (defn make-frame
-  "A frame of which nothing is known."
+  "A frame of which nothing is known. `:things` are the frames its places
+  show, and `:as` says of a place whose frame it shows, if not its own."
   ([] (make-frame {}))
-  ([opts] {:config (merge defaults opts) :places {} :links {} :at nil :moves nil
+  ([opts] {:config (merge defaults opts) :places {} :links {} :things {} :as {} :at nil :moves nil :inward #{}
            :record [] :steps 0 :next-fit (:first-fit (merge defaults opts))}))
 
 (defn- place-key [at] (if (vector? at) (mapv #(Math/round (* 100.0 (double %))) at) at))
 
-(declare observe expected)
+(declare observe)
 
-(defn- place-at [{:keys [places]} at] (get places (place-key at)))
+(defn- seen
+  "What is to be sensed at the place `k` of a frame that is seen `from` a
+  place of the one around it. nil if that is not known."
+  [{:keys [places things]} k from]
+  (let [{:keys [looks thing]} (get places k)]
+    (if thing
+      (let [inner (get things thing)] (seen inner (place-key (:at inner)) [from k]))
+      (get looks from))))
 
-(defn- seen-at
-  "What is to be sensed at a place as it is now."
-  [{:keys [look inside]}] (if inside (expected inside) look))
+(defn- blocked?
+  "Whether `action` leads nowhere from here, or nil if it was never tried. The
+  innermost place knows best: it may depend on how a thing stands there."
+  [{:keys [places things at]} from action]
+  (let [k (place-key at) {:keys [thing walls]} (get places k) inner (when thing (blocked? (get things thing) [from k] action))]
+    (if (some? inner) inner (get walls [from action]))))
+
+(defn- note-wall [{:keys [places at] :as frame} from action wall?]
+  (let [k (place-key at)]
+    (if-let [thing (:thing (get places k))]
+      (update-in frame [:things thing] note-wall [from k] action wall?)
+      (assoc-in frame [:places k :walls [from action]] wall?))))
+
+(defn- move-to
+  "The place `action` leads to if it is a move in this frame, or nil."
+  [{:keys [at moves inward]} action]
+  (when (and moves (some? at) (some? action) (not (contains? inward action)) (not (displacement/way? moves action)))
+    (let [to (displacement/after moves at action)] (when (and to (not= (place-key to) (place-key at))) to))))
 
 (defn expected
-  "What the agent would sense in this frame where it is, or after `action`.
-  nil if that is not known."
-  ([{:keys [at] :as frame}] (seen-at (place-at frame at)))
-  ([{:keys [at links moves inward] :as frame} action]
-   (let [{:keys [inside walls] :as here} (place-at frame at)
-         to (when (and moves (not (displacement/way? moves action))) (displacement/after moves at action))]
+  "What the agent would sense after `action`. nil if that is not known."
+  ([frame action] (expected frame action nil))
+  ([{:keys [at links moves inward places things] :as frame} action from]
+   (let [k (place-key at) here (get places k) to (move-to frame action) link (when-not (contains? inward action) (get links [k action]))]
      (cond
        (nil? here) nil
-       (and to (not= (place-key to) (place-key at)))
-       (if (contains? walls action) (seen-at here) (seen-at (place-at frame to)))
-       (and (contains? links [(place-key at) action]) (not (contains? inward action))) (seen-at (place-at frame (get links [(place-key at) action])))
-       inside (expected inside action)
+       to (if (blocked? frame from action) (seen frame k from) (seen frame (place-key to) from))
+       link (seen frame link from)
+       (:thing here) (expected (get things (:thing here)) action [from k])
        ;; it does nothing in this frame, and there is no other here
-       (or moves (contains? inward action)) (seen-at here)))))
+       (or moves (contains? inward action)) (seen frame k from)))))
 
 (defn- sense-at
   "The agent is at the place `at` and senses `sensed` there, after `action` if
-  that did not bring it there. What does not look as it did becomes a frame."
-  [{:keys [config] :as frame} at action sensed]
-  (let [k (place-key at) {:keys [look inside] :as place} (get-in frame [:places k])
+  that did not bring it there. What does not look as it did shows a frame."
+  [{:keys [config as things] :as frame} at action sensed from]
+  (let [k (place-key at) {:keys [looks thing] :as place} (get-in frame [:places k]) look (get looks from)
         frame (assoc frame :at at)]
     (cond
-      (nil? place) (assoc-in frame [:places k] {:at at :look sensed})
-      inside (assoc-in frame [:places k :inside] (observe inside action sensed))
+      thing (update-in frame [:things thing] observe action sensed [from k])
+      (nil? look) (assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed)))
       (= look sensed) frame
-      :else (assoc-in frame [:places k] {:at at :walls (:walls place)
-                                         :inside (-> (make-frame config) (observe nil look) (observe action sensed))}))))
+      :else (let [id (get as k k)]
+              (-> frame
+                  (update-in [:places k] #(-> (dissoc % :looks) (assoc :thing id)))
+                  (assoc-in [:things id] (-> (or (get things id) (observe (make-frame config) nil look [from k]))
+                                             (observe action sensed [from k]))))))))
+
+(defn- recognized
+  "The place where `action` led, in a frame that has no grid yet: where it led
+  before, or else one that looks like this. One that was never seen from here
+  could be it if it is the only one. Otherwise it is a new place."
+  [{:keys [places links at] :as frame} action sensed from]
+  (let [fits? (fn [k] (when k (let [look (seen frame k from)] (or (nil? look) (= look sensed)))))
+        usual (if action (get links [at action]) at) ks (sort-by str (keys places))
+        unseen (filter #(nil? (seen frame % from)) ks)]
+    (cond (and (some? usual) (fits? usual)) usual
+          :else (or (first (filter #(= sensed (seen frame % from)) ks))
+                    (when-not (next unseen) (first unseen))
+                    (count places)))))
 
 (defn- step
   "Where `action` led in this frame."
-  [{:keys [at moves inward] :as frame} action sensed]
-  (let [k (place-key at)
-        to (when (and moves at action (not (displacement/way? moves action))) (displacement/after moves at action))]
+  [{:keys [at moves inward] :as frame} action sensed from]
+  (let [k (place-key at) to (move-to frame action)]
     (cond
-      ;; it does not know yet what actions do: a place is what it looks like
       (and (nil? moves) (not (and (some? at) (contains? inward action))))
-      (let [to (or (some (fn [[k p]] (when (= sensed (seen-at p)) k)) (sort-by (comp str key) (:places frame))) (count (:places frame)))]
-        (cond-> (sense-at frame to nil sensed)
+      (let [to (recognized frame action sensed from)]
+        (cond-> (sense-at frame to nil sensed from)
           (and action (some? at)) (assoc-in [:links [k action]] to)))
 
-      (or (nil? to) (= (place-key to) k)) (sense-at frame (if (some? at) at (displacement/origin moves)) action sensed)
+      (nil? to) (sense-at frame (if (some? at) at (displacement/origin moves)) action sensed from)
 
       ;; nothing changed, and that is not what is there: the way is blocked
-      (and (= sensed (seen-at (place-at frame at))) (not= sensed (some-> (place-at frame to) seen-at)))
-      (assoc-in frame [:places k :walls] (conj (or (:walls (place-at frame at)) #{}) action))
+      (and (= sensed (seen frame k from)) (not= sensed (seen frame (place-key to) from))) (note-wall frame from action true)
 
-      :else (-> (sense-at frame to nil sensed) (update-in [:places k :walls] (fnil disj #{}) action)))))
+      :else (-> (note-wall frame from action false) (sense-at to nil sensed from)))))
 
 (defn- replayed
-  "The frame, had it known from the start that actions do `moves`, and how
-  surprising what it sensed would have been then: the sum of -log p. What it
-  has no place for yet could be anything it knows. A map that has to learn the
-  same thing more than once is surprised more often."
-  [{:keys [record] :as frame} moves inward]
+  "The frame, had it been seen like this from the start, and how surprising
+  what it sensed would have been then: the sum of -log p. What it has no place
+  for yet could be anything it knows. A map that has to learn the same thing
+  more than once is surprised more often."
+  [{:keys [record] :as frame} {:keys [moves inward as]}]
   (let [looks (double (inc (count (set (map second record))))) hit 0.97]
-    (reduce (fn [[f surprise] [action sensed]]
-              (let [guess (when action (expected f action))]
-                [(step f action sensed)
+    (reduce (fn [[f surprise] [action sensed from]]
+              (let [k (place-key (:at f)) guess (if action (expected f action from) (when (contains? (:places f) k) (seen f k from)))]
+                [(step f action sensed from)
                  (+ (double surprise)
-                    (cond (nil? action) 0.0
-                          (nil? guess) (Math/log looks)
+                    (cond (nil? guess) (Math/log looks)
                           (= guess sensed) (- (Math/log hit))
                           :else (- (Math/log looks) (Math/log (- 1.0 hit)))))]))
-            [(assoc frame :moves moves :inward inward :places {} :links {} :at (when moves (displacement/origin moves))) 0.0]
+            [(assoc frame :moves moves :inward inward :as (or as {}) :places {} :links {} :things {}
+                    :at (when moves (displacement/origin moves))) 0.0]
             record)))
 
 (defn- along
@@ -120,50 +159,65 @@
             (into #{} (map hash-set) (keys turns))
             (sort-by str (keys (apply dissoc move-of (keys turns)))))))
 
+(defn- least [seen] (when (seq seen) (apply min-key :surprise seen)))
+
+(defn- divisions
+  "Ways to divide the actions into moves of this frame and those handed on,
+  each tried. One group after the other goes, down to none: that two have to
+  go may only show when both have. Begins with all of them, with what is
+  believed now, and with what seems to move here taken for the inside instead
+  of the outside. The same without a grid."
+  [{:keys [record] :as frame} try-it]
+  (let [sensed (mapv (fn [[_ s from]] [from s]) record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
+        judge (memoize (fn [inward]
+                         (when-let [moves (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {})]
+                           (try-it {:moves moves :inward inward}))))
+        thinned (fn [inward]
+                  (loop [now (judge inward) tried []]
+                    (if (nil? now)
+                      tried
+                      (recur (least (keep #(judge (into (:inward now) %)) (along (:moves now)))) (conj tried now)))))
+        all (thinned #{})]
+    (concat all (thinned (:inward frame)) (mapcat thinned (distinct (map #(reduce into #{} (along (:moves %))) all)))
+            (loop [now (try-it {:moves nil :inward #{}}) left (set (remove #{::displacement/gap} actions)) tried []]
+              (let [other (when (next left) (least (map #(try-it {:moves nil :inward (conj (:inward now) %)}) (sort-by str left))))]
+                (if (and other (< (double (:surprise other)) (double (:surprise now))))
+                  (recur other (reduce disj left (:inward other)) (conj tried now))
+                  (conj tried now)))))))
+
+(defn- shared
+  "Lets places show the same frame as others do, as long as that would have
+  been less surprising."
+  [best try-it]
+  (let [ids (sort-by str (keys (:things (:frame best))))
+        other (least (for [a ids b ids :when (neg? (compare (str a) (str b)))]
+                       (try-it (assoc (select-keys best [:moves :inward]) :as (assoc (update-vals (:as best {}) #(if (= b %) a %)) b a)))))]
+    (if (and other (< (double (:surprise other)) (double (:surprise best)))) (recur other try-it) best)))
+
 (defn- understand
-  "Tries to find out what actions do from the steps so far. Which of them are
-  moves in this frame, and which belong to frames at its places, is not said
-  by anything but the result: of the ways to divide them, takes the one with
-  which it would have been surprised least."
-  [{:keys [record steps next-fit config] :as frame}]
+  "Now and then, sees whether the steps so far would have been less surprising
+  if things were seen another way."
+  [{:keys [steps next-fit] :as frame}]
   (if (< (long steps) (long next-fit))
     frame
-    (let [sensed (mapv second record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
-          fit-without (fn [inward] (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {}))
-          judge (memoize (fn [inward] (when-let [moves (fit-without inward)] (let [[f surprise] (replayed frame moves inward)] {:frame f :surprise surprise :inward inward :moves moves}))))
-          ;; one group after the other goes, down to none: that two have to go may
-          ;; only show when both have
-          thinned (fn [inward]
-                    (loop [now (judge inward) tried []]
-                      (if (nil? now)
-                        tried
-                        (let [others (keep #(judge (into (:inward now) %)) (along (:moves now)))]
-                          (recur (when (seq others) (apply min-key :surprise others)) (conj tried now))))))
-          ;; begins with all of them, with what it believes now, and with what
-          ;; seems to move here taken for the inside instead of the outside
-          all (thinned #{})
-          tried (concat all (thinned (:inward frame #{})) (mapcat thinned (distinct (map #(reduce into #{} (along (:moves %))) all))))
-          best (when (seq tried) (apply min-key :surprise tried))
-          ;; the same without a grid, where places are known by what is sensed
-          loose (loop [inward #{} left (set (remove #{::displacement/gap} actions)) tried []]
-                  (let [[f surprise] (replayed frame nil inward) tried (conj tried {:frame f :surprise surprise :inward inward})
-                        others (for [a (sort-by str left) :let [[_ surprise] (replayed frame nil (conj inward a))]] [surprise a])
-                        [other a] (when (next left) (apply min-key first others))]
-                    (if (and other (< (double other) (double surprise))) (recur (conj inward a) (disj left a) tried) tried)))
-          best (:frame (apply min-key :surprise (cond->> loose best (cons best))))]
-      (assoc best :next-fit (* 2 (long next-fit))))))
+    (let [try-it (fn [view] (let [[f surprise] (replayed frame view)] (assoc view :frame f :surprise surprise)))]
+      (assoc (:frame (shared (least (divisions frame try-it)) try-it)) :next-fit (* 2 (long next-fit))))))
 
 (defn observe
   "`action` led to `sensed`. Without an action the agent just came here, and
-  may find it as it was or not."
-  [{:keys [config] :as frame} action sensed]
-  (-> frame
-      (step action sensed)
-      (update :record #(let [r (conj % [action sensed])] (if (< (* 2 (long (:history config))) (count r)) (vec (take-last (:history config) r)) r)))
-      (update :steps inc)
-      understand))
+  may find it as it was or not. `from` is the place of the frame around this
+  one from which it is seen."
+  ([frame action sensed] (observe frame action sensed nil))
+  ([{:keys [config] :as frame} action sensed from]
+   (-> frame
+       (step action sensed from)
+       (update :record #(let [r (conj % [action sensed from])] (if (< (* 2 (long (:history config))) (count r)) (vec (take-last (:history config) r)) r)))
+       (update :steps inc)
+       understand)))
 
 (defn outline
-  "The frame as places and what is inside of them."
-  [{:keys [places moves]}]
-  {:places (count places) :dimensions (:dimensions moves) :inside (vec (keep (comp #(some-> % outline) :inside) (vals places)))})
+  "The frame as places and the frames they show, `:shown-at` how many."
+  [{:keys [places moves things]}]
+  {:places (count places) :dimensions (:dimensions moves)
+   :inside (vec (for [[id thing] (sort-by (comp str key) things)]
+                  (assoc (outline thing) :shown-at (count (filter #(= id (:thing %)) (vals places))))))})
