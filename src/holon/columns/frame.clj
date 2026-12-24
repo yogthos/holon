@@ -35,6 +35,7 @@
 
 (def defaults
   {:first-fit 48    ; steps after which a frame tries to find out what actions do
+   :ahead 1         ; levels of frames inside that are thought through to judge a view. Each thinks for itself later
    :history 2048})  ; and most of them it keeps
 
 (defn make-frame
@@ -274,26 +275,37 @@
                        (try-it (assoc (view-of best) :as (assoc (update-vals (or as {}) #(if (= b %) a %)) a a b a)))))]
     (if (and other (< (double (:surprise other)) (double (:surprise best)))) (recur other try-it) best)))
 
+(declare best-view)
+
+(defn- gain
+  "How much less surprised the frame is with its best view. `known` holds what
+  was found before: the same steps are the same frame, wherever it is seen from."
+  [{:keys [record] :as frame} ahead known]
+  (let [froms (zipmap (distinct (map #(if (map? %) (:from %) (nth % 2)) record)) (range))
+        k [ahead (view-of frame) (mapv #(if (map? %) (update % :from froms) (update % 2 froms)) record)]]
+    (or (get @known k) (let [g (:gain (best-view frame ahead known))] (swap! known assoc k g) g))))
+
 (defn- best-view
   "The way to see this frame with which it would have been surprised least,
   and `:gain`, how much less than with the present one. The frames in it count
   with their own best view: what a thing is in itself must not speak against
   the way it was told apart from what is around it."
-  [frame]
+  [{:keys [record] :as frame} ahead known]
   (let [try-it (fn [view enough] (let [[f surprise] (replayed (assoc-in frame [:config :trying?] true) view enough)] (assoc view :frame f :surprise surprise)))
         now (try-it (view-of frame) nil)
-        ;; to tell things apart has to be better than not to
+        ;; to tell things apart has to be better than not to, by what it takes to say how
         plain (:surprise (try-it {:moves nil :inward #{}} nil))
+        named (Math/log (inc (count (set (map first (sensed-in record))))))
         try-it (memoize #(try-it % plain))
-        inner (fn [seen] (filter #(<= (long (:first-fit (:config %))) (long (:steps %))) (vals (:things (:frame seen)))))
+        inner (fn [seen] (when (pos? (long ahead)) (filter #(<= (long (:first-fit (:config %))) (long (:steps %))) (vals (:things (:frame seen))))))
         at-best (fn [seen] (reduce - (:surprise seen) (map #(- (double (second (replayed % (view-of %) nil))) (unavoidable %)) (inner seen))))
         views (distinct (cons now (divisions frame try-it)))
-        deep (fn [seen] (assoc seen :deep (reduce - (:surprise seen) (map (comp :gain best-view) (inner seen)))))
+        deep (fn [seen] (assoc seen :deep (reduce - (:surprise seen) (map #(gain % (dec (long ahead)) known) (inner seen)))))
         best (reduce (fn [best seen]
                        (if (and best (<= (double (:deep best)) (double (at-best seen))))
                          best
                          (let [seen (deep seen)] (if (and best (<= (double (:deep best)) (double (:deep seen)))) best seen))))
-                     nil (sort-by :surprise (filter #(<= (double (:surprise %)) (double plain)) views)))
+                     nil (sort-by :surprise (filter #(<= (+ (double (:surprise %)) (* (count (:inward %)) named)) (double plain)) views)))
         together (shared best try-it)]
     (assoc together :gain (- (double (:surprise now)) (- (double (:deep best)) (- (double (:surprise best)) (double (:surprise together))))))))
 
@@ -303,7 +315,7 @@
   [{:keys [steps next-fit config] :as frame}]
   (if (or (:trying? config) (< (long steps) (long next-fit)))
     frame
-    (assoc (first (replayed frame (best-view frame) nil)) :next-fit (* 2 (long next-fit)))))
+    (assoc (first (replayed frame (best-view frame (:ahead config) (atom {})) nil)) :next-fit (* 2 (long next-fit)))))
 
 (defn observe
   "`action` led to `sensed`. Without an action the agent just came here, and
