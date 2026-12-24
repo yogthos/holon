@@ -39,7 +39,8 @@
   Nothing says which actions are moves in which frame, or which places show
   the same one. Of the ways to see it, a frame takes the one with which it
   would have been surprised least by what it sensed."
-  (:require [holon.columns.displacement :as displacement]))
+  (:require [holon.columns.displacement :as displacement]
+            [holon.free-energy :as fe]))
 
 (def defaults
   {:first-fit 48    ; steps after which a frame tries to find out what actions do
@@ -197,10 +198,9 @@
     (vec (take rivals (take-while #(<= (double (second %)) most) sorted)))))
 
 (defn- together
-  "How surprising it is that one of the outcomes happened."
+  "How surprising it is that one of the outcomes happened: their free energy."
   ^double [outcomes]
-  (let [least (double (second (first outcomes)))]
-    (- least (Math/log (reduce + 0.0 (map #(Math/exp (- least (double (second %)))) outcomes))))))
+  (- (double (fe/log-sum-exp (map (comp - second) outcomes)))))
 
 (defn- next-outcomes [config believed [action sensed from] unknown]
   (likely config (mapcat (fn [[frame c]] (map (fn [[f c']] [f (+ (double c) (double c'))]) (outcomes frame action sensed from unknown))) believed)))
@@ -347,10 +347,10 @@
   speaks for. nil if that is not known."
   [{:keys [rivals]} action]
   (when (seq rivals)
-    (let [least (double (second (first rivals)))
-          votes (reduce (fn [votes [f c]] (update votes (guess f action nil) (fnil + 0.0) (Math/exp (- least (double c))))) {} rivals)
-          [look weight] (apply max-key val votes)]
-      (when (< (* 0.5 (double (reduce + (vals votes)))) (double weight)) look))))
+    (let [votes (reduce (fn [votes [look p]] (update votes look (fnil + 0.0) p)) {}
+                        (map (fn [[f _] p] [(guess f action nil) p]) rivals (fe/belief (map (comp - second) rivals))))
+          [look p] (apply max-key val votes)]
+      (when (< 0.5 (double p)) look))))
 
 (defn observe
   "`action` led to `sensed`. Without an action nothing is known of how the
