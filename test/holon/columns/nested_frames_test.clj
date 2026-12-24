@@ -165,11 +165,11 @@
 (def ^:private not-yet
   "What does not work yet, as {behaviour #{[kind seed]}}. These have to fail:
   one that starts to work has to come off the list."
-  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:things 33]}
+  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:things 33]}
    :place-known #{[:house 32] [:mixed 31]}
    :rare-ways #{[:things 31] [:things 33]}
    :thought #{[:mixed 31]}
-   :sent #{[:things 33] [:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
+   :sent #{[:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
@@ -326,3 +326,8 @@
         (is (seq before))
         (is (<= 0.8 (share after before)) "the ways are still known")
         (is (every? before after) "and lead to where they did")))))
+
+(deftest a-first-guess-may-be-odd
+  ;; with little to go by it takes some action for a turn, and does not know
+  ;; yet how the headings lie to each other. Nothing can be drawn from that
+  (is (seq (:log (live :things 113 {:steps 100})))))

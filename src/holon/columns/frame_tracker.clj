@@ -983,17 +983,22 @@
 
 (defn- keep-left
   "The agent is at `best`, and sure of it now. So what it noted on the way in
-  frames that are not known, and has left since, are maps of their own."
-  [{:keys [positions trail now] :as tracker} {:keys [frame at left]}]
-  (reduce (fn [t {:keys [notes] :as mine}]
-            (let [;; what it did up to the step by which it left
-                  then (vec (drop-last (- (long now) (long (:now mine))) trail))
-                  {:keys [places] :as kept} (leave-map (assoc (in-moves t nil) :trail then) [(dissoc mine :now)])]
-              ;; the maps may have been joined, and that place be on another one now
-              (if (contains? (get places frame) (place-key at))
-                (assoc (in-moves kept frame) :positions positions :trail trail)
-                t)))
-          tracker (when frame left)))
+  frames that are not known, and has left since, are maps of their own.
+  Returns the tracker and `best`: maps may be joined, and then it is on
+  another one."
+  [{:keys [trail now search] :as tracker} {:keys [frame left] :as best}]
+  (if-not (and frame (seq left))
+    [tracker best]
+    (let [positions (:positions tracker)
+          {[[frame at] & outer] :outer :as tracker}
+          (reduce (fn [t {:keys [notes] :as mine}]
+                    ;; what it did up to the step by which it left
+                    (let [then (vec (drop-last (- (long now) (long (:now mine))) trail))]
+                      (leave-map (assoc (in-moves t nil) :trail then) [(dissoc mine :now)])))
+                  ;; its place goes along with those around it if maps are joined
+                  (update tracker :outer #(cons [frame (:at best)] %)) left)]
+      [(assoc (in-moves tracker frame) :positions positions :search search :trail trail :outer outer)
+       (assoc best :frame frame :at at)])))
 
 (declare search-from)
 
@@ -1059,14 +1064,15 @@
                                 :steps (if (= places (count notes)) (inc (long steps)) 0)})]
     (cond
       found
-      (let [tracker (cond-> (in-frame tracker (:frame found) (:at found))
-                      (contains? found :outer) (assoc :outer (:outer found)))
+      (let [tracker (cond-> tracker (contains? found :outer) (assoc :outer (:outer found)))
+            [tracker found] (if learn? (keep-left tracker found) [tracker found])
+            tracker (in-frame tracker (:frame found) (:at found))
             learner (:learner tracker)
             ;; what was noted against the frame while following it
             tracker (absorb tracker found [(pop (displacement/origin learner)) 0] learn?)
             relation (when (and certain? (not (:left found)) (comparable? tracker nil (:frame tracker))) (displacement/relation learner (:at mine) (:at (first (:positions tracker)))))]
         (cond-> (if relation (absorb tracker mine relation learn?) tracker)
-          learn? (-> link-back (keep-left found))))
+          learn? link-back))
 
       (and learn?
            ;; if this is a known frame after all, the two are merged later
@@ -1225,6 +1231,7 @@
         tracker (cond-> tracker
                   (and learn? best (settled? tracker positions)) (learn-ways [(:frame tracker) (:at (first positions))] after action (not= sensed (:sensed tracker)))
                   gone? (assoc :outer (:outer best)))
+        [tracker best] (if (and learn? (settled? tracker after)) (keep-left tracker best) [tracker best])
         from [frame (:at (first positions))]
         known-link (when best (link tracker frame (place-key (second from)) action))
         crossed (when (and known-link (= [(first known-link) (place-key (second known-link))] [(:frame best) (place-key (:at best))]))
@@ -1251,7 +1258,7 @@
           (search (in-notes tracker before) action sensed learn?)
           (search (in-notes tracker best) nil sensed learn?)))
       (settled? tracker after)
-      (-> (cond-> tracker learn? (keep-left best))
+      (-> tracker
           (assoc :positions [(cond-> (dissoc best :outer :left) learn? (assoc :notes {} :walls {}))])
           (update-in [:extent frame :steps] inc)
           (absorb best [(pop (displacement/origin there)) 0] learn?)

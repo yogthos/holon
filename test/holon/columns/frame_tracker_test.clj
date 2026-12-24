@@ -381,10 +381,11 @@
     (is (not (fits? (place 0) food)))))
 
 (deftest the-place-in-the-outer-frame-is-kept
+  ;; in 18 two maps are joined at the moment it is sure to be back on one
   ;; Frame 0 holds 1 and 2, and both of those hold 3. It may be a table with
   ;; things on it, or functions that call others. `:in` and `:out` are actions
   ;; like any other, nothing says that they lead to another frame.
-  (doseq [seed [12 14]]
+  (doseq [seed [12 14 18]]
     (let [{:keys [r] :as world} (make-world seed {:rooms 4 :sides [4 4] :pool 60})
           moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}
           names [:a :b :c :d :in :out]
