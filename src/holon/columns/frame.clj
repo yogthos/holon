@@ -44,17 +44,17 @@
   "What the agent would sense in this frame where it is, or after `action`.
   nil if that is not known."
   ([{:keys [at] :as frame}] (seen-at (place-at frame at)))
-  ([{:keys [at links moves] :as frame} action]
+  ([{:keys [at links moves inward] :as frame} action]
    (let [{:keys [inside walls] :as here} (place-at frame at)
          to (when (and moves (not (displacement/way? moves action))) (displacement/after moves at action))]
      (cond
        (nil? here) nil
        (and to (not= (place-key to) (place-key at)))
        (if (contains? walls action) (seen-at here) (seen-at (place-at frame to)))
-       (contains? links [(place-key at) action]) (seen-at (place-at frame (get links [(place-key at) action])))
+       (and (contains? links [(place-key at) action]) (not (contains? inward action))) (seen-at (place-at frame (get links [(place-key at) action])))
        inside (expected inside action)
        ;; it does nothing in this frame, and there is no other here
-       moves (seen-at here)))))
+       (or moves (contains? inward action)) (seen-at here)))))
 
 (defn- sense-at
   "The agent is at the place `at` and senses `sensed` there, after `action` if
@@ -71,17 +71,17 @@
 
 (defn- step
   "Where `action` led in this frame."
-  [{:keys [at moves links] :as frame} action sensed]
+  [{:keys [at moves inward] :as frame} action sensed]
   (let [k (place-key at)
         to (when (and moves at action (not (displacement/way? moves action))) (displacement/after moves at action))]
     (cond
       ;; it does not know yet what actions do: a place is what it looks like
-      (nil? moves)
+      (and (nil? moves) (not (and (some? at) (contains? inward action))))
       (let [to (or (some (fn [[k p]] (when (= sensed (seen-at p)) k)) (sort-by (comp str key) (:places frame))) (count (:places frame)))]
         (cond-> (sense-at frame to nil sensed)
           (and action (some? at)) (assoc-in [:links [k action]] to)))
 
-      (or (nil? to) (= (place-key to) k)) (sense-at frame (or at (displacement/origin moves)) action sensed)
+      (or (nil? to) (= (place-key to) k)) (sense-at frame (if (some? at) at (displacement/origin moves)) action sensed)
 
       ;; nothing changed, and that is not what is there: the way is blocked
       (and (= sensed (seen-at (place-at frame at))) (not= sensed (some-> (place-at frame to) seen-at)))
@@ -94,7 +94,7 @@
   surprising what it sensed would have been then: the sum of -log p. What it
   has no place for yet could be anything it knows. A map that has to learn the
   same thing more than once is surprised more often."
-  [{:keys [record] :as frame} moves]
+  [{:keys [record] :as frame} moves inward]
   (let [looks (double (inc (count (set (map second record))))) hit 0.97]
     (reduce (fn [[f surprise] [action sensed]]
               (let [guess (when action (expected f action))]
@@ -104,7 +104,7 @@
                           (nil? guess) (Math/log looks)
                           (= guess sensed) (- (Math/log hit))
                           :else (- (Math/log looks) (Math/log (- 1.0 hit)))))]))
-            [(assoc frame :moves moves :places {} :links {} :at (when moves (displacement/origin moves))) 0.0]
+            [(assoc frame :moves moves :inward inward :places {} :links {} :at (when moves (displacement/origin moves))) 0.0]
             record)))
 
 (defn- along
@@ -130,7 +130,7 @@
     frame
     (let [sensed (mapv second record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
           fit-without (fn [inward] (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {}))
-          judge (memoize (fn [inward] (when-let [moves (fit-without inward)] (let [[f surprise] (replayed frame moves)] {:frame f :surprise surprise :inward inward :moves moves}))))
+          judge (memoize (fn [inward] (when-let [moves (fit-without inward)] (let [[f surprise] (replayed frame moves inward)] {:frame f :surprise surprise :inward inward :moves moves}))))
           ;; one group after the other goes, down to none: that two have to go may
           ;; only show when both have
           thinned (fn [inward]
@@ -144,8 +144,13 @@
           all (thinned #{})
           tried (concat all (thinned (:inward frame #{})) (mapcat thinned (distinct (map #(reduce into #{} (along (:moves %))) all))))
           best (when (seq tried) (apply min-key :surprise tried))
-          [as-is surprise] (replayed frame nil)
-          best (if (and best (< (double (:surprise best)) (double surprise))) (assoc (:frame best) :inward (:inward best)) as-is)]
+          ;; the same without a grid, where places are known by what is sensed
+          loose (loop [inward #{} left (set (remove #{::displacement/gap} actions)) tried []]
+                  (let [[f surprise] (replayed frame nil inward) tried (conj tried {:frame f :surprise surprise :inward inward})
+                        others (for [a (sort-by str left) :let [[_ surprise] (replayed frame nil (conj inward a))]] [surprise a])
+                        [other a] (when (next left) (apply min-key first others))]
+                    (if (and other (< (double other) (double surprise))) (recur (conj inward a) (disj left a) tried) tried)))
+          best (:frame (apply min-key :surprise (cond->> loose best (cons best))))]
       (assoc best :next-fit (* 2 (long next-fit))))))
 
 (defn observe
