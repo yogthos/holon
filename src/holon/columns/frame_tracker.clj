@@ -406,12 +406,14 @@
 (defn- likely
   "Best first, without positions that are clearly worse than the best, or than
   being somewhere else altogether, which has odds of zero. Confidence is
-  limited to `most`, so that a jump is noticed however long all went well."
-  [{:keys [config]} positions most limit]
+  limited to `most`, so that a jump is noticed however long all went well.
+  One place in two states of the world is one place, and counts as it is in the
+  likelier state: often nothing around can tell whether a door is open."
+  [{:keys [config] :as tracker} positions most limit]
   (when (seq positions)
     (let [best (double (reduce max (map :lead positions)))
           excess (max 0.0 (- (double (reduce max (map :odds positions))) (double most)))
-          where (juxt :frame (comp place-key :at))
+          where (fn [{:keys [frame at]}] [frame (cond-> (place-key at) (:state? (moves-in tracker frame)) pop)])
           kept (->> positions
                     (map #(update % :odds - excess))
                     (remove #(or (neg? (double (:odds %))) (< (double (:lead %)) (- best (double (:sure config))))))
@@ -498,6 +500,23 @@
      (when way?
        [{:to [nil (displacement/origin learner)] :p (* left gone (- 1.0 p-back)) :outer inside :across? true}]))))
 
+(defn- unseen-change
+  "The state of the world may be another one than was thought: something else
+  changed it, or an action did and it could not be seen. Where that can be told, as
+  `position` shows what was sensed to look like in another state and not in
+  this one, gives the position in that state. How likely it is was learned."
+  [{:keys [places flips] :as tracker} {:keys [frame at] :as position} sensed]
+  (when-let [others (and frame (seq (displacement/in-every-state (moves-in tracker frame) at)))]
+    (let [look #(get-in places [frame (place-key %) :sensed]) now (look at) [met flipped] (or flips [0 0])
+          p (/ (+ 1.0 (double flipped)) (+ 2.0 (double met)))]
+      (for [other others :let [there (look other)]
+            :when (and now there (not (fits? tracker now there)))
+            :let [as-now? (fits? tracker now sensed) as-there? (fits? tracker there sensed)]
+            :when (not= as-now? as-there?)]
+        (if as-now?
+          (assoc position :flipped 0 :flip-odds (Math/log (- 1.0 p)))
+          (assoc position :at other :flipped 1 :flip-odds (+ (Math/log p) (Math/log (/ (double (get-in tracker [:config :hit])) (chance tracker there))))))))))
+
 (defn- next-positions
   "Where the agent may be after `action`, given that it may have been at
   `position`, see `leads-to`. What was noted in a frame that is not known is
@@ -505,7 +524,13 @@
   [tracker expect {:keys [frame at notes] :as position} action sensed]
   (let [here [frame (place-key at)] changed? (not= sensed (:sensed tracker))]
     (for [{:keys [to p outer across?]} (leads-to tracker position action changed?)
-          {:keys [frame at] :as next} (positions-by tracker expect position action sensed to)
+          moved (positions-by tracker expect position action sensed to)
+          {:keys [frame at] :as next} (cons moved (for [{:keys [flipped flip-odds] :as other} (unseen-change tracker moved sensed) :when (= 1 flipped)]
+                                                    ;; seen from before this step, as what is there was held against it
+                                                    (-> (dissoc other :flip-odds)
+                                                        (update :notes dissoc (place-key (:at moved)))
+                                                        (assoc :lead (+ (double (:lead position)) (double flip-odds))
+                                                               :odds (+ (double (:odds position)) (double flip-odds))))))
           :let [there [frame (place-key at)]]]
       (cond-> (update next :lead + (Math/log (max 1.0e-9 (double p))))
         (and across? (or (nil? frame) (not= there here))) (assoc :outer outer)
@@ -1304,6 +1329,11 @@
         tracker (cond-> tracker best (in-moves frame))
         there (:learner tracker)
         new? (and best (not (contains? (get-in tracker [:places frame]) (place-key (:at best)))))
+        tracker (if (and learn? best (settled? tracker after))
+                  (if (:flipped best)
+                    (update tracker :flips (fn [[met n]] [(inc (long (or met 0))) (inc (long (or n 0)))]))
+                    (if (seq (unseen-change tracker best sensed)) (update tracker :flips (fn [[met n]] [(inc (long (or met 0))) (long (or n 0))])) tracker))
+                  tracker)
         tracker (if-let [there (when (and new? learn? (settled? tracker after) (:frame best)) (in-other-state tracker frame (:at best)))]
                   (update tracker :states (fn [[met same]] [(inc (long (or met 0))) (+ (long (or same 0)) (if (fits? tracker (:sensed there) sensed) 1 0))]))
                   tracker)]
@@ -1325,7 +1355,7 @@
           (search (in-notes tracker best) nil sensed learn?)))
       (settled? tracker after)
       (-> tracker
-          (assoc :positions [(cond-> (dissoc best :outer :left) learn? (assoc :notes {} :walls {}))])
+          (assoc :positions [(cond-> (dissoc best :outer :left :flipped) learn? (assoc :notes {} :walls {}))])
           (update-in [:extent frame :steps] inc)
           (absorb best [(pop (displacement/origin there)) 0] learn?)
           (as-> t
