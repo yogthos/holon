@@ -88,7 +88,7 @@
         t0 (ft/observe (ft/make-tracker) nil (see start))]
     (loop [i 0 at start t t0 was {(:now t0) (first start)} log []]
       (if (= i steps)
-        {:world w :see see :names names :tracker t :was was :log log :at at}
+        {:kind kind :seed seed :world w :see see :names names :tracker t :was was :log log :at at}
         (let [action (actions (rng/next-int! r (count actions)))
               to (go w at action)
               t (ft/observe t (names action) (see to))
@@ -118,17 +118,25 @@
   [{:keys [tracker was]}]
   (for [[id places] (:places tracker) [_ {:keys [at when]}] places] [id (was when) at]))
 
+(defn- framed
+  "[frame place-in-the-world pose] for all places, with the smallest frame that
+  the agent has them in: a part of a map if it has any, or else the map."
+  [{:keys [tracker was]}]
+  (for [[id places] (:places tracker) [k {:keys [at when]}] places] [[id (get-in tracker [:inner id k])] (was when) at]))
+
 (defn- apart
-  "Of the pairs of places on one map, the share that are of one frame."
+  "Of the pairs of places in one frame of the agent, the share that are of one
+  frame of the world."
   [life]
-  (let [ps (vec (mapped life))]
+  (let [ps (vec (framed life))]
     (share (fn [[[_ a] [_ b]]] (= (first a) (first b)))
            (for [i (range (count ps)) j (range i) :let [x (ps i) y (ps j)] :when (= (first x) (first y))] [x y]))))
 
 (defn- together
-  "Of the pairs of places of one frame, the share that are on one map."
+  "Of the pairs of places of one frame of the world, the share that are in one
+  frame of the agent."
   [life]
-  (let [ps (vec (mapped life))]
+  (let [ps (vec (framed life))]
     (share (fn [[[a] [b]]] (= a b))
            (for [i (range (count ps)) j (range i) :let [x (ps i) y (ps j)] :when (= (first (second x)) (first (second y)))] [x y]))))
 
@@ -155,7 +163,7 @@
 
 (defn- report [kind seed life]
   (let [steps (later life) crossing (filter #(not= (first (:from %)) (first (:to %))) steps)]
-    (println "frames" kind "seed" seed "maps" (mapv count (vals (:places (:tracker life))))
+    (println "frames" kind "seed" seed "maps" (mapv count (vals (:places (:tracker life)))) "parts" (mapv #(vec (vals (frequencies (vals %)))) (vals (:inner (:tracker life))))
              "apart" (format "%.2f" (apart life)) "together" (format "%.2f" (together life)) "dimensions" (dimensions-of life)
              "knows" (format "%.2f" (share :knows? steps)) "after crossing" (format "%.2f" (share :knows? crossing)) "of" (count crossing)
              "| guesses" (format "%.2f" (share :guess? steps)) "after crossing" (format "%.2f" (share :guess? crossing)) "| sure and wrong" (count (filter :wrong? steps)))))
@@ -165,7 +173,8 @@
 (def ^:private not-yet
   "What does not work yet, as {behaviour #{[kind seed]}}. These have to fail:
   one that starts to work has to come off the list."
-  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:things 33]}
+  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 32] [:mixed 31] [:things 33]}
+   :scales #{[:house 32]}
    :place-known #{[:house 32] [:mixed 31]}
    :rare-ways #{[:things 31] [:things 33]}
    :thought #{[:mixed 31]}
@@ -197,12 +206,43 @@
 (deftest every-frame-has-a-map-of-its-own
   (each :own-map [:things :calls :mixed :house :anywhere] {}
         (fn [life]
-          (is (<= 0.95 (apart life)) "a map holds one frame")
-          (is (<= 0.95 (together life)) "a frame is on one map"))))
+          (is (<= 0.95 (apart life)) "a frame of the agent is one of the world")
+          (is (<= 0.95 (together life)) "and the other way round"))))
 
 (deftest one-frame-is-not-cut-up
   ;; the control: what tells rooms apart must not cut a room that is open
   (each :whole [:open] {} (fn [life] (is (<= 0.95 (together life))))))
+
+(defn- walked
+  "Goes on from a life at random. For each step: whether the agent changed
+  room, whether it thinks it did, and whether it thinks it is still in the
+  same house. Steps after which it is not sure where it is are left out."
+  [{:keys [world see names tracker at]} steps]
+  (let [r (rng/make-rng 7) actions (vec (sort (keys names)))]
+    (loop [i 0 t tracker at at out []]
+      (if (= i steps)
+        out
+        (let [a (actions (rng/next-int! r (count actions))) to (go world at a)
+              before (ft/whereabouts t) t (ft/observe t (names a) (see to)) after (ft/whereabouts t)]
+          (recur (inc i) t to
+                 (cond-> out
+                   (and before after) (conj [(not= (first (first at)) (first (first to))) (not= (first before) (first after)) (= (last before) (last after))]))))))))
+
+(deftest the-agent-is-in-a-room-and-in-the-house
+  ;; at the same time. Going to another room changes the one and not the other
+  (each :scales [:house] {}
+        (fn [life]
+          ;; learning changes a model in place, so this one is not shared
+          (let [steps (walked (live (:kind life) (:seed life) {}) 1000)]
+            (println "  room" (:seed life) "changes" (count (filter first steps)) "noticed" (count (filter (fn [[is thinks]] (and is thinks)) steps))
+                     "imagined" (count (filter (fn [[is thinks]] (and thinks (not is))) steps)) "of" (count steps))
+            (is (= 2 (count (ft/whereabouts (:tracker life)))) "a room, and the house")
+            (is (< 10 (count (filter first steps))))
+            (is (<= 0.95 (share second (filter first steps))) "it notices going to another room")
+            (is (<= (count (filter (fn [[is thinks]] (and thinks (not is))) steps)) 10) "and does not imagine it")
+            (is (every? peek steps) "the house stays the same"))))
+  ;; one room is not a room in a house
+  (is (= 1 (count (ft/whereabouts (:tracker (lived :open 31 {})))))))
 
 (deftest a-frame-has-the-dimensions-of-its-own-relations
   (each :own-dimensions [:things] {} (fn [life] (is (every? #{2} (vals (dimensions-of life))))))
