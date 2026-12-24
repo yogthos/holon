@@ -99,13 +99,14 @@
   these places, {place count}, of `all` places looks were met at. A look is
   taken by one place after the other, the more easily the more have it. And a
   place that has shown it shows it again. So it is unlikely that one place
-  shows one thing or another by chance. (This is a hierarchical Dirichlet
+  shows one thing or another by chance. Any look is new once, which is as
+  surprising as there are places it could be instead. (This is a hierarchical Dirichlet
   process: Teh et al. 2006, doi 10.1198/016214506000000302.)"
   ^double [rates all {:keys [n inputs]} at]
   (reduce-kv (fn [sum input rate]
                (let [c (long (get inputs input 0))]
                  (+ (double sum) (fe/log-evidence [c (- (long n) c)] [rate (- 1.0 (double rate))]))))
-             (+ (- (log-factorial (dec (count at))) (* (count at) (Math/log (double all))))
+             (+ (- (log-factorial (dec (count at))) (* (inc (count at)) (Math/log (double all))))
                 (double (reduce + 0.0 (map #(log-factorial (dec (long %))) (vals at)))))
              rates))
 

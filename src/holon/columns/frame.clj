@@ -458,7 +458,7 @@
   [{:keys [next-fit steps known sensations record config] :as frame}]
   (if (< (long steps) (long next-fit))
     (understand frame)
-    (let [[known names] (looks/reconsider known sensations (mapv second record) (:trail frame))]
+    (let [[known names] (looks/reconsider known sensations (mapv second record) (mapv first (:trail frame)))]
       (understand (assoc frame :known known :record (mapv (fn [[action _ from] sensed look] [action look from (looks/doubts known sensed look (:margin config))]) record sensations names))))))
 
 (defn observe
