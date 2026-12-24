@@ -757,9 +757,23 @@
                                 (or instead? new?) (learn-place frame to sensed seen)
                                 new? (assoc-in [:extent frame :steps] 0))))
                           tracker (sort-by key notes))
+          ;; notes of a map that is not known do not say where a connected frame
+          ;; stood, but what was sensed there does
+          seen-as (fn [t to at]
+                    (when-let [inner (:inner (placed t to))]
+                      (when-let [look (get-in notes [(place-key at) :sensed])]
+                        (let [as (filterv (fn [[_ l]] (fits? t l look)) (:looks inner))]
+                          (when (= 1 (count as)) (ffirst as))))))
+          tracker (reduce (fn [t [_ {:keys [at]}]]
+                            (let [to (there at) {:keys [inner]} (placed t to) h (when inner (seen-as t to at))]
+                              (if h
+                                (stand t (:thing inner) (mod (- (long h) (long (:from inner))) (long (get-in learner [:inside :headings] 1))))
+                                t)))
+                          tracker (sort-by (comp #(or % 0) :when val) notes))
           tracker (reduce (fn [t [_ {:keys [at action blocked? stood]}]]
-                            (let [to (there at)]
-                              (if (placed t to) (map-wall t frame (place-key to) action blocked? stood) t)))
+                            (let [to (there at) place (placed t to) stood (or stood (seen-as t to at))]
+                              ;; if that can not be told, it says nothing
+                              (if (and place (or stood (not (:inner place)))) (map-wall t frame (place-key to) action blocked? stood) t)))
                           tracker (sort-by (comp str key) walls))
           grown (count (get-in tracker [:places frame]))
           together (remove (set (keys known)) (keys (get-in tracker [:places frame])))
@@ -1404,7 +1418,9 @@
                                                                                        (-> (dissoc m [id k a]) (assoc [id k a 0] l [id k a by] l)) m))
                                                            links links)))
                         (assoc-in [:things thing] {:now by})
-                        (update-in (into [:places] place) assoc :sensed sensed :inner {:thing thing :from 0 :looks {0 before by sensed} :blocks {}})))
+                        ;; the walls known so far were met while it stood where it did before
+                        (update-in (into [:places] place)
+                                   #(assoc % :sensed sensed :walls {} :inner {:thing thing :from 0 :looks {0 before by sensed} :blocks {0 (or (:walls %) {})}}))))
                   tracker)
         {:keys [thing] :as inner} (get-in tracker [:places id k :inner])]
     (if-not inner
