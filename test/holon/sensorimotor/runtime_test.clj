@@ -2835,8 +2835,8 @@
                    :need-values {:health 0.1 :ammo 1.0}
                    :transition {:action action :state 0 :next-state 0 :outcome 0}}))
       (assoc-in [:config :consolidation] (merge {:enabled? true} consolidation))
-      (assoc-in [:config :reference-frame-fn]
-                (fn [ctx] (if (<= (get-in ctx [:env-result :env :step]) 4) :room-a :room-b)))))
+      (assoc-in [:config :reference-frames-fn]
+                (fn [ctx] (if (<= (get-in ctx [:env-result :env :step]) 4) [:room-a] [:room-b])))))
 
 (deftest leaving-a-reference-frame-saves-what-was-learned-there
   (let [replayed (atom [])
@@ -2855,6 +2855,32 @@
             "the first step in room B starts the new context")
         (is (nil? (:quiet-reason (state 6))))
         (is (= 3 (count (get-in (state 7) [:pending 0 :steps]))))))))
+
+(deftest only-the-frames-that-were-left-are-saved
+  ;; three steps in the room, two in its cupboard, two in the room again, and
+  ;; then another room of the same house
+  (let [frames (fn [i] (cond (<= i 3) [:room :house] (<= i 5) [:cupboard :room :house] (<= i 7) [:room :house] :else [:other-room :house]))
+        replayed (atom [])
+        original tm/replay-trajectory
+        opts (assoc-in (two-room-opts {}) [:config :reference-frames-fn] (fn [ctx] (frames (get-in ctx [:env-result :env :step]))))]
+    (with-redefs [tm/replay-trajectory
+                  (fn [tm trajectory opts]
+                    (swap! replayed conj [(:reference-frame trajectory) (count (:steps trajectory))])
+                    (original tm trajectory opts))]
+      (let [steps (vec (reductions (fn [runtime _]
+                                     (reset! replayed [])
+                                     (let [runtime (rt/step runtime)] (assoc runtime ::replayed @replayed)))
+                                   (rt/make-runtime opts) (range 9)))
+            state (fn [i] (:consolidation (steps i)))
+            waiting (fn [i] (mapv (fn [t] [(:reference-frame t) (count (or (:steps t) [t]))]) (:pending (state i))))
+            closed (keep-indexed (fn [i r] (when (= :frame-change (get-in r [:consolidation :quiet-reason])) i)) steps)]
+        (is (= [6 8] closed) "going into the cupboard is not leaving the room")
+        (is (= [[:room 3] [:cupboard 2]] (waiting 5)))
+        (is (= [[:cupboard 2]] (::replayed (steps 6))) "coming out closes the cupboard only")
+        (is (= [[:room 3] [:room 2]] (waiting 7)) "steps before and after it did not follow each other")
+        (is (= #{:room :other-room} (set (map first (concat (waiting 7) (waiting 8))))))
+        (is (= [[:other-room 1]] (waiting 8)))
+        (is (= #{[:room 2] [:room 3]} (set (remove #(= :cupboard (first %)) (::replayed (steps 8))))) "the whole visit to the room")))))
 
 (deftest saving-a-frame-does-not-disturb-the-running-sequence
   (let [run (fn [consolidation]
@@ -2887,8 +2913,8 @@
     (is (some #{:reach} (map second (keys (get-in (peek states) [:consolidation :wing-statistics])))))))
 
 (deftest consolidation-keeps-working-over-many-frames
-  (let [opts (assoc-in (two-room-opts {}) [:config :reference-frame-fn]
-                       (fn [ctx] (quot (get-in ctx [:env-result :env :step]) 3)))
+  (let [opts (assoc-in (two-room-opts {}) [:config :reference-frames-fn]
+                       (fn [ctx] [(quot (get-in ctx [:env-result :env :step]) 3)]))
         reasons (map #(get-in % [:consolidation :quiet-reason])
                      (take 31 (iterate rt/step (rt/make-runtime opts))))]
     (is (= 10 (count (filter #{:frame-change} reasons))))))
@@ -2906,7 +2932,7 @@
                        (recur (inc i) to (frame-tracker/observe t a (get-in halls [hall to])))))))
         trained (-> (frame-tracker/make-tracker {:minicolumns width}) (walk 0 5 900) (walk 0 20 700) (walk 1 5 700) (walk 1 20 700))
         opts (-> (two-room-opts {})
-                 (update :config dissoc :reference-frame-fn)
+                 (update :config dissoc :reference-frames-fn)
                  (assoc-in [:initial :frame-tracker] trained)
                  (update-in [:initial :htm] (fn [{:keys [params]}]
                                               (tm/sequence-memory (assoc params :column-count 150))))
