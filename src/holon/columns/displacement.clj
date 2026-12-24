@@ -392,23 +392,6 @@
            :turns turns :headings headings
            :dimensions dimensions :evidence evidence})))))
 
-(defn- fit-alike
-  "The same, if the moves do in every heading what they do in the others.
-  Then what `turns` is no direction but a state of the world, as whether a
-  door is open. It decides what is sensed and what is blocked, and not where
-  a step leads."
-  [sensed actions moving {:keys [max-return] :as config} {:keys [turns headings]}]
-  (let [movers (vec (remove turns moving))
-        table (when (seq movers) (net-moves sensed actions movers max-return))]
-    (when (seq table)
-      (when-let [{:keys [displacements] :as fitted} (fit-with sensed actions movers table config {:turns {} :headings 1})]
-        (assoc fitted :turns turns :headings headings :state? true
-               :displacements (into {} (mapcat (fn [[a v]]
-                                                 (cond (contains? turns a) nil
-                                                       (some #{a} movers) (for [h (range headings)] [[a h] v])
-                                                       :else [[a v]])))
-                                    displacements))))))
-
 (defn- explained
   "Evidence for the returns a fitted frame claims: how often paths lead back
   that should, pooled by their net number of moves. This does not depend on
@@ -464,7 +447,7 @@
                 worth #(if % (explained sensed actions moving base config %) 0.0)
                 ;; what it takes to name the actions that turn, and by how much
                 cost (fn [f] (* (inc (count (:turns f))) (Math/log (double (* (count moving) (long max-turn))))))
-                rated (for [g guesses f [(fit-with sensed actions moving plain config g) (fit-alike sensed actions moving config g)] :when f]
+                rated (for [g guesses f [(fit-with sensed actions moving plain config g)] :when f]
                         [(- (double (worth f)) (double (cost f))) f])
                 [best with] (when (seq rated) (apply max-key first rated))]
             (if (and with (> (double best) (double (worth without)))) with without)))))))
@@ -570,28 +553,6 @@
     (when (seq tried)
       (double (reduce + 0.0 (map #(return-evidence % base config) (vals tried)))))))
 
-(defn- state-instead
-  "The actions of `group` seem to lead into another frame. That claims nothing
-  about what they do, so it can not be wrong. If one of them is a state of the
-  world, see `fit-alike`, that explains more: it says what using it again leads
-  back to. Gives the frame with that state, if it explains the paths better by
-  more than it takes to name the action and the number of states."
-  [sensed actions group opts]
-  (let [config (merge defaults opts)
-        moving (moving-actions sensed actions (:moves config))
-        plain (net-moves sensed actions moving (:max-return config))
-        guesses (when (seq plain) (filter #(every? group (keys (:turns %))) (find-turns plain moving config)))]
-    (when (seq guesses)
-      (let [base (return-rate plain)
-            without (mapv #(if (contains? group %) ::gap %) actions)
-            others (vec (remove group moving))
-            as-way (if-let [f (fit-moves sensed without opts)] (explained sensed without others base config f) 0.0)
-            cost (Math/log (double (* (count moving) (long (:max-turn config)))))
-            rated (for [g guesses :let [f (fit-alike sensed actions moving config g)] :when f]
-                    [(- (double (explained sensed actions moving base config f)) cost) f])
-            [best f] (when (seq rated) (apply max-key first rated))]
-        (when (and f (> (double best) (double as-way))) f)))))
-
 (defn fit
   "Displacements from a record of sensations and the actions between them.
   Returns {:displacements {action vector} :dimensions :evidence}, or nil if
@@ -601,8 +562,7 @@
   Actions that change something but are no moves of the frame are its `:ways`:
   they lead into another frame, or out of this one. Paths do not go across
   them. `:known-ways` are those of other frames. They are taken for ways here
-  too, unless paths lead back over them. What seems to be a way may be a state
-  of the world instead, see `state-instead`."
+  too, unless paths lead back over them."
   [sensed actions {:keys [known-ways] :or {known-ways #{}} :as opts}]
   (let [config (merge defaults opts)]
     (loop [actions actions ways #{}]
@@ -625,9 +585,7 @@
                         ;; those that were never swapped
                         (some (fn [[e group]] (when (nil? e) (settle group true))) rated)))]
         (if group
-          (if-let [stateful (state-instead sensed actions group opts)]
-            (assoc stateful :ways (reduce disj (into ways (remove (set moving)) known-ways) (keys (:turns stateful))))
-            (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group)))
+          (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group))
           (some-> fitted (assoc :ways (into ways (remove (set moving)) known-ways))))))))
 
 ;; ---------------------------------------------------------------- over time
