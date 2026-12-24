@@ -187,7 +187,8 @@
 
 (defn- stand
   "The connected frame `thing` stands at `now`. What is seen and blocked at the
-  places connected to it is as it was when it stood there before."
+  places connected to it is as it was when it stood there before. What was
+  never tried since then is not known to be blocked."
   [{:keys [places] :as tracker} thing now]
   (if (= now (get-in tracker [:things thing :now]))
     tracker
@@ -198,7 +199,7 @@
                              (let [place (assoc-in place [:inner :blocks before] walls)]
                                (assoc place
                                       :sensed (get-in inner [:looks after] (:sensed place))
-                                      :walls (get-in place [:inner :blocks after] walls)))))))
+                                      :walls (get-in place [:inner :blocks after] {})))))))
             (assoc-in tracker [:things thing :now] now)
             (for [[id ps] places [k {:keys [inner] :as place}] ps :when (= thing (:thing inner))] [id k place]))))
 
