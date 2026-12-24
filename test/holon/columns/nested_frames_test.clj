@@ -178,7 +178,8 @@
    :place-known #{[:house 32] [:mixed 31]}
    :rare-ways #{[:things 31] [:things 33]}
    :thought #{[:mixed 31]}
-   :sent #{[:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
+   :own-dimensions #{[:mixed 33]}
+   :sent #{[:calls 32] [:house 32]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
@@ -265,6 +266,7 @@
         (is (< 500 (count steps)))
         (is (< 5 (count (filter first steps))))
         (is (every? (fn [[really thinks]] (= really thinks)) steps))))))
+
 (defn- tried-a-lot
   "Goes on from a life of `things`, and tries again and again to go in at one
   place, which now works at a `rate`. `elsewhere` says whether it leads to
