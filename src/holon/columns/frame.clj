@@ -143,42 +143,93 @@
 
 (defn- weigh [p outcomes] (map (fn [[frame c]] [frame (+ (double c) (cost p))]) outcomes))
 
+(defn- everything
+  "The frames in `things`, and those in them."
+  [things] (mapcat (fn [thing] (cons thing (everything (vals (:things thing))))) things))
+
+(defn- kinds
+  "Of the frames that are known, one of each kind, the one known best. None is
+  of a kind that it is a part of."
+  [known part-of]
+  (->> (everything known) (remove #(contains? part-of (:kind %))) (group-by :kind)
+       (sort-by (comp str key)) (map (fn [[_ alike]] (apply max-key :steps alike)))))
+
+(defn- seen-from
+  "All places a frame was seen from."
+  [{:keys [places things]}]
+  (into (set (mapcat (comp keys :looks) (vals places)))
+        ;; what is in it was seen from a place of it, seen from there
+        (comp (mapcat seen-from) (map first)) (vals things)))
+
+(defn- brought
+  "What is known of a frame that was seen `from` somewhere, for another one
+  like it that is seen from `to`."
+  [frame from to]
+  (let [now (fn now [x] (cond (= x from) to (vector? x) (let [[outer k] x outer' (now outer)] (when (some? outer') [outer' k]))))
+        bring (fn bring [{:keys [places things record] :as frame}]
+                (assoc frame
+                       :places (update-vals places (fn [place] (-> place
+                                                                   (update :looks #(into {} (keep (fn [[x look]] (when-let [x (now x)] [x look]))) %))
+                                                                   (update :walls #(into {} (keep (fn [[[x a] wall?]] (when-let [x (now x)] [[x a] wall?]))) %)))))
+                       :things (update-vals things bring)
+                       :record (mapv #(if (map? %) (update % :from (fn [x] (or (now x) x))) (update % 2 (fn [x] (or (now x) x)))) record)))]
+    (bring frame)))
+
+(defn- another
+  "The frames `known` that look like `look` at some place, brought to where the
+  agent sees that `from`, as [frame cost]. It may stand anywhere else than the
+  one it is like: it has a state of its own."
+  [known look from]
+  (for [known known
+        x (sort-by str (seen-from known))
+        :let [ks (filter #(= look (seen known % x)) (sort-by str (keys (:places known))))]
+        k ks]
+    [(-> (brought known x from) (assoc :at (get-in known [:places k :at])) (remember [nil look from]))
+     (Math/log (max 1 (count (:places known))))]))
+
 (defn- sense-at
   "The outcomes if the agent is at the place `at` and senses `sensed` there,
   after `action` if that did not bring it there. What was never sensed there
-  is as surprising as anything new (`unknown`). What does not look as it did
-  shows a frame."
-  [{:keys [config as things moves inward] :as frame} at action sensed from unknown]
-  (let [k (place-key at) {:keys [looks thing] :as place} (get-in frame [:places k]) look (get looks from)
+  is as surprising as anything new (`:unknown`), unless it is another one of
+  the frames that are `:known`. What does not look as it did shows a frame."
+  [{:keys [config as places things moves inward] :as frame} at action sensed from {:keys [unknown known part-of] :as memory}]
+  (let [k (place-key at) {:keys [looks thing] :as place} (get places k) look (get looks from)
         frame (-> frame (assoc :at at) (update :home #(if (some? %) % k)))
-        fresh #(cond-> (make-frame config)
+        fresh #(cond-> (assoc (make-frame config) :kind [from k])
                  ;; the first guess is that moves do there what they do here
                  (and moves (not (vector? at))) (assoc :moves moves :inward inward))
+        shows (fn [id inner] (-> frame (assoc-in [:places k] (-> (dissoc place :looks) (assoc :at at :thing id))) (assoc-in [:things id] inner)))
         within (fn [id inner]
-                 (for [[inner c] (outcomes inner action sensed [from k] unknown)]
-                   [(-> frame (assoc-in [:places k] (-> (dissoc place :looks) (assoc :at at :thing id))) (assoc-in [:things id] inner)) c]))]
+                 (for [[inner c] (outcomes inner action sensed [from k] (assoc memory :known (into (vec known) (vals (dissoc things id))) :part-of (conj (or part-of #{}) (:kind inner))))]
+                   [(shows id inner) c]))
+        like (fn [look] (when-not (or thing (contains? as k)) (another (kinds (into (vec known) (vals things)) (or part-of #{})) look [from k])))]
     (cond
       ;; what several places show is no feature of one of them, from the first look
       (or thing (contains? as k)) (let [id (or thing (get as k))] (within id (or (get things id) (fresh))))
-      (nil? look) [[(assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed))) unknown]]
+      (nil? look) (let [others (like sensed) n (count (everything (vals things))) p (/ (inc n) (+ 2.0 n (count places)))]
+                    (concat (cond-> [[(assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed))) unknown]]
+                              (seq others) (->> (weigh (- 1.0 p))))
+                            (for [[inner c] others] [(shows k inner) (+ (double c) (cost (/ p (max 1 n))))])))
       (= look sensed) [[frame (cost hit)]]
-      :else (weigh (- 1.0 (double hit)) (within k (ffirst (outcomes (fresh) nil look [from k] unknown)))))))
+      :else (let [others (like look) p (/ (- 1.0 (double hit)) (inc (count others)))]
+              (concat (weigh p (within k (ffirst (outcomes (fresh) nil look [from k] memory))))
+                      (mapcat (fn [[inner c]] (weigh p (map (fn [[f c']] [f (+ (double c) (double c'))]) (within k inner)))) others))))))
 
 (defn- outcomes
   "All that may have happened if `action` led to `sensed`, as [frame cost].
   Without an action nothing is known but what is sensed: the agent may still
   be where it was, or anywhere."
-  [{:keys [at moves places links] :as frame} action sensed from unknown]
+  [{:keys [at moves places links] :as frame} action sensed from memory]
   (let [k (place-key at) to (move-to frame action) here (when (some? at) (seen frame k from))
         fits? (fn [k] (let [look (seen frame k from)] (or (nil? look) (= look sensed))))]
     (for [[f c] (cond
-                  (nil? at) (sense-at frame (if moves (displacement/origin moves) 0) nil sensed from unknown)
+                  (nil? at) (sense-at frame (if moves (displacement/origin moves) 0) nil sensed from memory)
 
                   to (let [wall? (blocked? frame from action) p (case wall? true hit false (- 1.0 (double hit)) 0.5)]
-                       (concat (weigh (- 1.0 (double p)) (sense-at (note-wall frame from action false) to nil sensed from unknown))
+                       (concat (weigh (- 1.0 (double p)) (sense-at (note-wall frame from action false) to nil sensed from memory))
                                (when (= here sensed) (weigh p [[(note-wall frame from action true) (cost hit)]]))))
 
-                  (and action (handed-on? frame action)) (sense-at frame at action sensed from unknown)
+                  (and action (handed-on? frame action)) (sense-at frame at action sensed from memory)
 
                   :else
                   (let [link (when action (get links [k action])) usual (cond (some? link) link (or moves (nil? action)) k)
@@ -186,9 +237,9 @@
                         other (/ (if (some? usual) (- 1.0 (double hit)) 1.0) (inc (count places)))
                         go (fn [k'] (cond-> (assoc frame :at (get-in places [k' :at] k')) action (assoc-in [:links [k action]] k')))]
                     (concat
-                     (when usual? (weigh hit (sense-at frame (get-in places [usual :at]) (when (nil? link) action) sensed from unknown)))
-                     (for [k' (sort-by str (keys places)) :when (and (not= k' usual) (fits? k')) o (weigh other (sense-at (go k') (get-in places [k' :at]) nil sensed from unknown))] o)
-                     (let [k' (count places)] (weigh other (sense-at (go k') k' nil sensed from unknown))))))]
+                     (when usual? (weigh hit (sense-at frame (get-in places [usual :at]) (when (nil? link) action) sensed from memory)))
+                     (for [k' (sort-by str (keys places)) :when (and (not= k' usual) (fits? k')) o (weigh other (sense-at (go k') (get-in places [k' :at]) nil sensed from memory))] o)
+                     (let [k' (count places)] (weigh other (sense-at (go k') k' nil sensed from memory))))))]
       [(-> f (remember [action sensed from]) (update :steps inc)) c])))
 
 (defn- likely
@@ -209,7 +260,7 @@
          :things (into {} (map (fn [[id thing]] [id (if-let [now (get-in after [:things id])] (unlearned thing now) thing)])) (:things before))))
 
 (defn- next-outcomes [config believed [action sensed from] unknown learn?]
-  (likely config (for [[frame c] believed, [f c'] (outcomes frame action sensed from unknown)]
+  (likely config (for [[frame c] believed, [f c'] (outcomes frame action sensed from {:unknown unknown})]
                    [(if learn? f (unlearned frame f)) (+ (double c) (double c'))])))
 
 (defn- price
