@@ -530,10 +530,11 @@
 (defn chart
   "What it knows as a graph to plan on: `:here` {place probability}, what is
   `:sensed`, and all `:places` (see `graph`), of every possibility that is
-  still open. Without a grid it is the ways it has gone."
+  still open. nil without a grid: planning on nothing but the ways it has gone
+  made one world better and another one much worse, and it is not known why."
   [{:keys [record known] :as frame}]
   (let [open (filter (comp known? first) (believed frame)) one? (= 1 (count open)) actions (distinct (keep first (sensed-in record)))]
-    (when (seq open)
+    (when (and (seq open) (:moves (ffirst open)))
       (let [named (fn [i] (fn [path] (let [k (if (next path) path (first path))] (if one? k [i k]))))]
         {:here (into {} (map-indexed (fn [i [f p]] [((named i) (whereat f)) p]) open))
          :sensed (:sensed frame) :frames (count open) :outer () :back [] :ways #{}
