@@ -29,23 +29,34 @@
    :controls 19    ; random ones to beat, so that 1 in 20 is wrong by chance
    :seed 42})
 
-(def ^:private log-factorial
-  (memoize (fn [n] (reduce + 0.0 (map #(Math/log (double %)) (range 2 (inc (long n))))))))
+(defn- log-factorials
+  "Table of them, up to `n`."
+  ^doubles [n]
+  (let [table (double-array (inc (long n)))]
+    (loop [i 2 acc 0.0]
+      (when (<= i (long n))
+        (let [acc (+ acc (Math/log (double i)))] (aset table i acc) (recur (inc i) acc))))
+    table))
 
 (defn- evidence
   "Log likelihood of `open` steps of `n` being open, the rate being unknown."
-  ^double [open n]
-  (- (+ (double (log-factorial open)) (double (log-factorial (- (long n) (long open)))))
-     (double (log-factorial (inc (long n))))))
+  ^double [^doubles table ^long open ^long n]
+  (- (+ (aget table open) (aget table (- n open))) (aget table (inc n))))
+
+(defn- total-of
+  "All steps, counted, and what `score` needs to know of them."
+  [steps]
+  (let [open (count (filter val steps)) n (count steps) table (log-factorials (inc n))]
+    {:open open :n n :table table :whole (evidence table open n)}))
 
 (defn- score
-  "Log odds of a division against none. Of all `steps`, given as [open n],
-  [open n] are between its parts."
-  ^double [[all-open all] open n]
-  (if (zero? (long n))
+  "Log odds of a division against none, if `open` steps of `n` are between its
+  parts."
+  ^double [total ^long open ^long n]
+  (if (zero? n)
     0.0
-    (- (+ (evidence open n) (evidence (- (long all-open) (long open)) (- (long all) (long n))))
-       (evidence all-open all))))
+    (let [^doubles table (:table total) all-open (long (:open total)) all (long (:n total))]
+      (- (+ (evidence table open n) (evidence table (- all-open open) (- all n))) (double (:whole total))))))
 
 (defn- neighbours
   "{place [[other open?] ...]}"
@@ -62,10 +73,17 @@
     (loop [members (into {} (map (fn [p] [p [p]])) places)
            ;; {part {other [steps between them, how many are open]}}
            between (reduce (fn [m [[a b] open?]] (-> m (add a b open?) (add b a open?))) {} steps)
-           open (long (first total)) n (long (second total)) best nil]
-      (let [joins (for [[a others] between [b [m o]] others :when (and (pos? (long o)) (neg? (compare a b)))]
-                    [(score total (- open (long o)) (- n (long m))) a b m o])
-            top (reduce max ##-Inf (map first joins))]
+           open (long (:open total)) n (long (:n total)) best nil]
+      (let [joins (persistent!
+                   (reduce-kv (fn [acc a others]
+                                (reduce-kv (fn [acc b mo]
+                                             (let [m (long (nth mo 0)) o (long (nth mo 1))]
+                                               (if (and (pos? o) (< (long a) (long b)))
+                                                 (conj! acc [(score total (- open o) (- n m)) a b m o])
+                                                 acc)))
+                                           acc others))
+                              (transient []) between))
+            top (reduce (fn [t j] (let [x (double (nth j 0))] (if (< (double t) x) x t))) ##-Inf joins)]
         (if (empty? joins)
           best
           (let [near (filter #(< (- (double top) 1.0) (double (first %))) joins)
@@ -113,7 +131,7 @@
 (defn- divide
   "The best division found in `starts` searches, or nil."
   [places steps starts r]
-  (let [total [(count (filter val steps)) (count steps)] next-to (neighbours steps)]
+  (let [total (total-of steps) next-to (neighbours steps)]
     (reduce (fn [best _]
               (let [found (some->> (grow places steps total r) (settle next-to total))]
                 (if (< (double (or (:score best) 0.0)) (double (or (:score found) 0.0))) found best)))
@@ -142,7 +160,10 @@
   ([steps] (parts steps {}))
   ([steps opts]
    (let [{:keys [starts controls seed]} (merge defaults opts)
-         places (vec (sort (distinct (mapcat key steps)))) r (rng/make-rng seed)]
+         names (vec (sort (distinct (mapcat key steps)))) r (rng/make-rng seed)
+         ;; places are numbers from here on
+         number (zipmap names (range)) places (vec (range (count names)))
+         steps (into {} (map (fn [[[a b] open?]] [[(number a) (number b)] open?])) steps)]
      (when (and (< 3 (count places)) (some (comp not val) steps) (connected? places steps))
        (when-let [{:keys [part-of] :as found} (divide places steps starts r)]
          ;; stops at the first one that is as good
@@ -150,5 +171,5 @@
                          (let [chance (at-random places steps r)]
                            (or (nil? chance) (< (double (or (:score (divide places chance 2 r)) 0.0)) (double (:score found))))))
                        (range controls))
-           (let [name-of (into {} (map (fn [[part ps]] [part (first (sort (map key ps)))])) (group-by val part-of))]
-             (update-vals part-of name-of))))))))
+           (let [name-of (into {} (map (fn [[part ps]] [part (names (reduce min (map key ps)))])) (group-by val part-of))]
+             (into {} (map (fn [[p part]] [(names p) (name-of part)])) part-of))))))))
