@@ -60,12 +60,15 @@
 
   `imagine` says what an action would lead to, without changing anything.
 
-  Limit: a frame ends only where movement does not explain what is sensed, as
-  after a jump. Two rooms joined by a door become one frame."
+  A frame may hold others that no action leads into: a house is one map, and
+  has rooms. Those are parts of the map with few ways between them (see
+  `parts`). The map stays whole, and a place is in the room and in the house
+  at once. `whereabouts` names all frames the agent is in."
   (:require [holon.columns.displacement :as displacement]
             [holon.columns.frame-column :as fc]
             [holon.columns.likeness :as likeness]
-            [holon.columns.location-column :as lc]))
+            [holon.columns.location-column :as lc]
+            [holon.columns.parts :as parts]))
 
 (def defaults
   {:minicolumns 150  ; how many there are to sense
@@ -1420,6 +1423,50 @@
           (in-moves tracker frame)
           (redraw tracker frame))))))
 
+(defn- steps-between
+  "The steps between places of map `id` that the agent knows of, as
+  {[place other] whether it is open}."
+  [{:keys [places actions] :as tracker} id]
+  (let [learner (moves-in tracker id) mine (get places id)]
+    (reduce (fn [m [pair open?]] (update m pair #(or % open?)))
+            {}
+            (for [[k {:keys [at walls ways]}] mine action actions
+                  :when (not (link tracker id k action))
+                  :let [to (some-> (displacement/after learner at action) place-key)]
+                  :when (and to (not= to k) (contains? mine to))
+                  :let [open? (cond (contains? ways action) true (get walls action) false)]
+                  :when (some? open?)]
+              [(if (neg? (compare k to)) [k to] [to k]) open?]))))
+
+(defn- look-inside
+  "Finds the frames inside the current one again, each time the agent has
+  lived half as long again. One that is mostly the same as before keeps its
+  name."
+  [{:keys [frame now inner look-next] :as tracker}]
+  (if (or (nil? frame) (< (long now) (long (or look-next 64))))
+    tracker
+    (let [old (get inner frame)
+          found (parts/parts (steps-between tracker frame) {:seed (get-in tracker [:config :seed])})
+          name-of (reduce (fn [names [part ps]]
+                            (let [before (dissoc (frequencies (map #(get old (key %)) ps)) nil)
+                                  [was n] (when (seq before) (apply max-key val (sort before)))]
+                              (assoc names part (if (and n (< (count ps) (* 2 (long n))) (not (some #{was} (vals names)))) was [now part]))))
+                          {} (sort-by key (group-by val found)))]
+      (assoc tracker
+             :look-next (+ (long now) (quot (long now) 2))
+             :inner (assoc (select-keys inner (keys (:places tracker))) frame (update-vals (or found {}) name-of))))))
+
+(defn whereabouts
+  "All frames the agent is in, from the smallest to the largest: the part of
+  the map it is on, [map part], that map, [map], and the same for the frames
+  around it. It is in all of them at once. nil while it does not know where it
+  is."
+  [{:keys [inner outer positions] :as tracker}]
+  (when (located? tracker)
+    (for [[id at] (cons [(:frame tracker) (:at (first positions))] outer)
+          frame (if-let [part (get-in inner [id (place-key at)])] [[id part] [id]] [[id]])]
+      frame)))
+
 (defn observe
   "`action` led to `sensed`, the active minicolumns. Without an action it is
   not known how the agent got here, as at the start of an episode."
@@ -1437,7 +1484,7 @@
      (cond
        (not (displacement/sure? common')) (assoc tracker :sensed sensed)
        (= (:revision common) (:revision common'))
-       (cond-> (place tracker action sensed learn?) learn? (learn-moves tracker action sensed))
+       (cond-> (place tracker action sensed learn?) learn? (-> (learn-moves tracker action sensed) look-inside))
        ;; Actions do something else than was thought. Frames whose own steps
        ;; say otherwise are not concerned, and the others are drawn again
        (and (= (:ways common) (:ways common')) (some #(displacement/differs? % common') (vals (:moves tracker))))
