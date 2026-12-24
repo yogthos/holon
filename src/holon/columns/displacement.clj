@@ -130,19 +130,22 @@
 (defn- merge-places [a b]
   (merge-with (fn [[t k over] [t' k' over']] [(+ (long t) (long t')) (+ (long k) (long k')) (into over over')]) a b))
 
-(defn- shared
-  "The largest part of the returns, counted in places, that goes over one and
-  the same step. `groups` is a sequence of places."
-  ^double [groups]
-  (reduce max 0.0
-          (vals (reduce (fn [m places]
-                          (reduce-kv (fn [m _ [tried _ over]]
-                                       (let [part (/ 1.0 (double tried))]
-                                         (reduce (fn [m steps]
-                                                   (reduce (fn [m step] (assoc m step (+ part (double (get m step 0.0))))) m steps))
-                                                 m over)))
-                                     m places))
-                        {} groups))))
+(defn- repeated
+  "How many of the returns, counted in places, are no witnesses of their own.
+  All that go over one and the same step are a single one: a loop is walked
+  round from every place on it. Takes the step that most of them go over, then
+  of the others the one that most go over, and so on. `groups` is a sequence
+  of places, in which each return is found `copies` times, once per heading."
+  ^double [groups copies]
+  (loop [returns (vec (for [places groups [_ [tried _ over]] places steps over :when (seq steps)]
+                        [(/ 1.0 (* (double copies) (double tried))) (set steps)]))
+         extra 0.0]
+    (let [weights (reduce (fn [m [part steps]] (reduce (fn [m step] (assoc m step (+ (double part) (double (get m step 0.0))))) m steps)) {} returns)
+          [step weight] (reduce (fn [[s w :as best] [s' w']] (if (or (nil? s) (> (double w') (double w)) (and (== (double w') (double w)) (< (long s') (long s)))) [s' w'] best))
+                                nil weights)]
+      (if (or (nil? step) (<= (double weight) 1.0))
+        extra
+        (recur (filterv (fn [[_ steps]] (not (contains? steps step))) returns) (+ extra (- (double weight) 1.0)))))))
 
 (defn- return-evidence
   "Log odds that these moves lead back rather than resemble it by chance,
@@ -274,11 +277,9 @@
           [gain us] (reduce (fn [[best _ :as acc] i]
                               (let [us (orbit (ends i) rotations)
                                     gain (constraint-gain flat odds d (double-array (mapcat identity us)) (count us))
-                                    repeated (fn [] (- (/ (shared (map #(second (nth groups %)) (explained-by ends us)))
-                                                          (inc (count rotations)))
-                                                       1.0))
                                     gain (if (> gain (double best))
-                                           (- gain (* (double witness) (max 0.0 (double (repeated)))))
+                                           (- gain (* (double witness)
+                                                      (repeated (map #(second (nth groups %)) (explained-by ends us)) (inc (count rotations)))))
                                            gain)]
                                 (if (> gain (double best)) [gain us] acc)))
                             [cost nil] likely)]

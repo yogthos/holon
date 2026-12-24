@@ -81,6 +81,28 @@
     (doseq [seed (range 4)]
       (is (= 2 (:dimensions (learned seed))) (str "seed " seed)))))
 
+;; Coming out leads back to where the agent went in, however far it walked
+;; inside. So `in, step, out, in, out` leads back, and does so from every place
+;; that is passed on the way. That is one walk, and no law of how far a step
+;; goes. With two such walks it was once taken for one.
+(deftest a-walk-in-and-out-is-one-witness
+  (let [moves {:a [-1] :b [1] :c [-2] :d [2]}
+        doors {[0 [9]] [1 [4]], [0 [3]] [1 [8]]}
+        go (fn [[[f p :as here] & outer :as at] a]
+             (case a
+               :in (if-let [to (doors here)] (cons to at) at)
+               :out (or outer at)
+               (let [q (mapv + p (moves a))] (if (<= 0 (first q) 11) (cons [f q] outer) at))))
+        twice [:in :b :out :in :out]
+        ;; from place 5 to the one door, and on to the other
+        walks (concat [:d :d] [:a :d :a] twice [:b :a] [:c :c :c] [:b :a] twice [:a :b])]
+    (doseq [seed (range 6)]
+      (let [r (rng/make-rng seed) names (vec (sort (conj (keys moves) :in :out)))
+            path (vec (concat walks (repeatedly 900 #(names (rng/next-int! r 6)))))
+            sensed (mapv first (reductions go (list [0 [5]]) path))
+            {:keys [dimensions ways]} (displacement/fit sensed path {})]
+        (is (= [1 #{:in :out}] [dimensions ways]) (str "seed " seed))))))
+
 (deftest nothing-is-claimed-without-evidence
   (let [noise (fn [seed pool]
                 (let [r (rng/make-rng seed)]
