@@ -402,7 +402,7 @@
         table (when (seq movers) (net-moves sensed actions movers max-return))]
     (when (seq table)
       (when-let [{:keys [displacements] :as fitted} (fit-with sensed actions movers table config {:turns {} :headings 1})]
-        (assoc fitted :turns turns :headings headings
+        (assoc fitted :turns turns :headings headings :state? true
                :displacements (into {} (mapcat (fn [[a v]]
                                                  (cond (contains? turns a) nil
                                                        (some #{a} movers) (for [h (range headings)] [[a h] v])
@@ -662,7 +662,7 @@
       (and aligned (agrees? old aligned)) (assoc learner :displacements (merge aligned old))
       :else (-> learner
                 (merge (select-keys fitted [:displacements :dimensions :turns :headings :ways]))
-                (assoc :rotations (rotations-of fitted))
+                (assoc :rotations (rotations-of fitted) :state? (boolean (:state? fitted)))
                 (update :revision inc)))))
 
 (defn- shape [learner] [(:dimensions learner) (:headings learner) (:turns learner) (or (:ways learner) #{})])
@@ -776,6 +776,13 @@
 (defn way?
   "Whether `action` leads into another frame, or out of this one."
   [learner action] (contains? (:ways learner #{}) action))
+
+(defn in-every-state
+  "`pose` in the other states of the world, if what turns here is one, see
+  `fit-alike`. nil if it is a direction."
+  [{:keys [state? headings]} pose]
+  (when state?
+    (for [by (range 1 (long headings))] (conj (pop pose) (mod (+ (long (peek pose)) (long by)) (long headings))))))
 
 (defn turn
   "By how many steps `action` changes the heading. Zero if it does not."

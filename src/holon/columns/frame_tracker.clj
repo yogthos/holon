@@ -156,6 +156,26 @@
                  (not (contains? (get-in tracker [:places id]) (place-key at))))
     (not-empty (lc/expected-features (:column (column-at tracker id at))))))
 
+(defn- in-other-state
+  "The place of frame `id` that is at pose `at` in another state of the world,
+  if that is the only way it is known. nil if it is known as it is now."
+  [{:keys [places moves everywhere learner]} id at]
+  (let [mine (get places id)]
+    (when-not (contains? mine (place-key at))
+      (some #(get mine (place-key %)) (displacement/in-every-state (or (get moves id) everywhere learner) at)))))
+
+(defn- supposed
+  "What is expected at a pose: what was sensed there, or else what was sensed
+  there in another state of the world. Most of the world does not depend on
+  whether some door is open."
+  [tracker id at]
+  (or (predicted tracker id at) (:sensed (in-other-state tracker id at))))
+
+(defn- as-alike
+  "How often a place looks the same in another state of the world."
+  ^double [{:keys [states]}]
+  (let [[met same] (or states [0 0])] (/ (+ 1.0 (double same)) (+ 2.0 (double met)))))
+
 (defn- lasts
   "How likely a place still looks as it did when it was seen last, at `now`.
   Changes come at a rate. It is taken to be that of all places together, until
@@ -253,6 +273,26 @@
                (:blocked? noted)
                (get-in places [frame k :walls action])))))
 
+(defn- supposed-walls
+  "The walls around a place, with those it has in other states of the world
+  where nothing is known of this one."
+  [tracker id {:keys [at walls ways]}]
+  (let [others (keep #(get-in tracker [:places id (place-key %) :walls])
+                     (displacement/in-every-state (moves-in tracker id) at))]
+    (if (seq others) (merge (apply dissoc (apply merge others) ways) walls) walls)))
+
+(defn- supposed-wall? [{:keys [places] :as tracker} {:keys [frame at walls] :as position} action]
+  (if (contains? walls [(place-key at) action])
+    (known-wall? tracker position action)
+    (boolean (get (supposed-walls tracker frame (or (get-in places [frame (place-key at)]) {:at at})) action))))
+
+(defn- on-one-map?
+  "Whether two places of one map that lie to each other like `relation` may be
+  copies of one. Not if they are in different states of the world: it is no
+  mistake that they look the same."
+  [{:keys [learner]} [_ by]]
+  (or (not (:state? learner)) (zero? (long by))))
+
 (defn- note-wall [{:keys [at] :as position} action blocked?]
   (assoc-in position [:walls [(place-key at) action]] {:at at :action action :blocked? blocked?}))
 
@@ -314,9 +354,10 @@
         noted (get-in notes [k :sensed])
         there (or noted (when frame (expect frame to)))
         ;; what is there may have changed since it was seen
-        same (if noted
-               (lasts tracker (get notes k) (:now tracker))
-               (lasts tracker (get-in tracker [:places frame k]) (:now tracker)))
+        other-state? (boolean (and frame (not noted) (seq there) (in-other-state tracker frame to)))
+        same (cond noted (lasts tracker (get notes k) (:now tracker))
+                   other-state? (as-alike tracker)
+                   :else (lasts tracker (get-in tracker [:places frame k]) (:now tracker)))
         as-expected (fn [by-chance] (+ (* same hit) (* (- 1.0 same) (double by-chance))))
         leads-away? (or (some? across) (not= k (place-key at)))
         still? (and leads-away? (= sensed (:sensed tracker)))
@@ -340,6 +381,8 @@
       (fits? tracker there sensed)
       (let [by-chance (chance tracker there) evidence (Math/log (/ (double (as-expected by-chance)) by-chance))]
         (cond-> [(cond-> (update moved :lead + evidence)
+                   ;; now it is known in this state as well
+                   other-state? (note-place to sensed)
                    ;; A place that was just visited is no proof that the agent
                    ;; is where it thinks: it may think so because of that place.
                    ;; Nor does finding its own notes again speak for a frame:
@@ -471,7 +514,7 @@
 (defn- advance
   "All positions that are possible after an action, best first."
   [{:keys [config] :as tracker} positions action sensed]
-  (likely tracker (mapcat #(next-positions tracker (partial predicted tracker) % action sensed) positions)
+  (likely tracker (mapcat #(next-positions tracker (partial supposed tracker) % action sensed) positions)
           (:sure config) (:positions config)))
 
 (defn- likeliest?
@@ -728,7 +771,7 @@
         options (for [a (sort (keys places)) :when (comparable? tracker frame a) there (map val (sort-by key (get places a)))
                       :when (and (= sensed (:sensed there)) (not (and (= a frame) (= k (place-key (:at there))))))
                       :let [relation (displacement/relation learner at (:at there))]
-                      :when (and relation
+                      :when (and relation (or (not= a frame) (on-one-map? tracker relation))
                                  (<= 2 (count (filter (fn [p] (= (:sensed p) (:sensed (get-in places [a (place-key (displacement/related learner relation (:at p)))])))) near))))]
                   [a relation])
         groups (when (seq options)
@@ -876,7 +919,7 @@
         options (for [[to there] (sort-by key mine)
                       :when (and (not= k to) (= sensed (:sensed there)))
                       :let [relation (displacement/relation learner at (:at there))]
-                      :when relation
+                      :when (and relation (on-one-map? tracker relation))
                       :let [region (same-region tracker k frame relation)]
                       :when (< 2 (count region))]
                   {:relation relation :patch region :odds (same-places tracker frame region)})
@@ -896,7 +939,8 @@
     (or (when (and rivals frame (= frame (:frame best)) (contains? mine k))
           (some (fn [{:keys [at] :as rival}]
                   (let [k' (place-key at)]
-                    (when (and (= frame (:frame rival)) (not= k k') (contains? mine k'))
+                    (when (and (= frame (:frame rival)) (not= k k') (contains? mine k')
+                               (some->> (displacement/relation learner at (:at best)) (on-one-map? tracker)))
                       (when-let [relation (displacement/relation learner at (:at best))]
                         (let [region (same-region tracker k' frame relation)]
                           ;; not as much as in `shifted-copy`: that these two may
@@ -1259,7 +1303,10 @@
         frame (or (:frame best) frame)
         tracker (cond-> tracker best (in-moves frame))
         there (:learner tracker)
-        new? (and best (not (contains? (get-in tracker [:places frame]) (place-key (:at best)))))]
+        new? (and best (not (contains? (get-in tracker [:places frame]) (place-key (:at best)))))
+        tracker (if-let [there (when (and new? learn? (settled? tracker after) (:frame best)) (in-other-state tracker frame (:at best)))]
+                  (update tracker :states (fn [[met same]] [(inc (long (or met 0))) (+ (long (or same 0)) (if (fits? tracker (:sensed there) sensed) 1 0))]))
+                  tracker)]
     (cond
       ;; it was sure of its place before this step
       (and learn? (not (link tracker (first from) (place-key (second from)) action)) (settled? tracker positions)
@@ -1547,9 +1594,9 @@
               [[frame at] outer] (or (when at (way-on tracker [frame at] outer action))
                                      [[frame (when at
                                                (when-let [to (displacement/after (moves-in tracker frame) at action)]
-                                                 (if (known-wall? tracker (assoc (first positions) :at at :frame frame) action) at to)))]
+                                                 (if (supposed-wall? tracker (assoc (first positions) :at at :frame frame) action) at to)))]
                                       outer])]
-          (recur frame at outer (next actions) (conj out (when at (predicted tracker frame at)))))))))
+          (recur frame at outer (next actions) (conj out (when at (supposed tracker frame at)))))))))
 
 (defn- belief
   "How likely the agent is at each mapped place it may be at."
@@ -1601,6 +1648,17 @@
                    :untried (let [p (misled tracker)]
                               (into {} (keep (fn [a] (when (and (not (get walls a)) (untried? a)) [a p]))) (keys beyond)))}])))
         places))
+
+(defn- with-states
+  "`places` of frame `id`, with those that are known only in another state of
+  the world as they would be in this one."
+  [tracker id places]
+  (let [learner (moves-in tracker id)]
+    (if-not (:state? learner)
+      places
+      (let [more (for [[_ {:keys [at] :as place}] places to (displacement/in-every-state learner at) :when (not (contains? places (place-key to)))]
+                   [(place-key to) (-> (select-keys place [:sensed :when]) (assoc :at to))])]
+        (update-vals (into places more) #(assoc % :walls (supposed-walls tracker id %)))))))
 
 (def ^:private charted
   "Most places a lost agent plans for at once."
@@ -1688,7 +1746,7 @@
     (when (seq positions)
       (let [places (as-noted tracker) here (when-let [ps (seq (filter #(= frame (:frame %)) positions))] (belief ps places))]
         (when (seq here)
-          (let [maps (assoc (select-keys (:places tracker) (mapcat #(context (assoc tracker :frame %)) (distinct (cons frame (map first outer))))) frame places)
+          (let [maps (into {} (map (fn [[id ps]] [id (with-states tracker id ps)])) (assoc (select-keys (:places tracker) (mapcat #(context (assoc tracker :frame %)) (distinct (cons frame (map first outer))))) frame places))
                 named (fn [id k] (if (= id frame) k [id k]))
                 far (fn [id k] (when (contains? (get maps id) k) (named id k)))]
             {:here here :sensed (:sensed tracker) :frames (count maps)
