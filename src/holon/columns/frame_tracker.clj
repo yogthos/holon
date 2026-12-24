@@ -106,7 +106,7 @@
   [{:keys [config learner] :as tracker}]
   (assoc tracker :column (new-column config (some->> (seq (:sensed learner)) (map count) (filter pos?) seq (reduce min)))
          :frames {} :origins {} :places {} :extent {} :frame nil :search nil :positions nil
-         :links {} :trail [] :found-by {} :branch nil :taken-off #{} :outer () :moves {} :times {}))
+         :links {} :trail [] :found-by {} :branch nil :taken-off #{} :outer () :moves {} :times {} :returns {}))
 
 (defn make-tracker
   "Options: see `defaults`; `:column` goes to `frame-column/make-frame-column`
@@ -1153,6 +1153,27 @@
                          (and (not (fits? tracker (:sensed known) sensed))
                               (leads-elsewhere? tracker 1 [known])))))))))
 
+(defn- returns?
+  "Whether `action` leads out of a frame, to the place it was entered from. No
+  link can tell where that is, as a frame can be entered from many places.
+  It has to be beyond doubt that it usually does, 3 times in 4, and not just
+  seldom, 1 in 4: a place may look like the one outside by chance. An action
+  taken for a way out by mistake is no longer seen to lead into anything, so
+  nothing would correct that."
+  [{:keys [returns learner config]} action]
+  (let [[back all] (get returns action [0 0])]
+    (and (displacement/way? learner action)
+         (<= (double (:sure config)) (* (Math/log 3.0) (- (* 2 (long back)) (long all)))))))
+
+(defn- not-inside
+  "If a way out changed nothing, though the place it should lead to looks
+  different, the agent is not in the frames it thought it was in."
+  [{:keys [outer places] :as tracker} action sensed]
+  (let [[id at] (first outer) expected (when id (get-in places [id (place-key at) :sensed]))]
+    (cond-> tracker
+      (and expected (= sensed (:sensed tracker)) (returns? tracker action) (not (fits? tracker expected sensed)))
+      (assoc :outer ()))))
+
 (defn- cross
   "`action` is no move of this frame, and it changed what is sensed. So it led
   to another frame. `:outer` holds where the agent was in the frames around
@@ -1174,8 +1195,17 @@
         {:keys [outer]} tracker
         [id at :as here] (when (located? tracker) [(:frame tracker) (:at (first (:positions tracker)))])
         by-link (when (and by-link here) (link tracker id (place-key at) action))
+        ;; whether this way leads into a frame, or back to where it was before
+        tracker (cond-> tracker
+                  (and learn? (seq outer))
+                  (update-in [:returns action] (fn [[n all]] [(+ (long (or n 0)) (if back 1 0)) (inc (long (or all 0)))])))
         arrive (fn [t [id at]] (cond-> (in-frame t id at) learn? (witness id (place-key at) (:now t) false)))
-        inside (fn [t] (cond-> t here (assoc :outer (take 32 (cons here outer)))))]
+        inside (fn [t] (cond
+                         ;; it went out, but not to where it should have been.
+                         ;; The frames around that one are still the same
+                         (returns? tracker action) (assoc t :outer (rest outer))
+                         here (assoc t :outer (take 32 (cons here outer)))
+                         :else t))]
     (cond
       by-link (cond-> (arrive (inside tracker) by-link)
                 learn? (update-in [:links [id (place-key at) action] :held] inc))
@@ -1185,7 +1215,8 @@
 (defn- place
   "Find out where `action` led, and add to the map."
   [{:keys [learner] :as tracker} action sensed learn?]
-  (let [known (when (some? action) (displacement/after learner (displacement/origin learner) action))
+  (let [tracker (not-inside tracker action sensed)
+        known (when (some? action) (displacement/after learner (displacement/origin learner) action))
         ;; standing somewhere does not make it look more common
         common (frequencies (dedupe (take-last 256 (:sensed (or (:everywhere tracker) learner)))))
         tracker (cond-> (assoc tracker :common common :telling (likeness/weights common))
@@ -1299,22 +1330,34 @@
 
 ;; ---------------------------------------------------------------- using the map
 
+(defn- way-on
+  "Where `action` leads from the pose `at` of frame `id` by a way or a link, as
+  [[frame pose] outer], if known. `outer` is where the agent is in the frames
+  around that one, the innermost first. This is all there is to going from
+  frame to frame, whether the step is taken, imagined or planned."
+  [{:keys [learner] :as tracker} [id at] outer action]
+  (if (and (seq outer) (returns? tracker action))
+    [(first outer) (rest outer)]
+    (when-let [to (link tracker id (place-key at) action)]
+      [to (if (displacement/way? learner action) (cons [id at] outer) outer)])))
+
 (defn imagine
   "What the agent would sense after `actions` from here, as minicolumns, one
   entry per action. nil where the map has nothing, or if it does not know where
   it is. Uses the map only, including where actions are known to be blocked."
-  [{:keys [frame positions] :as tracker} actions]
+  [{:keys [frame positions outer] :as tracker} actions]
   (if-not (located? tracker)
     (mapv (constantly nil) actions)
-    (loop [frame frame at (:at (first positions)) actions (seq actions) out []]
+    (loop [frame frame at (:at (first positions)) outer outer actions (seq actions) out []]
       (if-not actions
         out
         (let [action (first actions)
-              [frame at] (or (when at (link tracker frame (place-key at) action))
-                             [frame (when at
-                                      (when-let [to (displacement/after (moves-in tracker frame) at action)]
-                                        (if (known-wall? tracker (assoc (first positions) :at at :frame frame) action) at to)))])]
-          (recur frame at (next actions) (conj out (when at (predicted tracker frame at)))))))))
+              [[frame at] outer] (or (when at (way-on tracker [frame at] outer action))
+                                     [[frame (when at
+                                               (when-let [to (displacement/after (moves-in tracker frame) at action)]
+                                                 (if (known-wall? tracker (assoc (first positions) :at at :frame frame) action) at to)))]
+                                      outer])]
+          (recur frame at outer (next actions) (conj out (when at (predicted tracker frame at)))))))))
 
 (defn- belief
   "How likely the agent is at each mapped place it may be at."
@@ -1444,38 +1487,52 @@
   that change nothing are left out. Places of other frames that links lead to
   have keys [frame key]. While the agent is lost, these are the
   maps of all frames it may be in, and of what it passed since, with keys
-  [frame key]. nil if it does not know yet what its actions do."
-  [{:keys [frame positions] :as tracker}]
+  [frame key]. `:outer` are the places where the agent is in the frames around
+  this one, the innermost first. The actions in `:back` lead from anywhere to
+  the first of them. Those in `:ways` lead into a frame. `:frames` is how many
+  maps there are. nil if it does not know yet what its actions do."
+  [{:keys [frame positions outer actions] :as tracker}]
   (if frame
     (when (seq positions)
       (let [places (as-noted tracker) here (belief positions places)]
         (when (seq here)
-          (let [maps (assoc (select-keys (:places tracker) (context tracker)) frame places)
+          (let [maps (assoc (select-keys (:places tracker) (mapcat #(context (assoc tracker :frame %)) (distinct (cons frame (map first outer))))) frame places)
                 named (fn [id k] (if (= id frame) k [id k]))
                 far (fn [id k] (when (contains? (get maps id) k) (named id k)))]
-            {:here here :sensed (:sensed tracker)
+            {:here here :sensed (:sensed tracker) :frames (count maps)
+             :outer (for [[id at] outer] (far id (place-key at)))
+             :back (filterv #(returns? tracker %) actions)
+             :ways (set (filter #(displacement/way? (:learner tracker) %) actions))
              :places (into {} (for [[id ps] maps] (as-graph tracker id ps #(named id %) far)))}))))
     (chart-lost tracker)))
 
 (defn route
   "The series of actions that takes the fewest steps to a place where `goal?`
-  holds for what was sensed there, found on the map. A step that was never taken
-  may lead somewhere else, and then the agent may have to look all over the map,
-  so it counts for more. nil if there is none, or if the agent does not know
+  holds for what was sensed there, found on the maps, in this frame or any
+  other that ways lead to. A step that was never taken may lead somewhere
+  else, and then the agent may have to look all over the map, so it counts for
+  more. Starts from where the agent most likely is: it need not be sure, as the
+  next step will tell. nil if there is no route, or if it does not know at all
   where it is. An empty route means it is there already."
   [tracker goal?]
-  (when-let [{:keys [here places]} (when (located? tracker) (chart tracker))]
+  (when-let [{:keys [here places outer back ways frames]} (chart tracker)]
     (let [size (count places)
-          start (into (sorted-map) (map-indexed (fn [i k] [[0.0 i] [k []]])) (keys here))]
+          ;; a frame may be entered again from within itself
+          deepest (+ (count outer) (long (or frames 0)))
+          start (into (sorted-map) (map (fn [[k _]] [[0.0 0] [k outer []]])) (take 1 (sort-by (fn [[k p]] [(- (double p)) (str k)]) here)))]
+      ;; a state is a place, and where that leaves the agent in the frames around
       (loop [front start n (count start) done #{}]
-        (when-let [[[cost _ :as entry] [k path]] (first front)]
+        (when-let [[[cost _ :as entry] [k outer path]] (first front)]
           (let [front (dissoc front entry) {:keys [sensed next untried]} (get places k)]
             (cond
-              (done k) (recur front n done)
+              (done [k outer]) (recur front n done)
               (goal? sensed) path
-              :else (let [ahead (remove (fn [[_ to]] (or (= :unmapped to) (done to))) next)]
-                      (recur (into front (map-indexed (fn [i [action to]]
+              :else (let [on (for [[action to] (if (seq outer) (apply dissoc next back) next)]
+                               [action to (if (contains? ways action) (cons k outer) outer)])
+                          out (when (first outer) (for [action back] [action (first outer) (rest outer)]))
+                          ahead (remove (fn [[_ to outer]] (or (= :unmapped to) (< deepest (count outer)) (done [to outer]))) (concat on out))]
+                      (recur (into front (map-indexed (fn [i [action to outer]]
                                                         [[(+ (double cost) 1.0 (* size (double (get untried action 0.0)))) (+ n i)]
-                                                         [to (conj path action)]]))
+                                                         [to outer (conj path action)]]))
                                    ahead)
-                             (+ n (count ahead)) (conj done k))))))))))
+                             (+ n (count ahead)) (conj done [k outer]))))))))))

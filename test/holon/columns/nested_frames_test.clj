@@ -163,9 +163,10 @@
   one that starts to work has to come off the list."
   {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 33]}
    :own-dimensions #{[:mixed 32]}
-   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 32] [:mixed 31] [:mixed 33]}
+   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:house 32] [:mixed 31] [:mixed 33]}
    :rare-ways #{[:things 31] [:things 33]}
-   :thought #{[:calls 31] [:calls 32] [:calls 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 31] [:things 32] [:things 33]}})
+   :thought #{[:mixed 31] [:mixed 32] [:mixed 33]}
+   :sent #{[:things 31] [:things 33] [:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
@@ -238,6 +239,51 @@
                            (= (set expected) (set (see state))))]
             (is (some #(= (first at) (first %)) gates))
             (is (<= 0.9 (share true? compared)))))))
+
+(defn- shortest
+  "The fewest steps from a state to a place that looks like `goal`."
+  [{:keys [world see]} at goal]
+  (loop [front [at] seen #{at} n 0]
+    (cond (some #(= goal (see %)) front) n
+          (or (empty? front) (< 60 n)) nil
+          :else (let [front (distinct (for [s front a [:a :b :c :d :in :out] :let [to (go world s a)] :when (not (seen to))] to))]
+                  (recur front (into seen front) (inc n))))))
+
+(defn- sent
+  "Sends the agent 30 times to something it has seen, that is found only in
+  other frames than the one it is in. Whether it got there each time, in at
+  most three times the steps that are needed, and ten more."
+  [{:keys [world see names tracker at] :as life}]
+  (let [r (rng/make-rng 99) frames (:frames world)
+        action-of (into {} (map (fn [[k v]] [v k])) names)
+        looks (vec (for [[f {:keys [places]}] (map-indexed vector frames)] (set (map #(see [[f %]]) places))))
+        step (fn [[t at] a] (let [to (go world at a)] [(ft/observe t (names a) (see to)) to]))
+        about (fn [now] (first (drop-while (fn [[t _]] (not (ft/located? t)))
+                                           (drop 13 (take 200 (iterate #(step % (one-of r (vec (sort (keys names))))) now))))))]
+    (loop [n 0 now [tracker at] arrived []]
+      (if (= n 30)
+        arrived
+        (let [[t at :as now] (or (about now) now)
+              seen (into #{} (map (comp vec :sensed)) (mapcat vals (vals (:places t))))
+              goals (vec (sort (filter seen (reduce disj (reduce into #{} looks) (looks (first (first at)))))))
+              goal (when (seq goals) (one-of r goals)) best (when goal (shortest life at goal))]
+          (if (nil? best)
+            (recur (inc n) now arrived)
+            (let [end (first (drop-while (fn [[[t at] left]] (and (pos? left) (not= goal (see at)) (seq (ft/route t #(= goal (vec %))))))
+                                         (iterate (fn [[[t _ :as now] left]] [(step now (action-of (first (ft/route t #(= goal (vec %)))))) (dec left)])
+                                                  [now (+ 10 (* 3 best))])))
+                  [_ at :as now] (first end)]
+              (recur (inc n) now (conj arrived (= goal (see at)))))))))))
+
+(deftest a-way-is-found-to-what-is-in-another-frame
+  (doseq [kind [:things :calls :mixed :house :anywhere] seed seeds]
+    ;; learning changes a model in place, so none is shared
+    (let [arrived (sent (live kind seed {})) works? (and (< 10 (count arrived)) (<= 0.9 (share true? arrived)))]
+      (println "sent" kind seed (count (filter true? arrived)) "of" (count arrived))
+      (testing (str (name kind) " seed " seed)
+        (if (contains? (:sent not-yet) [kind seed])
+          (is (not works?) "works now: take it off the list `not-yet`")
+          (is works?))))))
 
 (deftest nothing-points-at-a-map-that-was-drawn-again
   ;; drawn again, a map is a new one, also if the agent was looking for its
