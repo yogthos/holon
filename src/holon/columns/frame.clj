@@ -207,12 +207,13 @@
 
 (defn- price
   "What it takes to say what a view claims: which actions belong to the frames
-  inside, and how far each of the others leads in every dimension and
-  orientation. Of two views that explain as much, the simpler one is better."
-  [{:keys [record]} {:keys [moves inward]}]
+  inside, how far each of the others leads in every dimension and orientation,
+  and which places show the same as another. Of two views that explain as much, the simpler one is better."
+  [{:keys [record]} {:keys [moves inward as]} places]
+  (+ (* (count (remove (fn [[a b]] (= a b)) as)) (Math/log (max 1 places)))
   (* (Math/log (inc (count (set (map first (sensed-in record))))))
      (+ (count inward)
-        (* (long (or (:dimensions moves) 0)) (count (remove (fn [[_ v]] (every? #(< (Math/abs (double %)) 0.01) v)) (:displacements moves)))))))
+        (* (long (or (:dimensions moves) 0)) (count (remove (fn [[_ v]] (every? #(< (Math/abs (double %)) 0.01) v)) (:displacements moves))))))))
 
 (defn- replayed
   "The frame, had it been seen like this from the start, with its `:rivals`,
@@ -314,13 +315,13 @@
   with their own best view: what a thing is in itself must not speak against
   the way it was told apart from what is around it."
   [{:keys [record] :as frame} ahead known]
-  (let [try-it (fn [view enough] (let [[f surprise] (replayed frame view enough)] (assoc view :frame f :surprise (+ (double surprise) (double (price frame view))))))
+  (let [try-it (fn [view enough] (let [[f surprise] (replayed frame view enough)] (assoc view :frame f :surprise (+ (double surprise) (double (price frame view (count (:places f))))))))
         now (try-it (view-of frame) nil)
         ;; to tell things apart has to be better than not to
         plain (:surprise (try-it {:moves nil :inward #{}} nil))
         try-it (memoize #(try-it % plain))
         inner (fn [seen] (when (pos? (long ahead)) (filter #(<= (long (:first-fit (:config %))) (long (:steps %))) (vals (:things (:frame seen))))))
-        at-best (fn [seen] (reduce - (:surprise seen) (map #(- (+ (double (second (replayed % (view-of %) nil))) (double (price % (view-of %)))) (unavoidable %)) (inner seen))))
+        at-best (fn [seen] (reduce - (:surprise seen) (map #(- (+ (double (second (replayed % (view-of %) nil))) (double (price % (view-of %) (count (:places %))))) (unavoidable %)) (inner seen))))
         views (distinct (cons now (divisions frame try-it)))
         deep (fn [seen] (assoc seen :deep (reduce - (:surprise seen) (map #(gain % (dec (long ahead)) known) (inner seen)))))
         best (reduce (fn [best seen]
