@@ -161,30 +161,41 @@
         ;; what is in it was seen from a place of it, seen from there
         (comp (mapcat seen-from) (map first)) (vals things)))
 
+(defn- history
+  "All that is remembered of a frame, first of all what it has from the one it
+  is like."
+  [{:keys [before record]}] (if before (into @before record) record))
+
 (defn- brought
   "What is known of a frame that was seen `from` somewhere, for another one
   like it that is seen from `to`."
   [frame from to]
   (let [now (fn now [x] (cond (= x from) to (vector? x) (let [[outer k] x outer' (now outer)] (when (some? outer') [outer' k]))))
-        bring (fn bring [{:keys [places things record] :as frame}]
+        bring (fn bring [{:keys [places things] :as frame}]
                 (assoc frame
                        :places (update-vals places (fn [place] (-> place
                                                                    (update :looks #(into {} (keep (fn [[x look]] (when-let [x (now x)] [x look]))) %))
                                                                    (update :walls #(into {} (keep (fn [[[x a] wall?]] (when-let [x (now x)] [[x a] wall?]))) %)))))
                        :things (update-vals things bring)
-                       :record (mapv #(if (map? %) (update % :from (fn [x] (or (now x) x))) (update % 2 (fn [x] (or (now x) x)))) record)))]
+                       :before (delay (mapv #(if (map? %) (update % :from (fn [x] (or (now x) x))) (update % 2 (fn [x] (or (now x) x)))) (history frame)))
+                       :record []))]
     (bring frame)))
+
+(defn- looks-like?
+  "Whether a frame shows `look` somewhere, from wherever it is seen."
+  [{:keys [places things]} look]
+  (or (some (fn [place] (some #(= look %) (vals (:looks place)))) (vals places)) (some #(looks-like? % look) (vals things))))
 
 (defn- another
   "The frames `known` that look like `look` at some place, brought to where the
   agent sees that `from`, as [frame cost]. It may stand anywhere else than the
   one it is like: it has a state of its own."
   [known look from]
-  (for [known known
+  (for [known known :when (looks-like? known look)
         x (sort-by str (seen-from known))
         :let [ks (filter #(= look (seen known % x)) (sort-by str (keys (:places known))))]
         k ks]
-    [(-> (brought known x from) (assoc :at (get-in known [:places k :at])) (remember [nil look from]))
+    [(-> (brought known x from) (assoc :at (get-in known [:places k :at])) (remember [nil look from]) (assoc :next-fit (* 2 (max (long (:next-fit known)) (long (:steps known))))))
      (Math/log (max 1 (count (:places known))))]))
 
 (defn- sense-at
@@ -202,14 +213,16 @@
         within (fn [id inner]
                  (for [[inner c] (outcomes inner action sensed [from k] (assoc memory :known (into (vec known) (vals (dissoc things id))) :part-of (conj (or part-of #{}) (:kind inner))))]
                    [(shows id inner) c]))
-        like (fn [look] (when-not (or thing (contains? as k)) (another (kinds (into (vec known) (vals things)) (or part-of #{})) look [from k])))]
+        like (fn [look] (let [known (into (vec known) (vals things))]
+                          (when (some #(looks-like? % look) known) (another (kinds known (or part-of #{})) look [from k]))))]
     (cond
       ;; what several places show is no feature of one of them, from the first look
       (or thing (contains? as k)) (let [id (or thing (get as k))] (within id (or (get things id) (fresh))))
-      (nil? look) (let [others (like sensed) n (count (everything (vals things))) p (/ (inc n) (+ 2.0 n (count places)))]
-                    (concat (cond-> [[(assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed))) unknown]]
-                              (seq others) (->> (weigh (- 1.0 p))))
-                            (for [[inner c] others] [(shows k inner) (+ (double c) (cost (/ p (max 1 n))))])))
+      (nil? look) (let [others (like sensed) plain [[(assoc-in frame [:places k] (-> (assoc place :at at) (assoc-in [:looks from] sensed))) unknown]]]
+                    (if (empty? others)
+                      plain
+                      (let [n (count (everything (vals things))) p (/ (inc n) (+ 2.0 n (count places)))]
+                        (concat (weigh (- 1.0 p) plain) (for [[inner c] others] [(shows k inner) (+ (double c) (cost (/ p (max 1 n))))])))))
       (= look sensed) [[frame (cost hit)]]
       :else (let [others (like look) p (/ (- 1.0 (double hit)) (inc (count others)))]
               (concat (weigh p (within k (ffirst (outcomes (fresh) nil look [from k] memory))))
@@ -378,7 +391,7 @@
         ;; to tell things apart has to be better than not to
         plain (:surprise (try-it {:moves nil :inward #{}} nil))
         try-it (memoize #(try-it % plain))
-        inner (fn [seen] (when (pos? (long ahead)) (filter #(<= (long (:first-fit (:config %))) (long (:steps %))) (vals (:things (:frame seen))))))
+        inner (fn [seen] (when (pos? (long ahead)) (filter #(<= (long (:first-fit (:config %))) (count (:record %))) (vals (:things (:frame seen))))))
         at-best (fn [seen] (reduce - (:surprise seen) (map #(- (+ (double (second (replayed % (view-of %) nil))) (double (price % (view-of %) (count (:places %))))) (unavoidable %)) (inner seen))))
         views (distinct (cons now (divisions frame try-it)))
         deep (fn [seen] (assoc seen :deep (reduce - (:surprise seen) (map #(gain % (dec (long ahead)) known) (inner seen)))))
@@ -395,6 +408,7 @@
   if things were seen another way. The frames in it do the same."
   [{:keys [steps next-fit config] :as frame}]
   (let [due? (<= (long next-fit) (long steps))
+        frame (if due? (-> frame (assoc :record (history frame)) (dissoc :before)) frame)
         frame (if due? (assoc (merge (select-keys frame [:sensed]) (first (replayed frame (best-view frame (:ahead config) (atom {})) nil))) :next-fit (* 2 (long steps))) frame)
         inner (update-vals (:things frame) #(dissoc (understand %) :rivals))]
     (cond-> (assoc frame :things inner)
