@@ -109,7 +109,7 @@
         {:keys [tracker pose]} (explore world 31 1300)
         before (count (:frames tracker))
         ;; as if it had not known this place
-        begun (@#'ft/start-frame tracker (sensed world pose))
+        begun (@#'ft/start-frame tracker (sensed world pose) (:now tracker))
         {:keys [tracker]} (act world begun pose (fn [_ i] (= i 300)))]
     (is (= 1 before))
     (is (= 2 (count (:frames begun))))

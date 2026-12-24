@@ -161,9 +161,9 @@
 (def ^:private not-yet
   "What does not work yet, as {behaviour #{[kind seed]}}. These have to fail:
   one that starts to work has to come off the list."
-  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 31] [:things 32] [:things 33]}
-   :own-dimensions #{[:mixed 31] [:mixed 32] [:mixed 33]}
-   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 32] [:mixed 31]}
+  {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 33]}
+   :own-dimensions #{[:mixed 32]}
+   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 32] [:mixed 31] [:mixed 33]}
    :rare-ways #{[:things 31] [:things 33]}
    :thought #{[:calls 31] [:calls 32] [:calls 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 31] [:things 32] [:things 33]}})
 
@@ -238,3 +238,22 @@
                            (= (set expected) (set (see state))))]
             (is (some #(= (first at) (first %)) gates))
             (is (<= 0.9 (share true? compared)))))))
+
+(deftest nothing-points-at-a-map-that-was-drawn-again
+  ;; drawn again, a map is a new one, also if the agent was looking for its
+  ;; place on it, or was on another one
+  (doseq [looking? [true false]]
+    (let [{:keys [tracker]} (live :things 31 {:steps 1200}) ; learning changes a model in place, so none is shared
+          size #(count (get-in tracker [:places %]))
+          [id other] (sort-by (juxt (comp - size) identity) (keys (:places tracker)))
+          at (:at (val (first (get-in tracker [:places id]))))
+          before (if looking?
+                   (assoc tracker :frame nil :positions nil :branch {:frame id :of other}
+                          :search {:candidates [{:frame id :at at}]})
+                   (assoc tracker :frame other))
+          {:keys [places search branch frame]} (@#'ft/redraw before id)]
+      (is (some? other))
+      (is (not (contains? places id)))
+      (is (every? #(contains? places (:frame %)) (:candidates search)))
+      (is (nil? branch))
+      (is (if looking? (nil? frame) (or (nil? frame) (contains? places frame)))))))

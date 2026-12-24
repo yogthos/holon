@@ -560,8 +560,9 @@
 
   Actions that change something but are no moves of the frame are its `:ways`:
   they lead into another frame, or out of this one. Paths do not go across
-  them."
-  [sensed actions opts]
+  them. `:known-ways` are those of other frames. They are taken for ways here
+  too, unless paths lead back over them."
+  [sensed actions {:keys [known-ways] :or {known-ways #{}} :as opts}]
   (let [config (merge defaults opts)]
     (loop [actions actions ways #{}]
       (let [{:keys [displacements headings] :as fitted} (fit-moves sensed actions opts)
@@ -574,13 +575,15 @@
             settle (fn [doubtful swapped?] (not-empty (due sensed actions displacements groups doubtful config swapped?)))
             group (when (seq groups)
                     (or (settle (alone displacements moving) false)
+                        (not-empty (into #{} (filter known-ways) (alone displacements moving)))
+                        (some (fn [[e group]] (when (and (or (nil? e) (neg? (double e))) (every? known-ways group)) group)) rated)
                         ;; those that swaps speak against, the clearest first
                         (some (fn [[_ group]] (settle group false)) (sort-by first (filter (fn [[e _]] (and e (neg? (double e)))) rated)))
                         ;; those that were never swapped
                         (some (fn [[e group]] (when (nil? e) (settle group true))) rated)))]
         (if group
           (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group))
-          (some-> fitted (assoc :ways ways)))))))
+          (some-> fitted (assoc :ways (into ways (remove (set moving)) known-ways))))))))
 
 ;; ---------------------------------------------------------------- over time
 
@@ -642,6 +645,69 @@
                 (assoc :rotations (rotations-of fitted))
                 (update :revision inc)))))
 
+(defn- shape [learner] [(:dimensions learner) (:headings learner) (:turns learner) (or (:ways learner) #{})])
+
+(defn heir
+  "A learner for a frame of its own. Until it has evidence, its actions are
+  taken to do what they do for `learner`."
+  [{:keys [config] :as learner}]
+  (assoc learner :heir? true :sensed [] :actions [] :steps 0 :next-fit (:first-fit config) :last-shape (shape learner)))
+
+(defn grounded?
+  "Whether what the actions do was confirmed by the learner's own steps."
+  [{:keys [config steps] :as learner}]
+  (and (<= (long (:first-fit config)) (long steps)) (= (shape learner) (:last-shape learner))))
+
+(defn alike?
+  "Whether actions do the same in two frames, so that places can be compared."
+  [a b]
+  (or (identical? a b)
+      (and (= (shape a) (shape b))
+           (every? (fn [[action v]] (if-let [w (get (:displacements b) action)] (< (double (norm2 (map - v w))) 0.01) true))
+                   (:displacements a)))))
+
+(defn learn-from
+  "Take over from `other` what actions do that `learner` does not know yet."
+  [learner other]
+  (if (and (= (shape learner) (shape other)) (not= (count (:displacements learner)) (count (:displacements other))) (alike? learner other))
+    (update learner :displacements #(merge (:displacements other) %))
+    learner))
+
+(defn join
+  "`a` with the steps of `b`, a learner of the same frame."
+  [a b]
+  (if (or (empty? (:sensed a)) (empty? (:sensed b)))
+    (if (empty? (:sensed a)) (merge a (select-keys b [:sensed :actions :steps])) a)
+    (assoc a :sensed (into (vec (:sensed b)) (:sensed a))
+           :actions (into (conj (vec (:actions b)) ::gap) (:actions a))
+           :steps (+ (long (:steps a)) (long (:steps b))))))
+
+(defn- explains-better?
+  "Whether `new` explains the returns in this record beyond doubt better than
+  `old`."
+  [{:keys [sensed actions config]} old new]
+  (let [ways (into (or (:ways old) #{}) (:ways new))
+        actions (mapv #(if (contains? ways %) ::gap %) actions)
+        moving (moving-actions sensed actions (:moves config))
+        knows? (fn [{:keys [displacements turns]}] (every? #(or (contains? turns %) (contains? displacements %) (contains? displacements [% 0])) moving))]
+    (or (not (knows? old))
+        (and (knows? new)
+             (let [base (return-rate (net-moves sensed actions moving (:max-return config)))]
+               (< (+ (double (explained sensed actions moving base config old)) (double (:sure config)))
+                  (double (explained sensed actions moving base config new))))))))
+
+(defn differs?
+  "Whether the steps of this frame's `learner` speak for what it knows, and
+  against what `other` does, that knows more of other frames."
+  [learner other]
+  (and (not (alike? learner other)) (explains-better? learner other learner)))
+
+(defn take-from
+  "What `other` knows of the actions, with the steps of `learner`."
+  [learner other]
+  (let [learner (merge learner (select-keys other [:displacements :dimensions :turns :headings :ways :rotations]))]
+    (assoc learner :last-shape (shape learner))))
+
 (defn observe
   "Record that `action` was followed by `sensed`, any value that is equal when
   the same is sensed. Without an action, a new stretch begins here."
@@ -658,7 +724,14 @@
     (if (< (long (:steps learner)) (long (:next-fit learner)))
       learner
       (let [before (or (:last-shape learner) [nil 1 {} #{}])
-            learner (adopt learner (fit (:sensed learner) (:actions learner) config))
+            fitted (fit (:sensed learner) (:actions learner)
+                        (cond-> config (:heir? learner) (assoc :known-ways (or (:ways learner) #{}))))
+            adopted (adopt learner fitted)
+            ;; a frame starts from a guess, and gives it up only for something better
+            learner (if (and (:heir? learner) (not= (:revision learner) (:revision adopted))
+                             (not (explains-better? learner learner fitted)))
+                      (assoc learner :last-shape (shape learner))
+                      adopted)
             ;; What turns was weighed against nothing turning, so when that
             ;; is news, it is worth confirming soon.
             wait (if (= (rest before) (rest (:last-shape learner))) 1 2)]
