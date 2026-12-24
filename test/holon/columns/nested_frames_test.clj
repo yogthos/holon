@@ -1,0 +1,217 @@
+(ns holon.columns.nested-frames-test
+  "What frames within frames have to do, whatever they describe.
+
+  Every world here is the same kind of thing: frames with places, and moves
+  that lead from place to place. A state is a stack of [frame place], the
+  innermost first. The tracker is told neither which world it is in, nor what
+  its actions do: they are numbers, dealt out anew for every seed. If one of
+  these worlds needs a rule of its own, the design is wrong."
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-tracker :as ft]
+            [holon.rng :as rng]))
+
+;; ---------------------------------------------------------------- worlds
+
+(defn- one-of [r xs] (nth xs (rng/next-int! r (count xs))))
+
+(def ^:private plane {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]})
+(def ^:private line {:a [2] :b [-2] :c [1] :d [-1]})
+
+(defn- grid [w h] (for [x (range w) y (range h)] [x y]))
+
+(defn- side-by-side
+  "Four rooms of 4 x 4 in a square, with one door in each shared wall."
+  [r]
+  (into {} (mapcat (fn [[f a g]]
+                     (let [k (rng/next-int! r 4)
+                           [p q] (if (= a :c) [[3 k] [0 k]] [[k 3] [k 0]])]
+                       [[[f p a] [g q]] [[g q ({:c :d :a :b} a)] [f p]]]))
+                   [[0 :c 1] [2 :c 3] [0 :a 2] [1 :a 3]])))
+
+(defn- anywhere
+  "The same, but doors come out anywhere, as if the rooms did not lie next to
+  each other."
+  [r]
+  (let [some-place #(vector (rng/next-int! r 4) (rng/next-int! r 4))]
+    (into {} (mapcat (fn [f] [[[f [3 (rng/next-int! r 4)] :c] [(mod (inc f) 4) (some-place)]]
+                              [[f [(rng/next-int! r 4) 3] :a] [(mod (+ f 3) 4) (some-place)]]])
+                     (range 4)))))
+
+(defn- world
+  "`:places` and `:moves` of each frame, `:doors` {[frame place action] state}
+  that lead from one frame to another by a move, and `:holds` {[frame place]
+  state}, the frames that can be entered at a place, and left again."
+  [kind r]
+  (let [four (vec (repeat 4 {:places (grid 4 4) :moves plane}))
+        pick (fn [frames f] (one-of r (vec (:places (frames f)))))
+        holds (fn [frames pairs] (into {} (for [[f g] pairs] [[f (pick frames f)] [g (pick frames g)]])))]
+    (case kind
+      :house {:frames four :doors (side-by-side r)}
+      :anywhere {:frames four :doors (anywhere r)}
+      :open {:frames [{:places (grid 8 8) :moves plane}]}
+      ;; a table with things on it, two of which hold the same thing
+      :things {:frames four :holds (holds four [[0 1] [0 2] [1 3] [2 3]])}
+      ;; functions are lines of steps. Two of them call the third
+      :calls (let [frames (vec (for [n [12 10 14]] {:places (map vector (range n)) :moves line}))]
+               {:frames frames :holds (holds frames [[0 1] [0 2] [1 2]])})
+      ;; a plane that holds a line
+      :mixed (let [frames [{:places (grid 4 4) :moves plane} {:places (map vector (range 14)) :moves line}]]
+               {:frames frames :holds (holds frames [[0 1]])}))))
+
+(defn- go
+  "Where `action` leads from a state."
+  [{:keys [frames doors holds]} [[f p :as here] & outer :as at] action]
+  (case action
+    :in (if-let [to (get holds here)] (cons to at) at)
+    :out (or outer at)
+    (if-let [to (get doors [f p action])]
+      (cons to outer)
+      (let [{:keys [places moves]} (frames f) q (mapv + p (moves action))]
+        (if (some #{q} places) (cons [f q] outer) at)))))
+
+;; ---------------------------------------------------------------- a life
+
+(defn- live
+  "An agent acting at random. Gives the tracker, the state it was in at each
+  time, and for each step what it did and whether it knew its place after."
+  [kind seed {:keys [steps rare] :or {steps 3000 rare 1}}]
+  (let [r (rng/make-rng seed)
+        {:keys [frames holds] :as w} (world kind r)
+        looks (vec (repeatedly 60 #(vec (sort (rng/sample-indices r 150 10)))))
+        shown (into {} (for [[f {:keys [places]}] (map-indexed vector frames) p places] [[f p] (looks (rng/next-int! r 60))]))
+        see #(shown (first %))
+        ;; moves come up `rare` times as often as the other actions
+        actions (into (vec (mapcat #(repeat rare %) [:a :b :c :d])) (when holds [:in :out]))
+        names (zipmap (distinct actions) (map #(+ 100 (long %)) (sort-by (fn [_] (rng/next-double! r)) (range (count (distinct actions))))))
+        start (list [0 (first (:places (frames 0)))])
+        t0 (ft/observe (ft/make-tracker) nil (see start))]
+    (loop [i 0 at start t t0 was {(:now t0) (first start)} log []]
+      (if (= i steps)
+        {:world w :see see :names names :tracker t :was was :log log :at at}
+        (let [action (actions (rng/next-int! r (count actions)))
+              to (go w at action)
+              t (ft/observe t (names action) (see to))
+              was (assoc was (:now t) (first to))
+              here (when (ft/located? t)
+                     (get-in t [:places (:frame t) (@#'ft/place-key (:at (first (:positions t)))) :when]))]
+          (recur (inc i) to t was
+                 (conj log {:step i :action action :from (first at) :to (first to)
+                            :knows? (boolean (and here (= (was here) (first to))))})))))))
+
+(def ^:private lived (memoize (fn [kind seed opts] (live kind seed opts))))
+
+;; ---------------------------------------------------------------- measures
+
+(defn- share [ok? xs] (if (seq xs) (/ (double (count (filter ok? xs))) (count xs)) 0.0))
+
+(defn- later
+  "The second half of a life, once there was time to learn."
+  [{:keys [log]}]
+  (drop (quot (count log) 2) log))
+
+(defn- mapped
+  "[map place-in-the-world pose] for all places of all maps."
+  [{:keys [tracker was]}]
+  (for [[id places] (:places tracker) [_ {:keys [at when]}] places] [id (was when) at]))
+
+(defn- apart
+  "Of the pairs of places on one map, the share that are of one frame."
+  [life]
+  (let [ps (vec (mapped life))]
+    (share (fn [[[_ a] [_ b]]] (= (first a) (first b)))
+           (for [i (range (count ps)) j (range i) :let [x (ps i) y (ps j)] :when (= (first x) (first y))] [x y]))))
+
+(defn- together
+  "Of the pairs of places of one frame, the share that are on one map."
+  [life]
+  (let [ps (vec (mapped life))]
+    (share (fn [[[a] [b]]] (= a b))
+           (for [i (range (count ps)) j (range i) :let [x (ps i) y (ps j)] :when (= (first (second x)) (first (second y)))] [x y]))))
+
+(defn- spread
+  "The number of dimensions that these poses take up."
+  [poses]
+  (let [points (map #(mapv double (pop %)) poses) from (first points)
+        dot #(reduce + 0.0 (map * %1 %2))]
+    (count (reduce (fn [axes p]
+                     (let [v (reduce (fn [v axis] (let [k (dot v axis)] (mapv #(- %1 (* k %2)) v axis))) (mapv - p from) axes)
+                           size (Math/sqrt (dot v v))]
+                       (if (< 0.05 size) (conj axes (mapv #(/ % size) v)) axes)))
+                   [] (rest points)))))
+
+(defn- dimensions-of
+  "Of each frame of the world, the dimensions on the map that has most of it.
+  Frames of which the agent has seen less than half are left out."
+  [{:keys [world was] :as life}]
+  (into (sorted-map)
+        (for [[f ps] (group-by (comp first second) (mapped life))
+              :let [seen (count (filter #(= f (first %)) (set (vals was))))]
+              :when (<= (count (:places ((:frames world) f))) (* 2 seen))]
+          [f (spread (map peek (val (apply max-key (comp count val) (group-by first ps)))))])))
+
+(defn- report [kind seed life]
+  (let [steps (later life) crossing (filter #(not= (first (:from %)) (first (:to %))) steps)]
+    (println "frames" kind "seed" seed "maps" (mapv count (vals (:places (:tracker life))))
+             "apart" (format "%.2f" (apart life)) "together" (format "%.2f" (together life)) "dimensions" (dimensions-of life)
+             "knows" (format "%.2f" (share :knows? steps)) "after crossing" (format "%.2f" (share :knows? crossing)) "of" (count crossing))))
+
+(def ^:private seeds [31 32 33])
+
+(defn- each
+  "Checks `f` on the lives of these kinds of world."
+  [kinds opts f]
+  (doseq [kind kinds seed seeds]
+    (let [life (lived kind seed opts)]
+      (report kind seed life)
+      (testing (str kind " seed " seed) (f life)))))
+
+;; ---------------------------------------------------------------- behaviours
+
+(deftest every-frame-has-a-map-of-its-own
+  (each [:things :calls :mixed :house :anywhere] {}
+        (fn [life]
+          (is (<= 0.95 (apart life)) "a map holds one frame")
+          (is (<= 0.95 (together life)) "a frame is on one map"))))
+
+(deftest one-frame-is-not-cut-up
+  ;; the control: what tells rooms apart must not cut a room that is open
+  (each [:open] {} (fn [life] (is (<= 0.95 (together life))))))
+
+(deftest a-frame-has-the-dimensions-of-its-own-relations
+  (each [:things] {} (fn [life] (is (every? #{2} (vals (dimensions-of life))))))
+  (each [:calls] {} (fn [life] (is (every? #{1} (vals (dimensions-of life))))))
+  (each [:mixed] {} (fn [life] (is (= {0 2 1 1} (dimensions-of life))))))
+
+(deftest the-place-is-known-after-changing-frame
+  (each [:things :calls :mixed :house :anywhere] {}
+        (fn [life]
+          (let [crossing (filter #(not= (first (:from %)) (first (:to %))) (later life))]
+            (is (< 10 (count crossing)))
+            (is (<= 0.9 (share :knows? crossing)))
+            (is (<= 0.9 (share :knows? (later life))))))))
+
+(deftest ways-that-are-seldom-used-are-found-as-well
+  (each [:things :calls] {:rare 3 :steps 4000}
+        (fn [life] (is (<= 0.9 (share :knows? (filter #(not= (first (:from %)) (first (:to %))) (later life))))))))
+
+(deftest a-thought-goes-through-frames-as-a-walk-does
+  ;; Into a frame, about in it, and out again, without a step taken. What it
+  ;; expects on the way is what it would sense.
+  (each [:things :calls :mixed] {}
+        (fn [{:keys [world tracker at see names]}]
+          (let [r (rng/make-rng 7)
+                gates (for [[from to] (:holds world)] [from to])
+                actions [:a :b :c :d]
+                ;; walk to a place where a frame can be entered, sensing on the way
+                [tracker at] (loop [i 0 t tracker at at]
+                               (if (or (= i 2000) (and (ft/located? t) (some #(= (first at) (first %)) gates)))
+                                 [t at]
+                                 (let [a (one-of r (conj actions :out)) to (go world at a)]
+                                   (recur (inc i) (ft/observe t (names a) (see to)) to))))
+                some-moves (fn [n] (vec (repeatedly n #(one-of r actions))))
+                thoughts (vec (repeatedly 40 #(into (into [:in] (some-moves 4)) (into [:out] (some-moves 2)))))
+                compared (for [thought thoughts
+                               [expected state] (map vector (ft/imagine tracker (mapv names thought)) (rest (reductions (partial go world) at thought)))]
+                           (= (set expected) (set (see state))))]
+            (is (some #(= (first at) (first %)) gates))
+            (is (<= 0.9 (share true? compared)))))))
