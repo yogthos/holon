@@ -392,6 +392,23 @@
            :turns turns :headings headings
            :dimensions dimensions :evidence evidence})))))
 
+(defn- fit-alike
+  "The same, if the moves do in every heading what they do in the others.
+  Then what `turns` is no direction but a state of the world, as whether a
+  door is open. It decides what is sensed and what is blocked, and not where
+  a step leads."
+  [sensed actions moving {:keys [max-return] :as config} {:keys [turns headings]}]
+  (let [movers (vec (remove turns moving))
+        table (when (seq movers) (net-moves sensed actions movers max-return))]
+    (when (seq table)
+      (when-let [{:keys [displacements] :as fitted} (fit-with sensed actions movers table config {:turns {} :headings 1})]
+        (assoc fitted :turns turns :headings headings
+               :displacements (into {} (mapcat (fn [[a v]]
+                                                 (cond (contains? turns a) nil
+                                                       (some #{a} movers) (for [h (range headings)] [[a h] v])
+                                                       :else [[a v]])))
+                                    displacements))))))
+
 (defn- explained
   "Evidence for the returns a fitted frame claims: how often paths lead back
   that should, pooled by their net number of moves. This does not depend on
@@ -447,7 +464,7 @@
                 worth #(if % (explained sensed actions moving base config %) 0.0)
                 ;; what it takes to name the actions that turn, and by how much
                 cost (fn [f] (* (inc (count (:turns f))) (Math/log (double (* (count moving) (long max-turn))))))
-                rated (for [g guesses :let [f (fit-with sensed actions moving plain config g)] :when f]
+                rated (for [g guesses f [(fit-with sensed actions moving plain config g) (fit-alike sensed actions moving config g)] :when f]
                         [(- (double (worth f)) (double (cost f))) f])
                 [best with] (when (seq rated) (apply max-key first rated))]
             (if (and with (> (double best) (double (worth without)))) with without)))))))
