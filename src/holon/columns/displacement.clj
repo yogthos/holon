@@ -779,7 +779,9 @@
                       adopted)
             ;; What turns was weighed against nothing turning, so when that
             ;; is news, it is worth confirming soon.
-            wait (if (= (rest before) (rest (:last-shape learner))) 1 2)]
+            wait (cond (and (:last-shape learner) (:displacements learner) (not= (:last-shape learner) (shape learner))) 8
+                       (= (rest before) (rest (:last-shape learner))) 1
+                       :else 2)]
         (assoc learner :next-fit (+ (long (:steps learner))
                                     (quot (min (long (:steps learner)) (long (:history config))) wait)))))))
 
