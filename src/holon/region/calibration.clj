@@ -1,7 +1,8 @@
 (ns holon.region.calibration
   "Operational calibrators, metrics, cold-start/backoff, interval/PIT helpers,
   CUSUM regimes, and benchmark channel calibration updates."
-  (:require [holon.rng :as rng]))
+  (:require [holon.free-energy :as fe]
+            [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
 
@@ -317,14 +318,8 @@
 (def readout-grid
   (vec (for [i (range 51)] (double (+ 0.50 (* 0.05 (double i)))))))
 
-(defn softmax [zs]
-  (let [m (reduce max (map double zs))
-        ex (mapv #(Math/exp (- (double %) m)) zs)
-        s (reduce + 0.0 ex)]
-    (mapv #(/ (double %) s) ex)))
-
 (defn temp-dist [raw T]
-  (softmax (mapv #(/ (Math/log (max (double %) 1e-300)) (double T)) raw)))
+  (fe/belief (mapv #(/ (Math/log (max (double %) 1e-300)) (double T)) raw)))
 
 (defn readout-fit-T
   "Fit scalar temperature on history of [raw-vector y] pairs by log-loss;

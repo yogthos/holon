@@ -11,7 +11,7 @@
             [holon.agent.attention :as attention]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.policy :as policy]
-            [holon.agent.preference :as preference]
+            [holon.free-energy :as fe]
             [holon.agent.q :as q]
             [holon.agent.value :as value]
             [holon.columns.temporal-memory :as tm]))
@@ -94,13 +94,7 @@
   ^double [freqs]
   (let [vs (vec (keep (fn [x] (when (pos? (double x)) (double x))) freqs))
         total (reduce + 0.0 vs)]
-    (if (pos? total)
-      (/ (reduce + 0.0
-                 (map (fn [x] (* (- (double x))
-                                 (Math/log (/ (double x) total))))
-                      vs))
-         total)
-      0.0)))
+    (if (pos? total) (fe/entropy (map #(/ (double %) total) vs)) 0.0)))
 
 (defn array-bytes
   "Logical payload bytes of nested primitive arrays (bounded depth), useful
@@ -764,7 +758,7 @@
   (let [ps (mapv probs-vec probs)
         n (count ps)]
     {:entropy (if (pos? n)
-                (/ (reduce + 0.0 (map preference/entropy ps)) (double n))
+                (/ (reduce + 0.0 (map fe/entropy ps)) (double n))
                 0.0)
      :confidence (if (pos? n)
                    (/ (reduce + 0.0

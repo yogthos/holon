@@ -19,7 +19,8 @@
   nothing are not told apart, and an agent that is all but certain of its state
   plans as if it was."
   (:require [holon.agent.efe-extensions :as ext]
-            [holon.agent.efe-math :as math]))
+            [holon.agent.efe-math :as math]
+            [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
@@ -226,10 +227,7 @@
         beta (double (or (:beta opts) math/default-beta))
         ;; ln P(o) of what is preferred, as a distribution
         log-wanted (into {} (map (fn [{:keys [id]}]
-                                   (let [logs (mapv #(* beta (double %)) (if (= :flat id) prefs (get prefs id)))
-                                         top (double (reduce max logs))
-                                         total (+ top (Math/log (reduce + 0.0 (map #(Math/exp (- (double %) top)) logs))))]
-                                     [id (mapv #(- (double %) total) logs)])))
+                                   [id (fe/log-belief (mapv #(* beta (double %)) (if (= :flat id) prefs (get prefs id))))]))
                          tables)
         settle (if-let [{:keys [term]} (ext/anti-dwell-plan opts [1.0] [1.0])] (double term) 0.0)
         {:keys [precision potential]} (ext/state-prior-plan opts (:states prep))

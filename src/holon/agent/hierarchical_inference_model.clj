@@ -10,7 +10,8 @@
             [holon.agent.inference-perception :as ip]
             [holon.agent.state-discovery :as state-discovery]
             [holon.agent.working-context :as wc]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
@@ -551,19 +552,15 @@
 (defn build-log-psi [inf cfg ctx bits]
   (into [(level0-psi inf cfg ctx bits)] (higher-psi inf cfg ctx)))
 
-(defn- softmax-log [xs]
-  (let [z (inf/log-sum-exp xs)]
-    (mapv (fn [x] (Math/exp (- (double x) (double z)))) xs)))
-
 (defn- topdown-child [psi-l gtilde parent-marg]
   (let [nchild (count psi-l)
         logp (mapv #(Math/log (max 1.0e-300 (double %))) parent-marg)
         msgs (for [c (range nchild)]
-               (inf/log-sum-exp
+               (fe/log-sum-exp
                 (mapv (fn [p] (+ (double (nth logp p))
                                  (double (get-in gtilde [p c]))))
                       (range (count parent-marg)))))]
-    (softmax-log (mapv + (map double psi-l) msgs))))
+    (fe/belief (mapv + (map double psi-l) msgs))))
 
 (defn top-down-marginals
   "Top-down-only posterior approximation used by the :tree-bp? ablation:
@@ -573,7 +570,7 @@
   (let [res (inf/tree-bp model log-psi)
         gtildes (:log-Gtilde res)
         levels (count log-psi)
-        top (softmax-log (mapv double (nth log-psi (dec levels))))]
+        top (fe/belief (mapv double (nth log-psi (dec levels))))]
     (loop [l (- levels 2) parent top acc [top]]
       (if (neg? (long l))
         acc
@@ -595,7 +592,7 @@
                         (+ (* prec (double (get ll-known i 0.0))) lp-known)))
                     [(+ (* prec (em/novelty-log-likelihood em-model bits))
                         (Math/log (max 1.0e-12 prior)))])
-        z (inf/log-sum-exp lls)
+        z (fe/log-sum-exp lls)
         nov (double (last lls))]
     (if (canon/finite-number? z)
       (max 0.0 (min 1.0 (Math/exp (- nov z))))

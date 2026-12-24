@@ -10,7 +10,8 @@
 
   A context that has not been seen before belongs to no group, so the caller
   gets the undivided state: we know what is sensed, not which case it is."
-  (:refer-clojure :exclude [resolve]))
+  (:refer-clojure :exclude [resolve])
+  (:require [holon.free-energy :as fe]))
 
 (def defaults
   {:concentration 0.5     ; Dirichlet prior on each kind of result
@@ -24,21 +25,11 @@
   ([] (make-state {}))
   ([opts] {:config (merge defaults opts) :states {}}))
 
-(defn- log-evidence
-  "Log probability of the counts of one action under a Dirichlet prior."
-  ^double [counts ^double alpha ^long kinds]
-  (let [rising (fn ^double [^double start ^long n]
-                 (loop [i 0 acc 0.0]
-                   (if (< i n) (recur (inc i) (+ acc (Math/log (+ start i)))) acc)))
-        total (long (reduce + 0 (vals counts)))]
-    (- (double (reduce + 0.0 (map #(rising alpha (long %)) (vals counts))))
-       (rising (* alpha (double kinds)) total))))
-
 (defn- add-counts [a b] (merge-with #(merge-with + %1 %2) a b))
 
 (defn- score [counts alpha kinds]
   (reduce-kv (fn [acc action row]
-               (+ (double acc) (log-evidence row alpha (long (kinds action)))))
+               (+ (double acc) (fe/log-evidence-alike (vals row) alpha (long (kinds action)))))
              0.0 counts))
 
 (defn- partition-contexts

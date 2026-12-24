@@ -12,7 +12,8 @@
   mean-field sweeps, damping, RNG or mutation. `update-precisions` minimizes
   regularized free energy with exact gradients and backtracking monotone
   checks; coupling counts update sparsely with innovation weights."
-  (:require [holon.agent.inference-model :as im]))
+  (:require [holon.agent.inference-model :as im]
+            [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
@@ -22,14 +23,6 @@
 (def coupling-log-G im/coupling-log-G)
 (def snapshot im/snapshot)
 (def restore im/restore)
-
-(defn log-sum-exp [xs]
-  (let [m (reduce max Double/NEGATIVE_INFINITY xs)]
-    (if (or (= m Double/NEGATIVE_INFINITY) (= m Double/POSITIVE_INFINITY))
-      m
-      (+ (double m)
-         (Math/log (reduce + 0.0
-                           (map #(Math/exp (- (double %) (double m))) xs)))))))
 
 (defn temper-coupling
   "Normalize one tempered edge conditional. `log-G` rows are parent states p
@@ -44,7 +37,7 @@
                                       (every? im/valid-log? row))
                          (im/fail! "log-G row invalid" {}))
                        (let [scaled (mapv #(* pi (double %)) row)
-                             lz (log-sum-exp scaled)]
+                             lz (fe/log-sum-exp scaled)]
                          (when-not (im/finite-number? lz)
                            (im/fail! "coupled row has no finite partition" {}))
                          {:scaled scaled :log-Z lz}))
@@ -69,7 +62,7 @@
             (range (count sizes)) sizes))))
 
 (defn- upward-message [child-alpha row]
-  (log-sum-exp (mapv (fn [a lg] (+ (double a) (double lg)))
+  (fe/log-sum-exp (mapv (fn [a lg] (+ (double a) (double lg)))
                      child-alpha row)))
 
 (defn- upward-pass [psi log-Gtildes]
@@ -87,7 +80,7 @@
   (let [nparent (count log-Gtilde)
         nchild (count (first log-Gtilde))]
     (mapv (fn [c]
-            (log-sum-exp
+            (fe/log-sum-exp
              (mapv (fn [p]
                      (+ (double (nth parent-terms p))
                         (double (get-in log-Gtilde [p c]))))
@@ -153,7 +146,7 @@
         log-Gtildes (mapv :log-Gtilde tempered)
         log-Z-couplings (mapv :log-Z tempered)
         up (upward-pass psi log-Gtildes)
-        log-Z (log-sum-exp (peek up))
+        log-Z (fe/log-sum-exp (peek up))
         down (downward-pass psi log-Gtildes)
         joints (compute-joints {:up up :psi psi :down down
                                 :log-Gtildes log-Gtildes :log-Z log-Z})

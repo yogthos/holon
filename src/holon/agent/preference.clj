@@ -3,19 +3,13 @@
   predicted observation distribution under a preference. Expected utility
   and the mutual-information form of information gain follow pymdp
   legacy/control.py (calc_expected_utility, calc_states_info_gain, MIT)."
-)
+  (:require [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
 (defn log-softmax
-  "Numerically stable log softmax of log-preference scores."
-  ^doubles [scores]
-  (let [n (count scores)
-        mx (double (apply max (map double scores)))
-        lse (Math/log (reduce + 0.0
-                               (for [s scores]
-                                 (Math/exp (- (double s) mx)))))]
-    (double-array (for [s scores] (- (double s) mx lse)))))
+  "The log preferences as an array of log probabilities."
+  ^doubles [scores] (double-array (fe/log-belief scores)))
 
 (defn expected-utility
   "Expected utility sum_o q[o] * log softmax(C)[o] for one predicted
@@ -47,15 +41,6 @@
                       {:predictions n :preferences (count cs)})))
     (reduce + 0.0 (map expected-utility qos cs))))
 
-(defn entropy
-  "Shannon entropy (nats) of a probability vector; zero terms skipped."
-  ^double [p]
-  (loop [i 0 acc 0.0]
-    (if (< i (count p))
-      (let [x (double (nth p i))]
-        (recur (inc i) (if (> x 0.0) (- acc (* x (Math/log x))) acc)))
-      acc)))
-
 (defn- check-info-gain-shapes! [rows qs]
   (let [ns (count qs)
         no (count (first rows))]
@@ -85,7 +70,7 @@
       (let [ps (double (nth qs s))]
         (recur (inc s)
                (if (pos? ps)
-                 (+ acc (* ps (entropy (nth rows s))))
+                 (+ acc (* ps (fe/entropy (nth rows s))))
                  acc)))
       acc)))
 
@@ -96,7 +81,7 @@
   (let [rows (vec likelihood)
         qs (vec qs)
         no (check-info-gain-shapes! rows qs)
-        ho (entropy (outcome-mixture rows qs no))
+        ho (fe/entropy (outcome-mixture rows qs no))
         hcond (conditional-entropy rows qs)
         mi (- ho hcond)]
     (if (< mi 0.0) 0.0 mi)))

@@ -14,7 +14,8 @@
 
   A sense is the modality its adapter declares. What it means is not known
   here."
-  (:require [clojure.set :as set]))
+  (:require [clojure.set :as set]
+            [holon.free-energy :as fe]))
 
 (def defaults
   {:concentration 0.5   ; Dirichlet prior on each kind of result
@@ -94,16 +95,6 @@
           [st name] (name-of st k sensed)]
       [st k name])))
 
-(defn- log-evidence
-  "Log probability of counts under a Dirichlet prior."
-  ^double [counts ^double alpha ^long kinds]
-  (let [rising (fn ^double [^double start ^long n]
-                 (loop [i 0 acc 0.0]
-                   (if (< i n) (recur (inc i) (+ acc (Math/log (+ start i)))) acc)))
-        total (long (reduce + 0 (vals counts)))]
-    (- (double (reduce + 0.0 (map #(rising alpha (long %)) (vals counts))))
-       (rising (* alpha (double kinds)) total))))
-
 (defn- score
   "How well `senses` tell `target` of the results. `cases` are
   [key action result count]."
@@ -113,7 +104,7 @@
                          (update-in m [[(select-keys k senses) a] (target result)] (fnil + 0) n))
                        {} cases)]
     (reduce-kv (fn [acc [_ a] counts]
-                 (+ (double acc) (log-evidence counts alpha (count (kinds a)))))
+                 (+ (double acc) (fe/log-evidence-alike (vals counts) alpha (count (kinds a)))))
                0.0 tables)))
 
 (defn- needed

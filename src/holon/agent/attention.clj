@@ -7,7 +7,8 @@
   creating or destroying it, and the focus is the top-K items by STI plus
   top-down goal bias. Items below the LTI floor are forgotten."
   (:refer-clojure :exclude [cycle])
-  (:require [holon.canonical :as canon]))
+  (:require [holon.canonical :as canon]
+            [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
@@ -53,11 +54,8 @@
     (when-not (= (count p) (count q))
       (throw (ex-info "KL distributions must have equal length"
                       {:error :invalid-attention :pre pre :post post})))
-    (reduce + 0.0
-            (for [i (range (count p))
-                  :let [pi (double (nth p i)) qi (double (nth q i))]
-                  :when (> qi 1.0e-12)]
-              (* qi (Math/log (/ qi (max 1.0e-12 pi))))))))
+    ;; nothing is taken for impossible here
+    (fe/divergence (mapv #(if (> (double %) 1.0e-12) % 0.0) q) (mapv #(max 1.0e-12 (double %)) p))))
 
 (defn precision-gain
   "Bounded continuous gain in [0.1,2.0] from calibrated precision p in [0,1]
