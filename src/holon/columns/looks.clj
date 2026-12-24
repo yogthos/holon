@@ -107,17 +107,58 @@
             (recur looks alone (assoc (update-vals names #(if (= b %) a %)) b a)
                    (into (filterv (fn [[_ x y]] (not (some #{a b} [x y]))) pairs) (gains looks alone a (sort (keys looks)))))))))))
 
+(defn- halves
+  "The two looks that the sensations of one would make, begun with the one that
+  fits it least and the one least like that: the numbers of the sensations of
+  each. nil if they are all the same."
+  [known rates look sensations numbers]
+  (let [sensed (into {} (map (fn [i] [i (set (nth sensations i))])) numbers) different (vals (into {} (map (fn [[i s]] [s i])) sensed))]
+    (when (next different)
+      (let [look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (sensed %2) 1) {} is)})
+            least (fn [look] (apply min-key #(explains known rates look (sensed %)) (sort different)))
+            b (least look) a (least (look-of [b]))]
+        (loop [one [a] other [b] passes 0]
+          (let [x (look-of one) y (look-of other)
+                parts (group-by (fn [i] (< (double (explains known rates x (sensed i))) (double (explains known rates y (sensed i))))) numbers)
+                one' (parts false) other' (parts true)]
+            (cond (or (empty? one') (empty? other')) nil
+                  (or (= passes 5) (= [one other] [one' other'])) [one' other']
+                  :else (recur one' other' (inc passes)))))))))
+
+(defn- split
+  "Takes a look for two where that explains better what was sensed."
+  [{:keys [inputs] :as known} sensations names]
+  (let [rates (into {} (map (fn [i] [i (usual known i)])) (keys inputs))
+        look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (nth sensations %2) 1) {} is)})]
+    (loop [known known names names [[id numbers] & more :as all] (sort-by key (group-by names (range (count names))))]
+      (if (empty? all)
+        [known names]
+        (let [look (get-in known [:looks id])
+              ;; what is not remembered any more cannot be told apart
+              [one other] (when (= (:n look) (count numbers)) (halves known rates look sensations numbers))
+              x (when one (look-of one)) y (when one (look-of other))]
+          (if (and one (< (double (evidence rates look)) (+ (double (evidence rates x)) (double (evidence rates y)))))
+            (let [new (:next known)]
+              (recur (-> known (update :next inc) (assoc-in [:looks id] x) (assoc-in [:looks new] y))
+                     (reduce #(assoc %1 %2 new) names other) (concat [[id one] [new other]] more)))
+            (recur known names more)))))))
+
 (defn reconsider
   "Goes through what was sensed again with all that is known by now: [known
-  looks]. Early on nothing tells which inputs matter."
+  looks]. Early on nothing tells which inputs matter, so what was taken for one
+  look may be two, or the other way round. Neither shows as long as one
+  sensation after the other goes to the look that explains it best. So looks
+  are also split and joined where that explains all of it better."
   [known sensations names]
   (loop [known known names (vec names) i 0 changed 0 passes 0]
     (cond
       (< i (count names))
       (let [s (nth sensations i) [known id] (learn (forget known (nth names i) s) s)]
         (recur known (assoc names i id) (inc i) (if (= id (nth names i)) changed (inc changed)) passes))
-      (or (zero? changed) (= passes 9)) (let [[known same] (join known)] [known (mapv #(get same % %) names)])
-      :else (recur known names 0 0 (inc passes)))))
+      (= passes 9) [known names]
+      :else
+      (let [[known' names'] (split known sensations names) [known' same] (join known') names' (mapv #(get same % %) names')]
+        (if (and (zero? changed) (= names names')) [known names] (recur known' names' 0 0 (inc passes)))))))
 
 (defn pattern
   "What is usually sensed with a look, as sorted inputs."
