@@ -61,12 +61,14 @@
                           [:drawer] [[4 1 []]]
                           [:panel] [[9 2 []]]
                           [:cabinet] [[2 nil [[4 nil []]]]]
-                          [:closet] [[2 nil [[2 nil [[3 nil []]]]]]]
+                          [:closet] [[2 nil [[2 nil [[3 nil []]]]]]
+                                      ;; the same to an agent in it: closed, open, and the box open
+                                      [4 nil [[3 nil []]]]]
                           [:door :drawer] [[2 nil []] [4 1 []]]}]
     (let [{:keys [frame right]} (live kinds 5 2500) found (shape (frame/outline frame))]
       (testing (str kinds)
         (println "  one algorithm" kinds found right)
-        (is (= [20 2 inside] found) "the room is a plane, and the thing a frame of its own at its place")
+        (is (contains? (if (= [:closet] kinds) (set (map #(vector 20 2 [%]) inside)) #{[20 2 inside]}) found) "the room is a plane, and the thing a frame of its own at its place")
         (doseq [[kind [k n]] right]
           (is (<= 0.98 (/ k n)) (str kind)))))))
 
@@ -161,3 +163,42 @@
         (is (= [places dimensions [[4 1 []]]] found))
         (is (= headings (get-in frame [:moves :headings])))
         (is (sure? right))))))
+
+(deftest places-that-look-alike-are-told-apart
+  (doseq [lost [nil 100]]
+    (let [r (rng/make-rng 1) cells (vec (for [x (range 5) y (range 4)] [x y])) kinds (vec (vals (looks-of r (range 10))))
+          shown (zipmap (sort-by (fn [_] (rng/next-double! r)) cells) (concat kinds (repeatedly #(nth kinds (rng/next-int! r 10)))))
+          put (fn [i] (and lost (pos? i) (zero? (mod i lost))))
+          [frame [k wrong no-idea]]
+          (loop [i 0 at [0 0] f (frame/observe (frame/make-frame) nil (shown [0 0])) right [0 0 0]]
+            (cond (= i 2000) [f right]
+                  ;; it is somewhere else all at once, and is not told
+                  (put i) (let [at (nth cells (rng/next-int! r 20))] (recur (inc i) at (frame/observe f nil (shown at)) right))
+                  :else (let [a (nth [:a :b :c :d] (rng/next-int! r 4)) to (mapv + at (walk a)) to (if (shown to) to at) guess (frame/expected f a)]
+                          (recur (inc i) to (frame/observe f a (shown to))
+                                 (if (< i 1000) right (mapv + right (cond (nil? guess) [0 0 1] (= guess (shown to)) [1 0 0] :else [0 1 0])))))))]
+      (println "  look alike" (frame/outline frame) "lost every" lost [k wrong no-idea])
+      (is (= [20 2 []] (shape (frame/outline frame))) "one map, however often it was lost")
+      (is (<= wrong 10)) (is (<= no-idea 10)))))
+
+(deftest a-thing-of-a-known-kind-is-known-at-once
+  (let [r (rng/make-rng 1) shown (looks-of r (for [x (range 8) y (range 4)] [x y])) face (looks-of r (range 4)) other (looks-of r (range 4))
+        first-spot [1 (rng/next-int! r 4)] spot [6 (rng/next-int! r 4)] line {:f #(min 3 (inc %)) :g #(max 0 (dec %))}
+        ;; the wall behind which the second thing is goes after a while
+        tries (fn [second-face second-thing]
+                (let [r (rng/make-rng 2) things {first-spot line spot second-thing} faces {first-spot face spot second-face}
+                      see (fn [{:keys [at pos]}] (if-let [f (faces at)] (f (pos at)) (shown at)))]
+                  (loop [i 0 w {:at [0 0] :pos {first-spot 0 spot 1}} f (frame/observe (frame/make-frame) nil (shown [0 0])) right []]
+                    (if (or (= 10 (count right)) (= i 2400))
+                      (count (filter true? right))
+                      (let [at (:at w) thing (things at) eager? (< (rng/next-double! r) 0.7)
+                            a (cond (and thing eager?) (nth [:f :g] (rng/next-int! r 2)) (and (< 900 i) (< (first at) 5) eager?) :c :else (nth [:a :b :c :d :f :g] (rng/next-int! r 6)))
+                            to (if-let [d (walk a)]
+                                 (let [to (mapv + at d)] (if (and (shown to) (< (first to) (if (< i 900) 4 8))) (assoc w :at to) w))
+                                 (if thing (update-in w [:pos at] (thing a)) w))]
+                        (recur (inc i) to (frame/observe f a (see to))
+                               (cond-> right (and (= at spot) (thing a)) (conj (= (see to) (frame/expected f a))))))))))
+        same (tries face line) unlike (tries other {:f #(mod (+ % 2) 4) :g #(mod (inc %) 4)})]
+    (println "  another one, of the first 10 acts right" same "and with something unlike it" unlike)
+    (is (<= 8 same) "all but where it stands is known from the first look")
+    (is (<= unlike 7) "which is not because it is easy")))
