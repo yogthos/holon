@@ -78,13 +78,15 @@
     [(cost (reduce + (map second ps))) (let [look (first (apply max-key second ps))] (if (= :new look) (:next looks) look))]))
 
 (defn- best-first
-  "The hypotheses worth keeping. Two that say the same are one."
+  "The hypotheses worth keeping. Two that say the same are one: at the same
+  place of the same map. Maps still being drawn may differ."
   [hypotheses]
-  (let [sorted (sort-by :cost hypotheses) least (double (:cost (first sorted) 0.0))]
+  (let [says (juxt :id :turn :at :model)
+        sorted (sort-by :cost hypotheses) least (double (:cost (first sorted) 0.0))]
     (loop [[h & more] sorted seen #{} out []]
       (cond (or (nil? h) (< (+ least (double (:margin config))) (double (:cost h))) (= (:most config) (count out))) out
-            (seen [(:id h) (:turn h) (:at h)]) (recur more seen out)
-            :else (recur more (conj seen [(:id h) (:turn h) (:at h)]) (conj out h))))))
+            (seen (says h)) (recur more seen out)
+            :else (recur more (conj seen (says h)) (conj out h))))))
 
 (defn- wall [model at a] (let [[blocked free] (get-in model [:walls [at a]] [0 0])] (/ (+ 0.5 (double blocked)) (+ 1.0 (double blocked) (double free)))))
 
