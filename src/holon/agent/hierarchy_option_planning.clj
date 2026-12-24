@@ -14,7 +14,7 @@
             [holon.agent.efe-math :as efe-math]
             [holon.agent.hierarchy-model :as model]
             [holon.agent.hierarchy-risk :as risk]
-            [holon.agent.preference :as preference]
+            [holon.free-energy :as fe]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]
             [holon.numeric :as numeric]))
@@ -408,7 +408,7 @@
         temp (double (:temperature rctx))
         arr (double-array (mapv #(/ (- (double %)) temp) totals))
         probs (vec (numeric/softmax-region n arr))
-        entropy (preference/entropy probs)
+        entropy (fe/entropy probs)
         uncertainty (if (<= n 1) 0.0
                         (max 0.0 (min 1.0 (/ entropy (Math/log (double n))))))
         sorted-totals (vec (sort (map double totals)))
@@ -537,13 +537,6 @@
                 :plans plans :horizon horizon})]
       {:basin b :mass (double q) :result res})))
 
-(defn- outcome-entropy [probs]
-  (- (reduce + 0.0
-             (map (fn [p]
-                    (let [p (double p)]
-                      (if (pos? p) (* p (Math/log p)) 0.0)))
-                  probs))))
-
 (defn- belief-outcome-info [contribs mass]
   (let [rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
     (if (and (seq rows)
@@ -554,9 +547,9 @@
                               (reduce + 0.0 (map * weights ps)))
                        rows)
             conditional (reduce + 0.0 (map #(* (double %1)
-                                               (outcome-entropy %2))
+                                               (fe/entropy %2))
                                            weights rows))]
-        (max 0.0 (- (outcome-entropy mix) conditional)))
+        (max 0.0 (- (fe/entropy mix) conditional)))
       0.0)))
 
 (defn- root-summary [contribs mass idx info-weight]

@@ -37,6 +37,7 @@
             [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
+            [holon.free-energy :as fe]
             [holon.region.belief :as belief]
             [holon.region.decision :as region-decision]
             [holon.region.state :as rst]
@@ -1604,13 +1605,10 @@
           latencies (vec (take-last 64 (conj (vec (:latencies-ms previous [])) elapsed)))
           state (assoc state :cache-hits hits :latencies-ms latencies)
           weights (vec (:blend-log-weights state [0.0 0.0]))
-          mx (reduce max Double/NEGATIVE_INFINITY weights)
-          zs (mapv #(Math/exp (- (double %) mx)) weights)
-          z (reduce + 0.0 zs)
           telemetry (assoc (:counters result)
                            :cache-hits hits :latencies-ms latencies
                            :latency-p99-ms (p99 latencies)
-                           :blend-weight (/ (double (second zs)) z))
+                           :blend-weight (second (fe/belief weights)))
           model (or (get-in ctx [:beliefs :action-model])
                     (get-in ctx [:regions :action-model]))
           registry (get-in ctx [:grounding :registry])

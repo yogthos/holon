@@ -22,7 +22,8 @@
   place is expected to do the same on every visit."
   (:require [holon.agent.distill :as distill]
             [holon.agent.efe-math :as efe-math]
-            [holon.columns.likeness :as likeness]))
+            [holon.columns.likeness :as likeness]
+            [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
@@ -173,9 +174,6 @@
         value'
         (recur (inc i) value')))))
 
-(defn- entropy ^double [ps]
-  (- (double (reduce + 0.0 (map (fn [p] (let [p (double p)] (if (pos? p) (* p (Math/log p)) 0.0))) ps)))))
-
 (defn- mass ^double [belief] (double (reduce + 0.0 (vals belief))))
 
 (defn- split
@@ -256,7 +254,7 @@
             unseen (let [looks (conj (vals (frequencies (map look-at (keys places)))) 1)
                          n (double (reduce + looks))]
                      (* (double (or (:parameter-novelty-weight opts) 1.0))
-                        (entropy (map #(/ (double %) n) looks))))
+                        (fe/entropy (map #(/ (double %) n) looks))))
             met (assoc (update-vals places #(arriving (counts-of (:sensed %))))
                        :unmapped (arriving nil))
             cost (update met :unmapped #(- (double %) unseen))

@@ -1,6 +1,7 @@
 (ns holon.bench.s1c-c0-calibration
   "Frozen row 11b calibration generators and statistical evaluations."
-  (:require [holon.rng :as rng]
+  (:require [holon.free-energy :as fe]
+            [holon.rng :as rng]
             [holon.region.calibration :as cal]))
 
 (set! *unchecked-math* true)
@@ -168,14 +169,14 @@
     (doseq [t (range 1 12001)]
       (let [fav (mod t K)
             logits (vec (for [i (range K)] (if (= i fav) 1.0 0.0)))
-            ptrue (cal/softmax logits)
+            ptrue (fe/belief logits)
             u (rng/next-double! r)
             y (loop [i 0 cum 0.0]
                 (if (< i K)
                   (let [c2 (+ cum (nth ptrue i))]
                     (if (< u c2) i (recur (inc i) c2)))
                   (dec K)))
-            raw (cal/softmax (mapv #(* 2.5 %) logits))
+            raw (fe/belief (mapv #(* 2.5 %) logits))
             ctx (mod (dec t) 7)
             [st' pred] (cal/readout-step @st {:t t :context ctx :raw raw :outcome y})]
         (reset! st st')

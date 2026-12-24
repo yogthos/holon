@@ -1,0 +1,43 @@
+(ns holon.free-energy-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.efe-sweep]
+            [holon.columns.parts]
+            [holon.free-energy :as fe]
+            [holon.numeric :as numeric]
+            [holon.rng :as rng]))
+
+(defn- near? [a b] (< (Math/abs (- (double a) (double b))) 1.0e-9))
+(def ^:private ln #(Math/log (double %)))
+
+(deftest one-of-several-possibilities
+  (is (near? 0.0 (fe/log-sum-exp [(ln 0.25) (ln 0.75)])) "one of them is true for certain")
+  (is (near? (- (ln 2) 1000.0) (fe/log-sum-exp [-1000.0 -1000.0])) "also far below what exp can tell from zero")
+  (is (= Double/NEGATIVE_INFINITY (fe/log-sum-exp []) (fe/log-sum-exp [Double/NEGATIVE_INFINITY])) "none is possible")
+  (is (every? true? (map near? [0.2 0.8] (fe/belief [-1000.0 (+ -1000.0 (ln 4))]))) "only the differences count")
+  (is (every? true? (map near? [(ln 0.2) (ln 0.8)] (fe/log-belief [3.0 (+ 3.0 (ln 4))]))))
+  (is (= [1.0 0.0] (fe/belief [0.0 Double/NEGATIVE_INFINITY]))))
+
+(deftest uncertainty
+  (is (zero? (fe/entropy [1.0 0.0])))
+  (is (near? (ln 4) (fe/entropy (repeat 4 0.25))))
+  (is (zero? (fe/divergence [0.5 0.5] [0.5 0.5])))
+  (is (near? (+ (* 0.5 (ln 2)) (* 0.5 (ln (/ 2 3)))) (fe/divergence [0.5 0.5] [0.25 0.75])))
+  (is (< (* 0.4 fe/impossible) (fe/divergence [0.5 0.5] [1.0 0.0])))
+  (is (near? 0.0 (fe/divergence [1.0 0.0] [1.0 0.0])) "what is not believed costs nothing"))
+
+(deftest evidence-of-counts
+  (testing "by hand: twice this and once that, of two, all rates being as likely before"
+    (is (near? (ln (/ 1 12)) (fe/log-evidence [2 1] [1.0 1.0]))))
+  (is (near? 0.0 (fe/log-evidence [0 0] [1.0 1.0])))
+  (is (near? (fe/log-evidence [2 1 0] [0.5 0.5 0.5]) (fe/log-evidence-alike [2 1] 0.5 3)) "what never happened need not be given")
+  (is (< (fe/log-evidence [5 5] [1.0 1.0]) (+ (fe/log-evidence [5 0] [1.0 1.0]) (fe/log-evidence [0 5] [1.0 1.0]))) "two things that differ are better told apart")
+  (is (> (fe/log-evidence [6 6] [1.0 1.0]) (+ (fe/log-evidence [3 3] [1.0 1.0]) (fe/log-evidence [3 3] [1.0 1.0]))) "and two alike are not"))
+
+(deftest fast-versions-say-the-same
+  (let [r (rng/make-rng 5)]
+    (dotimes [_ 50]
+      (let [n (inc (rng/next-int! r 6)) logs (vec (repeatedly n #(* 20.0 (- (rng/next-double! r) 0.5)))) ps (fe/belief logs)]
+        (is (every? true? (map near? ps (numeric/softmax-region n (double-array logs)))))
+        (is (near? (* 3.0 (fe/entropy ps)) (@#'holon.agent.efe-sweep/entropy-of (double-array (map #(* 3.0 %) ps)))) "scaled by its sum")
+        (let [open (rng/next-int! r 20) shut (rng/next-int! r 20) n (+ open shut)]
+          (is (near? (fe/log-evidence-alike [open shut] 1.0 2) (@#'holon.columns.parts/evidence (@#'holon.columns.parts/log-factorials (+ 2 n)) open n))))))))
