@@ -165,7 +165,7 @@
    :own-dimensions #{[:mixed 32]}
    :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 32] [:mixed 31] [:mixed 33]}
    :rare-ways #{[:things 31] [:things 33]}
-   :thought #{[:calls 31] [:calls 32] [:calls 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 31] [:things 32] [:things 33]}})
+   :thought #{[:mixed 31] [:mixed 32] [:mixed 33]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
