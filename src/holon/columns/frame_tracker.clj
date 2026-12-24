@@ -603,7 +603,7 @@
   "Add what was noted on the way to the frame the agent now knows it is in.
   `relation` is how the notes lie to the frame."
   [{:keys [frame learner] :as tracker} {:keys [at notes walls]} relation learn?]
-  (if (or (not learn?) (and (empty? notes) (empty? walls)))
+  (if (or (not learn?) (nil? relation) (and (empty? notes) (empty? walls)))
     tracker
     (let [there #(displacement/related learner relation %)
           placed (fn [t to] (get-in t [:places frame (place-key to)]))
@@ -964,9 +964,11 @@
   "The agent lost track, or was put somewhere else, while making a map of its
   own that fits no known frame yet. Keep it if it could be known again. If the
   agent was not sure of its way, the likeliest is taken, as in `leave-frame`.
-  How it got there is kept too, or no way would lead to that map."
+  How it got there is kept too, or no way would lead to that map. If it is not
+  known yet how orientations lie to each other, it can not be drawn."
   [tracker [{:keys [notes at] :as mine} :as own]]
   (if-not (and (likeliest? tracker own)
+               (displacement/relation (:learner tracker) at (displacement/origin (:learner tracker)))
                (<= (double (get-in tracker [:config :sure])) (telling tracker (vals notes))))
     tracker
     (let [begin (displacement/origin (:learner tracker))
@@ -978,6 +980,20 @@
           tracker (assoc (link-back (update tracker :trail #(vec (butlast %)))) :trail trail :outer outer)
           tracker (if (= id (:frame tracker)) (merge-same tracker id) tracker)]
       (assoc (in-moves tracker nil) :positions nil :search nil))))
+
+(defn- keep-left
+  "The agent is at `best`, and sure of it now. So what it noted on the way in
+  frames that are not known, and has left since, are maps of their own."
+  [{:keys [positions trail now] :as tracker} {:keys [frame at left]}]
+  (reduce (fn [t {:keys [notes] :as mine}]
+            (let [;; what it did up to the step by which it left
+                  then (vec (drop-last (- (long now) (long (:now mine))) trail))
+                  {:keys [places] :as kept} (leave-map (assoc (in-moves t nil) :trail then) [(dissoc mine :now)])]
+              ;; the maps may have been joined, and that place be on another one now
+              (if (contains? (get places frame) (place-key at))
+                (assoc (in-moves kept frame) :positions positions :trail trail)
+                t)))
+          tracker (when frame left)))
 
 (declare search-from)
 
@@ -1027,7 +1043,8 @@
         tries (if lost? (inc (long tries)) tries)
         recalled (if lost? (max 1 (count fresh)) recalled)
         [best rival] candidates
-        relation (when (and best certain? (comparable? tracker nil (:frame best))) (displacement/relation learner (:at mine) (:at best)))
+        ;; what was noted in a frame that it has left since says nothing about this one
+        relation (when (and best certain? (not (:left best)) (comparable? tracker nil (:frame best))) (displacement/relation learner (:at mine) (:at best)))
         ;; everything noted since it got lost has to agree, also what came
         ;; before this place was recalled
         agrees? (or (nil? relation)
@@ -1047,9 +1064,9 @@
             learner (:learner tracker)
             ;; what was noted against the frame while following it
             tracker (absorb tracker found [(pop (displacement/origin learner)) 0] learn?)
-            relation (when (and certain? (comparable? tracker nil (:frame tracker))) (displacement/relation learner (:at mine) (:at (first (:positions tracker)))))]
+            relation (when (and certain? (not (:left found)) (comparable? tracker nil (:frame tracker))) (displacement/relation learner (:at mine) (:at (first (:positions tracker)))))]
         (cond-> (if relation (absorb tracker mine relation learn?) tracker)
-          learn? link-back))
+          learn? (-> link-back (keep-left found))))
 
       (and learn?
            ;; if this is a known frame after all, the two are merged later
@@ -1196,20 +1213,6 @@
       (and changed? came-by (displacement/way? learner action))
       (update-in [:links came-by :undone action]
                  (fn [[n all]] [(+ (double (or n 0)) (double (at-one-of outer))) (inc (double (or all 0)))])))))
-
-(defn- keep-left
-  "The agent is at `best`, and sure of it now. So what it noted on the way in
-  frames that are not known, and has left since, are maps of their own."
-  [{:keys [positions trail now] :as tracker} {:keys [frame at left]}]
-  (reduce (fn [t {:keys [notes] :as mine}]
-            (let [;; what it did up to the step by which it left
-                  then (vec (drop-last (- (long now) (long (:now mine))) trail))
-                  {:keys [places] :as kept} (leave-map (assoc (in-moves t nil) :trail then) [(dissoc mine :now)])]
-              ;; the maps may have been joined, and that place be on another one now
-              (if (contains? (get places frame) (place-key at))
-                (assoc (in-moves kept frame) :positions positions :trail trail)
-                t)))
-          tracker (when frame left)))
 
 (defn- follow
   "One step inside a known frame. What is noted on the way goes into the map.
