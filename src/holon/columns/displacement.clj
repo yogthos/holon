@@ -46,7 +46,8 @@
    :return-rate 0.9        ; how often a real return looks the same
    :max-turn 24            ; most steps round a ring
    :rings 4                ; guesses about what turns that are worked out
-   :candidates 32})        ; constraints weighed against each other per round
+   :candidates 32          ; constraints weighed against each other per round
+   :sure 4.6})             ; log odds that settle what is no move
 
 (defn make-learner
   ([] (make-learner {}))
@@ -464,13 +465,47 @@
           top (double (reduce max 0.0 values))]
       (count (filter #(< (* 1.0e-6 (max 1.0e-6 top)) (double %)) values)))))
 
-(defn- unsupported
-  "Actions with a dimension of their own that no path leads back over. A
-  dimension is inferred from returns, so nothing says that these are moves of
-  this frame."
+(defn- walked-back
+  "How often each of `labels` changed what is sensed, and how often a path that
+  should lead back, by `displacements`, went over it soon after, as
+  {label [changed back]}."
+  [sensed actions displacements labels {:keys [max-return]}]
+  (let [n (count actions) labels (set labels)]
+    (reduce (fn [m i]
+              (let [action (nth actions i)]
+                (if (or (not (labels action)) (= (nth sensed i) (nth sensed (inc (long i)))))
+                  m
+                  (let [back? (loop [j (inc (long i)) at (displacements action)]
+                                (cond
+                                  (< (double (norm2 at)) 1.0e-6) true
+                                  (or (>= j n) (> (- j (long i)) (long max-return))) false
+                                  :else (let [a (nth actions j) move (displacements a)]
+                                          (cond
+                                            (or (nil? move) (= ::gap a)) false
+                                            ;; blocked
+                                            (= (nth sensed j) (nth sensed (inc j))) (recur (inc j) at)
+                                            :else (recur (inc j) (mapv + at move))))))]
+                    (update m action (fn [[t b]] [(inc (long (or t 0))) (+ (long (or b 0)) (if back? 1 0))]))))))
+            {} (range n))))
+
+(defn- alone
+  "Actions with a dimension of their own that no path leads back over."
   [displacements moving]
   (let [all (rank (mapv displacements moving))]
     (set (filter (fn [a] (< (rank (mapv displacements (remove #{a} moving))) all)) moving))))
+
+(defn- due
+  "Those of `doubtful` that were used so often that, as moves, they would have
+  been walked back. Before that it tells nothing that no path supports them.
+  How often a move is walked back is learned from the other ones."
+  [sensed actions displacements moving doubtful {:keys [sure] :as config}]
+  (if (empty? doubtful)
+    #{}
+    (let [walked (walked-back sensed actions displacements moving config)
+          [changed back] (reduce (fn [[c b] a] (let [[t k] (get walked a [0 0])] [(+ (long c) (long t)) (+ (long b) (long k))]))
+                                 [0 0] (remove (set doubtful) moving))
+          missed (- (Math/log (- 1.0 (/ (double back) (+ 1.0 (double changed))))))]
+      (set (filter (fn [a] (<= (double sure) (* missed (double (first (get walked a [0 0])))))) doubtful)))))
 
 (defn- swaps
   "Evidence that the actions of `group` are moves of this frame. A move does
@@ -529,13 +564,15 @@
             groups (when (and fitted (= 1 (long headings)) (< 1 (long (:dimensions fitted))))
                      (distinct (for [a moving] (set (filter #(collinear? (displacements a) (displacements %)) moving)))))
             base (when (seq groups) (return-rate (net-moves sensed actions moving (:max-return config))))
-            rated (for [group groups :let [e (swaps sensed actions moving base config fitted group)]
-                        :when (and e (neg? (double e)))]
-                    [e group])
-            alone (if (seq groups) (unsupported displacements moving) #{})]
-        (if (or (seq alone) (seq rated))
-          (let [group (if (seq alone) alone (second (apply min-key first rated)))]
-            (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group)))
+            ;; the group that swaps speak against most, if any
+            [_ against] (first (sort-by first (for [group groups :let [e (swaps sensed actions moving base config fitted group)]
+                                                    :when (and e (neg? (double e)))]
+                                                [e group])))
+            settle #(due sensed actions displacements moving % config)
+            group (when (seq groups)
+                    (or (not-empty (settle (alone displacements moving))) (not-empty (settle against))))]
+        (if group
+          (recur (mapv #(if (contains? group %) ::gap %) actions) (into ways group))
           (some-> fitted (assoc :ways ways)))))))
 
 ;; ---------------------------------------------------------------- over time
