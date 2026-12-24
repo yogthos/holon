@@ -291,12 +291,17 @@
   (assoc before :at (:at after)
          :things (into {} (map (fn [[id thing]] [id (if-let [now (get-in after [:things id])] (unlearned thing now) thing)])) (:things before))))
 
+(defn- whereat
+  "The place of the agent in the frame, in the one that shows, and so on."
+  [{:keys [at places things]}]
+  (let [k (place-key at) thing (:thing (get places k))] (if thing (into [k] (whereat (get things thing))) [k])))
+
 (defn- next-outcomes [{:keys [rivals margin] :as config} believed [action sensed from doubts] unknown learn?]
   (reduce (fn [kept [frame c]]
             (let [limit (if (empty? kept) ##Inf
                             (min (+ (double (second (first kept))) (double margin)) (if (< (count kept) (long rivals)) ##Inf (double (second (peek kept))))))]
               (likely config (concat kept (further c {:unknown unknown :doubts doubts :limit limit}
-                                                   #(for [[f c'] (outcomes frame action sensed from %)] [(if learn? f (unlearned frame f)) c']))))))
+                                                   #(for [[f c'] (outcomes frame action sensed from %)] [(if learn? (update f :trail #(added f (or % []) (whereat f))) (unlearned frame f)) c']))))))
           [] believed))
 
 (defn- price
@@ -317,7 +322,7 @@
   like that."
   [{:keys [config record] :as frame} {:keys [moves inward as]} enough]
   (let [unknown (Math/log (vocabulary record)) steps (count (sensed-in record))]
-    (loop [believed [[(assoc frame :moves moves :inward inward :as (or as {}) :places {} :links {} :things {} :at nil :home nil :record [] :steps 0 :rivals nil) 0.0]]
+    (loop [believed [[(assoc frame :moves moves :inward inward :as (or as {}) :places {} :links {} :things {} :at nil :home nil :record [] :trail [] :steps 0 :rivals nil) 0.0]]
            n 0 [entry & more] record]
       (let [surprise (together believed)]
         (cond
@@ -453,7 +458,7 @@
   [{:keys [next-fit steps known sensations record config] :as frame}]
   (if (< (long steps) (long next-fit))
     (understand frame)
-    (let [[known names] (looks/reconsider known sensations (mapv second record))]
+    (let [[known names] (looks/reconsider known sensations (mapv second record) (:trail frame))]
       (understand (assoc frame :known known :record (mapv (fn [[action _ from] sensed look] [action look from (looks/doubts known sensed look (:margin config))]) record sensations names))))))
 
 (defn observe
@@ -465,9 +470,13 @@
   behind them (see `looks`)."
   ([frame action sensed] (observe frame action sensed true))
   ([{:keys [config rivals known sensations] :or {known looks/nothing sensations []} :as frame} action sensed learn?]
-   (let [[known' look] (if learn? (looks/learn known sensed) [known (looks/recognize known sensed)])
-         believed (next-outcomes config (or rivals [[frame 0.0]]) [action look nil (looks/doubts known sensed look (:margin config))] (Math/log (inc (count (:looks known')))) learn?)
-         least (double (second (first believed)))]
+   (let [alone (looks/recognize known sensed) look (if (= :new alone) (:next known) alone) doubts (looks/doubts known sensed look (:margin config))
+         believed (next-outcomes config (or rivals [[frame 0.0]]) [action look nil doubts] (Math/log (+ (if (= :new alone) 2 1) (count (:looks known)))) learn?)
+         least (double (second (first believed)))
+         ;; it is what is to be seen where the agent is, if it can be that
+         best (ffirst believed) there (seen best (place-key (:at best)) nil) look (if (contains? doubts there) there look)
+         believed (if learn? (mapv (fn [[f c]] [(update f :record #(conj (pop %) (assoc (peek %) 1 look))) c]) believed) believed)
+         known' (if learn? (first (looks/learn known sensed (if (= look (:next known)) :new look))) known)]
      (-> (ffirst believed)
          (assoc :rivals (mapv (fn [[f c]] [f (- (double c) least)]) believed) :sensed sensed :known known'
                 :sensations (if learn? (added frame sensations sensed) sensations))
@@ -487,11 +496,6 @@
       link {:frame (assoc frame :at (get-in places [link :at])) :wall 0.0}
       thing (when-let [step (imagined (get things thing) action [from k])] (update step :frame #(assoc-in frame [:things thing] %)))
       (or moves on?) {:frame frame :wall 0.0})))
-
-(defn- whereat
-  "The place of the agent in the frame, in the one that shows, and so on."
-  [{:keys [at places things]}]
-  (let [k (place-key at) thing (:thing (get places k))] (if thing (into [k] (whereat (get things thing))) [k])))
 
 (defn- known? [{:keys [at places things]}]
   (when-let [{:keys [thing]} (get places (place-key at))] (or (nil? thing) (known? (get things thing)))))
