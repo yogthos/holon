@@ -54,9 +54,10 @@
       ;; functions are lines of steps. Two of them call the third
       :calls (let [frames (vec (for [n [12 10 14]] {:places (map vector (range n)) :moves line}))]
                {:frames frames :holds (holds frames [[0 1] [0 2] [1 2]])})
-      ;; a plane that holds a line
+      ;; a plane that holds a line, which can be entered at four places. With
+      ;; one, the agent would hardly ever be on the line, and could not learn it
       :mixed (let [frames [{:places (grid 4 4) :moves plane} {:places (map vector (range 14)) :moves line}]]
-               {:frames frames :holds (holds frames [[0 1]])}))))
+               {:frames frames :holds (holds frames (repeat 4 [0 1]))}))))
 
 (defn- go
   "Where `action` leads from a state."
@@ -180,7 +181,7 @@
 (deftest a-frame-has-the-dimensions-of-its-own-relations
   (each [:things] {} (fn [life] (is (every? #{2} (vals (dimensions-of life))))))
   (each [:calls] {} (fn [life] (is (every? #{1} (vals (dimensions-of life))))))
-  (each [:mixed] {} (fn [life] (is (= {0 2 1 1} (dimensions-of life))))))
+  (each [:mixed] {:rare 3 :steps 5000} (fn [life] (is (= {0 2 1 1} (dimensions-of life))))))
 
 (deftest the-place-is-known-after-changing-frame
   (each [:things :calls :mixed :house :anywhere] {}
