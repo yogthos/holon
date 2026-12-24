@@ -89,20 +89,59 @@
 
       :else (-> (sense-at frame to nil sensed) (update-in [:places k :walls] (fnil disj #{}) action)))))
 
+(defn- replayed
+  "The frame, had it known from the start that actions do `moves`, and how
+  surprising what it sensed would have been then: the sum of -log p. What it
+  has no place for yet could be anything it knows. A map that has to learn the
+  same thing more than once is surprised more often."
+  [{:keys [record] :as frame} moves]
+  (let [looks (double (inc (count (set (map second record))))) hit 0.97]
+    (reduce (fn [[f surprise] [action sensed]]
+              (let [guess (when action (expected f action))]
+                [(step f action sensed)
+                 (+ (double surprise)
+                    (cond (nil? action) 0.0
+                          (nil? guess) (Math/log looks)
+                          (= guess sensed) (- (Math/log hit))
+                          :else (- (Math/log looks) (Math/log (- 1.0 hit)))))]))
+            [(assoc frame :moves moves :places {} :links {} :at (when moves (displacement/origin moves))) 0.0]
+            record)))
+
+(defn- along
+  "The actions of `moves` in groups that go along the same line, or round."
+  [{:keys [displacements turns headings]}]
+  (let [move-of (if (< 1 (long (or headings 1)))
+                  (into {} (for [[k v] displacements :when (and (vector? k) (= 0 (second k)))] [(first k) v]))
+                  displacements)
+        dot (fn [u v] (reduce + 0.0 (map * u v)))
+        same-line? (fn [a b] (let [u (move-of a) v (move-of b)]
+                               (and u v (let [uv (double (dot u v))] (< (Math/abs (- (* uv uv) (* (double (dot u u)) (double (dot v v))))) 1.0e-6)))))]
+    (reduce (fn [groups a] (if-let [g (first (filter #(same-line? a (first %)) groups))] (conj (disj groups g) (conj g a)) (conj groups #{a})))
+            (into #{} (map hash-set) (keys turns))
+            (sort-by str (keys (apply dissoc move-of (keys turns)))))))
+
 (defn- understand
-  "Tries to find out what actions do from the steps so far. If that is news,
-  goes through them once more."
-  [{:keys [record moves steps next-fit config] :as frame}]
+  "Tries to find out what actions do from the steps so far. Which of them are
+  moves in this frame, and which belong to frames at its places, is not said
+  by anything but the result: of the ways to divide them, takes the one with
+  which it would have been surprised least."
+  [{:keys [record steps next-fit config] :as frame}]
   (if (< (long steps) (long next-fit))
     frame
-    (let [found (displacement/fit (mapv second record) (mapv #(or (first %) ::displacement/gap) (rest record)) {})
-          frame (assoc frame :next-fit (* 2 (long next-fit)))
-          shape (juxt :dimensions :headings :turns :ways)]
-      (if (or (nil? found) (= (shape found) (some-> moves shape)))
-        frame
-        (reduce (fn [f [action sensed]] (step f action sensed))
-                (assoc frame :moves found :places {} :links {} :at (displacement/origin found))
-                record)))))
+    (let [sensed (mapv second record) actions (mapv #(if-some [a (first %)] a ::displacement/gap) (rest record))
+          fit-without (fn [inward] (displacement/fit sensed (mapv #(if (contains? inward %) ::displacement/gap %) actions) {}))
+          judge (fn [inward] (when-let [moves (fit-without inward)] (let [[f surprise] (replayed frame moves)] {:frame f :surprise surprise :inward inward :moves moves})))
+          ;; one group after the other goes, down to none: that two have to go may
+          ;; only show when both have
+          tried (loop [now (judge #{}) tried []]
+                  (if (nil? now)
+                    tried
+                    (let [others (keep #(judge (into (:inward now) %)) (along (:moves now)))]
+                      (recur (when (seq others) (apply min-key :surprise others)) (conj tried now)))))
+          best (when (seq tried) (apply min-key :surprise tried))
+          [as-is surprise] (replayed frame nil)
+          best (if (and best (< (double (:surprise best)) (double surprise))) (:frame best) as-is)]
+      (assoc best :next-fit (* 2 (long next-fit))))))
 
 (defn observe
   "`action` led to `sensed`. Without an action the agent just came here, and
