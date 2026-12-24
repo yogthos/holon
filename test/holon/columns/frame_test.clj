@@ -12,6 +12,9 @@
    :drawer  {:start [0] :moves {:f (fn [[x]] [(min 3 (inc x))]) :g (fn [[x]] [(max 0 (dec x))])}}
    :panel   {:start [0 0] :moves {:f (fn [[x y]] [(min 2 (inc x)) y]) :g (fn [[x y]] [(max 0 (dec x)) y])
                                   :h (fn [[x y]] [x (min 2 (inc y))]) :i (fn [[x y]] [x (max 0 (dec y))])}}
+   ;; a box in it, and a dial in that, are only seen and used while what is around them is open
+   :closet  {:start [0 0 0] :moves {:e (fn [[c b d]] [(- 1 c) b d]) :k (fn [[c b d]] [c (if (= 1 c) (- 1 b) b) d]) :t (fn [[c b d]] [c b (if (= [1 1] [c b]) (mod (inc d) 3) d)])}
+             :shows (fn [[c b d]] (cond (= 0 c) [0] (= 0 b) [1 0] :else [1 1 d]))}
    ;; a dial in it is only seen and turned while it is open
    :cabinet {:start [0 0] :moves {:e (fn [[o d]] [(- 1 o) d]) :t (fn [[o d]] [o (if (= 1 o) (mod (inc d) 4) d)])}
              :shows (fn [[o d]] (if (= 1 o) [1 d] [0]))}})
@@ -58,6 +61,7 @@
                           [:drawer] [[4 1 []]]
                           [:panel] [[9 2 []]]
                           [:cabinet] [[2 nil [[4 nil []]]]]
+                          [:closet] [[2 nil [[2 nil [[3 nil []]]]]]]
                           [:door :drawer] [[2 nil []] [4 1 []]]}]
     (let [{:keys [frame right]} (live kinds 5 2500) found (shape (frame/outline frame))]
       (testing (str kinds)
@@ -67,18 +71,18 @@
           (is (<= 0.98 (/ k n)) (str kind)))))))
 
 (defn- wander
-  "Random steps in a world that `go` and `see` describe, `:e` more often where
-  it does something. Gives the frame, and [right all] for the second half, by
-  the `kind` of step."
-  [{:keys [start go see near? kind]} r steps]
+  "Random steps in a world that `go` and `see` describe, those that do
+  something `near?` a thing (`own`) more often there. Gives the frame, and [right wrong no-idea]
+  for the second half, by the `kind` of step."
+  [{:keys [start go see near? kind own] :or {own [:e]}} r steps]
   (let [actions [:a :b :c :d :e] names (zipmap actions (sort-by (fn [_] (rng/next-double! r)) (range 100 105)))]
     (loop [i 0 w start f (frame/observe (frame/make-frame) nil (see start)) right {}]
       (if (= i steps)
         {:frame f :right right}
-        (let [a (if (and (near? w) (< (rng/next-double! r) 0.3)) :e (nth actions (rng/next-int! r 5))) to (go w a)
-              hit (if (= (see to) (frame/expected f (names a))) 1 0)]
+        (let [a (if (and (near? w) (< (rng/next-double! r) 0.3)) (nth own (rng/next-int! r (count own))) (nth actions (rng/next-int! r 5))) to (go w a)
+              guess (frame/expected f (names a)) hit (cond (nil? guess) [0 0 1] (= guess (see to)) [1 0 0] :else [0 1 0])]
           (recur (inc i) to (frame/observe f (names a) (see to))
-                 (cond-> right (<= (quot steps 2) i) (update (kind w a to) (fn [[k n]] [(+ (or k 0) hit) (inc (or n 0))])))))))))
+                 (cond-> right (<= (quot steps 2) i) (update (kind w a to) #(mapv + (or % [0 0 0]) hit)))))))))
 
 (defn- looks-of [r places] (zipmap places (repeatedly #(vec (sort (rng/sample-indices r 150 10))))))
 
@@ -111,7 +115,10 @@
              (let [to (mapv + at (walk a))]
                (if (and (shown to) (or (= (< (first at) 3) (< (first to) 3)) (and (= (door-of at) (door-of to)) (open? w)))) (assoc w :at to) w))))}))
 
-(defn- sure? [right] (every? (fn [[_ [k n]]] (<= 0.98 (/ k n))) right))
+(defn- sure?
+  "Practically never wrong, and it has no idea only where something is new."
+  [right]
+  (every? (fn [[_ [k wrong no-idea]]] (and (<= wrong (* 0.01 k)) (<= no-idea 4))) right))
 
 (deftest where-an-action-leads-into-is-a-frame-like-any-other
   (doseq [[what inside] {:stairs [9 2 []] :call [5 1 []]}]
@@ -137,7 +144,7 @@
         shown (looks-of r (for [x (range (if links? 8 4)) y (range (if links? 1 3)) h (range n)] [x y h])) drawn (looks-of r (range 4))
         spot (nth (sort (keys shown)) (rng/next-int! r (count shown)))]
     {:start {:at [0 0 0] :pos 0} :see (fn [{:keys [at pos]}] (if (= at spot) (drawn pos) (shown at)))
-     :near? #(= spot (:at %)) :kind (fn [w a to] (cond (and (= spot (:at w)) (#{:d :e} a)) :thing (= a :a) :go (= a :b) :switch :else :nothing))
+     :near? #(= spot (:at %)) :own [:d :e] :kind (fn [w a to] (cond (and (= spot (:at w)) (#{:d :e} a)) :thing (= a :a) :go (= a :b) :switch :else :nothing))
      :go (fn [{:keys [at pos] :as w} a]
            (let [[x y h] at [dx dy] (dirs h) to [(+ x dx) (+ y dy) h]]
              (case a
