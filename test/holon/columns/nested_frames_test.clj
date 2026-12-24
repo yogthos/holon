@@ -244,6 +244,28 @@
   ;; one room is not a room in a house
   (is (= 1 (count (ft/whereabouts (:tracker (lived :open 31 {})))))))
 
+(deftest a-frame-is-left-only-by-going-out-of-it
+  ;; into a frame inside another: the outer one stays. Out again, or to one
+  ;; beside it: the one the agent was in is gone, those around both stay
+  (doseq [kind [:things :calls :house]]
+    (let [{:keys [world see names tracker at]} (live kind 31 {})
+          r (rng/make-rng 7) actions (vec (sort (keys names)))
+          left? (fn [before after] (boolean (some #(not-any? #{%} after) before)))
+          steps (loop [i 0 t tracker at at out []]
+                  (if (= i 600)
+                    out
+                    (let [a (actions (rng/next-int! r (count actions))) to (go world at a)
+                          before (ft/whereabouts t) t (ft/observe t (names a) (see to)) after (ft/whereabouts t)]
+                      (recur (inc i) t to
+                             (cond-> out
+                               (and before after)
+                               (conj [(left? (map first at) (map first to)) (left? before after) (< (count at) (count to))]))))))]
+      (println "  left" kind "really" (count (filter first steps)) "noticed" (count (filter second steps)) "went deeper" (count (filter peek steps)) "of" (count steps))
+      (testing (str kind)
+        (is (< 500 (count steps)))
+        (is (< 5 (count (filter first steps))))
+        (is (every? (fn [[really thinks]] (= really thinks)) steps))))))
+
 (deftest a-frame-has-the-dimensions-of-its-own-relations
   (each :own-dimensions [:things] {} (fn [life] (is (every? #{2} (vals (dimensions-of life))))))
   (each :own-dimensions [:calls] {} (fn [life] (is (every? #{1} (vals (dimensions-of life))))))
