@@ -167,22 +167,31 @@
                    (into (filterv (fn [[_ x y]] (not (some #{a b} [x y]))) pairs) (gains looks alone a (sort (keys looks)))))))))))
 
 (defn- halves
-  "The two looks that the sensations of one would make, begun with the one that
-  fits it least and the one least like that: the numbers of the sensations of
-  each. nil if they are all the same."
+  "Ways in which the sensations of one look would make two, each the numbers of
+  the sensations of both. What makes a look is that inputs come together. So
+  each way begins with those that have one input and those that do not, for the
+  inputs that tell most about the others. Then each goes where it fits best."
   [rates look sensations numbers]
-  (let [sensed (into {} (map (fn [i] [i (set (nth sensations i))])) numbers) different (vals (into {} (map (fn [[i s]] [s i])) sensed))]
-    (when (next different)
-      (let [look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (sensed %2) 1) {} is)})
-            least (fn [look] (let [w (weights rates look)] (apply min-key #(explains w (sensed %)) (sort different))))
-            b (least look) a (least (look-of [b]))]
-        (loop [one [a] other [b] passes 0]
-          (let [x (weights rates (look-of one)) y (weights rates (look-of other))
-                parts (group-by (fn [i] (< (explains x (sensed i)) (explains y (sensed i)))) numbers)
-                one' (parts false) other' (parts true)]
-            (cond (or (empty? one') (empty? other')) nil
-                  (or (= passes 5) (= [one other] [one' other'])) [one' other']
-                  :else (recur one' other' (inc passes)))))))))
+  (let [n (count numbers) sensed (into {} (map (fn [i] [i (set (nth sensations i))])) numbers)
+        look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (sensed %2) 1) {} is)})
+        chance (fn [c n input] (let [c (double c) n (double n) rate (double (rates input))] (both (as-usual c n rate) (as-its-own c n rate))))
+        met (filter (fn [[_ c]] (< 1 (long c) n)) (:inputs look))
+        tells (fn [[input _]]
+                (let [with (filterv #(contains? (sensed %) input) numbers) {m :n together :inputs} (look-of with)]
+                  [(reduce (fn [sum [other c]]
+                             (if (= other input) sum
+                                 (let [t (long (get together other 0))]
+                                   (- (+ (double sum) (double (chance t m other)) (double (chance (- (long c) t) (- n (long m)) other))) (double (chance c n other))))))
+                           0.0 met)
+                   input]))
+        settle (fn [input]
+                 (loop [parts (group-by #(contains? (sensed %) input) numbers) passes 0]
+                   (let [one (parts false) other (parts true)]
+                     (when (and (seq one) (seq other))
+                       (let [x (weights rates (look-of one)) y (weights rates (look-of other))
+                             parts' (group-by #(< (explains x (sensed %)) (explains y (sensed %))) numbers)]
+                         (if (or (= passes 5) (= parts parts')) [one other] (recur parts' (inc passes))))))))]
+    (distinct (keep (comp settle second) (take 3 (sort-by (fn [[gain input]] [(- (double gain)) input]) (map tells met)))))))
 
 (defn- split
   "Takes a look for two where that explains better what was sensed. If it was
@@ -197,7 +206,7 @@
         (let [look (get-in known [:looks id])
               ;; what is not remembered any more cannot be told apart
               here (when (= (:n look) (count numbers)) (vals (group-by places numbers)))
-              ways (concat (when here (when-let [two (halves rates look sensations numbers)] [two]))
+              ways (concat (when here (halves rates look sensations numbers))
                            ;; a place that it was met at once tells no more than the sensation
                            (when (next here) (for [is here :when (next is) :let [is? (set is)]] [(vec (remove is? numbers)) is])))
               [gain [one other]] (when (seq ways)
