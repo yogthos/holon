@@ -1440,21 +1440,26 @@
 
 (defn- look-inside
   "Finds the frames inside the current one again, each time the agent has
-  lived half as long again. One that is mostly the same as before keeps its
-  name."
-  [{:keys [frame now inner look-next] :as tracker}]
-  (if (or (nil? frame) (< (long now) (long (or look-next 64))))
-    tracker
-    (let [old (get inner frame)
-          found (parts/parts (steps-between tracker frame) {:seed (get-in tracker [:config :seed])})
-          name-of (reduce (fn [names [part ps]]
-                            (let [before (dissoc (frequencies (map #(get old (key %)) ps)) nil)
-                                  [was n] (when (seq before) (apply max-key val (sort before)))]
-                              (assoc names part (if (and n (< (count ps) (* 2 (long n))) (not (some #{was} (vals names)))) was [now part]))))
-                          {} (sort-by key (group-by val found)))]
-      (assoc tracker
-             :look-next (+ (long now) (quot (long now) 2))
-             :inner (assoc (select-keys inner (keys (:places tracker))) frame (update-vals (or found {}) name-of))))))
+  been on that map half as long again. One that is mostly the same as before
+  keeps its name. A map that was drawn anew is looked at anew."
+  [{:keys [frame now inner looks] :as tracker}]
+  (let [{:keys [steps due] :or {steps 0 due 64}} (get looks frame)
+        steps (inc (long steps))]
+    (cond
+      (nil? frame) tracker
+      (< steps (long due)) (assoc-in tracker [:looks frame] {:steps steps :due due})
+      :else
+      (let [old (get inner frame)
+            found (parts/parts (steps-between tracker frame) {:seed (get-in tracker [:config :seed])})
+            name-of (reduce (fn [names [part ps]]
+                              (let [before (dissoc (frequencies (map #(get old (key %)) ps)) nil)
+                                    [was n] (when (seq before) (apply max-key val (sort before)))]
+                                (assoc names part (if (and n (< (count ps) (* 2 (long n))) (not (some #{was} (vals names)))) was [now part]))))
+                            {} (sort-by key (group-by val found)))
+            known (keys (:places tracker))]
+        (assoc tracker
+               :looks (assoc (select-keys looks known) frame {:steps steps :due (+ steps (quot steps 2))})
+               :inner (assoc (select-keys inner known) frame (update-vals (or found {}) name-of)))))))
 
 (defn whereabouts
   "All frames the agent is in, from the smallest to the largest: the part of
