@@ -40,6 +40,7 @@
   the same one. Of the ways to see it, a frame takes the one with which it
   would have been surprised least by what it sensed."
   (:require [holon.columns.displacement :as displacement]
+            [holon.columns.looks :as looks]
             [holon.free-energy :as fe]))
 
 (def defaults
@@ -79,10 +80,12 @@
   (let [k (place-key at) {:keys [thing walls]} (get places k) inner (when thing (blocked? (get things thing) [from k] action))]
     (if (some? inner) inner (get walls [from action]))))
 
-(defn- remember [{:keys [config] :as frame} entry]
-  (update frame :record #(let [r (conj % entry) n (long (:history config))]
-                           ;; the first one is where the agent came in
-                           (if (< (* 2 n) (count r)) (into [(first r)] (take-last n r)) r))))
+(defn- added [{:keys [config]} kept entry]
+  (let [kept (conj kept entry) n (long (:history config))]
+    ;; the first one is where the agent came in
+    (if (< (* 2 n) (count kept)) (into [(first kept)] (take-last n kept)) kept)))
+
+(defn- remember [frame entry] (update frame :record #(added frame % entry)))
 
 (defn- note-wall
   "Whether `action` was blocked here. How a thing stands may decide that, so
@@ -409,7 +412,7 @@
   [{:keys [steps next-fit config] :as frame}]
   (let [due? (<= (long next-fit) (long steps))
         frame (if due? (-> frame (assoc :record (history frame)) (dissoc :before)) frame)
-        frame (if due? (assoc (merge (select-keys frame [:sensed]) (first (replayed frame (best-view frame (:ahead config) (atom {})) nil))) :next-fit (* 2 (long steps))) frame)
+        frame (if due? (assoc (merge (select-keys frame [:sensed :known :sensations]) (first (replayed frame (best-view frame (:ahead config) (atom {})) nil))) :next-fit (* 2 (long steps))) frame)
         inner (update-vals (:things frame) #(dissoc (understand %) :rivals))]
     (cond-> (assoc frame :things inner)
       (:rivals frame) (update :rivals (fn [[[f c] & others]] (into [[(assoc f :things inner :next-fit (:next-fit frame)) c]] (map (fn [[f c]] [(assoc f :next-fit (:next-fit frame)) c])) others))))))
@@ -417,25 +420,38 @@
 (defn expected
   "What the agent would sense after `action`: what most of what it believes
   speaks for. nil if that is not known."
-  [{:keys [rivals]} action]
+  [{:keys [rivals known]} action]
   (when (seq rivals)
     (let [votes (reduce (fn [votes [look p]] (update votes look (fnil + 0.0) p)) {}
                         (map (fn [[f _] p] [(guess f action nil) p]) rivals (fe/belief (map (comp - second) rivals))))
           [look p] (apply max-key val votes)]
-      (when (< 0.5 (double p)) look))))
+      (when (< 0.5 (double p)) (looks/pattern known look)))))
+
+(defn- think-again
+  "`understand`, but before that it goes through what it sensed once more: what
+  it took for different looks may be one, or the other way round."
+  [{:keys [next-fit steps known sensations record] :as frame}]
+  (if (< (long steps) (long next-fit))
+    (understand frame)
+    (let [[known names] (looks/reconsider known sensations (mapv second record))]
+      (understand (assoc frame :known known :record (mapv #(assoc %1 1 %2) record names))))))
 
 (defn observe
-  "`action` led to `sensed`. Without an action nothing is known of how the
-  agent came here. If it is not to `learn?` it only finds out where it is."
+  "`action` led to `sensed`, the inputs that are active. Without an action
+  nothing is known of how the agent came here. If it is not to `learn?` it only
+  finds out where it is.
+
+  No two sensations need to be the same. The frame goes by the look that is
+  behind them (see `looks`)."
   ([frame action sensed] (observe frame action sensed true))
-  ([{:keys [config rivals looks] :as frame} action sensed learn?]
-   (let [looks (conj (or looks #{}) sensed)
-         believed (next-outcomes config (or rivals [[frame 0.0]]) [action sensed nil] (Math/log (inc (count looks))) learn?)
+  ([{:keys [config rivals known sensations] :or {known looks/nothing sensations []} :as frame} action sensed learn?]
+   (let [[known' look] (if learn? (looks/learn known sensed) [known (looks/recognize known sensed)])
+         believed (next-outcomes config (or rivals [[frame 0.0]]) [action look nil] (Math/log (inc (count (:looks known')))) learn?)
          least (double (second (first believed)))]
      (-> (ffirst believed)
-         (assoc :rivals (mapv (fn [[f c]] [f (- (double c) least)]) believed) :sensed sensed)
-         (cond-> learn? understand)
-         (assoc :looks (if learn? looks (:looks frame)))))))
+         (assoc :rivals (mapv (fn [[f c]] [f (- (double c) least)]) believed) :sensed sensed :known known'
+                :sensations (if learn? (added frame sensations sensed) sensations))
+         (cond-> learn? think-again)))))
 
 ;; ------------------------------------------------------------------- thinking
 
@@ -507,13 +523,13 @@
   "What it knows as a graph to plan on: `:here` {place probability}, what is
   `:sensed`, and all `:places` (see `graph`), of every possibility that is
   still open. nil while it does not know what its actions do."
-  [{:keys [record] :as frame}]
+  [{:keys [record known] :as frame}]
   (let [open (believed frame) one? (= 1 (count open)) actions (distinct (keep first (sensed-in record)))]
     (when (and (seq open) (:moves (ffirst open)))
       (let [named (fn [i] (fn [path] (let [k (if (next path) path (first path))] (if one? k [i k]))))]
         {:here (into {} (map-indexed (fn [i [f p]] [((named i) (whereat f)) p]) open))
          :sensed (:sensed frame) :frames (count open) :outer () :back [] :ways #{}
-         :places (into {} (mapcat (fn [[i [f _]]] (graph f actions (named i))) (map-indexed vector open)))}))))
+         :places (into {} (comp (mapcat (fn [[i [f _]]] (graph f actions (named i)))) (map (fn [[k place]] [k (update place :sensed #(looks/pattern known %))]))) (map-indexed vector open))}))))
 
 (defn outline
   "The frame as places and the frames they show, `:shown-at` how many."

@@ -12,7 +12,8 @@
   chance is a new look. Cells that compete like this, with synapses that learn
   how often an input came with them, learn the causes behind what they receive
   (Nessler et al. 2013, Bayesian computation emerges in generic cortical
-  microcircuits through spike-timing-dependent plasticity).")
+  microcircuits through spike-timing-dependent plasticity)."
+  (:require [holon.free-energy :as fe]))
 
 (def nothing "Before anything was sensed." {:n 0 :inputs {} :looks {} :next 0})
 
@@ -69,6 +70,34 @@
         [id known] (if (= :new id) [(:next known) (update known :next inc)] [id known])]
     [(note known id sensed) id]))
 
+(defn- evidence
+  "Log probability of all that was sensed as one look."
+  ^double [rates {:keys [n inputs]}]
+  (reduce-kv (fn [sum input rate]
+               (let [c (long (get inputs input 0))]
+                 (+ (double sum) (fe/log-evidence [c (- (long n) c)] [rate (- 1.0 (double rate))]))))
+             ;; the more often a look was met, the more easily it is met again
+             (reduce + 0.0 (map #(Math/log (double %)) (range 1 n))) rates))
+
+(defn- join
+  "Takes looks for the same that are better explained as one, the clearest case
+  first: [known {old name, new name}]. One sensation after the other never gets
+  there, as each is best explained by the half it is in."
+  [{:keys [inputs] :as known}]
+  (let [rates (into {} (map (fn [i] [i (usual known i)])) (keys inputs))
+        both (fn [a b] {:n (+ (long (:n a)) (long (:n b))) :inputs (merge-with + (:inputs a) (:inputs b))})
+        gains (fn [looks alone id others]
+                (for [o others :when (not= o id)]
+                  [(- (evidence rates (both (looks id) (looks o))) (double (alone id)) (double (alone o))) (min id o) (max id o)]))]
+    (loop [looks (:looks known) alone (update-vals looks #(evidence rates %)) names {}
+           pairs (let [ids (sort (keys looks))] (vec (mapcat (fn [i id] (gains looks alone id (drop (inc (long i)) ids))) (range) ids)))]
+      (let [[gain a b] (when (seq pairs) (apply max-key first pairs))]
+        (if (or (nil? gain) (<= (double gain) 0.0))
+          [(assoc known :looks looks) names]
+          (let [one (both (looks a) (looks b)) looks (-> looks (dissoc b) (assoc a one)) alone (-> alone (dissoc b) (assoc a (evidence rates one)))]
+            (recur looks alone (assoc (update-vals names #(if (= b %) a %)) b a)
+                   (into (filterv (fn [[_ x y]] (not (some #{a b} [x y]))) pairs) (gains looks alone a (sort (keys looks)))))))))))
+
 (defn reconsider
   "Goes through what was sensed again with all that is known by now: [known
   looks]. Early on nothing tells which inputs matter."
@@ -78,5 +107,11 @@
       (< i (count names))
       (let [s (nth sensations i) [known id] (learn (forget known (nth names i) s) s)]
         (recur known (assoc names i id) (inc i) (if (= id (nth names i)) changed (inc changed)) passes))
-      (or (zero? changed) (= passes 9)) [known names]
+      (or (zero? changed) (= passes 9)) (let [[known same] (join known)] [known (mapv #(get same % %) names)])
       :else (recur known names 0 0 (inc passes)))))
+
+(defn pattern
+  "What is usually sensed with a look, as sorted inputs."
+  [known id]
+  (when-let [{:keys [n inputs]} (get-in known [:looks id])]
+    (vec (sort (keep (fn [[i c]] (when (< (long n) (* 2 (long c))) i)) inputs)))))
