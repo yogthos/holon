@@ -1331,7 +1331,7 @@
 ;; ---------------------------------------------------------------- using the map
 
 (defn- way-on
-  "Where `action` leads from the place `k` of frame `id` by a way or a link, as
+  "Where `action` leads from the pose `at` of frame `id` by a way or a link, as
   [[frame pose] outer], if known. `outer` is where the agent is in the frames
   around that one, the innermost first. This is all there is to going from
   frame to frame, whether the step is taken, imagined or planned."
@@ -1489,7 +1489,8 @@
   maps of all frames it may be in, and of what it passed since, with keys
   [frame key]. `:outer` are the places where the agent is in the frames around
   this one, the innermost first. The actions in `:back` lead from anywhere to
-  the first of them. Those in `:ways` lead into a frame, `:frames` in all. nil if it does not know yet what its actions do."
+  the first of them. Those in `:ways` lead into a frame. `:frames` is how many
+  maps there are. nil if it does not know yet what its actions do."
   [{:keys [frame positions outer actions] :as tracker}]
   (if frame
     (when (seq positions)

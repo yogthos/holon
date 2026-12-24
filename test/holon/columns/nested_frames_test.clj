@@ -163,9 +163,10 @@
   one that starts to work has to come off the list."
   {:own-map #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 31] [:house 32] [:house 33] [:mixed 31] [:mixed 32] [:mixed 33] [:things 33]}
    :own-dimensions #{[:mixed 32]}
-   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:calls 32] [:house 32] [:mixed 31] [:mixed 33]}
+   :place-known #{[:anywhere 31] [:anywhere 32] [:anywhere 33] [:house 32] [:mixed 31] [:mixed 33]}
    :rare-ways #{[:things 31] [:things 33]}
-   :thought #{[:mixed 31] [:mixed 32] [:mixed 33]}})
+   :thought #{[:mixed 31] [:mixed 32] [:mixed 33]}
+   :sent #{[:things 31] [:things 33] [:calls 32] [:mixed 31] [:house 32] [:anywhere 33]}})
 
 (defn- outcome
   "What `check` reports, without reporting it."
