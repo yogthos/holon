@@ -144,7 +144,15 @@
   (let [record (sensed-in record) new (count (set (map (fn [[_ look from]] [look from]) record)))]
     (+ (* new (Math/log (vocabulary record))) (* (- (count record) new) (- (Math/log hit))))))
 
-(defn- weigh [p outcomes] (map (fn [[frame c]] [frame (+ (double c) (cost p))]) outcomes))
+(defn- further
+  "The outcomes that `more` finds, a function of the memory, each `c` more
+  surprising. All that comes of it is at least as surprising as that. So what
+  is beyond the `:limit`, where nothing is kept any more, is not looked for."
+  [c {:keys [limit] :as memory} more]
+  (let [c (double c) left (- (double limit) c)]
+    (when (<= -1.0e-6 left) (map (fn [[frame c']] [frame (+ c (double c'))]) (more (assoc memory :limit left))))))
+
+(defn- weigh [p memory more] (further (cost p) memory more))
 
 (defn- everything
   "The frames in `things`, and those in them."
@@ -230,14 +238,14 @@
                     (if (empty? others)
                       plain
                       (let [n (count (everything (vals things))) p (/ (inc n) (+ 2.0 n (count places)))]
-                        (concat (weigh (- 1.0 p) plain) (for [[inner c] others] [(shows k inner) (+ (double c) (cost (/ p (max 1 n))))])))))
+                        (concat (weigh (- 1.0 p) memory (constantly plain)) (for [[inner c] others] [(shows k inner) (+ (double c) (cost (/ p (max 1 n))))])))))
       (= look sensed) [[frame (cost hit)]]
       :else (let [others (like look) p (/ (- 1.0 (double hit)) (inc (count others)))
                   ;; if a thing is there, it is because this was not the same look
                   sure (update memory :doubts dissoc look)]
               (concat (when-let [more (misread memory look sensed)] [[frame (+ (double more) (cost hit))]])
-                      (weigh p (within k (ffirst (outcomes (fresh) nil look [from k] memory)) sure))
-                      (mapcat (fn [[inner c]] (weigh p (map (fn [[f c']] [f (+ (double c) (double c'))]) (within k inner sure)))) others))))))
+                      (weigh p sure #(within k (ffirst (outcomes (fresh) nil look [from k] (assoc % :limit ##Inf))) %))
+                      (mapcat (fn [[inner c]] (further (+ (double c) (cost p)) sure #(within k inner %))) others))))))
 
 (defn- outcomes
   "All that may have happened if `action` led to `sensed`, as [frame cost].
@@ -250,8 +258,8 @@
                   (nil? at) (sense-at frame (if moves (displacement/origin moves) 0) nil sensed from memory)
 
                   to (let [wall? (blocked? frame from action) p (case wall? true hit false (- 1.0 (double hit)) 0.5)]
-                       (concat (weigh (- 1.0 (double p)) (sense-at (note-wall frame from action false) to nil sensed from memory))
-                               (when-let [more (when (some? here) (misread memory here sensed))] (weigh p [[(note-wall frame from action true) (+ (double more) (cost hit))]]))))
+                       (concat (weigh (- 1.0 (double p)) memory #(sense-at (note-wall frame from action false) to nil sensed from %))
+                               (when-let [more (when (some? here) (misread memory here sensed))] (weigh p memory (constantly [[(note-wall frame from action true) (+ (double more) (cost hit))]])))))
 
                   (and action (handed-on? frame action)) (sense-at frame at action sensed from memory)
 
@@ -261,9 +269,9 @@
                         other (/ (if (some? usual) (- 1.0 (double hit)) 1.0) (inc (count places)))
                         go (fn [k'] (cond-> (assoc frame :at (get-in places [k' :at] k')) action (assoc-in [:links [k action]] k')))]
                     (concat
-                     (when usual? (weigh hit (sense-at frame (get-in places [usual :at]) (when (nil? link) action) sensed from memory)))
-                     (for [k' (sort-by str (keys places)) :when (and (not= k' usual) (fits? k')) o (weigh other (sense-at (go k') (get-in places [k' :at]) nil sensed from memory))] o)
-                     (let [k' (count places)] (weigh other (sense-at (go k') k' nil sensed from memory))))))]
+                     (when usual? (weigh hit memory #(sense-at frame (get-in places [usual :at]) (when (nil? link) action) sensed from %)))
+                     (for [k' (sort-by str (keys places)) :when (and (not= k' usual) (fits? k')) o (weigh other memory #(sense-at (go k') (get-in places [k' :at]) nil sensed from %))] o)
+                     (let [k' (count places)] (weigh other memory #(sense-at (go k') k' nil sensed from %))))))]
       [(-> f (remember [action sensed from (:doubts memory)]) (update :steps inc)) c])))
 
 (defn- likely
@@ -283,9 +291,13 @@
   (assoc before :at (:at after)
          :things (into {} (map (fn [[id thing]] [id (if-let [now (get-in after [:things id])] (unlearned thing now) thing)])) (:things before))))
 
-(defn- next-outcomes [config believed [action sensed from doubts] unknown learn?]
-  (likely config (for [[frame c] believed, [f c'] (outcomes frame action sensed from {:unknown unknown :doubts doubts})]
-                   [(if learn? f (unlearned frame f)) (+ (double c) (double c'))])))
+(defn- next-outcomes [{:keys [rivals margin] :as config} believed [action sensed from doubts] unknown learn?]
+  (reduce (fn [kept [frame c]]
+            (let [limit (if (empty? kept) ##Inf
+                            (min (+ (double (second (first kept))) (double margin)) (if (< (count kept) (long rivals)) ##Inf (double (second (peek kept))))))]
+              (likely config (concat kept (further c {:unknown unknown :doubts doubts :limit limit}
+                                                   #(for [[f c'] (outcomes frame action sensed from %)] [(if learn? f (unlearned frame f)) c']))))))
+          [] believed))
 
 (defn- price
   "What it takes to say what a view claims: which actions belong to the frames
