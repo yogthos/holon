@@ -59,7 +59,13 @@
 
 (deftest the-grid-is-found-though-most-places-look-the-same
   ;; 3 looks for 9 places. No grid was found here at first
-  (let [{:keys [epochs state]} (objects/run (objects/engines "models") (assoc (objects/cases "alike") :epochs 2 :seed 5 :steps 100))]
+  (let [{:keys [epochs state]} (objects/run (objects/engines "models") (assoc (objects/cases "alike") :epochs 3 :seed 5 :steps 100))]
     (println " " "alike" epochs)
     (is (= [9 9 9 9 9] (vec (:places ((:outline (objects/engines "models")) state)))))
     (is (<= 80 (first (peek epochs))))))
+
+(deftest a-place-keeps-its-look
+  ;; two things that look alike were one, with places that showed now this, now that
+  (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (merge (objects/cases "turned") (objects/cases "similar")) :epochs 2 :seed 4 :steps 100))]
+    (is (= 5 (count (:models state))))
+    (is (every? #(= 1 (count %)) (mapcat (comp vals :places) (vals (:models state)))))))

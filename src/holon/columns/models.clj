@@ -56,17 +56,19 @@
 (defn- reading
   "What is sensed if the agent is at a place that showed `names`, {look times}:
   [surprise look]. A place that never showed anything shows a look as likely as
-  that is met anywhere."
-  [{:keys [looks]} likely names]
-  (let [all (inc (double (:n looks))) n (double (reduce + 0 (vals names)))
-        ps (map (fn [[look p]] [look (* (double p) (/ (+ (double (get names look 0)) (/ (double (if (= :new look) 1 (get-in looks [:looks look :n]))) all)) (inc n)))]) likely)]
+  that is met anywhere. How much that counts at a place seen before, `doubt`,
+  is how rarely places kept to their look so far."
+  [{:keys [looks]} doubt likely names]
+  (let [doubt (double doubt) all (inc (double (:n looks))) n (double (reduce + 0 (vals names)))
+        ps (map (fn [[look p]] [look (* (double p) (/ (+ (double (get names look 0)) (* doubt (/ (double (if (= :new look) 1 (get-in looks [:looks look :n]))) all))) (+ n doubt)))]) likely)]
     [(cost (reduce + (map second ps))) (let [look (first (apply max-key second ps))] (if (= :new look) (:next looks) look))]))
 
 (defn- habits
   "How ways behave, by all ways gone so far: [how often one is blocked, how much
   that is worth against having tried it, how often the agent went another way
-  than it meant to]. The less often a way did something else than before, the
-  more one try tells."
+  than it meant to, how much what is usual counts against having seen a
+  place]. The less often a way did something else than before, or a place
+  showed something else, the more one time tells."
   [{:keys [models hypotheses steps]}]
   (let [h (first hypotheses) known (vals (cond-> models h (assoc (:id h) (:model h))))
         [ways blocked again other] (reduce (fn [tally model]
@@ -77,7 +79,13 @@
                                                      tally (vals (:walls model))))
                                            [0 0 0 0] known)]
     [(/ (+ 0.5 (double blocked)) (inc (double ways))) (* 2.0 (/ (+ 0.5 (double other)) (inc (double again))))
-     (/ (+ 0.5 (double (reduce + 0 (map #(:slips % 0) known)))) (inc (double steps)))]))
+     (/ (+ 0.5 (double (reduce + 0 (map #(:slips % 0) known)))) (inc (double steps)))
+     (let [[again other] (reduce (fn [tally {:keys [places]}]
+                                   (reduce (fn [[again other] names]
+                                             (let [times (vals names) n (long (reduce + 0 times))] [(+ (long again) (dec n)) (+ (long other) (- n (long (reduce max times))))]))
+                                           tally (vals places)))
+                                 [0 0] known)]
+       (* 2.0 (/ (+ 0.5 (double other)) (inc (double again)))))]))
 
 (defn- wall
   "How likely the way is blocked."
@@ -207,8 +215,7 @@
   "One step of the hypotheses. The action moved the agent, or it is somewhere
   else now. Without an action only the latter can be."
   [{:keys [hypotheses] :as state} action sensed]
-  (let [likely ((:likely state #(likelihoods state %)) sensed) read (memoize (fn [names] (reading state likely names)))
-        habits (habits state)
+  (let [likely ((:likely state #(likelihoods state %)) sensed) habits (habits state) read (memoize (fn [names] (reading state (peek habits) likely names)))
         here (when action (mapcat #(moved state habits read % action) hypotheses))
         there (elsewhere state read (first hypotheses) (if (seq here) (price-of-leaving state) 0.0))
         hs (best-first (concat here there) (:steps state)) least (double (:cost (first hs)))]
