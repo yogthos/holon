@@ -122,3 +122,23 @@
         {:keys [models]} (reduce (fn [state thing] (first (walked r state thing [1 1] 80 true))) models/nothing [open shut open shut open shut])]
     (is (= [8 9] (sort (map (comp count :places) (vals models)))) "though all it shows is known, once the way was tried often enough")
     (is (= 1 (count (set (map :frame (vals models))))) "they share a frame")))
+
+(deftest its-own-movement-tells-where-the-agent-is
+  ;; three frames that lie next to each other, the second one drawn turned
+  (let [moves {:right [1.0 0.0] :left [-1.0 0.0] :up [0.0 1.0] :down [0.0 -1.0]}
+        same (zipmap (keys moves) (keys moves)) turned {:right :up :up :left :left :down :down :right}
+        visit (fn [id turn came & places] {:id id :turn turn :came came :path (mapv (fn [at] {:at at}) places)})
+        state (fn [& past] {:moves moves :models {:a {:frame 0} :b {:frame 1} :c {:frame 2} :other {:frame 0}} :past (vec past)})
+        a (visit :a same nil [0.0 0.0] [1.0 0.0]) b (visit :b turned :right [0.0 0.0] [0.0 1.0]) c (visit :c same :up [5.0 5.0] [4.0 5.0])
+        to (fn [state action frame] ((:foretold (#'models/self state)) action frame))]
+    (testing "back to where it came from"
+      (is (= [same [1.0 0.0]] (to (state a (visit :b turned :right [0.0 0.0])) :left 0)))
+      (is (= [same [3.0 1.0]] (to (state a b) :up 0)) "at a place it never was at in that frame"))
+    (testing "round a loop"
+      (is (= [same [2.0 0.0]] (to (state a b c) :down 0))))
+    (testing "after a jump, by the ways that were gone before"
+      (is (= [turned [0.0 0.0]] (to (state a b (visit :a same nil [1.0 0.0])) :right 1)))
+      (is (= [same [4.0 5.0]] (to (state a b c (visit :a same nil [1.0 1.0])) :right 2)) "also through a frame between")
+      (is (nil? (to (state a (visit :c same nil [5.0 5.0])) :right 0)) "but not where none leads"))
+    (testing "things of one frame lie on each other"
+      (is (= [same [1.0 0.0]] (to (state (visit :a same nil [0.0 0.0])) :right 0))))))

@@ -356,32 +356,72 @@
   [{:keys [came doubt]} a b usual]
   (let [came (get came a)] (/ (+ (double (get came b 0)) (* (double doubt) (double usual))) (+ (double (reduce + 0 (vals came))) (double doubt)))))
 
-(defn- arrives
-  "Where a way that leaves a visit with `action` ends by the coordinates, as
-  [turn place], if it leads to another thing in the same frame. There the turn
-  stays, and the place is the next one. nil if no coordinates tell."
-  [{:keys [models moves]} {:keys [id turn path]} action other]
-  (let [frame (get-in models [id :frame]) move (moves (get turn action))]
-    (when (and frame move (= frame (get-in models [other :frame])))
-      [turn (mapv + (:at (peek path)) move)])))
+;; A pose tells how one frame lies in another: [by origin]. `by` tells which
+;; action there does what one does here, `origin` where the middle of it is.
 
-(defn- consistent
-  "How likely a way does not contradict the coordinates, by all ways so far.
-  One into another frame does not, whatever place it leads to."
-  [{:keys [past after] :as state}]
-  (let [[fits other] (reduce (fn [[fits other] [a b]]
-                               (cond (nil? (:came b)) [fits other]
-                                     (contains? #{nil [(:turn b) (:at (first (:path b)))]} (arrives state a (:came b) (:id b))) [(inc (double fits)) other]
-                                     :else [fits (inc (double other))]))
-                             [0.5 0.5] (concat (partition 2 1 past) (partition 2 1 after)))]
-    (/ (double fits) (+ (double fits) (double other)))))
+(defn- placed
+  "Where a place of a frame is in the one that it has the pose in."
+  [{:keys [moves]} [by origin] at]
+  (let [axis (fn [i] (first (filter #(= (assoc (vec (repeat (count at) 0.0)) i 1.0) (moves %)) (keys moves))))]
+    (reduce (fn [to [i x]] (if (zero? (double x)) to (mapv #(+ (double %1) (* (double x) (double %2)) 0.0) to (moves (by (axis i)))))) origin (map-indexed vector at))))
+
+(defn- put-together
+  "The pose of a frame in a third one, by its pose in another and that of the
+  other in the third."
+  [state [by _ :as pose] [by' _ :as other]]
+  [(update-vals by by') (placed state other (peek pose))])
+
+(defn- other-way
+  "The pose of the outer frame in the inner one."
+  [state [by origin]]
+  (let [back (into {} (map (fn [[a b]] [b a])) by) none (mapv (constantly 0.0) origin)]
+    [back (mapv #(- 0.0 (double %)) (placed state [back none] origin))]))
+
+(defn- leads-to
+  "The pose of a frame in the current one, along the ways between frames that
+  were gone before, the fewest of them. nil if none lead there."
+  [state related here frame]
+  (loop [front [[here nil]] seen #{here}]
+    (when (seq front)
+      (or (some (fn [[f pose]] (when (= f frame) pose)) front)
+          (let [next (for [[f pose] front [g counts] (related f) :when (not (seen g)) :let [on (key (apply max-key val counts))]]
+                       [g (if pose (put-together state on pose) on)])]
+            (recur (vals (into {} (map (juxt first identity)) next)) (into seen (map first) next)))))))
+
+(defn- self
+  "Where the agent is by its own movement. What its actions did adds up to a
+  place `:at` in a frame of its own, in which each frame it was in on the way
+  has a pose, `:stands`. So frames are `:related` to each other, whether they
+  are rooms, objects or whatever moves lead through. It starts anew when the
+  agent is somewhere else without having moved there. `:fits` tells how often
+  that foretold where something was entered, and how often it did not."
+  [{:keys [models moves past after] :as state}]
+  (let [none (vec (repeat (count (val (first moves))) 0.0))
+        foretold (fn [{:keys [at in stands related]} frame]
+                   (when-let [[by origin] (or (stands frame) (when-let [on (and in (leads-to state related in frame))] (put-together state on (stands in))))]
+                     (let [[turn :as back] (other-way state [by origin])] [turn (placed state back at)])))
+        walk (fn [on {:keys [id turn path came]}]
+               (let [frame (get-in models [id :frame]) at (:at (first path)) went? (and came (:at on))
+                     on (if went? (update on :at #(mapv + % (moves came none))) (assoc on :at none :in nil :stands {}))
+                     by (into {} (map (fn [[a b]] [b a])) turn) pose [by (mapv #(+ 0.0 (- (double %1) (double %2))) (:at on) (placed state [by none] at))]
+                     told (when (and went? frame) (foretold on frame)) before (:in on)
+                     relate (fn [on a b pose] (update-in on [:related a b pose] (fnil inc 0)))]
+                 (cond-> (assoc on :at (placed state pose (:at (peek path))) :in frame)
+                   frame (assoc-in [:stands frame] pose)
+                   went? (update-in [:fits (if (or (nil? told) (= told [turn at])) 0 1)] inc)
+                   (and went? frame before (not= frame before))
+                   (as-> on (let [pose (put-together state pose (other-way state ((:stands on) before)))] (-> on (relate before frame pose) (relate frame before (other-way state pose))))))))
+        start {:at nil :in nil :stands {} :related {} :fits [0.5 0.5]}
+        on (reduce walk (assoc (reduce walk start (map-indexed (fn [i visit] (if (zero? (long i)) (dissoc visit :came) visit)) after)) :at nil) past)]
+    (assoc on :foretold (fn [action frame] (when (and frame (:at on)) (foretold (update on :at #(mapv + % (moves action none))) frame))))))
 
 (defn- begun
   "The hypotheses at the first look at something. `action` led there."
   [{:keys [models next moves turns turned past] :as state} read action]
   (let [likely (following state) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
         {:keys [ways entered]} (links state) from (peek past) out (when from (way from action))
-        fits (consistent state) to (memoize (fn [id] (when (and from action) (arrives state from action id))))
+        {[same other] :fits :keys [foretold]} (when (and from action) (self state)) fits (when same (/ (double same) (+ (double same) (double other))))
+        to (memoize (fn [id] (when fits (foretold action (get-in models [id :frame])))))
         ;; the way tells what it leads to, as far as it was gone
         prior (fn [id at turn usual] (cost (if from (share ways out [id at (when (get-in ways [:came out]) (between (:turn from) turn))] usual) usual)))
         fresh {:id next :turn (first turns) :model blank :came action :cost (+ (double (prior next nil (first turns) (likely next))) (double (first (read [nil]))))}]
@@ -393,7 +433,7 @@
                 turn turns]
             {:id id :turn turn :model model :came action :then [at look nil]
              :cost (let [usual (* here (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all)))
-                               ;; in the same frame the coordinates tell where it leads
+                               ;; its own movement tells where in a frame it is, once it knows how that lies
                                usual (cond (nil? (to id)) usual (= (to id) [turn at]) (+ (* fits (double there)) (* (- 1.0 fits) usual)) :else (* (- 1.0 fits) usual))]
                            (+ (double c) (double (prior id at turn usual))))}))))
 
