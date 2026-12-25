@@ -13,13 +13,20 @@
   means: evidence is log probability, learned from counts instead of set
   tolerances, and how an action moves is found out instead of told.
 
+  Things that are much alike share one frame, as the rows of a table share its
+  columns: the same place is the same in all of them. What one does not know of
+  a place, those tell that agree with it elsewhere. A thing that turns out to
+  differ from a known one becomes a row of its own with only what was seen of
+  it. So what is alike is stored once, and which of them it is now, or in which
+  state, is no fact of its own, but a view: what was seen, asked of the rest.
+
   A turn is any way to take the actions for each other that keeps how they
   relate, so it needs no space to turn in."
   (:require [holon.columns.looks :as looks]
             [holon.columns.relations :as relations]))
 
 (def nothing
-  {:looks looks/nothing :models {} :next 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 1 :firm [0 0]})
+  {:looks looks/nothing :models {} :next 0 :frames 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 1 :firm [0 0]})
 
 (def ^:private config
   ;; what there is room for, not what is likely. Not for the first look at
@@ -63,11 +70,14 @@
   If the agent was there already, it still shows what it showed `last`, but for
   how rarely that is not so, `change`, or what came of it before when this was
   done there, `came` {look times}. If it did change, how firmly it kept to its
-  look says nothing about what it shows now."
-  [{:keys [looks]} {:keys [doubt change changes]} likely [names last came]]
-  (let [doubt (double doubt) change (double change) changes (double changes) all (inc (double (:n looks))) n (double (reduce + 0 (vals names))) times (double (reduce + 0 (vals came)))
+  look says nothing about what it shows now.
+
+  `told` is what others tell of a place nothing was seen at, {look p}, as far
+  as they do."
+  [{:keys [looks]} {:keys [doubt change changes]} likely [names last came told]]
+  (let [doubt (double doubt) change (double change) changes (double changes) all (inc (double (:n looks))) rest (- 1.0 (double (reduce + 0.0 (vals told)))) n (double (reduce + 0 (vals names))) times (double (reduce + 0 (vals came)))
         ps (map (fn [[look p]]
-                  (let [doubt (if last 1.0 doubt) ever (/ (+ (double (get names look 0)) (* doubt (/ (double (if (= :new look) 1 (get-in looks [:looks look :n]))) all))) (+ n doubt))]
+                  (let [doubt (if last 1.0 doubt) ever (/ (+ (double (get names look 0)) (* doubt (+ (double (get told look 0.0)) (* rest (/ (double (if (= :new look) 1 (get-in looks [:looks look :n]))) all))))) (+ n doubt))]
                     [look (* (double p) (if last
                                           (/ (+ (double (get came look 0)) (* changes (+ (* change ever) (if (= look last) (- 1.0 change) 0.0)))) (+ times changes))
                                           ever))]))
@@ -77,8 +87,35 @@
 (defn- there
   "What tells what a place shows, for `reading`. `action` is what was done if
   the agent did not get there just now, but stayed."
-  [{:keys [model last]} at action]
-  (let [was (get last at)] [(get-in model [:places at]) was (when was (get-in model [:changes [at was action]]))]))
+  [tells {:keys [model last] :as h} at action]
+  (let [was (get last at) names (get-in model [:places at])]
+    [names was (when was (get-in model [:changes [at was action]])) (when-not names (:shows (tells h at)))]))
+
+(defn- agreeing
+  "A function that tells what is known of a place from the other things in the
+  same frame: `:shows` {look p}, and `:blocks` {action [p how often others are
+  blocked there]}, each up to what is left for a thing like none of them. Each
+  counts for as much as it agrees with what is known of this one. How rarely
+  things in a frame differ at a place is counted."
+  [{:keys [models looks]}]
+  (let [rows (group-by (comp :frame val) models) all (inc (double (:n looks))) usual (fn ^double [look] (/ (inc (double (get-in looks [:looks look :n] 0))) all))
+        shows (memoize (fn [id] (update-vals (:places (models id)) #(key (apply max-key val %)))))
+        differ (delay (let [[same other] (reduce (fn [tally [a b]] (reduce-kv (fn [[same other] at look] (let [there (get b at)] (cond (nil? there) [same other] (= look there) [(inc (long same)) other] :else [same (inc (long other))]))) tally a))
+                                                 [0 0] (for [[_ alike] rows :let [ids (vec (sort (map key alike)))] i (range (count ids)) j (range i)] [(shows (ids i)) (shows (ids j))]))]
+                        (/ (+ 0.5 (double other)) (+ 1.0 (double same) (double other)))))
+        weights (memoize (fn [id frame here]
+                           (vec (for [[other _] (get rows frame) :when (not= other id) :let [there (shows other)]]
+                                  [other (Math/exp (reduce-kv (fn [w at look] (if-let [is (get there at)] (+ (double w) (Math/log (+ (double @differ) (if (= is look) (/ (- 1.0 (double @differ)) (usual look)) 0.0)))) w)) 0.0 here))]))))]
+    (fn [{:keys [id model]} at]
+      (when-let [frame (:frame model)]
+        (when-let [others (seq (remove #(= id %) (map key (get rows frame))))]
+          (let [same (- 1.0 (double @differ)) told (delay (weights id frame (update-vals (:places model) #(key (apply max-key val %)))))
+                ;; how much is agreed on the whole is only looked at if any of them knows
+                share (fn [knows] (when (some knows others)
+                                    (let [told (filter #(knows (first %)) @told) of (reduce + 1.0 (map second told))] (map (fn [[id w]] [id (* same (/ (double w) of))]) told))))]
+            {:shows (reduce (fn [m [id w]] (update m ((shows id) at) (fnil + 0.0) w)) {} (share #(contains? (shows %) at)))
+             :blocks (fn [a] (reduce (fn [[p often] [id w]] (let [[b f] (get-in models [id :walls [at a]])] [(+ (double p) (double w)) (+ (double often) (if (< (long f) (long b)) (double w) 0.0))]))
+                                     [0.0 0.0] (share #(not= [0 0] (get-in models [% :walls [at a]] [0 0])))))}))))))
 
 (defn- habits
   "How ways behave, by all ways gone so far: [how often one is blocked, how much
@@ -87,7 +124,7 @@
   else than before, or a place showed something else, the more one time tells.
   `:firm` is how many times places are taken to have been as they were before
   anything was seen: [in another visit, in the same one]."
-  [{:keys [models hypotheses steps] [across within] :firm}]
+  [{:keys [models hypotheses steps] [across within] :firm :as state}]
   (let [h (first hypotheses) known (vals (cond-> models h (assoc (:id h) (:model h))))
         [ways blocked again other] (reduce (fn [tally model]
                                              (reduce (fn [[ways blocked again other] [b f]]
@@ -110,7 +147,8 @@
                                                             [(+ (long stays) same) (+ (long goes) (- n same)) (+ (long again) (dec n)) (+ (long other) (- n (long (reduce max (vals came)))))]))
                                                         tally changes))
                                               [0 0 0 0] known)]
-       {:holds (let [[same other] (reduce (fn [tally {:keys [ways]}]
+       {:tells (agreeing state)
+        :holds (let [[same other] (reduce (fn [tally {:keys [ways]}]
                                             (reduce (fn [[same other] tried]
                                                       (let [blocked (count (filter (fn [[b f]] (< (long f) (long b))) tried)) n (count tried)]
                                                         [(+ (long same) (dec (max blocked (- n blocked)))) (+ (long other) (min blocked (- n blocked)))]))
@@ -125,9 +163,12 @@
   "How likely the way is blocked: as often as it was while the place showed
   `look`. As far as that does not tell, as often as it was at all, if ways stay
   as they were when a place looks different, which `holds` says how often. What
-  opens a door changes how it looks, and what else leads from there stays."
-  [[often worth _ {:keys [holds]}] {:keys [walls ways]} at look a]
-  (let [worth (double worth) holds (double holds) often (double often)
+  opens a door changes how it looks, and what else leads from there stays.
+  Where nothing was tried yet, things in the same frame tell."
+  [[often worth _ {:keys [holds tells]}] {{:keys [walls ways]} :model :as h} at look a]
+  (let [worth (double worth) holds (double holds)
+        [p others] (when-not (get walls [at a]) (when-let [{:keys [blocks]} (tells h at)] (blocks a)))
+        often (+ (double (or others 0.0)) (* (- 1.0 (double (or p 0.0))) (double often)))
         weigh (fn [often [blocked free]] (/ (+ (* worth (double often)) (double blocked)) (+ worth (double blocked) (double free))))
         ever (get walls [at a] [0 0]) here (get ways [at look a] [0 0]) usual (double (weigh often ever))]
     (weigh (if (= ever here) usual (+ (* holds usual) (* (- 1.0 holds) often))) here)))
@@ -169,17 +210,41 @@
   "What may have come of an action if a hypothesis holds. It did what it does,
   or, as rarely as that was so far, the agent went as any other action leads,
   or not at all."
-  [{:keys [moves]} [_ _ slip :as habits] read {:keys [turn at model look] :as h} action]
-  (let [a (get turn action) here (read (there h at (or a action))) slip (double slip) blocked? (fn [a] (double (wall habits model at look a)))
+  [{:keys [moves]} [_ _ slip {:keys [tells]} :as habits] read {:keys [turn at look] :as h} action]
+  (let [a (get turn action) here (read (there tells h at (or a action))) slip (double slip) blocked? (fn [a] (double (wall habits h at look a)))
         then (fn [p [c look] place wall slip? done] (assoc h :cost (+ (double (:cost h)) (double (cost p)) (double c)) :then [place look wall slip? done]))]
     (if (nil? a)
       [(then 1.0 here at nil false action)]
       (let [others (disj (set (keys moves)) a) each (/ slip (inc (count others)))
-            goes (fn [a p slip?] (let [to (mapv + at (moves a))] (then (* (double p) (- 1.0 (double (blocked? a)))) (read (there h to nil)) to [[at a] 1] slip? nil)))]
+            goes (fn [a p slip?] (let [to (mapv + at (moves a))] (then (* (double p) (- 1.0 (double (blocked? a)))) (read (there tells h to nil)) to [[at a] 1] slip? nil)))]
         (into [(goes a (- 1.0 slip) false)
                (then (* (- 1.0 slip) (double (blocked? a))) here at [[at a] 0] false a)
                (then (* each (reduce + 1.0 (map blocked? others))) here at nil true a)]
               (map #(goes % each true)) others)))))
+
+(defn- drawn
+  "The model of a thing as these visits to it showed it."
+  [visits]
+  (reduce (fn [model {:keys [at look wall slip? from change]}]
+            (let [[way i] wall tally #(update (or % [0 0]) i inc)]
+              (cond-> (update-in model [:places at look] (fnil inc 0))
+                wall (update-in [:walls way] tally)
+                from (update-in [:ways from] tally)
+                change (update-in [:changes change look] (fnil inc 0))
+                slip? (update :slips (fnil inc 0)))))
+          {:places {} :walls {} :visits (count visits)} (mapcat :path visits)))
+
+(defn- another
+  "What came of an action, if the agent is not at the thing it is taken for
+  but at a new one much like it. Only where it shows what that never did does
+  this say anything else. It is known by what this visit showed, and shares
+  the frame of the other, which tells the rest. `price` is what a new thing is
+  more surprising than a known one."
+  [{:keys [models next]} [_ _ _ {:keys [tells]}] read price {[at look & how] :then :keys [id model last path] :as h}]
+  (when (and (contains? models id) (nil? (get last at)) (get-in model [:places at]) (not (get-in model [:places at look])))
+    (let [like (assoc h :id next :model (assoc (drawn [{:path path}]) :visits 0 :frame (:frame model)))
+          [c look*] (read (there tells like at nil)) [known] (read (there tells h at nil))]
+      (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price)) :then (into [at look*] how)))))
 
 (defn- following
   "How likely each thing is to come now, by its id: how often it came after the
@@ -261,11 +326,11 @@
 
 (defn- left
   "Remembers what the agent was at."
-  [{:keys [hypotheses next] :as state}]
+  [{:keys [hypotheses next frames learn?] :as state :or {learn? true}}]
   (if-let [{:keys [id turn model path came]} (first hypotheses)]
-    (cond-> (-> state (assoc-in [:models id] (update model :visits inc)) (assoc :hypotheses []) (update :past conj {:id id :turn turn :came came :known? (not= id next) :path path}))
-      (= id next) (update :next inc)
-      (not= id next) (update-in [:turned turn] (fnil inc 0)))
+    (cond-> (-> state (cond-> learn? (assoc-in [:models id] (-> model (update :visits inc) (update :frame #(or % frames)))) (and learn? (nil? (:frame model))) (update :frames inc)) (assoc :hypotheses []) (update :past conj {:id id :turn turn :came came :known? (not= id next) :path path}))
+      (and learn? (= id next)) (update :next inc)
+      (and learn? (not= id next)) (update-in [:turned turn] (fnil inc 0)))
     state))
 
 (defn- known-by
@@ -317,7 +382,9 @@
   [{:keys [hypotheses] :as state} action sensed]
   (let [likely ((:likely state #(likelihoods state %)) sensed) habits (habits state) read (memoize (fn [shown] (reading state (peek habits) likely shown)))
         best (first hypotheses) leaves (memoize (leaving (update state :past into (:ended best))))
-        here (when action (mapcat (fn [h] (let [stays (cost (- 1.0 (double (leaves h action))))] (map #(update % :cost + stays) (moved state habits read h action)))) hypotheses))
+        likely-next (following state) new (double (likely-next (:next state)))
+        price (memoize (fn [id] (- (cost new) (cost (likely-next id)))))
+        here (when action (mapcat (fn [h] (let [stays (cost (- 1.0 (double (leaves h action))))] (mapcat #(let [h (update % :cost + stays)] (if-let [other (when (contains? (:models state) (:id h)) (another state habits read (price (:id h)) h))] [h other] [h])) (moved state habits read h action)))) hypotheses))
         there (elsewhere state read best (if (seq here) (cost (leaves best action)) 0.0) action)
         hs (best-first (concat here there) (:steps state) (when (seq here) (:room config))) least (double (:cost (first hs)))]
     (agreed (assoc state :steps (inc (long (:steps state))) :hypotheses (mapv #(update % :cost - least) hs) :surprise (+ least (double (:surprise state 0.0)))))))
@@ -336,7 +403,7 @@
   "All that happened gone through again, had the actions moved like this from
   the start. `:surprise` is how surprising that would have been."
   [state moves]
-  (went (assoc state :moves moves :turns (turns-of moves) :turned {} :models {} :next 0 :hypotheses [] :past [] :steps 0 :surprise 0.0) (:log state)))
+  (went (assoc state :moves moves :turns (turns-of moves) :turned {} :models {} :next 0 :frames 0 :hypotheses [] :past [] :steps 0 :surprise 0.0) (:log state)))
 
 (defn- without
   "The models as if a visit had not been."
@@ -364,13 +431,13 @@
                        [] (filter #(and (= id (:id %)) (not (:open? %))) (concat past after)))]
     (if (< (count groups) 2)
       state
-      (let [ids (into [id] (range next (+ (long next) (dec (count groups))))) named (map vector ids groups)
+      (let [whole id ids (into [id] (range next (+ (long next) (dec (count groups))))) named (map vector ids groups)
             rename (fn [visit] (if (= id (:id visit)) (assoc visit :id (or (some (fn [[id places]] (when (some places (map :at (:path visit))) id)) named) id)) visit))
-            past (mapv rename past) after (map rename after) {:keys [places walls ways changes]} (models id) of (fn [m on] (into {} (filter #(on (first (key %)))) m))]
-        (assoc state :past past :after after :next (+ (long next) (dec (count groups)))
+            past (mapv rename past) after (map rename after) {:keys [places walls ways changes frame]} (models id) of (fn [m on] (into {} (filter #(on (first (key %)))) m))]
+        (assoc state :past past :after after :next (+ (long next) (dec (count groups))) :frames (+ (long (:frames state)) (dec (count groups)))
                :models (reduce (fn [models [id on]]
                                  (let [mine (filter #(and (= id (:id %)) (not (:open? %))) (concat past after))]
-                                   (assoc models id {:places (into {} (filter #(on (key %))) places) :walls (of walls on) :ways (of ways on) :changes (of changes on)
+                                   (assoc models id {:frame (if (= id whole) frame (+ (long (:frames state)) (- (long id) (long next)))) :places (into {} (filter #(on (key %))) places) :walls (of walls on) :ways (of ways on) :changes (of changes on)
                                                      :visits (count mine) :slips (count (filter :slip? (mapcat :path mine)))})))
                                (dissoc models id) named))))))
 
@@ -453,9 +520,9 @@
   there is twice as much of it."
   ([state action sensed] (observe state action sensed true))
   ([{:keys [moves past] :as state} action sensed learn?]
-   (let [followed (if moves (follow state action sensed) state)]
+   (let [followed (if moves (dissoc (follow (assoc state :learn? learn?) action sensed) :learn?) state)]
      (if-not learn?
-       (merge followed (select-keys state [:models :past :turned :next :steps]))
+       (merge followed (select-keys state [:models :past :turned :next :frames :steps]))
        (let [h (first (:hypotheses followed))
              [looks look] (if h (let [look (:look h)] (looks/learn (:looks followed) sensed (if (= look (:next (:looks followed))) :new look))) (looks/learn (:looks followed) sensed))
              state (-> followed (assoc :looks looks) (update :log conj [action sensed look]))]
@@ -465,27 +532,28 @@
   "What the agent will most likely sense after an action, nil if that is
   something at a place it has not seen."
   [{:keys [hypotheses moves looks models past] :as state} action]
-  (let [habits (habits state) {:keys [change changes]} (peek habits) change (double change) changes (double changes) best (first hypotheses)
+  (let [habits (habits state) {:keys [change changes tells]} (peek habits) change (double change) changes (double changes) best (first hypotheses)
         leaves (leaving (update state :past into (:ended best)))
-        shows (fn [votes [names was came] w]
+        shows (fn [votes [names was came told] w]
                 (let [w (double w) n (double (reduce + 0 (vals names))) times (double (reduce + 0 (vals came))) of (fn [votes counts n w] (reduce (fn [v [look c]] (update v look (fnil + 0.0) (* (double w) (/ (double c) (double n))))) votes counts))]
-                  (cond (zero? n) (update votes :unseen + w)
+                  (cond (zero? n) (reduce (fn [v [look p]] (update v look (fnil + 0.0) (* w (double p)))) (update votes :unseen + (* w (- 1.0 (double (reduce + 0.0 (vals told)))))) told)
                         was (let [usual (/ changes (+ times changes))]
                               (-> votes (of came (+ times changes) w) (update was (fnil + 0.0) (* w usual (- 1.0 change))) (of names n (* w usual change))))
                         :else (of votes names (inc n) w))))
         votes (reduce (fn [votes {:keys [turn at look model cost] :as h}]
-                        (let [gone (double (leaves h action)) w (* (- 1.0 gone) (Math/exp (- (double cost)))) a (get turn action) p (if a (double (wall habits model at look a)) 1.0)
+                        (let [gone (double (leaves h action)) w (* (- 1.0 gone) (Math/exp (- (double cost)))) a (get turn action) p (if a (double (wall habits h at look a)) 1.0)
                               ;; where the way led before
                               out (get-in (links (update state :past into (:ended h))) [:ways :came (way h action)]) n (double (reduce + 0 (vals out)))]
                           (reduce (fn [votes [[id to] times]] (if-let [names (get-in models [id :places to])] (shows votes [names] (* gone (Math/exp (- (double cost))) (/ (double times) n))) votes))
-                                  (cond-> (shows votes (there h at (or a action)) (* w p)) a (shows (there h (mapv + at (moves a)) nil) (* w (- 1.0 p))))
+                                  (cond-> (shows votes (there tells h at (or a action)) (* w p)) a (shows (there tells h (mapv + at (moves a)) nil) (* w (- 1.0 p))))
                                   out)))
                       {:unseen 0.0} hypotheses)
         look (key (apply max-key val votes))]
     (when-not (= :unseen look) (looks/pattern looks look))))
 
 (defn known
-  "What the ways tell, for those who plan: how likely one is blocked, what came
+  "What is known, for those who plan: what things in the same frame tell of a
+  place (see `agreeing`), how likely a way is blocked, what came
   of each that led to something else, how likely it does so again, and how
   likely an action that moves nothing changes a place that shows `look`. Where
   it was not tried yet, that is as likely as it did so at any of the places
@@ -495,7 +563,7 @@
         [did tried] (reduce-kv (fn [[did tried] [_ was action] came] (if (moves action) [did tried] [(if (some #(not= was %) (keys came)) (inc (long did)) did) (inc (long tried))]))
                                [0 0] (into {} (mapcat (fn [[id model]] (map (fn [[[at was action] came]] [[[id at] was action] came]) (:changes model)))) (assoc models (:id best) (:model best))))
         usual (/ (+ 0.5 (double did)) (+ 1.0 (double tried)))]
-    {:wall-of (partial wall habits) :ways (get-in (links state) [:ways :came]) :leaves (leaving state)
+    {:tells (:tells (peek habits)) :wall-of (partial wall habits) :ways (get-in (links state) [:ways :came]) :leaves (leaving state)
      :changes-of (fn [model at look action]
                    (let [came (get-in model [:changes [at look action]]) n (double (reduce + 0 (vals came)))]
                      (/ (+ (- n (double (get came look 0))) (* (double changes) usual)) (+ n (double changes)))))}))
@@ -520,10 +588,10 @@
   [{:keys [hypotheses moves] :as state}]
   (let [habits (habits state) weights (mapv #(Math/exp (- (double (:cost %)))) hypotheses) actions (keys moves)
         ;; where each would be, nil where it was never seen
-        goes (fn [{:keys [turn model last]} at action]
+        goes (fn [{:keys [turn model last] :as h} at action]
                (when at
                  (let [a (get turn action) to (mapv + at (moves a))]
-                   (cond (< 0.5 (double (wall habits model at (get last at) a))) at (contains? (:places model) to) to))))
+                   (cond (< 0.5 (double (wall habits h at (get last at) a))) at (contains? (:places model) to) to))))
         shows (fn [{:keys [model]} at] (if at (key (apply max-key val (get-in model [:places at]))) :unseen))
         gain (fn [places] (entropy (vals (reduce (fn [m [h at w]] (update m (shows h at) (fnil + 0.0) w)) {} (map vector hypotheses places weights)))))
         ;; no place tells more than there is to know

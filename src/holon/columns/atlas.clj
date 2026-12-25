@@ -13,8 +13,11 @@
 (defn- place
   "One entry of the graph: where each action leads from the place `at` of a
   thing that is turned like this, while it shows `look`."
-  [{:keys [moves models]} {:keys [wall-of ways leaves changes-of]} actions {:keys [id turn model last]} at look]
-  (let [key-of (fn [to] (when-let [names (get-in model [:places to])] [id turn to (or (get last to) (likeliest names))]))]
+  [{:keys [moves models]} {:keys [wall-of ways leaves changes-of tells]} actions {:keys [id turn model last]} at look]
+  (let [told (fn [to] (when-not (get-in model [:places to]) (likeliest (:shows (tells {:id id :model model} to)))))
+        ;; how likely what the others tell of a place does not hold for this one
+        unsure (fn [to] (if (told to) (- 1.0 (double (reduce max (vals (:shows (tells {:id id :model model} to)))))) 0.0))
+        key-of (fn [to] (when-let [look (or (get last to) (likeliest (get-in model [:places to])) (told to))] [id turn to look]))]
     (reduce (fn [entry action]
               (let [a (get turn action) here [id turn at look]
                     ;; what came of it here before, if it left the agent where it was
@@ -22,7 +25,7 @@
                     gone (double (leaves {:id id :turn turn :at at :model model} action))
                     [[other to between] _] (when (< 0.5 gone) (first (sort-by (comp - val) (get ways [id at (or a action)]))))
                     [blocked free] (get-in model [:ways [at look a]]) tried (+ (long (or blocked 0)) (long (or free 0)))
-                    p (if a (double (wall-of model at look a)) 1.0) ahead (when a (or (key-of (mapv + at (moves a))) :unmapped))]
+                    p (if a (double (wall-of {:id id :model model} at look a)) 1.0) ahead (when a (or (key-of (mapv + at (moves a))) :unmapped))]
                 (cond
                   (and other (get-in models [other :places to]))
                   (assoc-in entry [:next action] [other (update-vals turn between) to (likeliest (get-in models [other :places to]))])
@@ -30,7 +33,7 @@
                              ;; what did nothing so far may do something here
                              (= stays here) (assoc-in [:perhaps action] [:unmapped (changes-of model at look action)]))
                   (< 0.5 p) (cond-> (assoc-in entry [:next action] stays) (< p 1.0) (assoc-in [:perhaps action] [ahead (- 1.0 p)]))
-                  :else (cond-> (assoc-in entry [:next action] ahead) (zero? tried) (assoc-in [:untried action] p)))))
+                  :else (cond-> (assoc-in entry [:next action] ahead) (zero? tried) (assoc-in [:untried action] (max p (double (unsure (mapv + at (moves a))))))))))
             {:at at :next {}} actions)))
 
 (defn chart
@@ -41,7 +44,8 @@
   p]}: where it leads if there is no wall after all, and how likely that is.
   `:untried` has {action p} for the steps that were never taken: how likely
   they do not lead there. An action that did nothing here so far may lead to
-  something new, as likely as such a thing happened before. nil
+  something new, as likely as such a thing happened before. What a thing does
+  not know of a place is taken from those that agree with it. nil
   while it does not know yet what its actions do."
   [{:keys [hypotheses looks models moves log] :as state}]
   (when (and moves (seq hypotheses))
