@@ -28,3 +28,9 @@
         (is (<= 80 (first (peek epochs))) "things are known again")
         (is (= (count (:log state)) (reduce + (map (comp count :path) (concat (:past state) (:ended (first (:hypotheses state))) [(first (:hypotheses state))]))))
             "each step belongs to one visit")))))
+
+(deftest actions-that-tell-most-need-fewer-steps
+  (let [{:keys [random telling] :as asked} (objects/asking (assoc (objects/cases "similar") :seed 4 :tries 40))]
+    (println " " "asking" asked)
+    (is (< (:steps telling) (* 0.8 (:steps random))))
+    (is (<= (max 90 (- (:right random) 3)) (:right telling)) "and it is not sure of the wrong thing instead")))

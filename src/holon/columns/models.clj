@@ -286,5 +286,47 @@
         look (key (apply max-key val votes))]
     (when-not (= :unseen look) (looks/pattern looks look))))
 
+(defn recognized
+  "What the agent is at, and how sure that is: [model, or :new, probability]."
+  [{:keys [hypotheses models]}]
+  (when (seq hypotheses)
+    (let [odds (reduce (fn [m {:keys [id cost]}] (update m (if (contains? models id) id :new) (fnil + 0.0) (Math/exp (- (double cost))))) {} hypotheses)
+          [id w] (apply max-key val odds)]
+      [id (/ (double w) (double (reduce + (vals odds))))])))
+
+(defn- entropy ^double [weights]
+  (let [all (double (reduce + 0.0 weights))]
+    (- (double (reduce (fn [e w] (let [p (/ (double w) all)] (if (pos? p) (+ (double e) (* p (Math/log p))) e))) 0.0 weights)))))
+
+(defn telling
+  "The action to take to find out what the agent is at, nil if nothing would
+  tell. It leads to where the hypotheses, as likely as they are, disagree most
+  about what is there, for each step it takes. After Monty's goal generator,
+  which compares the two best and jumps there."
+  [{:keys [hypotheses moves] :as state}]
+  (let [habits (habits state) weights (mapv #(Math/exp (- (double (:cost %)))) hypotheses) actions (keys moves)
+        ;; where each would be, nil where it was never seen
+        goes (fn [{:keys [turn model]} at action]
+               (when at
+                 (let [a (get turn action) to (mapv + at (moves a))]
+                   (cond (< 0.5 (double (wall habits model at a))) at (contains? (:places model) to) to))))
+        shows (fn [{:keys [model]} at] (if at (key (apply max-key val (get-in model [:places at]))) :unseen))
+        gain (fn [places] (entropy (vals (reduce (fn [m [h at w]] (update m (shows h at) (fnil + 0.0) w)) {} (map vector hypotheses places weights)))))
+        ;; no place tells more than there is to know
+        most (entropy weights) start (mapv :at hypotheses)]
+    (when (< 1 (count hypotheses))
+      (loop [steps 1 edge [[start nil]] seen #{start} best 0.0 choice nil]
+        (let [next-edge (reduce (fn [[out seen] [places first-action]]
+                                  (reduce (fn [[out seen] action]
+                                            (let [to (mapv #(goes %1 %2 action) hypotheses places)]
+                                              (if (seen to) [out seen] [(conj out [to (or first-action action)]) (conj seen to)])))
+                                          [out seen] actions))
+                                [[] seen] edge)
+              [edge seen] next-edge
+              [best choice] (reduce (fn [[best choice] [places action]]
+                                      (let [g (/ (gain places) steps)] (if (< (double best) g) [g action] [best choice])))
+                                    [best choice] edge)]
+          (if (or (empty? edge) (<= (/ most (inc steps)) (+ (double best) 1.0e-9))) choice (recur (inc steps) edge seen best choice)))))))
+
 (defn outline [{:keys [models next hypotheses moves turns log]}]
   {:things (count models) :places (sort (map (comp count :places) (vals models))) :moves moves :turns (count turns) :steps (count log)})
