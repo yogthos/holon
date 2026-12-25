@@ -32,3 +32,4 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `objects_by_surprise.clj SEED STEPS`: whether surprise alone finds what is an object, in a small world with known places (#166). Under a minute
 - `filed.clj 72`, then `filed_right.clj`: which visit is filed under which room, against the true ones, and the first that went wrong
 - `world_of_frames.clj signs|doors SEED EPISODES`: the definition of #166 on its own. One function files visits into rooms and what stands at places into frames, by surprise. 1 to 5 minutes
+- New core (`src/holon/columns/frames.clj`), all run with `jolt -A:test:bench`: `one.clj NAMESPACE TEST` (one test alone), `new_rooms.clj SEED` (five rooms that share looks), `new_doors.clj SEED` (a door in two rooms), `new_objects.clj CASE SEED EPOCHS STEPS` (the benchmark), `new_profile.clj` (where the time goes)
