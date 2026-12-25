@@ -23,7 +23,8 @@
   A turn is any way to take the actions for each other that keeps how they
   relate, so it needs no space to turn in."
   (:require [holon.columns.looks :as looks]
-            [holon.columns.relations :as relations]))
+            [holon.columns.relations :as relations]
+            [holon.rng :as rng]))
 
 (def nothing
   {:looks looks/nothing :models {} :next 0 :frames 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 1 :firm [0 0]})
@@ -238,37 +239,46 @@
 
 (defn- another
   "What came of an action, if the agent is not at the thing it is taken for
-  but at a new one much like it. Only where it shows what that never did does
-  this say anything else. It is known by what this visit showed, and shares
-  the frame of the other, which tells the rest. `price` is what a new thing is
-  more surprising than a known one. What ended before in this account may have
-  taken a name already."
-  [{:keys [models next]} [_ _ _ {:keys [tells]}] read price {[at look & how] :then :keys [id model last path ended] :as h}]
-  (when (and (contains? models id) (nil? (get last at)) (get-in model [:places at]) (not (get-in model [:places at look])))
-    (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
-          [c look*] (read (there tells like at nil)) [known] (read (there tells h at nil))]
-      (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price)) :then (into [at look*] how)))))
+  but at a new one much like it. Only where it shows what that never did, or a
+  way there does what it never did, does this say anything else. It is known by
+  what this visit showed, and shares the frame of the other, which tells the
+  rest. `price` is what a new thing is more surprising than a known one. What
+  ended before in this account may have taken a name already."
+  [{:keys [models next]} [_ _ _ {:keys [tells]} :as habits] read price {[at look [way i] slip? action :as then] :then from :at was :look :keys [id model last path ended] :as h}]
+  (let [names (get-in model [:places at]) tally (get-in model [:walls way] [0 0])
+        looks-new? (and (nil? (get last at)) names (not (get names look)))
+        goes-new? (and way (not slip?) (zero? (long (tally i))) (not= [0 0] tally) (not-any? #(= way (first (:wall %))) path))]
+    (when (and (contains? models id) (or looks-new? goes-new?))
+      (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
+            told (fn [h] (let [[c look] (read (there tells h at action)) p (when (and way (not slip?)) (double (wall habits h from was (peek way))))]
+                           [(+ (double c) (if p (double (cost (if (zero? (long i)) p (- 1.0 (double p))))) 0.0)) look]))
+            [c look] (told like) [known] (told h)]
+        (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price)) :then (assoc then 1 look))))))
 
 (defn- following
   "How likely each thing is to come now, by its id: how often it came after the
-  one before, and, as far as that does not tell, how often it was met at all
-  (a hierarchical Dirichlet prior, as in the COIN model of Heald, Lengyel and
-  Wolpert 2021). How much the order tells is counted: how often something came
-  that had come after the same thing before, against how often another did.
+  one before, and, as far as that does not tell, after how many different ones
+  it came (a hierarchical Dirichlet process, as in the COIN model of Heald,
+  Lengyel and Wolpert 2021). So what came a hundred times after the same thing
+  does not make it any less likely that something new comes after another.
+
+  How much the order tells, `doubt`, is such that something else came after a
+  thing as often as was to be expected. The more often the same came, the less
+  likely that is to end now, so the k-th time tells as much as 1 in k.
   `:after` are visits known to come later, when one in between is sorted out."
-  [{:keys [models next past after]}]
-  (let [ids (mapv :id past) visits (inc (double (reduce + 0 (map :visits (vals models)))))
-        [follows same other] (reduce (fn [[follows same other] [a b]]
-                                       (let [came (get follows a)]
-                                         [(update-in follows [a b] (fnil inc 0))
-                                          (if (get came b) (inc (long same)) same)
-                                          (if (and came (not (get came b))) (inc (long other)) other)]))
-                                     [{} 0 0] (concat (partition 2 1 ids) (partition 2 1 (map :id after))))
-        came (get follows (peek ids)) n (double (reduce + 0 (vals came)))
-        doubt (/ (+ 0.5 (double other)) (+ 0.5 (double same)))]
+  [{:keys [next past after]}]
+  (let [ids (mapv :id past)
+        [follows times other] (reduce (fn [[follows times other] [a b]]
+                                        (let [came (get follows a)]
+                                          [(update-in follows [a b] (fnil inc 0)) (if came (conj times (double (reduce + (vals came)))) times)
+                                           (if (and came (not (get came b))) (inc (long other)) other)]))
+                                      [{} [] 0] (concat (partition 2 1 (cons nil ids)) (partition 2 1 (map :id after))))
+        doubt (nth (iterate (fn [doubt] (/ (+ 0.5 (double other)) (+ 0.5 (double (reduce (fn [sum k] (+ (double sum) (/ 1.0 (+ (double k) (double doubt))))) 0.0 times))))) 1.0) 8)
+        after-how-many (frequencies (mapcat keys (vals follows))) all (inc (double (reduce + 0 (vals after-how-many))))
+        came (get follows (peek ids)) n (double (reduce + 0 (vals came)))]
     (fn [id]
-      (let [met (/ (if (= id next) 1.0 (double (:visits (models id)))) visits)]
-        (/ (+ (double (get came id 0)) (* doubt met)) (+ n doubt))))))
+      (let [met (/ (double (if (= id next) 1 (get after-how-many id 1))) all)]
+        (/ (+ (double (get came id 0)) (* (double doubt) met)) (+ n (double doubt)))))))
 
 (defn- between
   "How the map of one is turned against that of another: which action there does
@@ -481,6 +491,21 @@
       (let [other (once (whole state))]
         (if (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)) (recur other) state)))))
 
+(defn- reordered
+  "All that happened gone through in another order, and then remembered in the
+  order it was in. Only what began without an action can change places.
+
+  What comes first is judged while little is known, and what was mistaken then
+  holds together: no visit alone is out of place. Which mistakes are made
+  depends on what came first, so another order makes others."
+  [{:keys [log moves] :as state} r]
+  (let [stretches (fn [begins? xs] (reduce (fn [out x] (if (or (empty? out) (begins? x)) (conj out [x]) (conj (pop out) (conj (peek out) x)))) [] xs))
+        parts (stretches #(nil? (first %)) log) order (vec (rng/permutation r (count parts)))
+        gone (replayed (assoc state :log (into [] (mapcat parts) order)) moves) {:keys [past] :as all} (known-by gone (first (:hypotheses gone)))
+        past (into [] (mapcat val) (into (sorted-map) (map vector order (stretches #(nil? (:came %)) past))))]
+    ;; the last one still goes on
+    (assoc (without (assoc all :log log) (peek past)) :past (pop past) :hypotheses [(peek past)])))
+
 (defn- named-as-before
   "Gives things the names they had: each the one it mostly had `before`, if no
   other had it more. What else is remembered goes by those names."
@@ -517,11 +542,18 @@
         lately (memoize #(:surprise (replayed (assoc state :firm [n n] :log (subvec (:log state) (quot n 2))) %)))
         found (relations/search ranked actions lately)
         least #(when (seq %) (apply min-key :surprise %))
-        best (least (for [moves (distinct (if moves (cons moves found) found)) firm [[n n] [0 0]]] (view moves firm)))
         ;; a place may change while the agent is there, as a door does. That it
-        ;; shows something else in another visit speaks for another thing
-        best (when best (least (map #(view (:moves best) %) [[n n] [n 0]])))]
-    (dissoc (if best (cond->> (sorted-out best) moves (named-as-before before)) state) :likely)))
+        ;; shows something else in another visit speaks for another thing.
+        ;; What is taken for one thing at first may be two, so how actions move
+        ;; is only judged once the visits are sorted out as well
+        best (least (for [moves (distinct (if moves (cons moves found) found))
+                          :let [firm (:firm (least (map #(view moves %) [[n n] [0 0]])))]]
+                      (sorted-out (least (map #(view moves %) (if (= [0 0] firm) [[n n] [n 0] [0 0]] [[n n] [n 0]]))))))
+        ;; as long as another order makes it less surprising still
+        r (rng/make-rng n) best (when best (if (next (filter (comp nil? first) log))
+                                             (loop [best best] (let [other (sorted-out (reordered best r))] (if (< (double (:surprise other)) (- (double (:surprise best)) 1.0e-6)) (recur other) best)))
+                                             best))]
+    (dissoc (if best (cond->> best moves (named-as-before before)) state) :likely)))
 
 (defn- mistaken?
   "Whether what was sensed so far makes more looks than are known, or fewer,
