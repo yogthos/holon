@@ -34,3 +34,12 @@
     (println " " "asking" asked)
     (is (< (:steps telling) (* 0.8 (:steps random))))
     (is (<= (max 90 (- (:right random) 3)) (:right telling)) "and it is not sure of the wrong thing instead")))
+
+(deftest moves-that-go-another-way-are-made-up-for
+  (let [{:keys [epochs state]} (objects/run (objects/engines "models") (assoc (objects/cases "slips") :epochs 2 :seed 4 :steps 100))]
+    (println " " "slips" epochs ((:outline (objects/engines "models")) state))
+    (is (<= 80 (first (peek epochs))) "things are known again")))
+
+(deftest few-hypotheses-are-open-once-it-is-clear
+  (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (objects/cases "distinct") :epochs 2 :seed 4 :steps 60))]
+    (is (> 20 (count (:hypotheses state))))))

@@ -21,7 +21,14 @@
 (def nothing
   {:looks looks/nothing :models {} :next 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 48})
 
-(def ^:private config {:margin 12.0 :most 64 :history 4096})
+(def ^:private config
+  ;; what there is room for, not what is likely. It is only reached where nothing fits
+  {:room 64})
+
+(defn- never
+  "How likely something is that did not happen in so many steps."
+  ^double [steps]
+  (/ 0.5 (inc (double steps))))
 
 (defn- cost ^double [p] (- (Math/log (double p))))
 
@@ -113,17 +120,22 @@
 
 (defn- best-first
   "The hypotheses worth keeping. Two that say the same are one: at the same
-  place of the same map. Maps still being drawn may differ. Being somewhere
-  else has its price, and `start` is the least it takes. So that is kept until
-  there was time to make up for it. Only those kept take note of what they
-  were shown."
-  [hypotheses start]
-  (let [says (juxt :id :turn :at :model)
-        sorted (sort-by :cost hypotheses) least (max (double start) (double (:cost (first sorted) 0.0)))]
-    (loop [[h & more] sorted seen #{} out []]
-      (if (or (nil? h) (< (+ least (double (:margin config))) (double (:cost h))) (= (:most config) (count out)))
+  place of the same map. Maps still being drawn may differ.
+
+  To drop some adds log (1 + dropped / kept) to the free energy. That is
+  nothing once all that is dropped is less likely than what never happened in
+  as many steps as there were: more than that can not be told from them. So few
+  are kept where it is clear, and many where it is not. Only those kept take
+  note of what they were shown."
+  [hypotheses steps]
+  (let [says (juxt :id :turn :at :model) sorted (sort-by :cost hypotheses) least (double (:cost (first sorted)))
+        weight (fn [h] (Math/exp (- least (double (:cost h)))))
+        nothing (never steps)]
+    (loop [[h & more] sorted open (double (reduce + 0.0 (map weight sorted))) kept 0.0 seen #{} out []]
+      (if (or (nil? h) (< open (* nothing kept)) (= (:room config) (count out)))
         out
-        (let [h (shown h) says (says h)] (if (seen says) (recur more seen out) (recur more (conj seen says) (conj out h))))))))
+        (let [w (double (weight h)) h (shown h) says (says h)]
+          (if (seen says) (recur more (- open w) kept seen out) (recur more (- open w) (+ kept w) (conj seen says) (conj out h))))))))
 
 (defn- moved
   "What may have come of an action if a hypothesis holds. It did what it does,
@@ -151,7 +163,6 @@
                 :let [prior (cost (/ (double (:visits model)) (inc visits) (count (:places model))))]
                 [at names] (:places model)
                 :let [[c look] (read names) c (+ prior (double c))]
-                :when (< c (+ (double (:cost fresh)) (double (:margin config))))
                 turn turns]
             {:id id :turn turn :model model :then [at look nil] :cost (+ c (cost (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all))))}))))
 
@@ -201,7 +212,7 @@
         habits (habits state)
         here (when action (mapcat #(moved state habits read % action) hypotheses))
         there (elsewhere state read (first hypotheses) (if (seq here) (price-of-leaving state) 0.0))
-        hs (best-first (concat here there) (reduce min (map :cost there))) least (double (:cost (first hs)))]
+        hs (best-first (concat here there) (:steps state)) least (double (:cost (first hs)))]
     (agreed (assoc state :steps (inc (long (:steps state))) :hypotheses (mapv #(update % :cost - least) hs) :surprise (+ least (double (:surprise state 0.0)))))))
 
 ;; ------------------------------------------------------------------ learning
