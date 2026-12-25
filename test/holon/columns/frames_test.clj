@@ -120,10 +120,52 @@
         (is (joined-up? lived) "and they are linked, there and back")
         (is (every? (fn [[expected shown]] (= expected shown)) (led-to lived)) "so what is on the other side is known")))))
 
+(defn- mapped
+  "The ways in memory as steps of the world, [[from signal to] ..]. Which place is
+  which is found by going along them from where the agent is, not by what is shown.
+  A place that stands for none of the world, or for another, is nil or wrong here."
+  [{:keys [state world at names]}]
+  (let [{:keys [here ways]} (models/ways state) leads (group-by (juxt first second) ways)
+        known (loop [[[place at] & more] [[here at]] known {}]
+                (cond (nil? at) known
+                      (known place) (recur more known)
+                      :else (recur (into (vec more) (for [[a signal] names [_ _ to] (leads [place signal])] [to ((:go world) at a)])) (assoc known place at))))]
+    (mapv (fn [[from signal to]] [(known from) signal (known to)]) ways)))
+
+(defn- as-in-the-world
+  "Checks that the map has each way between the parts of the world once, by step or
+  by link, and that all it has is so in the world."
+  [{:keys [world names] :as lived}]
+  (let [{:keys [see go]} world steps (for [at (keys see) [a signal] names :let [to (go at a)] :when (not= at to)] [at signal to])
+        between (fn [ways] (sort-by str (filter (fn [[from _ to]] (not= (first from) (first to))) ways))) ways (mapped lived)]
+    (is (= (between steps) (between ways)) "each way between the parts, none missing, none twice")
+    (is (= [] (remove (set steps) ways)) "nothing leads where it does not in the world")
+    (is (= (count (distinct ways)) (count ways)) "and no way is there twice")))
+
+(defn- gone-through
+  "The state after a walk through places that each show something of their own,
+  with the four signals of `walk` for a grid."
+  [walked]
+  (let [moves (into {} (map (fn [[a [x y]]] [a [(double x) (double y)]])) walk) looks (zipmap (distinct (map second walked)) (range))]
+    (@#'models/lived (assoc models/nothing :looks {:looks (update-vals (zipmap (range (count looks)) (range)) vector)} :log (mapv (fn [[signal at]] [signal at (looks at)]) walked)) moves true)))
+
+(deftest a-way-may-lead-to-a-place-not-seen-yet
+  ;; into another room by one way, and back by a second one to a place of the
+  ;; first that nobody was at. The next step shows where that is
+  (let [out [[nil [:out 0 0]] [:c [:out 1 0]] [:c [:out 2 0]] [:a [:out 2 1]] [:d [:out 1 1]] [:d [:out 0 1]] [:b [:out 0 0]]]
+        in [[:e [:in 0 0]] [:c [:in 1 0]] [:a [:in 1 1]] [:b [:in 1 0]] [:a [:in 1 1]]]
+        back [[:e [:out 1 2]] [:b [:out 1 1]] [:c [:out 2 1]] [:b [:out 2 0]] [:d [:out 1 0]]]
+        {:keys [rows pieces frame at]} (first (:guesses (gone-through (concat out in back)))) first-room (ffirst pieces)
+        ways (for [[from rows] rows [[_ signal] outs] rows out (keys outs) :when (vector? out)] [from signal (subvec out 1)])]
+    (is (= {first-room 7 (first (second pieces)) 3} (frequencies (map first (keys rows)))) "two rooms, and the first has the place now")
+    (is (= [first-room [1.0 0.0]] [frame at]))
+    (is (= 3 (count pieces)) "what came after the way back is a piece still")
+    (is (= #{[[first-room [0.0 0.0]] :e [(first (second pieces)) [0.0 0.0]]] [[(first (second pieces)) [1.0 1.0]] :e [first-room [1.0 2.0]]]} (set ways)) "both ways lead where they do")))
+
 (deftest ways-that-lie-differently-are-told-apart
   ;; one signal leads to the other part from two places, and no grid holds both
-  (let [{:keys [state] :as lived} (wander (partial two-ways :clashes) 3 600)]
-    (is (= (sort-by str (across lived)) (sort-by str (map (fn [[from signal to]] [(:shows from) signal (:shows to)]) (models/links state)))) "the four ways, none missing, none invented, none twice")
+  (let [lived (wander (partial two-ways :clashes) 3 600)]
+    (as-in-the-world lived)
     (is (every? (fn [[expected shown]] (= expected shown)) (led-to lived)) "what is on the other side is known, there and back")))
 
 (deftest what-stays-as-it-was-left-is-in-one-frame
