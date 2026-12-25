@@ -15,11 +15,11 @@
 
   A turn is any way to take the actions for each other that keeps how they
   relate, so it needs no space to turn in."
-  (:require [holon.columns.displacement :as displacement]
-            [holon.columns.looks :as looks]))
+  (:require [holon.columns.looks :as looks]
+            [holon.columns.relations :as relations]))
 
 (def nothing
-  {:looks looks/nothing :models {} :next 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 48})
+  {:looks looks/nothing :models {} :next 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 1})
 
 (def ^:private config
   ;; what there is room for, not what is likely. It is only reached where nothing fits
@@ -33,28 +33,6 @@
 (defn- cost ^double [p] (- (Math/log (double p))))
 
 ;; ------------------------------------------------------------------ the grid
-
-(defn- solve
-  "The coordinates of `v` along the vectors of `basis`, nil if they do not span."
-  [basis v]
-  (let [n (count basis)]
-    (loop [rows (mapv (fn [i] (conj (mapv #(double (nth % i)) basis) (double (nth v i)))) (range n)) c 0]
-      (if (= c n)
-        (mapv peek rows)
-        (let [p (apply max-key #(Math/abs (double (get-in rows [% c]))) (range c n)) big (double (get-in rows [p c]))]
-          (when (< 1.0e-6 (Math/abs big))
-            (let [rows (assoc rows c (rows p) p (rows c)) row (mapv #(/ (double %) big) (rows c))]
-              (recur (into [] (map-indexed (fn [i r] (if (= i c) row (let [f (double (r c))] (mapv #(- (double %1) (* f (double %2))) r row))))) rows) (inc c)))))))))
-
-(defn- ways
-  "How each action moves, in whole steps of some of them: {action coordinates}."
-  [{:keys [displacements dimensions]}]
-  (let [moving (into (sorted-map) (filter (fn [[a v]] (and (not (vector? a)) (some #(< 1.0e-3 (Math/abs (double %))) v)))) displacements)
-        pick (fn pick [chosen left] (cond (= dimensions (count chosen)) (when (solve chosen (first chosen)) chosen)
-                                          (seq left) (or (pick (conj chosen (first left)) (rest left)) (pick chosen (rest left)))))
-        basis (when (and dimensions (pos? (long dimensions))) (pick [] (vals moving)))]
-    (when basis
-      (update-vals moving (fn [v] (mapv #(/ (Math/round (* 1000.0 (double %))) 1000.0) (solve basis v)))))))
 
 (defn- turns-of
   "All ways to take the moves for each other that keep how they relate."
@@ -310,21 +288,20 @@
 
 (defn- again
   "Goes through all that happened once more, with what is known by now. How the
-  actions move is what makes all of it least surprising."
+  actions move is looked for unless it is just what clearly shows."
   [{:keys [log looks moves] :as state}]
   (let [names (mapv peek log) sensations (mapv second log)
         [looks names] (if moves (looks/reconsider looks sensations names (trail state)) (looks/reconsider looks sensations names))
         n (count log) starts (set (reductions + 0 (map #(count (:path %)) (concat (:past state) (:ended (first (:hypotheses state)))))))
-        actions (vec (map-indexed (fn [i [a]] (if (or (nil? a) (and moves (starts i))) ::displacement/gap a)) log))
-        fit (fn [from to] (ways (displacement/fit (subvec names from to) (subvec actions (inc (long from)) to) {:rings 0})))
+        ranked (relations/ranked names (vec (map-indexed (fn [i [a]] (when-not (and moves (starts i)) a)) log)))
         state (assoc state :looks looks :log (mapv (fn [entry name] (assoc entry 2 name)) log names) :next-fit (* 2 n))
-        ;; what much of it hides a part of it may show
-        ways (distinct (keep identity [moves (fit 0 n) (fit 0 (quot n 2)) (fit (quot n 2) n)]))]
-    (if (empty? ways)
-      state
-      ;; the looks stay as they are meanwhile, so each sensation is weighed once
-      (let [state (assoc state :likely (memoize #(likelihoods state %)))]
-        (dissoc (sorted-out (apply min-key :surprise (map #(replayed state %) ways))) :likely)))))
+        ;; the looks stay as they are meanwhile, so each sensation is weighed once
+        state (assoc state :likely (memoize #(likelihoods state %)))
+        replay (memoize #(replayed state %))
+        actions (distinct (keep first log))
+        found (if (= moves (relations/shown ranked actions)) moves (relations/search ranked actions (comp :surprise replay)))
+        best (when (or moves found) (apply min-key :surprise (map replay (distinct (keep identity [moves found])))))]
+    (dissoc (if best (sorted-out best) state) :likely)))
 
 (defn observe
   "`action` led to `sensed`. Without an action the agent is somewhere, at
