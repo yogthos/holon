@@ -57,10 +57,13 @@
     (is (= {:rooms [9] :things [2]} (models/outline once)) "the room, and what stands in it with its two places")
     (is (= {:rooms [9 9] :things [2]} (models/outline twice)) "another room, and the same thing met again")))
 
-(deftest a-room-is-known-again
-  ;; five rooms of nine places each, that share looks, visited at random
-  (let [r (rng/make-rng 5) pool (vec (repeatedly 20 #(vec (sort (rng/sample-indices r 150 10))))) cells (for [x (range 3) y (range 3)] [x y])
+(defn- five-rooms
+  "What is known after four visits to each of five rooms, that share looks."
+  [seed]
+  (let [r (rng/make-rng seed) pool (vec (repeatedly 20 #(vec (sort (rng/sample-indices r 150 10))))) cells (for [x (range 3) y (range 3)] [x y])
         rooms (vec (repeatedly 5 (fn [] (zipmap cells (repeatedly #(pool (rng/next-int! r 20)))))))
-        visit (fn [state room] (first (lived r state room [9 9] nil (nth cells (rng/next-int! r 9)) 30 false)))
-        state (reduce visit (nothing pool) (mapcat #(sort-by (fn [_] (rng/next-double! r)) %) (repeat 4 rooms)))]
-    (is (= {:rooms [9 9 9 9 9] :things []} (models/outline state)))))
+        visit (fn [state room] (first (lived r state room [9 9] nil (nth cells (rng/next-int! r 9)) 30 false)))]
+    (models/outline (reduce visit (nothing pool) (mapcat #(sort-by (fn [_] (rng/next-double! r)) %) (repeat 4 rooms))))))
+
+(deftest a-room-is-known-again
+  (is (= {:rooms [9 9 9 9 9] :things []} (five-rooms 5))))
