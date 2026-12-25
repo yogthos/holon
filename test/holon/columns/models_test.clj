@@ -1,6 +1,8 @@
 (ns holon.columns.models-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.bench.objects :as objects]))
+            [holon.bench.objects :as objects]
+            [holon.columns.models :as models]
+            [holon.rng :as rng]))
 
 (deftest things-met-one-after-the-other-are-kept-apart
   (doseq [[which least] [["distinct" 80] ["turned" 80]]]
@@ -69,3 +71,34 @@
   (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (merge (objects/cases "turned") (objects/cases "similar")) :epochs 2 :seed 4 :steps 100))]
     (is (= 5 (count (:models state))))
     (is (every? #(= 1 (count %)) (mapcat (comp vals :places) (vals (:models state)))))))
+
+(def ^:private walks {:right [0 1] :left [0 -1] :down [1 0] :up [-1 0]})
+
+(defn- walked
+  "The state after random steps at `thing`, {place sensation}, from `start`."
+  [r state thing start steps learn?]
+  (loop [i 0 at start state (models/observe state nil (thing start) learn?)]
+    (if (= i steps)
+      [state at]
+      (let [a ([:right :left :down :up] (rng/next-int! r 4)) to (mapv + at (walks a)) to (if (thing to) to at)]
+        (recur (inc i) to (models/observe state a (thing to) learn?))))))
+
+(deftest what-is-alike-is-known-once
+  (let [r (rng/make-rng 5) look #(vec (sort (rng/sample-indices r 150 10)))
+        one (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look))
+        other (assoc one [0 0] (look) [2 2] (look)) third (assoc one [0 0] (look))
+        state (reduce (fn [state thing] (first (walked r state thing [1 1] 30 true))) models/nothing [one other other one other one one other one])
+        {:keys [models]} state]
+    (is (= 2 (count models)))
+    (is (= 1 (count (set (map :frame (vals models))))) "they share a frame")
+    (is (every? #(= 1 (count %)) (mapcat (comp vals :places) (vals models))) "and are not mixed up")
+    (testing "a visit that is not learned leaves nothing behind"
+      (let [known #(dissoc % :hypotheses :surprise) after (first (walked r state one [1 1] 20 false))]
+        (is (= (known state) (known after)))
+        (is (every? (fn [{:keys [id model path]}] (= (reduce + (mapcat vals (vals (:places model)))) (+ (count path) (reduce + 0 (mapcat vals (vals (get-in models [id :places])))))))
+                    (filter #(models (:id %)) (:hypotheses (models/observe after nil (one [1 1]) false)))) "nor in what comes next")))
+    (testing "a new thing is foretold where it was never seen"
+      (let [step (fn [state a at] (models/observe state a (third at)))
+            state (-> state (step nil [1 1]) (step :right [1 2]) (step :left [1 1]) (step :left [1 0]) (step :up [0 0]) (step :down [1 0]))]
+        (is (= (one [2 0]) (models/expected state :down)) "as those that are like it have it")
+        (is (= (third [0 0]) (models/expected state :up)) "but where it differs, as it was there")))))
