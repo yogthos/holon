@@ -25,21 +25,33 @@
   (is (= {1 [1.0] 2 [-1.0]} (relations/grid [1 2] [[1 2]])))
   (is (= {1 [1.0]} (relations/grid [1 2] [[2]])) "an action that leads nowhere is not on the grid"))
 
+(defn- shown
+  "The grid by those relations alone that explain more than it takes to name them."
+  [ranked actions]
+  (relations/grid actions (reduce (fn [held [word gain]]
+                                    (let [with (conj held word)]
+                                      (if (or (<= gain 0.0) (< (count (relations/grid actions with)) (count (relations/grid actions held)))) held with)))
+                                  [] ranked)))
+
 (deftest the-grid-shows-in-what-leads-back
   (doseq [[what moves cells]
           [["a line" {1 [1] 2 [-1]} (for [x (range 6)] [x])]
            ["a plane" {1 [1 0] 2 [0 1] 3 [-1 0] 4 [0 -1]} (for [x (range 4) y (range 4)] [x y])]
            ["hexagons" {1 [1 0] 2 [0 1] 3 [-1 1] 4 [-1 0] 5 [0 -1] 6 [1 -1]} (for [x (range 5) y (range 5) :when (<= 2 (+ x y) 6)] [x y])]
-           ["three dimensions" {1 [1 0 0] 2 [0 1 0] 3 [0 0 1] 4 [-1 0 0] 5 [0 -1 0] 6 [0 0 -1]} (for [x (range 3) y (range 3) z (range 3)] [x y z])]
-           ["one that does nothing" {1 [1] 2 [-1] 3 [0]} (for [x (range 6)] [x])]]
+           ["three dimensions" {1 [1 0 0] 2 [0 1 0] 3 [0 0 1] 4 [-1 0 0] 5 [0 -1 0] 6 [0 0 -1]} (for [x (range 3) y (range 3) z (range 3)] [x y z])]]
           seed [1 2 3]]
     (testing [what seed]
-      (let [[names acts] (walk moves cells (count cells) 600 seed) grid (relations/shown (relations/ranked names acts) (keys moves))]
+      (let [[names acts] (walk moves cells (count cells) 600 seed) grid (shown (relations/ranked names acts) (keys moves))]
         (is (alike? (into {} (remove #(every? zero? (val %)) moves)) grid (keys moves)) (str grid))))))
 
 (deftest what-is-least-surprising-decides
   (let [ranked [[[1 2] -1.0] [[1 3] -2.0] [[2 4] -3.0]] truth (relations/grid [1 2 3 4] [[1 3] [2 4]])
         surprise (fn [grid] (cond (= grid truth) 0.0 (= grid (relations/grid [1 2 3 4] [[1 3]])) 50.0 :else 100.0))]
-    (is (= (relations/grid [1 2 3 4] [[1 2]]) (relations/search (take 1 ranked) [1 2 3 4] surprise)))
-    (is (= truth (relations/search (rest ranked) [1 2 3 4] surprise)))
-    (is (nil? (relations/search [] [1 2] surprise)))))
+    (is (= (relations/grid [1 2 3 4] [[1 2]]) (first (relations/search (take 1 ranked) [1 2 3 4] surprise))))
+    (is (= truth (first (relations/search (rest ranked) [1 2 3 4] surprise))))
+    (is (nil? (first (relations/search [] [1 2] surprise))))))
+
+(deftest an-action-that-moves-nothing-is-not-on-the-grid
+  (let [truth (relations/grid [1 2 3] [[1 2] [3]]) surprise (fn [grid] (if (= grid truth) 0.0 (* 50.0 (count grid))))]
+    (doseq [ranked [[[[3] 1.0] [[1 2] 0.5]] [[[1 2] 1.0] [[3] 0.5]]]]
+      (is (= truth (first (relations/search ranked [1 2 3] surprise)))))))

@@ -73,27 +73,26 @@
   [word before after]
   (and (< 1 (count word)) (< (count after) (count before))))
 
-(defn shown
-  "The grid by those relations alone that explain more than it takes to name
-  them."
-  [ranked actions]
-  (loop [[[word gain] & more] ranked held [] moves (grid actions [])]
-      (if (or (nil? word) (<= (double gain) 0.0))
-        moves
-        (let [with (conj held word) other (grid actions with)] (if (stills? word moves other) (recur more held moves) (recur more with other))))))
-
-(defn search
-  "The grid that makes what happened least surprising, nil if there is none.
-  Takes one relation after the other, the best first, and keeps it if that
-  helps by more than it takes to name it. `surprise` tells how surprising all
-  is on a grid. A relation that would leave an action nowhere to go is not
-  taken, unless it says just that."
-  [ranked actions surprise]
-  (loop [[[word] & more] ranked held [] best ##Inf]
+(defn- taken
+  "Takes one relation after the other and keeps it if that helps by more than
+  it takes to name it: [cost moves]."
+  [relations actions surprise]
+  (loop [[word & more] relations held [] best ##Inf]
     (if (nil? word)
-      (when (seq held) (grid actions held))
+      [best (when (seq held) (grid actions held))]
       (let [with (conj held word) before (grid actions held) after (grid actions with)]
         (if (or (empty? after) (= before after) (stills? word before after))
           (recur more held best)
           (let [cost (reduce + (double (surprise after)) (map #(named % actions) with))]
             (if (< cost (double best)) (recur more with cost) (recur more held best))))))))
+
+(defn search
+  "The grids that make what happened least surprising, the best one first.
+  `surprise` tells how surprising all is on a grid. A relation that would leave
+  an action nowhere to go is not taken, unless it says just that.
+
+  Once it is said that an action moves nothing, that keeps out what ties it to
+  others, and the other way round. So it is tried first as well as last."
+  [ranked actions surprise]
+  (let [relations (map first ranked) alone? #(= 1 (count %))]
+    (distinct (keep second (sort-by first (map #(taken (sort-by % relations) actions surprise) [(complement alone?) alone?]))))))
