@@ -356,11 +356,32 @@
   [{:keys [came doubt]} a b usual]
   (let [came (get came a)] (/ (+ (double (get came b 0)) (* (double doubt) (double usual))) (+ (double (reduce + 0 (vals came))) (double doubt)))))
 
+(defn- arrives
+  "Where a way that leaves a visit with `action` ends by the coordinates, as
+  [turn place], if it leads to another thing in the same frame. There the turn
+  stays, and the place is the next one. nil if no coordinates tell."
+  [{:keys [models moves]} {:keys [id turn path]} action other]
+  (let [frame (get-in models [id :frame]) move (moves (get turn action))]
+    (when (and frame move (= frame (get-in models [other :frame])))
+      [turn (mapv + (:at (peek path)) move)])))
+
+(defn- consistent
+  "How likely a way does not contradict the coordinates, by all ways so far.
+  One into another frame does not, whatever place it leads to."
+  [{:keys [past after] :as state}]
+  (let [[fits other] (reduce (fn [[fits other] [a b]]
+                               (cond (nil? (:came b)) [fits other]
+                                     (contains? #{nil [(:turn b) (:at (first (:path b)))]} (arrives state a (:came b) (:id b))) [(inc (double fits)) other]
+                                     :else [fits (inc (double other))]))
+                             [0.5 0.5] (concat (partition 2 1 past) (partition 2 1 after)))]
+    (/ (double fits) (+ (double fits) (double other)))))
+
 (defn- begun
   "The hypotheses at the first look at something. `action` led there."
   [{:keys [models next moves turns turned past] :as state} read action]
   (let [likely (following state) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
         {:keys [ways entered]} (links state) from (peek past) out (when from (way from action))
+        fits (consistent state) to (memoize (fn [id] (when (and from action) (arrives state from action id))))
         ;; the way tells what it leads to, as far as it was gone
         prior (fn [id at turn usual] (cost (if from (share ways out [id at (when (get-in ways [:came out]) (between (:turn from) turn))] usual) usual)))
         fresh {:id next :turn (first turns) :model blank :came action :cost (+ (double (prior next nil (first turns) (likely next))) (double (first (read [nil]))))}]
@@ -371,7 +392,10 @@
                 :let [[c look] (read [names]) here (* (double there) (double (share entered id at (/ 1.0 size))))]
                 turn turns]
             {:id id :turn turn :model model :came action :then [at look nil]
-             :cost (+ (double c) (double (prior id at turn (* here (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all))))))}))))
+             :cost (let [usual (* here (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all)))
+                               ;; in the same frame the coordinates tell where it leads
+                               usual (cond (nil? (to id)) usual (= (to id) [turn at]) (+ (* fits (double there)) (* (- 1.0 fits) usual)) :else (* (- 1.0 fits) usual))]
+                           (+ (double c) (double (prior id at turn usual))))}))))
 
 (defn- left
   "Remembers what the agent was at."
