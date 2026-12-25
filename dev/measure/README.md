@@ -29,3 +29,4 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `saved/signm72.edn`: the memory with a way that is not there, from before the coordinates counted
 - `plan.clj FILE THING X Y`: where each action leads from a place, as the planner is told
 - `why.clj SEED`: what the planner makes of each action where the agent is stuck. `hold.clj SEED`: what the memory holds after learning
+- `objects_by_surprise.clj SEED STEPS`: whether surprise alone finds what is an object, in a small world with known places (#166). Under a minute
