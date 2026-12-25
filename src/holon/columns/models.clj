@@ -236,18 +236,38 @@
                 slip? (update :slips (fnil inc 0)))))
           model (apply concat paths)))
 
+(defn- foretold
+  "How much more surprising the places on the `path` were for a new thing in the
+  `frame` than for the known one. The known one had shown them before. The new
+  one was only like others that did, and more or less so with each place."
+  [{:keys [models next looks]} {:keys [tells doubt]} id frame path]
+  (let [all (inc (double (:n looks))) doubt (double doubt) usual (fn [look] (/ (double (get-in looks [:looks look :n] 1)) all))]
+    (peek (reduce (fn [[places sum] {:keys [at look]}]
+                    (if (places at)
+                      [places sum]
+                      [(assoc places at {look 1})
+                       (if-let [names (get-in models [id :places at])]
+                         (let [told (:shows (tells {:id next :model {:frame frame :places places}} at))
+                               new (+ (double (get told look 0.0)) (* (- 1.0 (double (reduce + 0.0 (vals told)))) (double (usual look))))
+                               known (/ (+ (double (get names look 0)) (* doubt (double (usual look)))) (+ (double (reduce + 0 (vals names))) doubt))]
+                           (+ (double sum) (- (double (cost new)) (double (cost known)))))
+                         sum)]))
+                  [{} 0.0] path))))
+
 (defn- another
   "What came of an action, if the agent is not at the thing it is taken for
   but at a new one much like it. Only where it shows what that never did does
   this say anything else. It is known by what this visit showed, and shares
   the frame of the other, which tells the rest. `price` is what a new thing is
-  more surprising than a known one. What ended before in this account may have
+  more surprising than a known one, and what it showed so far has to be paid
+  for as well, see `foretold`. What ended before in this account may have
   taken a name already."
-  [{:keys [models next]} [_ _ _ {:keys [tells]}] read price {[at look & how] :then :keys [id model last path ended] :as h}]
+  [{:keys [models next] :as state} [_ _ _ {:keys [tells] :as sure}] read price {[at look & how] :then :keys [id model last path ended] :as h}]
   (when (and (contains? models id) (nil? (get last at)) (get-in model [:places at]) (not (get-in model [:places at look])))
     (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
           [c look*] (read (there tells like at nil)) [known] (read (there tells h at nil))]
-      (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price)) :then (into [at look*] how)))))
+      (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price) (double (foretold state sure id (:frame model) path)))
+             :then (into [at look*] how)))))
 
 (defn- following
   "How likely each thing is to come now, by its id: how often it came after the
@@ -456,6 +476,53 @@
                   [(assoc known is (update (:model h) :visits inc)) (conj out h)]))]
     (assoc now :hypotheses (mapv (fn [h] (let [[_ all] (reduce again [(:models now) []] (conj (:ended h []) h))] (cond-> (peek all) (:ended h) (assoc :ended (pop all))))) (:hypotheses now)))))
 
+(defn- laid-on
+  "A visit, or a hypothesis, as it is on another map: `by` tells which action
+  there does what one does here, and `shift` where the middle of it is there."
+  [{:keys [moves]} by shift {:keys [turn path at last] :as visit}]
+  (let [axes (for [i (range (count shift))] (first (filter #(= (assoc (vec (repeat (count shift) 0.0)) i 1.0) (moves %)) (keys moves))))
+        there (fn [at] (reduce (fn [to [x a]] (mapv #(+ (double %1) (* (double x) (double %2))) to (moves (by a)))) shift (map vector at axes)))
+        does #(get by % %)]
+    (cond-> (assoc visit :turn (update-vals turn does)
+                   :path (mapv (fn [{:keys [wall from change] :as step}]
+                                 (cond-> (update step :at there)
+                                   wall (update :wall (fn [[[at a] i]] [[(there at) (does a)] i]))
+                                   from (update :from (fn [[at look a]] [(there at) look (does a)]))
+                                   change (update :change (fn [[at look a]] [(there at) look (does a)]))))
+                               path))
+      at (update :at there)
+      last (update :last update-keys there))))
+
+(defn- known-after-all
+  "Something was new when it was left. Now that all it showed is there, it may
+  still have been one of the things known before, turned and moved, though the
+  guess was given up when only little of it was seen. If that is less
+  surprising than that there is one more thing, it was (Bayesian model
+  reduction, Friston, Parr and Zeidman 2018)."
+  [{:keys [models moves turns turned past] :as state} id]
+  (let [mine (filter #(= id (:id %)) past) rest (-> state (update :models dissoc id) (assoc :next id :past (into [] (take-while #(not= id (:id %))) past)))
+        path (into [] (mapcat :path) mine) sure (peek (habits rest)) likely (following rest) shows #(key (apply max-key val %))
+        all (reduce + 1.0 (vals turned))
+        fits (for [[known {:keys [frame places]}] (:models rest)
+                   :let [at-look (reduce-kv (fn [m at names] (update m (shows names) conj at)) {} places)]
+                   by turns
+                   :let [zero (vec (repeat (count (val (first moves))) 0.0)) turned-path (:path (laid-on state by zero {:path path :turn {}}))
+                         shifts (frequencies (for [[at look] (distinct (map (juxt :at :look) turned-path)) to (at-look look)] (mapv - to at)))]
+                   :when (seq shifts)
+                   :let [shift (key (apply max-key val shifts))]]
+               [(- (+ (double (foretold rest sure known frame (map #(update % :at (partial mapv + shift)) turned-path))) (double (cost (likely id))))
+                   (double (cost (/ (* (double (likely known)) (+ (double (get turned (update-vals (:turn (first mine)) #(get by % %)) 0)) (/ 1.0 (count turns)))) (* all (count places))))))
+                known by shift])
+        [saved known by shift] (when (seq fits) (apply max-key first fits))]
+    (if-not (and saved (pos? (double saved)))
+      state
+      (let [there #(assoc (laid-on state by shift %) :id known) mine? #(= id (:id %))
+            past (mapv #(if (mine? %) (assoc (there %) :known? true) %) past)
+            models (assoc (:models rest) known (drawn (update (get-in rest [:models known]) :visits + (count mine)) (map :path (filter #(= known (:id %)) (map there mine)))))
+            again (fn [h] (let [h (if (mine? h) (there h) h)] (if (= known (:id h)) (assoc h :model (drawn (models known) [(:path h)])) h)))]
+        (assoc state :past past :models models :turned (reduce (fn [m v] (update m (:turn (there v)) (fnil inc 0))) turned (remove :known? mine))
+               :hypotheses (mapv #(cond-> (again %) (:ended %) (update :ended (partial mapv again))) (:hypotheses state)))))))
+
 (defn- sorted-out
   "Goes through the visits once more, each as if it had not been, with all that
   is known from the others. What was taken for two things may be one, or the
@@ -517,11 +584,14 @@
         lately (memoize #(:surprise (replayed (assoc state :firm [n n] :log (subvec (:log state) (quot n 2))) %)))
         found (relations/search ranked actions lately)
         least #(when (seq %) (apply min-key :surprise %))
-        best (least (for [moves (distinct (if moves (cons moves found) found)) firm [[n n] [0 0]]] (view moves firm)))
         ;; a place may change while the agent is there, as a door does. That it
-        ;; shows something else in another visit speaks for another thing
-        best (when best (least (map #(view (:moves best) %) [[n n] [n 0]])))]
-    (dissoc (if best (cond->> (sorted-out best) moves (named-as-before before)) state) :likely)))
+        ;; shows something else in another visit speaks for another thing.
+        ;; What is taken for one thing at first may be two, so how actions move
+        ;; is only judged once the visits are sorted out as well
+        best (least (for [moves (distinct (if moves (cons moves found) found))
+                          :let [firm (:firm (least (map #(view moves %) [[n n] [0 0]])))]]
+                      (sorted-out (least (map #(view moves %) (if (= [0 0] firm) [[n n] [n 0] [0 0]] [[n n] [n 0]]))))))]
+    (dissoc (if best (cond->> best moves (named-as-before before)) state) :likely)))
 
 (defn- mistaken?
   "Whether what was sensed so far makes more looks than are known, or fewer,
@@ -539,7 +609,8 @@
   there is twice as much of it."
   ([state action sensed] (observe state action sensed true))
   ([{:keys [moves past] :as state} action sensed learn?]
-   (let [followed (if moves (dissoc (follow (assoc state :learn? learn?) action sensed) :learn?) state)]
+   (let [followed (if moves (dissoc (follow (assoc state :learn? learn?) action sensed) :learn?) state)
+         followed (if (and moves learn?) (reduce known-after-all followed (distinct (keep #(when-not (:known? %) (:id %)) (subvec (:past followed) (min (count past) (count (:past followed))))))) followed)]
      (if-not learn?
        (merge followed (select-keys state [:models :past :turned :next :frames :steps]))
        (let [h (first (:hypotheses followed))
