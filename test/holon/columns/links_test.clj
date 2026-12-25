@@ -54,10 +54,15 @@
 (defn- sure? [right] (every? (fn [[_ [_ wrong no-idea]]] (and (<= wrong 1) (<= no-idea 4))) right))
 
 (deftest stairs-lead-to-another-map
-  (let [{:keys [right]} (wander (partial inside :stairs) 5 600)]
+  (let [{:keys [right state]} (wander (partial inside :stairs) 16 600)]
     (println "  stairs" right)
     (is (= 4 (count right)) "it went both ways")
+    (is (= [9 12] (:places (models/outline state))) "each room is a map of its own")
     (is (sure? right))))
+
+(deftest rooms-that-were-mixed-up-are-sorted-out
+  ;; one was laid over the other here, until all was gone through at step 512
+  (is (= [9 12] (:places (models/outline (:state (wander (partial inside :stairs) 5 600)))))))
 
 (deftest a-call-is-no-other-than-stairs
   (let [{:keys [right state]} (wander (partial inside :call) 17 600)]
