@@ -398,11 +398,13 @@
 
 (defn- lived
   "All that was sensed gone through again, had the signals moved like this from
-  the start. How much is alike, new and in doubt is known by now."
-  [state moves]
+  the start. How much is alike, new and in doubt is known by now. As long as
+  nothing came back, that a signal led on and that all changed on the spot say
+  the same. `leads?` is the belief to begin with that it led on."
+  [state moves leads?]
   (let [level (fn [k] (merge (none) (select-keys (k state) [:alike :doubts :news]))) things (level :things)]
     (reduce (fn [s [signal _ look]] (step s signal look))
-            (merge nothing (select-keys state [:looks :log :next-fit]) {:moves moves :rooms (level :rooms) :things things :before things}) (:log state))))
+            (merge nothing (select-keys state [:looks :log :next-fit]) {:moves moves :usual (if leads? (update-vals moves (constantly {:went 1 :same 1})) {}) :rooms (level :rooms) :things things :before things}) (:log state))))
 
 (defn- again
   "Goes through all once more when there is twice as much: what was taken for one
@@ -410,11 +412,10 @@
   [{:keys [log] :as state}]
   (let [[known names] (looks/reconsider (:looks state) (mapv second log) (mapv peek log)) log (mapv (fn [[signal sensed] look] [signal sensed look]) log names)
         signals (mapv first log) state (assoc state :looks known :log log :next-fit (* 2 (count log)))
-        seen (atom {}) tried (fn [moves] (or (get @seen moves) (let [s (lived state moves)] (swap! seen assoc moves s) s)))
         ;; what came lately is enough to find what may be better, all of it decides
-        lately (memoize #(:surprise (lived (assoc state :log (subvec log (quot (count log) 2))) %)))
+        lately (memoize #(:surprise (lived (assoc state :log (subvec log (quot (count log) 2))) % true)))
         grids (relations/search (relations/ranked (vec names) signals) (distinct (remove nil? signals)) lately)]
-    (apply min-key :surprise (map tried (distinct (cons (:moves state) (take 2 grids)))))))
+    (apply min-key :surprise (for [moves (distinct (cons (:moves state) (take 2 grids))) leads? (if (seq moves) [true false] [false])] (lived state moves leads?)))))
 
 (defn observe
   "`signal` led to `sensed`. Without a signal the agent finds itself somewhere."
