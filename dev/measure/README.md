@@ -27,3 +27,4 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `rev.clj FILE`: goes through a saved memory once more, and shows the things known after
 - `ways.clj FILE`: the ways between things. `starts.clj`: in which rooms episodes begin
 - `saved/signm72.edn`: the memory with a way that is not there, from before the coordinates counted
+- `plan.clj FILE THING X Y`: where each action leads from a place, as the planner is told
