@@ -19,7 +19,7 @@
             [holon.columns.looks :as looks]))
 
 (def nothing
-  {:looks looks/nothing :models {} :next 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :next-fit 48})
+  {:looks looks/nothing :models {} :next 0 :moves nil :turns nil :turned {} :log [] :past [] :hypotheses [] :steps 0 :next-fit 48})
 
 (def ^:private config {:margin 12.0 :most 64 :history 4096})
 
@@ -77,36 +77,59 @@
         ps (map (fn [[look p]] [look (* (double p) (/ (+ (double (get names look 0)) (/ (double (if (= :new look) 1 (get-in looks [:looks look :n]))) all)) (inc n)))]) likely)]
     [(cost (reduce + (map second ps))) (let [look (first (apply max-key second ps))] (if (= :new look) (:next looks) look))]))
 
-(defn- best-first
-  "The hypotheses worth keeping. Two that say the same are one: at the same
-  place of the same map. Maps still being drawn may differ."
-  [hypotheses]
-  (let [says (juxt :id :turn :at :model)
-        sorted (sort-by :cost hypotheses) least (double (:cost (first sorted) 0.0))]
-    (loop [[h & more] sorted seen #{} out []]
-      (cond (or (nil? h) (< (+ least (double (:margin config))) (double (:cost h))) (= (:most config) (count out))) out
-            (seen (says h)) (recur more seen out)
-            :else (recur more (conj seen (says h)) (conj out h))))))
+(defn- habits
+  "How ways behave, by all ways gone so far: [how often one is blocked, how much
+  that is worth against having tried it]. The less often a way did something
+  else than before, the more one try tells."
+  [{:keys [models hypotheses]}]
+  (let [h (first hypotheses)
+        [ways blocked again other] (reduce (fn [tally model]
+                                             (reduce (fn [[ways blocked again other] [b f]]
+                                                       (let [b (long b) f (long f) n (+ b f)]
+                                                         (if (zero? n) [ways blocked again other]
+                                                             [(inc (long ways)) (+ (long blocked) (if (< f b) 1 0)) (+ (long again) (dec n)) (+ (long other) (min b f))])))
+                                                     tally (vals (:walls model))))
+                                           [0 0 0 0] (vals (cond-> models h (assoc (:id h) (:model h)))))]
+    [(/ (+ 0.5 (double blocked)) (inc (double ways))) (* 2.0 (/ (+ 0.5 (double other)) (inc (double again))))]))
 
-(defn- wall [model at a] (let [[blocked free] (get-in model [:walls [at a]] [0 0])] (/ (+ 0.5 (double blocked)) (+ 1.0 (double blocked) (double free)))))
+(defn- wall
+  "How likely the way is blocked."
+  [[often worth] {:keys [walls]} at a]
+  (let [[blocked free] (get walls [at a] [0 0]) often (double often) worth (double worth)]
+    (/ (+ (* worth often) (double blocked)) (+ worth (double blocked) (double free)))))
 
 (defn- shown
-  "The place `at` shows the look. `wall` is what the way there told, if it did:
-  [[place action] 0 if it was blocked, else 1]."
-  [h at look wall]
+  "Takes note of what `:then` tells: the place `at` shows the look. `wall` is
+  what the way there told, if it did: [[place action] 0 if it was blocked,
+  else 1]."
+  [{[at look wall] :then :as h}]
   (let [[way i] wall]
-    (cond-> (-> h (assoc :at at :look look) (update-in [:model :places at look] (fnil inc 0))
+    (cond-> (-> h (dissoc :then) (assoc :at at :look look) (update-in [:model :places at look] (fnil inc 0))
                 (update :path (fnil conj []) {:at at :look look :wall wall}))
       wall (update-in [:model :walls way] #(update (or % [0 0]) i inc)))))
 
+(defn- best-first
+  "The hypotheses worth keeping. Two that say the same are one: at the same
+  place of the same map. Maps still being drawn may differ. Being somewhere
+  else has its price, and `start` is the least it takes. So that is kept until
+  there was time to make up for it. Only those kept take note of what they
+  were shown."
+  [hypotheses start]
+  (let [says (juxt :id :turn :at :model)
+        sorted (sort-by :cost hypotheses) least (max (double start) (double (:cost (first sorted) 0.0)))]
+    (loop [[h & more] sorted seen #{} out []]
+      (if (or (nil? h) (< (+ least (double (:margin config))) (double (:cost h))) (= (:most config) (count out)))
+        out
+        (let [h (shown h) says (says h)] (if (seen says) (recur more seen out) (recur more (conj seen says) (conj out h))))))))
+
 (defn- moved
   "What may have come of an action if a hypothesis holds."
-  [{:keys [moves] :as state} read {:keys [turn at model] :as h}  action]
-  (let [a (get turn action) here (read (get-in model [:places at])) stay (fn [c wall] (shown (update h :cost + (double c) (double (first here))) at (second here) wall))]
+  [{:keys [moves]} habits read {:keys [turn at model] :as h} action]
+  (let [a (get turn action) here (read (get-in model [:places at])) stay (fn [c wall] (assoc h :cost (+ (double (:cost h)) (double c) (double (first here))) :then [at (second here) wall]))]
     (if (nil? a)
       [(stay 0.0 nil)]
-      (let [to (mapv + at (moves a)) p (double (wall model at a)) [c look] (read (get-in model [:places to]))]
-        [(-> h (update :cost + (cost (- 1.0 p)) (double c)) (shown to look [[at a] 1]))
+      (let [to (mapv + at (moves a)) p (double (wall habits model at a)) [c look] (read (get-in model [:places to]))]
+        [(assoc h :cost (+ (double (:cost h)) (double (cost (- 1.0 p))) (double c)) :then [to look [[at a] 1]])
          (stay (cost p) [[at a] 0])]))))
 
 (defn- begun
@@ -114,14 +137,14 @@
   [{:keys [models next moves turns turned]} read]
   (let [visits (double (reduce + 0 (map :visits (vals models)))) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
         fresh {:id next :turn (first turns) :model {:places {} :walls {} :visits 0} :cost (+ (cost (/ 1.0 (inc visits))) (double (first (read nil))))}]
-    (cons (shown fresh (vec (repeat n 0.0)) (second (read nil)) nil)
+    (cons (assoc fresh :then [(vec (repeat n 0.0)) (second (read nil)) nil])
           (for [[id model] models
                 :let [prior (cost (/ (double (:visits model)) (inc visits) (count (:places model))))]
                 [at names] (:places model)
                 :let [[c look] (read names) c (+ prior (double c))]
                 :when (< c (+ (double (:cost fresh)) (double (:margin config))))
                 turn turns]
-            (shown {:id id :turn turn :model model :cost (+ c (cost (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all))))} at look nil)))))
+            {:id id :turn turn :model model :then [at look nil] :cost (+ c (cost (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all))))}))))
 
 (defn- left
   "Remembers what the agent was at."
@@ -132,15 +155,45 @@
       (not= id next) (update-in [:turned turn] (fnil inc 0)))
     state))
 
+(defn- known-by
+  "The state once a hypothesis is all there is: what it says has ended is
+  remembered, and what the agent is at now as well."
+  [state h]
+  (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (conj (:ended h []) (dissoc h :ended))))
+
+(defn- elsewhere
+  "What may be if the agent is somewhere else all of a sudden, which costs
+  `price`: at something it knows, or at something new."
+  [state read h price]
+  (let [ended (when h (conj (:ended h []) (dissoc h :ended))) price (+ (double price) (double (:cost h 0.0)))]
+    (map #(cond-> (assoc % :cost (+ price (double (:cost %)))) h (assoc :ended ended)) (begun (if h (known-by state h) state) read))))
+
+(defn- price-of-leaving
+  "How rarely a step led somewhere else so far."
+  [{:keys [models steps]}]
+  (cost (/ (+ 0.5 (double (reduce + 0 (map :visits (vals models))))) (+ 1.0 (double steps)))))
+
+(defn- agreed
+  "What all hypotheses take for ended is over, and is remembered. They have to
+  agree on when it ended, too, or their stories would no longer fit what
+  happened."
+  [{:keys [hypotheses] :as state}]
+  (let [over (fn [h] (when-let [e (first (:ended h))] [(:id e) (:turn e) (:at e) (count (:path e))])) end (over (first hypotheses))]
+    (if (and end (every? #(= end (over %)) hypotheses))
+      (recur (assoc (left (assoc state :hypotheses [(first (:ended (first hypotheses)))]))
+                    :hypotheses (mapv #(let [more (subvec (:ended %) 1)] (if (seq more) (assoc % :ended more) (dissoc % :ended))) hypotheses)))
+      state)))
+
 (defn- follow
-  "One step of the hypotheses. Returns the state, with the look it was."
-  [state action sensed]
-  (let [likely (likelihoods state sensed) read (memoize (fn [names] (reading state likely names)))]
-    (if (nil? action)
-      (let [state (left state) hs (best-first (begun state read)) least (double (:cost (first hs)))]
-        (assoc state :hypotheses (mapv #(update % :cost - least) hs) :surprise (+ least (double (:surprise state 0.0)))))
-      (let [hs (best-first (mapcat #(moved state read % action) (:hypotheses state))) least (double (:cost (first hs)))]
-        (assoc state :hypotheses (mapv #(update % :cost - least) hs) :surprise (+ least (double (:surprise state 0.0))))))))
+  "One step of the hypotheses. The action moved the agent, or it is somewhere
+  else now. Without an action only the latter can be."
+  [{:keys [hypotheses] :as state} action sensed]
+  (let [likely ((:likely state #(likelihoods state %)) sensed) read (memoize (fn [names] (reading state likely names)))
+        habits (habits state)
+        here (when action (mapcat #(moved state habits read % action) hypotheses))
+        there (elsewhere state read (first hypotheses) (if (seq here) (price-of-leaving state) 0.0))
+        hs (best-first (concat here there) (reduce min (map :cost there))) least (double (:cost (first hs)))]
+    (agreed (assoc state :steps (inc (long (:steps state))) :hypotheses (mapv #(update % :cost - least) hs) :surprise (+ least (double (:surprise state 0.0)))))))
 
 ;; ------------------------------------------------------------------ learning
 
@@ -148,7 +201,7 @@
   "At which place of which model the agent was at each step, as far as is known
   by now. What came later tells about it as well."
   [{:keys [past hypotheses]}]
-  (into [] (mapcat (fn [{:keys [id path]}] (map (fn [{:keys [at]}] [id at]) path))) (cond-> past (seq hypotheses) (conj (first hypotheses)))))
+  (into [] (mapcat (fn [{:keys [id path]}] (map (fn [{:keys [at]}] [id at]) path))) (cond-> past (seq hypotheses) (-> (into (:ended (first hypotheses))) (conj (first hypotheses))))))
 
 (defn- went [state steps] (reduce (fn [state [action sensed]] (follow state action sensed)) state steps))
 
@@ -156,7 +209,7 @@
   "All that happened gone through again, had the actions moved like this from
   the start. `:surprise` is how surprising that would have been."
   [state moves]
-  (went (assoc state :moves moves :turns (turns-of moves) :turned {} :models {} :next 0 :hypotheses [] :past [] :surprise 0.0) (:log state)))
+  (went (assoc state :moves moves :turns (turns-of moves) :turned {} :models {} :next 0 :hypotheses [] :past [] :steps 0 :surprise 0.0) (:log state)))
 
 (defn- without
   "The models as if a visit had not been."
@@ -175,16 +228,19 @@
   is known from the others. What was taken for two things may be one, or the
   other way round. As long as that makes all of it less surprising."
   [{:keys [log] :as state}]
-  (let [visits (reduce (fn [visits [action :as step]] (if (nil? action) (conj visits [step]) (conj (pop visits) (conj (peek visits) step)))) [] log)
+  (let [all (count log)
+        ended (fn [state] (if-let [h (first (:hypotheses state))] (known-by state h) state))
         once (fn [state]
-               (reduce (fn [state [i steps]]
-                         (if (= i (dec (count visits)))
-                           (went (assoc state :hypotheses []) steps)
-                           (let [past (:past state) seen (-> state (without (past i)) (assoc :hypotheses []) (went steps) left)]
-                             (assoc seen :past (assoc past i (peek (:past seen)))))))
-                       (assoc state :surprise 0.0) (map-indexed vector visits)))]
-    (loop [state (once state)]
-      (let [other (once state)]
+               (loop [state (assoc state :surprise 0.0) [visit & more] (:past state) from 0 done []]
+                 (let [to (+ from (count (:path visit))) [[_ sensed] & steps] (subvec log from to)
+                       seen (-> (if more (without state visit) state) (assoc :hypotheses [] :past [] :steps (- all (count (:path visit)))) (went (cons [nil sensed] steps)))]
+                   (if more
+                     (let [seen (ended seen)] (recur seen more to (into done (:past seen))))
+                     (update seen :past #(into done %))))))
+        ;; the last visit still goes on
+        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj h))))]
+    (loop [state (once (whole state))]
+      (let [other (once (whole state))]
         (if (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)) (recur other) state)))))
 
 (defn- again
@@ -193,12 +249,17 @@
   [{:keys [log looks moves] :as state}]
   (let [names (mapv peek log) sensations (mapv second log)
         [looks names] (if moves (looks/reconsider looks sensations names (trail state)) (looks/reconsider looks sensations names))
-        n (count log) actions (mapv #(if-some [a (first %)] a ::displacement/gap) log)
+        n (count log) starts (set (reductions + 0 (map #(count (:path %)) (concat (:past state) (:ended (first (:hypotheses state)))))))
+        actions (vec (map-indexed (fn [i [a]] (if (or (nil? a) (and moves (starts i))) ::displacement/gap a)) log))
         fit (fn [from to] (ways (displacement/fit (subvec names from to) (subvec actions (inc (long from)) to) {:rings 0})))
         state (assoc state :looks looks :log (mapv (fn [entry name] (assoc entry 2 name)) log names) :next-fit (* 2 n))
         ;; what much of it hides a part of it may show
         ways (distinct (keep identity [moves (fit 0 n) (fit 0 (quot n 2)) (fit (quot n 2) n)]))]
-    (if (empty? ways) state (sorted-out (apply min-key :surprise (map #(replayed state %) ways))))))
+    (if (empty? ways)
+      state
+      ;; the looks stay as they are meanwhile, so each sensation is weighed once
+      (let [state (assoc state :likely (memoize #(likelihoods state %)))]
+        (dissoc (sorted-out (apply min-key :surprise (map #(replayed state %) ways))) :likely)))))
 
 (defn observe
   "`action` led to `sensed`. Without an action the agent is somewhere, at
@@ -212,9 +273,10 @@
 (defn expected
   "What the agent will most likely sense after an action, nil if that is
   something at a place it has not seen."
-  [{:keys [hypotheses moves looks]} action]
-  (let [votes (reduce (fn [votes {:keys [turn at model cost]}]
-                        (let [w (Math/exp (- (double cost))) a (get turn action) p (if a (double (wall model at a)) 1.0)
+  [{:keys [hypotheses moves looks] :as state} action]
+  (let [habits (habits state)
+        votes (reduce (fn [votes {:keys [turn at model cost]}]
+                        (let [w (Math/exp (- (double cost))) a (get turn action) p (if a (double (wall habits model at a)) 1.0)
                               vote (fn [votes place w] (let [names (get-in model [:places place]) n (inc (double (reduce + 0 (vals names))))]
                                                          (if (empty? names)
                                                            (update votes :unseen + w)
