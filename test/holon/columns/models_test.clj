@@ -102,3 +102,23 @@
             state (-> state (step nil [1 1]) (step :right [1 2]) (step :left [1 1]) (step :left [1 0]) (step :up [0 0]) (step :down [1 0]))]
         (is (= (one [2 0]) (models/expected state :down)) "as those that are like it have it")
         (is (= (third [0 0]) (models/expected state :up)) "but where it differs, as it was there")))))
+
+(deftest what-agreed-is-trusted
+  (let [r (rng/make-rng 5) look #(vec (sort (rng/sample-indices r 150 10)))
+        one (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look))
+        other (assoc one [0 0] (look) [2 2] (look))
+        state (reduce (fn [state thing] (first (walked r state thing [1 1] 30 true))) models/nothing [one other other one other one one other one])
+        {:keys [models]} state [_ {:keys [frame places]}] (first models)
+        ;; not the places where the two differ
+        same (sort (filter (fn [at] (= 1 (count (set (map #(set (keys (get-in % [:places at]))) (vals models)))))) (keys places)))
+        sure (fn [n] (reduce + (vals (:shows ((#'models/agreeing state) {:id :other :model {:frame frame :places (select-keys places (take n same))}} (last same))))))]
+    (is (= 2 (count models)))
+    (is (= 7 (count same)))
+    (is (< (sure 1) (sure 3) (sure 6) 1.0) "each place that is the same makes the next one likelier")))
+
+(deftest a-way-that-is-shut-tells-of-another-thing
+  (let [r (rng/make-rng 5) look #(vec (sort (rng/sample-indices r 150 10)))
+        open (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look)) shut (dissoc open [2 2])
+        {:keys [models]} (reduce (fn [state thing] (first (walked r state thing [1 1] 80 true))) models/nothing [open shut open shut open shut])]
+    (is (= [8 9] (sort (map (comp count :places) (vals models)))) "though all it shows is known, once the way was tried often enough")
+    (is (= 1 (count (set (map :frame (vals models))))) "they share a frame")))

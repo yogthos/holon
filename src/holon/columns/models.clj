@@ -96,23 +96,32 @@
   same frame: `:shows` {look p}, and `:blocks` {action [p how often others are
   blocked there]}, each up to what is left for a thing like none of them. Each
   counts for as much as it agrees with what is known of this one. How rarely
-  things in a frame differ at a place is counted."
+  things in a frame differ at a place is counted, among them and here."
   [{:keys [models looks]}]
   (let [rows (group-by (comp :frame val) models) all (inc (double (:n looks))) usual (fn ^double [look] (/ (inc (double (get-in looks [:looks look :n] 0))) all))
         shows (memoize (fn [id] (update-vals (:places (models id)) #(key (apply max-key val %)))))
-        differ (delay (let [[same other] (reduce (fn [tally [a b]] (reduce-kv (fn [[same other] at look] (let [there (get b at)] (cond (nil? there) [same other] (= look there) [(inc (long same)) other] :else [same (inc (long other))]))) tally a))
-                                                 [0 0] (for [[_ alike] rows :let [ids (vec (sort (map key alike)))] i (range (count ids)) j (range i)] [(shows (ids i)) (shows (ids j))]))]
-                        (/ (+ 0.5 (double other)) (+ 1.0 (double same) (double other)))))
+        ;; how often things in a frame were the same at a place, and how often not
+        met (delay (reduce (fn [tally [a b]] (reduce-kv (fn [[same other] at look] (let [there (get b at)] (cond (nil? there) [same other] (= look there) [(inc (double same)) other] :else [same (inc (double other))]))) tally a))
+                           [0.5 0.5] (for [[_ alike] rows :let [ids (vec (sort (map key alike)))] i (range (count ids)) j (range i)] [(shows (ids i)) (shows (ids j))])))
         weights (memoize (fn [id frame here]
                            (vec (for [[other _] (get rows frame) :when (not= other id) :let [there (shows other)]]
-                                  [other (Math/exp (reduce-kv (fn [w at look] (if-let [is (get there at)] (+ (double w) (Math/log (+ (double @differ) (if (= is look) (/ (- 1.0 (double @differ)) (usual look)) 0.0)))) w)) 0.0 here))]))))]
+                                  ;; what fits is evidence that the next will fit as well
+                                  (let [[w same differ] (reduce-kv (fn [[w same differ :as so-far] at look]
+                                                                     (if-let [is (get there at)]
+                                                                       (let [all (+ (double same) (double differ)) odds (/ (double differ) all)]
+                                                                         (if (= is look)
+                                                                           [(+ (double w) (Math/log (+ odds (/ (- 1.0 odds) (usual look))))) (inc (double same)) differ]
+                                                                           [(+ (double w) (Math/log odds)) same (inc (double differ))]))
+                                                                       so-far))
+                                                                   (into [0.0] @met) here)]
+                                    [other (Math/exp (double w)) (/ (double same) (+ (double same) (double differ)))])))))]
     (fn [{:keys [id model]} at]
       (when-let [frame (:frame model)]
         (when-let [others (seq (remove #(= id %) (map key (get rows frame))))]
-          (let [same (- 1.0 (double @differ)) told (delay (weights id frame (update-vals (:places model) #(key (apply max-key val %)))))
+          (let [told (delay (weights id frame (update-vals (:places model) #(key (apply max-key val %)))))
                 ;; how much is agreed on the whole is only looked at if any of them knows
                 share (fn [knows] (when (some knows others)
-                                    (let [told (filter #(knows (first %)) @told) of (reduce + 1.0 (map second told))] (map (fn [[id w]] [id (* same (/ (double w) of))]) told))))]
+                                    (let [told (filter #(knows (first %)) @told) of (reduce + 1.0 (map second told))] (map (fn [[id w same]] [id (* (double same) (/ (double w) of))]) told))))]
             {:shows (reduce (fn [m [id w]] (update m ((shows id) at) (fnil + 0.0) w)) {} (share #(contains? (shows %) at)))
              :blocks (fn [a] (reduce (fn [[p often] [id w]] (let [[b f] (get-in models [id :walls [at a]])] [(+ (double p) (double w)) (+ (double often) (if (< (long f) (long b)) (double w) 0.0))]))
                                      [0.0 0.0] (share #(not= [0 0] (get-in models [% :walls [at a]] [0 0])))))}))))))
@@ -256,39 +265,58 @@
 
 (defn- another
   "What came of an action, if the agent is not at the thing it is taken for
-  but at a new one much like it. Only where it shows what that never did does
-  this say anything else. It is known by what this visit showed, and shares
-  the frame of the other, which tells the rest. `price` is what a new thing is
-  more surprising than a known one, and what it showed so far has to be paid
-  for as well, see `foretold`. What ended before in this account may have
-  taken a name already."
-  [{:keys [models next] :as state} [_ _ _ {:keys [tells] :as sure}] read price {[at look & how] :then :keys [id model last path ended] :as h}]
-  (when (and (contains? models id) (nil? (get last at)) (get-in model [:places at]) (not (get-in model [:places at look])))
-    (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
-          [c look*] (read (there tells like at nil)) [known] (read (there tells h at nil))]
-      (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price) (double (foretold state sure id (:frame model) path)))
-             :then (into [at look*] how)))))
+  but at a new one much like it. Only where it shows what that never did, or a
+  way there does what it never did, does this say anything else. It is known by
+  what this visit showed, and shares the frame of the other, which tells the
+  rest. `price` is what a new thing is more surprising than a known one, and
+  what it showed so far has to be paid for as well, see `foretold`. What ended
+  before in this account may have taken a name already."
+  [{:keys [models next] :as state} [_ _ _ {:keys [tells] :as sure} :as habits] read price
+   {[at look [way i] slip? action :as then] :then from :at was :look :keys [id model last path ended] :as h}]
+  (let [names (get-in model [:places at]) tally (get-in model [:walls way] [0 0])
+        looks-new? (and (nil? (get last at)) names (not (get names look)))
+        goes-new? (and way (not slip?) (zero? (long (tally i))) (not= [0 0] tally) (not-any? #(= way (first (:wall %))) path))]
+    (when (and (contains? models id) (or looks-new? goes-new?))
+      (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
+            pays (fn [h] (let [[c look] (read (there tells h at action)) p (when (and way (not slip?)) (double (wall habits h from was (peek way))))]
+                           [(+ (double c) (if p (double (cost (if (zero? (long i)) p (- 1.0 (double p))))) 0.0)) look]))
+            [c look] (pays like) [known] (pays h)]
+        (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price) (double (foretold state sure id (:frame model) path)))
+               :then (assoc then 1 look))))))
+
+(defn- doubtful
+  "How much what is usual counts against one time that something came of the
+  same. `times` is how often something had come of it already, for each time
+  that it was tried again, `other` how often another came then than ever before.
+
+  It is such that another was to be expected as often as it did come. The
+  longer it went on, the less likely it ends now, so what was tried for the
+  k-th time tells as much as 1 in k."
+  [times other]
+  (nth (iterate (fn [doubt] (/ (+ 0.5 (double other)) (+ 0.5 (double (reduce (fn [sum k] (+ (double sum) (/ 1.0 (+ (double k) (double doubt))))) 0.0 times))))) 1.0) 8))
 
 (defn- following
   "How likely each thing is to come now, by its id: how often it came after the
-  one before, and, as far as that does not tell, how often it was met at all
-  (a hierarchical Dirichlet prior, as in the COIN model of Heald, Lengyel and
-  Wolpert 2021). How much the order tells is counted: how often something came
-  that had come after the same thing before, against how often another did.
+  one before, and, as far as that does not tell, after how many different ones
+  it came (a hierarchical Dirichlet process, as in the COIN model of Heald,
+  Lengyel and Wolpert 2021). So what came a hundred times after the same thing
+  does not make it any less likely that something new comes after another.
+
+  How much the order tells is counted, see `doubtful`.
   `:after` are visits known to come later, when one in between is sorted out."
-  [{:keys [models next past after]}]
-  (let [ids (mapv :id past) visits (inc (double (reduce + 0 (map :visits (vals models)))))
-        [follows same other] (reduce (fn [[follows same other] [a b]]
-                                       (let [came (get follows a)]
-                                         [(update-in follows [a b] (fnil inc 0))
-                                          (if (get came b) (inc (long same)) same)
-                                          (if (and came (not (get came b))) (inc (long other)) other)]))
-                                     [{} 0 0] (concat (partition 2 1 ids) (partition 2 1 (map :id after))))
-        came (get follows (peek ids)) n (double (reduce + 0 (vals came)))
-        doubt (/ (+ 0.5 (double other)) (+ 0.5 (double same)))]
+  [{:keys [next past after]}]
+  (let [ids (mapv :id past)
+        [follows times other] (reduce (fn [[follows times other] [a b]]
+                                        (let [came (get follows a)]
+                                          [(update-in follows [a b] (fnil inc 0)) (if came (conj times (double (reduce + (vals came)))) times)
+                                           (if (and came (not (get came b))) (inc (long other)) other)]))
+                                      [{} [] 0] (concat (partition 2 1 (cons nil ids)) (partition 2 1 (map :id after))))
+        doubt (doubtful times other)
+        after-how-many (frequencies (mapcat keys (vals follows))) all (inc (double (reduce + 0 (vals after-how-many))))
+        came (get follows (peek ids)) n (double (reduce + 0 (vals came)))]
     (fn [id]
-      (let [met (/ (if (= id next) 1.0 (double (:visits (models id)))) visits)]
-        (/ (+ (double (get came id 0)) (* doubt met)) (+ n doubt))))))
+      (let [met (/ (double (if (= id next) 1 (get after-how-many id 1))) all)]
+        (/ (+ (double (get came id 0)) (* (double doubt) met)) (+ n (double doubt)))))))
 
 (defn- between
   "How the map of one is turned against that of another: which action there does
@@ -298,16 +326,14 @@
 
 (defn- counted
   "What came of each of the `pairs` [from to]: {from {to times}}, and how much
-  what is usual counts against one time: how often another came of the same
-  than before, against how often it was the same again."
+  what is usual counts against one time, see `doubtful`."
   [pairs]
-  (let [[came same other] (reduce (fn [[came same other] [a b]]
-                                    (let [before (get came a)]
-                                      [(update-in came [a b] (fnil inc 0))
-                                       (if (get before b) (inc (long same)) same)
-                                       (if (and before (not (get before b))) (inc (long other)) other)]))
-                                  [{} 0 0] pairs)]
-    {:came came :doubt (/ (+ 0.5 (double other)) (+ 0.5 (double same)))}))
+  (let [[came times other] (reduce (fn [[came times other] [a b]]
+                                     (let [before (get came a)]
+                                       [(update-in came [a b] (fnil inc 0)) (if before (conj times (reduce + (vals before))) times)
+                                        (if (and before (not (get before b))) (inc (long other)) other)]))
+                                   [{} [] 0] pairs)]
+    {:came came :doubt (doubtful times other)}))
 
 (defn- way
   "The way that leaves a visit with `action`: [thing place action], as the map
