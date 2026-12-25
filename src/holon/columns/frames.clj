@@ -21,12 +21,14 @@
 
 (def ^:private room "How many guesses there is room for." 64)
 
-(defn- none [] {:frames {} :where {} :next 0 :size 0})
+(defn- none [] {:frames {} :where {} :next 0 :size 0 :alike 0.9})
 
 (def nothing
-  {:looks looks/nothing :moves {} :doubt 0.1
+  {:looks looks/nothing :moves {}
    :rooms (none) ; visits in frames with a grid
    :things (none) ; what places tell, in frames without one
+   :before (none) ; the same as it was before the visit
+   :doubts [0.25 0.25 0.25 0.25]
    :usual {} ; {signal {kind times}}
    :guesses [] :visit 0})
 
@@ -58,19 +60,40 @@
             p (/ (+ (double (get came k 0)) (/ 1.0 kinds)) (+ (total came) 1.0))]
         (if (= k :other) (* p each) p)))))
 
-(defn- surprise
-  "How surprising the rows are for one who knows the table, one after the other."
-  ^double [state table rows]
-  (let [doubt (double (:doubt state))]
-    (reduce-kv (fn [sum row outs]
-                 (let [known (get table row)]
-                   (first (reduce-kv (fn [[sum n] out times]
-                                       (let [base (* doubt (anywhere state row out)) had (double (get known out 0))]
-                                         (loop [i 0 sum (double sum) n (double n)]
-                                           (if (= i (long times)) [sum n]
-                                               (recur (inc i) (- sum (Math/log (/ (+ had i base) (+ n doubt)))) (inc n))))))
-                                     [(double sum) (total known)] outs))))
-               0.0 rows)))
+(def ^:private doubts "How much a first time may leave open. How likely each is, is learned." [0.001 0.01 0.1 1.0])
+
+(defn- run-of
+  "How likely the outcomes of a row are, one after the other, if `known` came of
+  it before."
+  ^double [known outs base doubt]
+  (let [doubt (double doubt)]
+    (Math/exp (first (reduce-kv (fn [[sum n] out times]
+                                  (let [open (* doubt (double (base out))) had (double (get known out 0))]
+                                    (loop [i 0 sum (double sum) n (double n)]
+                                      (if (= i (long times)) [sum n]
+                                          (recur (inc i) (+ sum (Math/log (/ (+ had i open) (+ n doubt)))) (inc n))))))
+                                [0.0 (total known)] outs)))))
+
+(defn- run-cost
+  "How surprising the outcomes of a row are after `known`."
+  ^double [state known row outs]
+  (let [base (memoize #(anywhere state row %))]
+    (- (Math/log (max 1.0e-300 (double (reduce + 0.0 (map #(* (double %2) (run-of known outs base %1)) doubts (:doubts state)))))))))
+
+(defn- doubting
+  "How likely each doubt is by all that was sensed so far."
+  [{:keys [things] :as state}]
+  (let [nats (reduce (fn [sums [row outs]] (let [base (memoize #(anywhere state row %))] (mapv (fn [sum doubt] (+ (double sum) (Math/log (max 1.0e-300 (run-of nil outs base doubt))))) sums doubts)))
+                     (mapv (constantly 0.0) doubts) (mapcat #(get-in % [:table nil]) (vals (:frames things))))
+        best (double (reduce max nats)) odds (mapv #(Math/exp (- (double %) best)) nats) all (double (reduce + odds))]
+    (assoc state :doubts (mapv #(/ (double %) all) odds))))
+
+(defn- either
+  "A part of a frame is as the frame has it, as often as `alike` says, or
+  something else is there. Both are given in nats."
+  ^double [alike as-told other]
+  (let [a (- (double as-told) (Math/log (double alike))) b (- (double other) (Math/log (- 1.0 (double alike)))) best (min a b)]
+    (- best (Math/log (+ (Math/exp (- best a)) (Math/exp (- best b)))))))
 
 ;; ------------------------------------------------------------- one way to file
 
@@ -91,16 +114,49 @@
     (->> (for [[at rows] piece look (shown rows) to (at-look look)] (when at (mapv - to at)))
          frequencies (sort-by (comp - val)) (take 4) (mapv key))))
 
-(defn- astonished ^double [state frame piece] (reduce-kv (fn [sum at rows] (+ (double sum) (surprise state (get frame at) rows))) 0.0 piece))
+(defn- row-parts
+  "How surprising what a place tells is in a frame without a grid. Its parts are
+  the signals at its looks. What it has not got, or has otherwise, goes as is
+  usual."
+  ^double [state alike table rows]
+  (reduce-kv (fn [sum row outs]
+               (let [other (run-cost state nil row outs) known (get table row)]
+                 (+ (double sum) (if known (either alike (run-cost state known row outs) other) other))))
+             0.0 rows))
 
 (defn- fits
   "The frames a piece may belong to, and how it lies there: [[nats id shift] ..],
-  with `:new` for a new one."
-  [state {:keys [frames size]} piece]
+  with `:new` for a new one. `cost` tells how surprising the piece is in a frame."
+  [{:keys [frames size alike]} cost piece]
   (let [all (inc (double size))]
-    (into [[(+ (astonished state {} piece) (Math/log all)) :new nil]]
+    (into [[(+ (double (cost alike {} piece)) (Math/log all)) :new nil]]
           (for [[id {:keys [table size looks]}] frames shift (lays table looks piece)]
-            [(+ (astonished state table (moved piece shift)) (Math/log (/ all (double size))) (Math/log (count table))) id shift]))))
+            [(+ (double (cost alike table (moved piece shift))) (Math/log (/ all (double size))) (Math/log (count table))) id shift]))))
+
+(defn- in-things
+  "How surprising a piece without a grid is in a frame."
+  [state]
+  (fn [alike table piece] (row-parts state alike (get table nil) (get piece nil))))
+
+(declare taken-out)
+
+(defn- standing-cost
+  "How surprising what a place tells is if nothing is known but the things there
+  are. `key` is what it was filed as itself, which is no proof."
+  ^double [state things key rows]
+  (let [costs (map first (fits (taken-out things key) (in-things state) {nil rows})) best (double (reduce min costs))]
+    (- best (Math/log (double (reduce + 0.0 (map #(Math/exp (- best (double %))) costs)))))))
+
+(defn- in-rooms
+  "How surprising a visit is in a frame with a grid. Its parts are the places. If
+  something else stands at one, that is a thing as any other. `other` gives the
+  nats of that."
+  [state other]
+  (fn [alike table piece]
+    (reduce-kv (fn [sum at rows]
+                 (let [else (double (other at rows)) known (get table at)]
+                   (+ (double sum) (if known (either alike (reduce-kv (fn [sum row outs] (+ (double sum) (run-cost state (get known row) row outs))) 0.0 rows) else) else))))
+               0.0 piece)))
 
 (defn- changed [level id piece sign]
   (update-in level [:frames id] (fn [{:keys [table looks size]}]
@@ -122,36 +178,47 @@
 
 (defn- filed
   "Files a piece in the frame that is least surprised by it, or in a new one."
-  [state level key piece]
-  (let [level (taken-out level key) [_ id shift] (apply min-key first (fits state level piece))] (put-in level key id shift piece)))
+  [cost-of level key piece]
+  (let [level (taken-out level key) [_ id shift] (apply min-key first (fits level (cost-of key) piece))] (put-in level key id shift piece)))
 
 (defn- together
   "How much less surprising all is with two frames as one, the second laid on
   the first."
-  ^double [state a b shift]
+  ^double [cost alike a b shift]
   (let [ways (fn [^long n] (reduce + 0.0 (map #(Math/log (double %)) (range 1 n)))) n (long (:size a)) m (long (:size b))]
-    (- (+ (astonished state {} (:table b)) (double (ways (+ n m))))
-       (+ (astonished state (:table a) (moved (:table b) shift)) (double (ways n)) (double (ways m)) (Math/log (count (:table a)))))))
+    (- (+ (double (cost alike {} (:table b))) (double (ways (+ n m))))
+       (+ (double (cost alike (:table a) (moved (:table b) shift))) (double (ways n)) (double (ways m)) (Math/log (count (:table a)))))))
+
+(defn- all-surprise
+  "How surprising all pieces are where they are filed, one after the other."
+  ^double [cost-of {:keys [where alike]}]
+  (first (reduce (fn [[sum n frames] [key [id shift piece]]]
+                   (let [{:keys [table size]} (get frames id {:table {} :size 0}) piece (moved piece shift) n (long n) size (long size)]
+                     [(+ (double sum) (double ((cost-of key) alike table piece)) (Math/log (/ (inc n) (double (max 1 size)))) (Math/log (max 1 (count table))))
+                      (inc n) (assoc frames id {:table (with table piece 1) :size (inc size)})]))
+                 [0.0 0 {}] (sort-by (comp str key) where))))
 
 (defn- joined
   "Frames that are one after all are made one, as long as that helps."
-  [state level]
-  (let [frames (:frames level)
-        ways (for [[i a] frames [j b] frames :when (and (not= i j) (<= (long (:size b)) (long (:size a)))) shift (lays (:table a) (:looks a) (:table b))] [(together state a b shift) i j shift])
+  [cost-of level]
+  (let [frames (:frames level) one-of (into {} (map (fn [[key [id]]] [id key])) (:where level))
+        ways (for [[i a] frames [j b] frames :when (and (not= i j) (<= (long (:size b)) (long (:size a)))) shift (lays (:table a) (:looks a) (:table b))] [(together (cost-of (one-of j)) (:alike level) a b shift) i j shift])
         [gain i j shift] (when (seq ways) (apply max-key first ways))]
     (if-not (and gain (< 1.0e-9 (double gain)))
       level
-      (recur state (reduce (fn [level [key [_ own piece]]] (put-in (taken-out level key) key i (if own (on own shift) shift) piece))
-                           level (filter #(= j (first (val %))) (:where level)))))))
+      (let [now (reduce (fn [level [key [_ own piece]]] (put-in (taken-out level key) key i (if own (on own shift) shift) piece))
+                        level (filter #(= j (first (val %))) (:where level)))]
+        (if (< (all-surprise cost-of now) (- (all-surprise cost-of level) 1.0e-9)) (recur cost-of now) level)))))
 
 (defn- settled
-  "Asks for each piece again where it belongs, as if it had not been filed, and
-  for the frames whether they are one."
-  [state level]
-  (loop [level level n 0]
-    (let [now (joined state (reduce (fn [level key] (filed state level key (peek (get-in level [:where key])))) level (sort-by str (keys (:where level)))))
-          same (fn [level] (into #{} (map set) (vals (group-by #(first (get-in level [:where %])) (keys (:where level))))))]
-      (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
+  "Asks for each piece again where it belongs, as if it had not been filed, for
+  the frames whether they are one, and how much what is alike is alike."
+  [cost-of level]
+  (let [pass (fn [level] (joined cost-of (reduce (fn [level key] (filed cost-of level key (peek (get-in level [:where key])))) level (sort-by str (keys (:where level))))))
+        same (fn [level] (into #{} (map set) (vals (group-by #(first (get-in level [:where %])) (keys (:where level))))))
+        from (fn [alike] (loop [level (assoc level :alike alike) n 0] (let [now (pass level)] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
+        rate (fn [level] [(all-surprise cost-of level) level])]
+    (second (reduce (fn [[best _ :as a] [cost _ :as b]] (if (< (double cost) (- (double best) 1.0e-9)) b a)) (map (comp rate from) [0.9 0.99 0.999 0.5])))))
 
 ;; ------------------------------------------------------- what stands at a place
 
@@ -159,16 +226,18 @@
   "What may stand at a place that tells `rows`, [[table probability] ..]. The
   place itself is not asked, it has told already."
   [state key rows]
-  (let [things (taken-out (:things state) key) all (fits state things {nil rows}) best (double (reduce min (map first all)))
+  (let [things (taken-out (:things state) key) all (fits things (in-things state) {nil rows}) best (double (reduce min (map first all)))
         odds (mapv (fn [[c id]] [id (Math/exp (- best (double c)))]) all) sum (double (reduce + (map second odds)))]
     (mapv (fn [[id w]] [(get-in things [:frames id :table nil] {}) (/ (double w) sum)]) odds)))
 
 (defn- chance
   "How likely an outcome is at a place that tells `rows`."
   ^double [state rows stands row out]
-  (let [doubt (double (:doubt state)) of (fn [table base] (let [outs (get table row)] (/ (+ (double (get outs out 0)) (* doubt (double base))) (+ (total outs) doubt))))
-        any (anywhere state row out)]
-    (of rows (reduce (fn [sum [table w]] (+ (double sum) (* (double w) (double (of table any))))) 0.0 stands))))
+  (let [any (anywhere state row out) alike (double (get-in state [:things :alike]))
+        ;; the doubts as likely as they are by what came of the row
+        of (fn [outs base] (let [n (total outs) ws (map #(* (double %2) (run-of nil (or outs {}) (fn [o] (anywhere state row o)) %1)) doubts (:doubts state)) all (double (reduce + 0.0 ws))]
+                             (reduce + 0.0 (map (fn [d w] (* (/ (double w) all) (/ (+ (double (get outs out 0)) (* (double d) (double base))) (+ n (double d))))) doubts ws))))]
+    (of (get rows row) (reduce (fn [sum [table w]] (+ (double sum) (* (double w) (+ (* alike (double (of (get table row) any))) (* (- 1.0 alike) any))))) 0.0 stands))))
 
 ;; -------------------------------------------------------------------- guesses
 
@@ -177,19 +246,25 @@
   [state {:keys [id shift rows]} at]
   (let [there (on at shift)] [[id there] (plus (get-in state [:rooms :frames id :table there] {}) (get rows at {}) 1)]))
 
+(defn- guess-cost
+  "How surprising it is what a guess has of a place, by what was known before
+  the visit. What was filed since is taken from the best guess, which would
+  prove itself right."
+  ^double [{:keys [rooms before] :as state} {:keys [id shift]} at rows]
+  (double ((in-rooms state (fn [_ rows] (standing-cost state before nil rows))) (:alike rooms) (get-in rooms [:frames id :table] {}) {(on at shift) rows})))
+
 (defn- told
-  "The guess once this came at a place. What stands there has no say in it: that
-  is taken from the best guess, which would prove itself right."
+  "The guess once this came at a place."
   [state guess at row out]
-  (-> guess (update :cost + (surprise state {row (get (second (place state guess at)) row {})} {row {out 1}}))
-      (update-in [:rows at row out] (fnil inc 0))))
+  (let [rows (get-in guess [:rows at] {}) rows' (update-in rows [row out] (fnil inc 0))]
+    (-> guess (update :cost + (- (guess-cost state guess at rows') (if (empty? rows) 0.0 (guess-cost state guess at rows))))
+        (assoc-in [:rows at] rows'))))
 
 (defn- weighed
-  "The guesses by all that is known now: each is a piece as any other, and asked
-  the same (see `fits`). What was thought of a step when it was taken counts no
-  more."
-  [{:keys [rooms] :as state} guesses]
-  (mapv (fn [{:keys [id shift rows prior] :as g}] (assoc g :cost (+ (double prior) (astonished state (get-in rooms [:frames id :table] {}) (moved rows shift))))) guesses))
+  "The guesses by all that is known now: each is a piece as any other. What was
+  thought of a step when it was taken counts no more."
+  [state guesses]
+  (mapv (fn [{:keys [rows prior] :as g}] (assoc g :cost (reduce-kv (fn [sum at rows] (+ (double sum) (guess-cost state g at rows))) (double prior) rows))) guesses))
 
 (defn- arrived [state {:keys [last] :as guess} at look]
   (-> (told state guess at (if-let [was (get last at)] [was nil] [nil :first]) look) (assoc :at at) (assoc-in [:last at] look)))
@@ -225,7 +300,7 @@
   (assoc state :things (reduce (fn [things [key rows]]
                                  (cond (= rows (get (peek (get-in things [:where key])) nil)) things
                                        (empty? rows) (taken-out things key)
-                                       :else (filed state things key {nil rows})))
+                                       :else (filed (constantly (in-things state)) things key {nil rows})))
                                things places)))
 
 (defn- noted
@@ -244,11 +319,15 @@
   [{:keys [visit] :as state}]
   (if-not (:best state)
     state
-    (let [state (noted (assoc state :guesses (likeliest (weighed state (:guesses state))))) best (:best state) rooms (settled state (put-in (:rooms state) visit (:id best) (:shift best) (:rows best)))
+    (let [state (doubting state) state (noted (assoc state :guesses (likeliest (weighed state (:guesses state))))) best (:best state) things (:things state) filed-as (put-in (:rooms state) visit (:id best) (:shift best) (:rows best))
+          ;; what each place was filed as, which is no proof for the visit it comes from
+          key-of (into {} (for [[v [id shift rows]] (:where filed-as) at (keys rows)] [[v at] [(if (= v visit) (:id best) id) (on at shift)]]))
+          nats (memoize (fn [key rows] (standing-cost state things key rows)))
+          rooms (settled (fn [v] (let [back (into {} (map (fn [at] [(get-in filed-as [:where v 2 at]) (key-of [v at])])) (keys (get-in filed-as [:where v 2])))] (in-rooms state (fn [_ rows] (nats (get back rows) rows))))) filed-as)
           places (into {} (for [[id {:keys [table]}] (:frames rooms) [at rows] table] [[id at] rows]))
           state (assoc state :rooms rooms :visit (inc (long visit)) :best nil :guesses [])
           state (retold state (into places (map #(vector % {})) (remove #(contains? places %) (keys (get-in state [:things :where])))))]
-      (assoc state :things (settled state (:things state))))))
+      (let [things (settled (constantly (in-things state)) (:things state))] (assoc state :things things :before things)))))
 
 (defn observe
   "`signal` led to `sensed`. Without a signal the agent finds itself somewhere."
@@ -257,7 +336,7 @@
     (if (and signal (seq (:guesses state)))
       (let [state (-> state (update :steps inc) (as-> s (noted (assoc s :guesses (likeliest (mapcat #(after s % signal look) (:guesses s)))))))]
         ;; twice as much is known as when that was asked last
-        (if (< (long (:steps state)) (long (:again state))) state (noted (assoc state :again (* 2 (long (:steps state))) :guesses (likeliest (weighed state (:guesses state)))))))
+        (if (< (long (:steps state)) (long (:again state))) state (noted (assoc (doubting state) :again (* 2 (long (:steps state))) :guesses (likeliest (weighed state (:guesses state)))))))
       (noted (assoc state :steps 0 :again 1 :guesses (begun state look))))))
 
 (defn expected
