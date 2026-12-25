@@ -396,12 +396,26 @@
       (let [other (once (whole state))]
         (if (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)) (recur other) state)))))
 
+(defn- named-as-before
+  "Gives things the names they had: each the one it mostly had `before`, if no
+  other had it more. What else is remembered goes by those names."
+  [before {:keys [models next] :as state}]
+  (let [had (frequencies (filter (fn [[now old]] (and now old)) (map vector (map first (trail state)) (map first (trail before)))))
+        ;; what is not known yet is always called the next
+        [names] (reduce (fn [[names taken] [[now old] _]] (if (or (names now) (taken old) (= now next)) [names taken] [(assoc names now old) (conj taken old)]))
+                        [{} #{}] (sort-by (fn [[pair times]] [(- (long times)) pair]) had))
+        fresh (reduce max (long (:next before)) (map inc (vals names))) others (sort (remove #(or (names %) (= next %)) (keys models)))
+        names (into names (map vector (concat others [next]) (iterate inc fresh)))
+        rename (fn [visit] (update visit :id names))]
+    (assoc state :next (names next) :models (update-keys models names) :past (mapv rename (:past state))
+           :hypotheses (mapv #(cond-> (rename %) (:ended %) (update :ended (partial mapv rename))) (:hypotheses state)))))
+
 (defn- again
   "Goes through all that happened once more, with what is known by now. How the
   actions move is looked for each time: what does not show clearly may hold
   nevertheless."
-  [{:keys [log looks moves] :as state}]
-  (let [names (mapv peek log) sensations (mapv second log)
+  [{:keys [log looks moves] :as before}]
+  (let [state before names (mapv peek log) sensations (mapv second log)
         [looks names] (if moves (looks/reconsider looks sensations names (trail state)) (looks/reconsider looks sensations names))
         n (count log) starts (set (reductions + 0 (map #(count (:path %)) (concat (:past state) (:ended (first (:hypotheses state)))))))
         ranked (relations/ranked names (vec (map-indexed (fn [i [a]] (when-not (and moves (starts i)) a)) log)))
@@ -421,7 +435,7 @@
         ;; a place may change while the agent is there, as a door does. That it
         ;; shows something else in another visit speaks for another thing
         best (when best (least (map #(view (:moves best) %) [[n n] [n 0]])))]
-    (dissoc (if best (sorted-out best) state) :likely)))
+    (dissoc (if best (cond->> (sorted-out best) moves (named-as-before before)) state) :likely)))
 
 (defn- mistaken?
   "Whether what was sensed so far makes more looks than are known, or fewer,

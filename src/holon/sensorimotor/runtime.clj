@@ -1013,7 +1013,7 @@
      :reference-frames-fn (ctx -> all frames we are in, from the smallest to
      the largest, or nil if unknown; what was learned in a frame is
      consolidated when it is left, while the frames around it stay as they
-     are; the default are the frames found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
+     are; the default are the frames found by :initial {:frame-tracker holon.columns.models/nothing}, which
      maps frames from actions and sensed features alone; its :minicolumns
      is the width of the feature space),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
@@ -1371,13 +1371,6 @@
                             :steps (vec steps))))
                item)]
     (consolidation/enqueue-realized! state item)))
-
-(defn- frames-of
-  "All frames the agent is in, from the smallest to the largest. While it knows
-  the map but not the place, they are the ones it was in `before`."
-  [{:keys [frame] :as tracker} before]
-  (or (atlas/whereabouts tracker)
-      (when frame (if (some #{[frame]} before) before [[frame]]))))
 
 (defn- left?
   "Whether `trajectory` is from a frame that is not one of `frames`, those the
@@ -2042,7 +2035,7 @@
         ctx1 (cond-> ctx1
                frame-tracker' (assoc :frame-tracker frame-tracker'
                                      :frame-outcomes frame-outcomes'
-                                     :reference-frames (frames-of frame-tracker' (:reference-frames runtime))))
+                                     :reference-frames (atlas/whereabouts frame-tracker')))
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (tm/with-code-share (:htm runtime) code-share)
                                  ctx1))
