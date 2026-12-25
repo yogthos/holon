@@ -43,3 +43,16 @@
 (deftest few-hypotheses-are-open-once-it-is-clear
   (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (objects/cases "distinct") :epochs 2 :seed 4 :steps 60))]
     (is (> 20 (count (:hypotheses state))))))
+
+(deftest what-no-visit-connects-is-not-one-thing
+  ;; the first swap is not noticed at first, and three things were on one map
+  (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (objects/cases "untold") :epochs 3 :seed 5 :steps 60))]
+    (is (= [9 9 9 9 9] (vec (:places ((:outline (objects/engines "models")) state)))))
+    (doseq [[id model] (:models state) :when (some #(= id (:id %)) (:past state))]
+      (is (= (:visits model) (count (filter #(= id (:id %)) (:past state)))) "each visit is counted once"))))
+
+(deftest what-follows-what-is-learned
+  (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (objects/cases "ordered") :epochs 4 :seed 5 :steps 60))
+        likely ((ns-resolve 'holon.columns.models 'following) state) odds (sort > (map likely (keys (:models state))))]
+    (println " " "odds of what comes next" odds)
+    (is (< 0.75 (first odds)))))

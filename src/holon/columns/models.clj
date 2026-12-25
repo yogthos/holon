@@ -153,14 +153,35 @@
                (then (* each (reduce + 1.0 (map #(wall habits model at %) others))) here at nil true)]
               (map #(goes % each true)) others)))))
 
+(defn- following
+  "How likely each thing is to come now, by its id: how often it came after the
+  one before, and, as far as that does not tell, how often it was met at all
+  (a hierarchical Dirichlet prior, as in the COIN model of Heald, Lengyel and
+  Wolpert 2021). How much the order tells is counted: how often something came
+  that had come after the same thing before, against how often another did.
+  `:after` are visits known to come later, when one in between is sorted out."
+  [{:keys [models next past after]}]
+  (let [ids (mapv :id past) visits (inc (double (reduce + 0 (map :visits (vals models)))))
+        [follows same other] (reduce (fn [[follows same other] [a b]]
+                                       (let [came (get follows a)]
+                                         [(update-in follows [a b] (fnil inc 0))
+                                          (if (get came b) (inc (long same)) same)
+                                          (if (and came (not (get came b))) (inc (long other)) other)]))
+                                     [{} 0 0] (concat (partition 2 1 ids) (partition 2 1 (map :id after))))
+        came (get follows (peek ids)) n (double (reduce + 0 (vals came)))
+        doubt (/ (+ 0.5 (double other)) (+ 0.5 (double same)))]
+    (fn [id]
+      (let [met (/ (if (= id next) 1.0 (double (:visits (models id)))) visits)]
+        (/ (+ (double (get came id 0)) (* doubt met)) (+ n doubt))))))
+
 (defn- begun
   "The hypotheses at the first look at something."
-  [{:keys [models next moves turns turned]} read]
-  (let [visits (double (reduce + 0 (map :visits (vals models)))) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
-        fresh {:id next :turn (first turns) :model {:places {} :walls {} :visits 0} :cost (+ (cost (/ 1.0 (inc visits))) (double (first (read nil))))}]
+  [{:keys [models next moves turns turned] :as state} read]
+  (let [likely (following state) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
+        fresh {:id next :turn (first turns) :model {:places {} :walls {} :visits 0} :cost (+ (cost (likely next)) (double (first (read nil))))}]
     (cons (assoc fresh :then [(vec (repeat n 0.0)) (second (read nil)) nil])
           (for [[id model] models
-                :let [prior (cost (/ (double (:visits model)) (inc visits) (count (:places model))))]
+                :let [prior (cost (/ (double (likely id)) (count (:places model))))]
                 [at names] (:places model)
                 :let [[c look] (read names) c (+ prior (double c))]
                 turn turns]
@@ -243,6 +264,28 @@
     (cond-> (if (zero? (long (:visits model))) (update state :models dissoc id) (assoc-in state [:models id] model))
       known? (update-in [:turned turn] dec))))
 
+(defn- apart
+  "Places no visit leads between are not on one map. If the visits to a thing
+  fall into groups that share no place, each group was to a thing of its own.
+  `:past` and `:after` hold all visits. The one that is still `:open?` is not
+  part of the model yet."
+  [{:keys [models next past after] :as state} id]
+  (let [groups (reduce (fn [groups visit]
+                         (let [places (into #{} (map :at) (:path visit)) touches? #(some places %)]
+                           (conj (filterv (complement touches?) groups) (reduce into places (filter touches? groups)))))
+                       [] (filter #(and (= id (:id %)) (not (:open? %))) (concat past after)))]
+    (if (< (count groups) 2)
+      state
+      (let [ids (into [id] (range next (+ (long next) (dec (count groups))))) named (map vector ids groups)
+            rename (fn [visit] (if (= id (:id visit)) (assoc visit :id (or (some (fn [[id places]] (when (some places (map :at (:path visit))) id)) named) id)) visit))
+            past (mapv rename past) after (map rename after) {:keys [places walls]} (models id)]
+        (assoc state :past past :after after :next (+ (long next) (dec (count groups)))
+               :models (reduce (fn [models [id on]]
+                                 (let [mine (filter #(and (= id (:id %)) (not (:open? %))) (concat past after))]
+                                   (assoc models id {:places (into {} (filter #(on (key %))) places) :walls (into {} (filter #(on (first (key %)))) walls)
+                                                     :visits (count mine) :slips (count (filter :slip? (mapcat :path mine)))})))
+                               (dissoc models id) named))))))
+
 (defn- sorted-out
   "Goes through the visits once more, each as if it had not been, with all that
   is known from the others. What was taken for two things may be one, or the
@@ -253,12 +296,14 @@
         once (fn [state]
                (loop [state (assoc state :surprise 0.0) [visit & more] (:past state) from 0 done []]
                  (let [to (+ from (count (:path visit))) [[_ sensed] & steps] (subvec log from to)
-                       seen (-> (if more (without state visit) state) (assoc :hypotheses [] :past [] :steps (- all (count (:path visit)))) (went (cons [nil sensed] steps)))]
-                   (if more
-                     (let [seen (ended seen)] (recur seen more to (into done (:past seen))))
-                     (update seen :past #(into done %))))))
+                       state (-> (if more (without state visit) state) (assoc :hypotheses [] :past done :after more :steps (- all (count (:path visit)))))
+                       {more :after :as state} (if (contains? (:models state) (:id visit)) (apart state (:id visit)) state)
+                       seen (went state (cons [nil sensed] steps))]
+                   (if (seq more)
+                     (let [seen (ended seen)] (recur seen more to (:past seen)))
+                     (dissoc seen :after)))))
         ;; the last visit still goes on
-        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj h))))]
+        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj (assoc h :open? true)))))]
     (loop [state (once (whole state))]
       (let [other (once (whole state))]
         (if (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)) (recur other) state)))))
