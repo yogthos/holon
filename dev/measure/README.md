@@ -30,3 +30,4 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `plan.clj FILE THING X Y`: where each action leads from a place, as the planner is told
 - `why.clj SEED`: what the planner makes of each action where the agent is stuck. `hold.clj SEED`: what the memory holds after learning
 - `objects_by_surprise.clj SEED STEPS`: whether surprise alone finds what is an object, in a small world with known places (#166). Under a minute
+- `filed.clj 72`, then `filed_right.clj`: which visit is filed under which room, against the true ones, and the first that went wrong

@@ -631,6 +631,40 @@
         (assoc state :past past :models models :turned (reduce (fn [m v] (update m (:turn (there v)) (fnil inc 0))) turned (remove :known? mine))
                :hypotheses (mapv #(cond-> (again %) (:ended %) (update :ended (partial mapv again))) (:hypotheses state)))))))
 
+(defn- in-one-frame
+  "Things may have come by frames of their own although they are laid out alike,
+  as when little was seen of them at first. Then what one shows tells nothing of
+  the other, and no coordinates hold between them. A frame with all that is
+  drawn in it is laid on another one, turned and moved, if that makes what the
+  things show less surprising, with the turn and the place paid for."
+  [{:keys [models moves turns turned looks past after] :as state}]
+  (let [shows #(key (apply max-key val %)) by-frame (group-by (comp :frame val) models) all (inc (double (:n looks)))
+        usual (fn [look] (/ (double (get-in looks [:looks look :n] 1)) all)) {:keys [tells]} (peek (habits state)) zero (vec (repeat (count (val (first moves))) 0.0))
+        saved (fn [frame path] (peek (reduce (fn [[places sum] {:keys [at look]}]
+                                               (let [told (:shows (tells {:id :none :model {:frame frame :places places}} at)) u (double (usual look))
+                                                     new (+ (double (get told look 0.0)) (* (- 1.0 (double (reduce + 0.0 (vals told)))) u))]
+                                                 [(assoc places at {look 1}) (+ (double sum) (Math/log (/ new u)))]))
+                                             [{} 0.0] path)))
+        fits (for [[from things] by-frame [to others] by-frame :when (and from to (< (long to) (long from)))
+                   :let [there (reduce (fn [m [at names]] (update m (shows names) (fnil conj #{}) at)) {} (mapcat (comp :places val) others)) size (count (into #{} (mapcat (comp keys :places val)) others))
+                         paths (map (fn [[_ {:keys [places]}]] (mapv (fn [[at names]] {:at at :look (shows names) :links []}) (sort-by key places))) things)]
+                   by turns
+                   :let [laid (map #(:path (laid-on state by zero {:path % :turn {}})) paths)
+                         shifts (frequencies (for [path laid {:keys [at look]} path to (there look)] (mapv - to at)))]
+                   :when (seq shifts)
+                   :let [shift (key (apply max-key val shifts))]]
+               [(- (double (reduce + (map (fn [path] (saved to (map #(update % :at (partial mapv + shift)) path))) laid))) (Math/log (* (count turns) (double size)))) from to by shift])
+        [gain from to by shift] (when (seq fits) (apply max-key first fits))]
+    (if-not (and gain (pos? (double gain)))
+      state
+      (let [ids (into #{} (map key) (by-frame from)) there #(if (ids (:id %)) (laid-on state by shift %) %) all-visits (concat past after)
+            again (fn [now] (fn [h] (if (ids (:id h)) (let [h (there h)] (assoc h :model (drawn (now (:id h)) [(:path h)]))) h)))
+            now (reduce (fn [m id] (assoc m id (drawn (assoc blank :frame to :visits (get-in models [id :visits])) (map :path (map there (filter #(and (= id (:id %)) (not (:open? %))) all-visits)))))) models ids)]
+        (recur (cond-> (assoc state :models now :past (mapv there past)
+                              :turned (reduce (fn [m v] (-> m (update (:turn v) dec) (update (:turn (there v)) (fnil inc 0)))) turned (filter #(and (ids (:id %)) (:known? %)) past))
+                              :hypotheses (mapv #(cond-> ((again now) %) (:ended %) (update :ended (partial mapv (again now)))) (:hypotheses state)))
+                 after (assoc :after (map there after))))))))
+
 (defn- sorted-out
   "Goes through the visits once more, each as if it had not been, with all that
   is known from the others. What was taken for two things may be one, or the
@@ -698,7 +732,7 @@
         ;; is only judged once the visits are sorted out as well
         best (least (for [moves (distinct (if moves (cons moves found) found))
                           :let [firm (:firm (least (map #(view moves %) [[n n] [0 0]])))]]
-                      (sorted-out (least (map #(view moves %) (if (= [0 0] firm) [[n n] [n 0] [0 0]] [[n n] [n 0]]))))))]
+                      (sorted-out (in-one-frame (least (map #(view moves %) (if (= [0 0] firm) [[n n] [n 0] [0 0]] [[n n] [n 0]])))))))]
     (dissoc (if best (cond->> best moves (named-as-before before)) state) :likely)))
 
 (defn- mistaken?
@@ -718,7 +752,8 @@
   ([state action sensed] (observe state action sensed true))
   ([{:keys [moves past] :as state} action sensed learn?]
    (let [followed (if moves (dissoc (follow (assoc state :learn? learn?) action sensed) :learn?) state)
-         followed (if (and moves learn?) (reduce known-after-all followed (distinct (keep #(when-not (:known? %) (:id %)) (subvec (:past followed) (min (count past) (count (:past followed))))))) followed)]
+         followed (if (and moves learn?) (reduce known-after-all followed (distinct (keep #(when-not (:known? %) (:id %)) (subvec (:past followed) (min (count past) (count (:past followed))))))) followed)
+         followed (if (and moves learn? (< (count past) (count (:past followed)))) (in-one-frame followed) followed)]
      (if-not learn?
        (merge followed (select-keys state [:models :past :turned :next :frames :steps]))
        (let [h (first (:hypotheses followed))
