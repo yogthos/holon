@@ -22,7 +22,7 @@
 
 (def ^:private room "How many guesses there is room for." 64)
 
-(defn- none [] {:frames {} :with {} :where {} :next 0 :size 0 :alike 0.5 :doubts [0.25 0.25 0.25 0.25] :news [0.25 0.25 0.25 0.25]})
+(defn- none [] {:frames {} :with {} :where {} :next 0 :size 0 :alike 0.85 :doubts [0.25 0.25 0.25 0.25] :news [0.9 0.09 0.009 0.001]})
 
 (def nothing
   {:looks looks/nothing :moves {}
@@ -89,9 +89,11 @@
 
 (defn- naming
   "What it takes to say which frame of a level it is, of `size` pieces, or a new
-  one. `n` pieces are filed so far."
+  one. `n` pieces are in frames that it may be. If there are none it is new, and
+  nothing has to be said."
   ^double [level n size]
-  (- (Math/log (double (reduce + 0.0 (map (fn [w new] (* (double w) (/ (double (or size new)) (+ (double n) (double new))))) (:news level) news))))))
+  (if (zero? (long n)) 0.0
+      (- (Math/log (double (reduce + 0.0 (map (fn [w new] (* (double w) (/ (double (or size new)) (+ (double n) (double new))))) (:news level) news)))))))
 
 (defn- likely
   "How likely each of some is, by the logarithms."
@@ -99,17 +101,16 @@
   (let [best (double (reduce max logs)) odds (mapv #(Math/exp (- (double %) best)) logs) all (double (reduce + odds))] (mapv #(/ (double %) all) odds)))
 
 (defn- doubting
-  "The level with how often new ones came, and how likely each doubt is, by all
-  that is filed in it, and by what is `more`. Places of a room hardly ever contradict themselves, but things
+  "The level with how likely each doubt is by all that is filed in it, and by
+  what is `more`. Places of a room hardly ever contradict themselves, but things
   that are alike may."
   [state level more]
-  (let [nats (reduce (fn [sums [row outs]]
-                       (if (< 1.0 (total outs))
-                         (let [base (memoize #(anywhere state row %))] (mapv (fn [sum doubt] (+ (double sum) (Math/log (max 1.0e-300 (run-of nil outs base doubt))))) sums doubts))
-                         sums)) ; once tells nothing
-                     (mapv (constantly 0.0) doubts) (concat (mapcat (fn [{:keys [table]}] (mapcat val table)) (vals (:frames level))) (mapcat val more)))
-        n (long (:size level)) k (count (:frames level))]
-    (assoc level :doubts (likely nats) :news (likely (map (fn [new] (- (* k (Math/log (double new))) (double (reduce + 0.0 (map #(Math/log (+ (double new) (double %))) (range n)))))) news)))))
+  (assoc level :doubts
+         (likely (reduce (fn [sums [row outs]]
+                           (if (< 1.0 (total outs))
+                             (let [base (memoize #(anywhere state row %))] (mapv (fn [sum doubt] (+ (double sum) (Math/log (max 1.0e-300 (run-of nil outs base doubt))))) sums doubts))
+                             sums)) ; once tells nothing
+                         (mapv (constantly 0.0) doubts) (concat (mapcat (fn [{:keys [table]}] (mapcat val table)) (vals (:frames level))) (mapcat val more))))))
 
 (defn- either
   "A part of a frame is as the frame has it, as often as `alike` says, or
@@ -143,18 +144,19 @@
 (defn- row-parts
   "How surprising what a place tells is in a frame without a grid. Its parts are
   the signals at its looks. What it has not got, or has otherwise, goes as is
-  usual."
+  usual. What is seen first calls up the frames that have it, so it is told
+  before it is asked which one it is."
   ^double [state level table rows]
   (reduce-kv (fn [sum row outs]
                (let [other (run-cost state level nil row outs) known (get table row)]
-                 (+ (double sum) (if known (either (:alike level) (run-cost state level known row outs) other) other))))
+                 (+ (double sum) (if (and known (not= :first (peek row))) (either (:alike level) (run-cost state level known row outs) other) other))))
              0.0 rows))
 
 (defn- fits
   "The frames a piece may belong to, and how it lies there: [[nats id shift] ..],
   with `:new` for a new one. `cost` tells how surprising the piece is in a frame."
   [{:keys [frames size with] :as level} cost piece]
-  (let [all size some-of (into #{} (comp (mapcat (comp shown val)) (mapcat with)) piece)]
+  (let [some-of (into #{} (comp (mapcat (comp shown val)) (mapcat with)) piece) all (reduce + 0 (map #(get-in frames [% :size]) some-of))]
     (into [[(+ (double (cost level {} piece)) (naming level all nil)) :new nil]]
           (for [id some-of :let [{:keys [table size looks]} (frames id)] shift (lays table looks piece)]
             [(+ (double (cost level table (moved piece shift))) (naming level all size) (Math/log (count table))) id shift]))))
@@ -224,14 +226,30 @@
     (- (+ (double (cost level {} (:table b))) (double (ways (+ n m))))
        (+ (double (cost level (:table a) (moved (:table b) shift))) (double (ways n)) (double (ways m)) (Math/log (count (:table a))) (Math/log (double (reduce + (map * (:news level) news))))))))
 
+(defn- one-by-one
+  "What each piece found when it was filed where it is, one after the other:
+  [what may tell of it, pieces in frames it might have been, those in its own]."
+  [{:keys [where]}]
+  (loop [[[key [id shift piece]] & more] (sort-by (comp str first) where) level (none) out []]
+    (if (nil? key) out
+        (let [{:keys [table size] :or {table {}}} (get-in level [:frames id]) laid (moved piece shift)]
+          (recur more (put-in level key id shift piece)
+                 (conj out [key table laid (reduce + 0 (map #(get-in level [:frames % :size]) (into (if size #{id} #{}) (comp (mapcat (comp shown val)) (mapcat (:with level))) piece))) size]))))))
+
 (defn- all-surprise
   "How surprising all pieces are where they are filed, one after the other."
-  ^double [cost-of {:keys [where] :as level}]
-  (first (reduce (fn [[sum n frames] [key [id shift piece]]]
-                   (let [{:keys [table size]} (get frames id {:table {} :size 0}) piece (moved piece shift) n (long n) size (long size)]
-                     [(+ (double sum) (double ((cost-of key) level table piece)) (naming level n (when (pos? size) size)) (Math/log (max 1 (count table))))
-                      (inc n) (assoc frames id {:table (with table piece 1) :size (inc size)})]))
-                 [0.0 0 {}] (sort-by (comp str key) where))))
+  ^double [cost-of level]
+  (reduce (fn [sum [key table laid n size]] (+ (double sum) (double ((cost-of key) level table laid)) (naming level n size) (Math/log (max 1 (count table))))) 0.0 (one-by-one level)))
+
+(defn- learned
+  "The level with how much holds of what is alike, and how often there was a new
+  one where it might have been a known one, as far as what is filed tells. The
+  fewer frames the better, until that tells otherwise."
+  [cost-of level]
+  (let [found (one-by-one level) shares [0.5 0.9 0.99 0.999]
+        costs (fn [alike] (let [level (assoc level :alike alike)] (- (double (reduce (fn [sum [key table laid]] (if (empty? table) sum (+ (double sum) (double ((cost-of key) level table laid))))) 0.0 found)))))]
+    (assoc level :alike (reduce + (map * shares (likely (map costs shares))))
+           :news (likely (map (fn [new] (reduce (fn [sum [_ _ _ n size]] (if (zero? (long n)) sum (+ (double sum) (Math/log (/ (if size 1.0 (double new)) (+ (double n) (double new))))))) (- (Math/log (double new))) found)) news)))))
 
 (defn- joined
   "Frames that are one after all are made one, as long as that helps."
@@ -253,9 +271,7 @@
   (let [pieces (sort-by (comp str key) (update-vals (:where level) peek))
         pass (fn [level] (joined cost-of (reduce (fn [level [key piece]] (filed cost-of level key piece)) level pieces)))
         same (fn [level] (into #{} (map set) (vals (group-by #(first (get-in level [:where %])) (keys (:where level))))))
-        ;; how much holds is told by what is filed. Where nothing was met twice nothing tells
-        holds (fn [level] (second (reduce (fn [[best _ :as a] alike] (let [now (assoc level :alike alike) cost (double (all-surprise cost-of now))] (if (< cost (- (double best) 1.0e-9)) [cost now] a))) [##Inf level] [0.5 0.9 0.99 0.999])))
-        from (fn [level] (loop [level (holds level) n 0] (let [now (holds (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
+        from (fn [level] (loop [level (learned cost-of level) n 0] (let [now (learned cost-of (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
         [a b] (map from [level (merge level (select-keys (none) [:frames :with :where :size]))])]
     (if (< (all-surprise cost-of b) (- (all-surprise cost-of a) 1.0e-9)) b a)))
 
