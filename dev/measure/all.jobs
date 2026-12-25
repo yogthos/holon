@@ -1,0 +1,40 @@
+x 72
+x 69
+x 77
+x 76
+t a-shut-door-is-gone-round
+m actions-that-tell-most-need-fewer-steps
+m a-place-keeps-its-look
+l rooms-that-were-mixed-up-are-sorted-out
+l a-door-stays-as-it-was-left
+v holon.columns.voting-test
+m what-is-alike-is-known-once
+m what-agreed-is-trusted
+m a-way-that-is-shut-tells-of-another-thing
+a shut-door 41
+a shut-door 52
+a shut-door 53
+a rooms 65
+l stairs-lead-to-another-map
+l a-call-is-no-other-than-stairs
+m another-thing-is-noticed-without-being-told
+m things-met-one-after-the-other-are-kept-apart
+m what-follows-what-is-learned
+m places-that-look-alike-are-not-laid-on-top-of-each-other
+m moves-that-go-another-way-are-made-up-for
+m few-hypotheses-are-open-once-it-is-clear
+m what-no-visit-connects-is-not-one-thing
+m the-grid-is-found-though-most-places-look-the-same
+l what-moves-nothing-is-not-taken-for-a-fresh-start
+v holon.columns.atlas-test
+v holon.columns.looks-test
+v holon.columns.relations-test
+o slips+similar 18
+o alike 5
+o turned+similar 18
+x 68
+x 74
+x 75
+r 4
+r 6
+r 7

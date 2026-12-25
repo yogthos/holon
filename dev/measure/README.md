@@ -1,0 +1,29 @@
+# Checks and measurements of the new core
+
+Tools for the work on #146 and #164, not part of the engine.
+
+```sh
+dev/measure/run.sh x 72                                  # one check
+xargs -P3 -L1 dev/measure/run.sh < dev/measure/all.jobs   # all, about 1.5 hours on 4 cores
+```
+
+Not more than 3 at a time on 4 cores, or checks run into their time limit.
+
+| kind | what |
+|---|---|
+| `m`, `l` | one test of `models_test`, of `links_test` |
+| `v` | a whole test namespace |
+| `a WORLD SEED` | the agent in a food world: rooms, shut-door |
+| `x SEED` | signs, rooms in random order: found of 12, how often the sign was read first, steps, places of each thing |
+| `t` | a test of `learning_test` that needs no old tracker (`a-shut-door-is-gone-round`) |
+| `o CASE SEED` | objects benchmark |
+| `b SEED` | signs in turn: what is believed when an episode begins |
+| `r SEED` | recognition over 200 tries: steps and how often right |
+
+To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the top):
+
+- `signm.clj SEED`: signs in random order, what is believed at each step. Saves the memory to `target/measure/signmSEED.edn`
+- `jump.clj FILE`: replays a saved memory, and shows each way learned from one thing to another and what else was likely then
+- `rev.clj FILE`: goes through a saved memory once more, and shows the things known after
+- `ways.clj FILE`: the ways between things. `starts.clj`: in which rooms episodes begin
+- `saved/signm72.edn`: the memory with a way that is not there, from before the coordinates counted
