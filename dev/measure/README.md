@@ -31,3 +31,4 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `why.clj SEED`: what the planner makes of each action where the agent is stuck. `hold.clj SEED`: what the memory holds after learning
 - `objects_by_surprise.clj SEED STEPS`: whether surprise alone finds what is an object, in a small world with known places (#166). Under a minute
 - `filed.clj 72`, then `filed_right.clj`: which visit is filed under which room, against the true ones, and the first that went wrong
+- `world_of_frames.clj signs|doors SEED EPISODES`: the definition of #166 on its own. One function files visits into rooms and what stands at places into frames, by surprise. 1 to 5 minutes
