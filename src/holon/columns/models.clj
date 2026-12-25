@@ -87,9 +87,22 @@
 (defn- there
   "What tells what a place shows, for `reading`. `action` is what was done if
   the agent did not get there just now, but stayed."
-  [tells {:keys [model last] :as h} at action]
+  [{:keys [tells does]} {:keys [model last] :as h} at action]
   (let [was (get last at) names (get-in model [:places at])]
-    [names was (when was (get-in model [:changes [at was action]])) (when-not names (:shows (tells h at)))]))
+    [names was (when was (does h [was action])) (when-not names (:shows (tells h at)))]))
+
+(defn- doing
+  "What stands at a place is an object of its own, with a frame of its own: its
+  places are what it shows, and an action leads from one to another. A larger
+  frame only knows that it stands there. So what one was seen to do holds
+  wherever one like it stands (Monty, object-behaviors.md: a behavior is
+  learned like a shape, independent of the object it was seen on). A function
+  that tells, for a hypothesis and [look action], how often which came of it."
+  [models]
+  (let [all (reduce (partial merge-with (partial merge-with +)) {} (map :changes (vals models)))]
+    (fn [{:keys [id model]} way]
+      (let [here (get-in model [:changes way]) stored (get-in models [id :changes way])]
+        (if (= here stored) (get all way) (merge-with + (get all way) here (update-vals stored -)))))))
 
 (defn- agreeing
   "A function that tells what is known of a place from the other things in the
@@ -150,13 +163,13 @@
                                            tally (vals places)))
                                  [0 0] known)
            ;; the same for what a place shows after what it showed last
-           [stays goes again* other*] (reduce (fn [tally {:keys [changes]}]
-                                                (reduce (fn [[stays goes again other] [[_ was _] came]]
+           [stays goes again* other*] (reduce (fn [tally changes]
+                                                (reduce (fn [[stays goes again other] [[was _] came]]
                                                           (let [n (long (reduce + 0 (vals came))) same (long (get came was 0))]
                                                             [(+ (long stays) same) (+ (long goes) (- n same)) (+ (long again) (dec n)) (+ (long other) (- n (long (reduce max (vals came)))))]))
                                                         tally changes))
-                                              [0 0 0 0] known)]
-       {:tells (agreeing state)
+                                              [0 0 0 0] [(reduce (partial merge-with (partial merge-with +)) {} (map :changes known))])]
+       {:tells (agreeing state) :does (doing models)
         :holds (let [[same other] (reduce (fn [tally {:keys [ways]}]
                                             (reduce (fn [[same other] tried]
                                                       (let [blocked (count (filter (fn [[b f]] (< (long f) (long b))) tried)) n (count tried)]
@@ -188,7 +201,7 @@
   else 1]. `slip?` says that the agent went another way than it meant to, and
   `action` is what was done if it stayed."
   [{[at look wall slip? action] :then :as h}]
-  (let [[way i] wall was (get-in h [:last at]) from (when wall (conj (vec (butlast way)) (:look h) (peek way))) change (when was [at was action])]
+  (let [[way i] wall was (get-in h [:last at]) from (when wall (conj (vec (butlast way)) (:look h) (peek way))) change (when was [was action])]
     (cond-> (-> h (dissoc :then) (assoc :at at :look look) (assoc-in [:last at] look) (update-in [:model :places at look] (fnil inc 0))
                 (update :path (fnil conj []) {:at at :look look :wall wall :slip? slip? :from from :change change}))
       change (update-in [:model :changes change look] (fnil inc 0))
@@ -219,13 +232,13 @@
   "What may have come of an action if a hypothesis holds. It did what it does,
   or, as rarely as that was so far, the agent went as any other action leads,
   or not at all."
-  [{:keys [moves]} [_ _ slip {:keys [tells]} :as habits] read {:keys [turn at look] :as h} action]
-  (let [a (get turn action) here (read (there tells h at (or a action))) slip (double slip) blocked? (fn [a] (double (wall habits h at look a)))
+  [{:keys [moves]} [_ _ slip sure :as habits] read {:keys [turn at look] :as h} action]
+  (let [a (get turn action) here (read (there sure h at (or a action))) slip (double slip) blocked? (fn [a] (double (wall habits h at look a)))
         then (fn [p [c look] place wall slip? done] (assoc h :cost (+ (double (:cost h)) (double (cost p)) (double c)) :then [place look wall slip? done]))]
     (if (nil? a)
       [(then 1.0 here at nil false action)]
       (let [others (disj (set (keys moves)) a) each (/ slip (inc (count others)))
-            goes (fn [a p slip?] (let [to (mapv + at (moves a))] (then (* (double p) (- 1.0 (double (blocked? a)))) (read (there tells h to nil)) to [[at a] 1] slip? nil)))]
+            goes (fn [a p slip?] (let [to (mapv + at (moves a))] (then (* (double p) (- 1.0 (double (blocked? a)))) (read (there sure h to nil)) to [[at a] 1] slip? nil)))]
         (into [(goes a (- 1.0 slip) false)
                (then (* (- 1.0 slip) (double (blocked? a))) here at [[at a] 0] false a)
                (then (* each (reduce + 1.0 (map blocked? others))) here at nil true a)]
@@ -278,7 +291,7 @@
         goes-new? (and way (not slip?) (zero? (long (tally i))) (not= [0 0] tally) (not-any? #(= way (first (:wall %))) path))]
     (when (and (contains? models id) (or looks-new? goes-new?))
       (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
-            pays (fn [h] (let [[c look] (read (there tells h at action)) p (when (and way (not slip?)) (double (wall habits h from was (peek way))))]
+            pays (fn [h] (let [[c look] (read (there sure h at action)) p (when (and way (not slip?)) (double (wall habits h from was (peek way))))]
                            [(+ (double c) (if p (double (cost (if (zero? (long i)) p (- 1.0 (double p))))) 0.0)) look]))
             [c look] (pays like) [known] (pays h)]
         (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price) (double (foretold state sure id (:frame model) path)))
@@ -452,10 +465,10 @@
   (let [ever (/ (+ 0.5 (double (count (filter :came (concat past after))))) (+ 1.0 (double steps)))
         out (into {} (map (fn [[way to]] [way (long (reduce + (vals to)))])) (get-in (links state) [:ways :came]))
         ;; how often it was taken and led nowhere else. One that moves nothing has no walls
-        stayed (memoize (fn [{:keys [walls changes]} at a]
+        stayed (memoize (fn [{:keys [walls changes places]} at a]
                           (if-let [[blocked free] (get walls [at a])]
                             (+ (long blocked) (long free))
-                            (reduce-kv (fn [n [on _ action] came] (if (and (= on at) (= action a)) (+ (long n) (long (reduce + (vals came)))) n)) 0 changes))))
+                            (reduce (fn [n look] (+ (long n) (long (reduce + 0 (vals (get changes [look a])))))) 0 (keys (get places at))))))
         [same other] (reduce (fn [[same other] [[id at a] n]] [(+ (long same) (dec (long n))) (+ (long other) (long (stayed (models id) at a)))]) [0 0] out)
         doubt (/ (+ 0.5 (double other)) (+ 0.5 (double same)))]
     (fn [{:keys [id turn at model]} action]
@@ -561,7 +574,7 @@
                                  (cond-> (update step :at there)
                                    wall (update :wall (fn [[[at a] i]] [[(there at) (does a)] i]))
                                    from (update :from (fn [[at look a]] [(there at) look (does a)]))
-                                   change (update :change (fn [[at look a]] [(there at) look (does a)]))))
+                                   change (update :change (fn [[look a]] [look (does a)]))))
                                path))
       at (update :at there)
       last (update :last update-keys there))))
@@ -695,7 +708,7 @@
   "What the agent will most likely sense after an action, nil if that is
   something at a place it has not seen."
   [{:keys [hypotheses moves looks models past] :as state} action]
-  (let [habits (habits state) {:keys [change changes tells]} (peek habits) change (double change) changes (double changes) best (first hypotheses)
+  (let [habits (habits state) {:keys [change changes] :as sure} (peek habits) change (double change) changes (double changes) best (first hypotheses)
         leaves (leaving (update state :past into (:ended best)))
         shows (fn [votes [names was came told] w]
                 (let [w (double w) n (double (reduce + 0 (vals names))) times (double (reduce + 0 (vals came))) of (fn [votes counts n w] (reduce (fn [v [look c]] (update v look (fnil + 0.0) (* (double w) (/ (double c) (double n))))) votes counts))]
@@ -708,7 +721,7 @@
                               ;; where the way led before
                               out (get-in (links (update state :past into (:ended h))) [:ways :came (way h action)]) n (double (reduce + 0 (vals out)))]
                           (reduce (fn [votes [[id to] times]] (if-let [names (get-in models [id :places to])] (shows votes [names] (* gone (Math/exp (- (double cost))) (/ (double times) n))) votes))
-                                  (cond-> (shows votes (there tells h at (or a action)) (* w p)) a (shows (there tells h (mapv + at (moves a)) nil) (* w (- 1.0 p))))
+                                  (cond-> (shows votes (there sure h at (or a action)) (* w p)) a (shows (there sure h (mapv + at (moves a)) nil) (* w (- 1.0 p))))
                                   out)))
                       {:unseen 0.0} hypotheses)
         look (key (apply max-key val votes))]
@@ -722,13 +735,13 @@
   it was not tried yet, that is as likely as it did so at any of the places
   where it was, however often that was."
   [{:keys [models moves] :as state}]
-  (let [habits (habits state) best (first (:hypotheses state)) {:keys [changes]} (peek habits) state (update state :past into (:ended best))
-        [did tried] (reduce-kv (fn [[did tried] [_ was action] came] (if (moves action) [did tried] [(if (some #(not= was %) (keys came)) (inc (long did)) did) (inc (long tried))]))
-                               [0 0] (into {} (mapcat (fn [[id model]] (map (fn [[[at was action] came]] [[[id at] was action] came]) (:changes model)))) (assoc models (:id best) (:model best))))
+  (let [habits (habits state) best (first (:hypotheses state)) {:keys [changes does tells]} (peek habits) state (update state :past into (:ended best))
+        [did tried] (reduce-kv (fn [[did tried] [was action] came] (if (moves action) [did tried] [(if (some #(not= was %) (keys came)) (inc (long did)) did) (inc (long tried))]))
+                               [0 0] (reduce (partial merge-with (partial merge-with +)) {} (map :changes (vals (assoc models (:id best) (:model best))))))
         usual (/ (+ 0.5 (double did)) (+ 1.0 (double tried)))]
-    {:tells (:tells (peek habits)) :wall-of (partial wall habits) :ways (get-in (links state) [:ways :came]) :leaves (leaving state)
-     :changes-of (fn [model at look action]
-                   (let [came (get-in model [:changes [at look action]]) n (double (reduce + 0 (vals came)))]
+    {:tells tells :does does :wall-of (partial wall habits) :ways (get-in (links state) [:ways :came]) :leaves (leaving state)
+     :changes-of (fn [h look action]
+                   (let [came (does h [look action]) n (double (reduce + 0 (vals came)))]
                      (/ (+ (- n (double (get came look 0))) (* (double changes) usual)) (+ n (double changes)))))}))
 
 (defn recognized
