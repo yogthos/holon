@@ -122,3 +122,27 @@
         {:keys [models]} (reduce (fn [state thing] (first (walked r state thing [1 1] 80 true))) models/nothing [open shut open shut open shut])]
     (is (= [8 9] (sort (map (comp count :places) (vals models)))) "though all it shows is known, once the way was tried often enough")
     (is (= 1 (count (set (map :frame (vals models))))) "they share a frame")))
+
+(deftest frames-are-linked-place-by-place
+  ;; a room of two dimensions, a table in it of one, a cup on that of three,
+  ;; drawn turned, and a spoon in the cup with a single place
+  (let [axes {:right [1.0 0.0 0.0] :left [-1.0 0.0 0.0] :up [0.0 1.0 0.0] :down [0.0 -1.0 0.0]}
+        same (zipmap (keys axes) (keys axes)) turned {:right :up :up :left :left :down :down :right}
+        visit (fn [id turn came & places] {:id id :turn turn :came came :path (mapv (fn [at] {:at at}) places)})
+        room [2.0 1.0] table [4.0] cup [0.0 3.0 1.0] spoon [0.0]
+        past [(visit :room same nil room) (visit :table same :right table) (visit :cup turned :up cup) (visit :spoon same :right spoon)]
+        state {:moves axes :models {:room {:frame 0} :table {:frame 1} :cup {:frame 2} :spoon {:frame 3} :like-room {:frame 0}} :past past}
+        links (:links (#'models/consistent state))
+        to (fn [from action other] (#'models/arrives state links from action other))]
+    (testing "the way there"
+      (is (= [[same table] [turned cup] [same spoon]]
+             [(to (past 0) :right :table) (to (past 1) :up :cup) (to (past 2) :right :spoon)])))
+    (testing "and back from the spoon to the room, though it was never gone"
+      (is (= [[turned cup] [same table] [same room]]
+             [(to (past 3) :left :cup) (to (past 2) :down :table) (to (past 1) :left :room)])))
+    (testing "a link holds for whatever is drawn in the frame, turned as the agent is"
+      (is (= [same table] (to (visit :like-room same nil room) :right :table)))
+      (is (= [turned table] (to (visit :room turned nil room) :down :table))))
+    (testing "nothing is claimed where no link is"
+      (is (nil? (to (past 0) :right :spoon)))
+      (is (nil? (to (visit :room same nil [0.0 0.0]) :right :table))))))

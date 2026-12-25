@@ -356,32 +356,55 @@
   [{:keys [came doubt]} a b usual]
   (let [came (get came a)] (/ (+ (double (get came b 0)) (* (double doubt) (double usual))) (+ (double (reduce + 0 (vals came))) (double doubt)))))
 
+;; Frames are linked place by place: an action at a place of one leads to a
+;; place of the other. Nothing is asked of their coordinates, which may have
+;; any number of dimensions each. The agent is in one of the frames, so the
+;; links lead from it to all it ever came by.
+
+(defn- linked
+  "The links with those of the way from visit `a` to `b`, and the one back: what
+  undoes the move that led there."
+  [{:keys [models moves]} links a b]
+  (let [frame #(get-in models [(:id %) :frame]) from [(frame a) (:at (peek (:path a)))] to [(frame b) (:at (first (:path b)))]
+        there (get (:turn a) (:came b)) here (get (:turn b) (:came b))
+        undone (fn [action] (when-let [move (moves action)]
+                              (when-not (every? zero? move) (first (filter #(= (map - move) (map + (moves %) (repeat 0.0))) (keys moves))))))
+        add (fn [links from action to turned] (if action (update-in links [(conj from action) (first to) [(second to) turned]] (fnil inc 0)) links))]
+    (if (and (first from) (first to) (not= (first from) (first to)))
+      (-> links (add from there to (between (:turn a) (:turn b))) (add to (undone here) from (between (:turn b) (:turn a))))
+      links)))
+
 (defn- arrives
-  "Where a way that leaves a visit with `action` ends by the coordinates, as
-  [turn place], if it leads to another thing in the same frame. There the turn
-  stays, and the place is the next one. nil if no coordinates tell."
-  [{:keys [models moves]} {:keys [id turn path]} action other]
-  (let [frame (get-in models [id :frame]) move (moves (get turn action))]
-    (when (and frame move (= frame (get-in models [other :frame])))
-      [turn (mapv + (:at (peek path)) move)])))
+  "Where a way that leaves a visit with `action` ends, as [turn place], if it
+  leads to the thing `other`. In the same frame the coordinates tell: the turn
+  stays, and the place is the next one. Another frame is entered where a link
+  leads. nil if nothing tells."
+  [{:keys [models moves]} links {:keys [id turn path]} action other]
+  (let [frame (get-in models [id :frame]) to (get-in models [other :frame]) at (:at (peek path)) there (get turn action) move (moves there)]
+    (cond (or (nil? frame) (nil? to)) nil
+          (= frame to) (when move [turn (mapv + at move)])
+          :else (when-let [ends (get-in links [[frame at there] to])]
+                  (let [[place turned] (key (apply max-key val ends))] [(update-vals turn turned) place])))))
 
 (defn- consistent
-  "How likely a way does not contradict the coordinates, by all ways so far.
-  One into another frame does not, whatever place it leads to."
+  "The `:links` between frames by all ways so far, and how likely a way ends
+  where they or the coordinates say, `:fits`. One that nothing was known of
+  does not contradict them."
   [{:keys [past after] :as state}]
-  (let [[fits other] (reduce (fn [[fits other] [a b]]
-                               (cond (nil? (:came b)) [fits other]
-                                     (contains? #{nil [(:turn b) (:at (first (:path b)))]} (arrives state a (:came b) (:id b))) [(inc (double fits)) other]
-                                     :else [fits (inc (double other))]))
-                             [0.5 0.5] (concat (partition 2 1 past) (partition 2 1 after)))]
-    (/ (double fits) (+ (double fits) (double other)))))
+  (let [[[fits other] links] (reduce (fn [[[fits other] links] [a b]]
+                                       (if (nil? (:came b)) [[fits other] links]
+                                           [(if (contains? #{nil [(:turn b) (:at (first (:path b)))]} (arrives state links a (:came b) (:id b)))
+                                              [(inc (double fits)) other] [fits (inc (double other))])
+                                            (linked state links a b)]))
+                                     [[0.5 0.5] {}] (concat (partition 2 1 after) (partition 2 1 past)))]
+    {:links links :fits (/ (double fits) (+ (double fits) (double other)))}))
 
 (defn- begun
   "The hypotheses at the first look at something. `action` led there."
   [{:keys [models next moves turns turned past] :as state} read action]
   (let [likely (following state) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
         {:keys [ways entered]} (links state) from (peek past) out (when from (way from action))
-        fits (consistent state) to (memoize (fn [id] (when (and from action) (arrives state from action id))))
+        {:keys [fits links]} (consistent state) to (memoize (fn [id] (when (and from action) (arrives state links from action id))))
         ;; the way tells what it leads to, as far as it was gone
         prior (fn [id at turn usual] (cost (if from (share ways out [id at (when (get-in ways [:came out]) (between (:turn from) turn))] usual) usual)))
         fresh {:id next :turn (first turns) :model blank :came action :cost (+ (double (prior next nil (first turns) (likely next))) (double (first (read [nil]))))}]
@@ -393,7 +416,7 @@
                 turn turns]
             {:id id :turn turn :model model :came action :then [at look nil]
              :cost (let [usual (* here (/ (+ (double (get turned turn 0)) (/ 1.0 (count turns))) (inc all)))
-                               ;; in the same frame the coordinates tell where it leads
+                               ;; the coordinates of the frame tell where it leads, and links into others
                                usual (cond (nil? (to id)) usual (= (to id) [turn at]) (+ (* fits (double there)) (* (- 1.0 fits) usual)) :else (* (- 1.0 fits) usual))]
                            (+ (double c) (double (prior id at turn usual))))}))))
 
