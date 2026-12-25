@@ -78,7 +78,7 @@
               (loop [steps 0 at at t (models/observe state nil (sense (all i) at))]
                 (let [[id p] (models/recognized t)]
                   (if (or (<= 0.95 (or p 0.0)) (= steps 60))
-                    [steps (= id (names i))]
+                    [steps (and (some? id) (= id (names i)))]
                     (let [a (choose t) to (go (all i) at a turn)] (recur (inc steps) to (models/observe t (actions a) (sense (all i) to))))))))
         rated (fn [choose] (let [out (mapv #(ask choose %) starts)] {:steps (/ (reduce + (map first out)) (double tries)) :right (quot (* 100 (count (filter second out))) tries)}))
         random (fn [_] (rng/next-int! r 4))]
