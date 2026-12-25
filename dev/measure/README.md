@@ -28,3 +28,4 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `ways.clj FILE`: the ways between things. `starts.clj`: in which rooms episodes begin
 - `saved/signm72.edn`: the memory with a way that is not there, from before the coordinates counted
 - `plan.clj FILE THING X Y`: where each action leads from a place, as the planner is told
+- `why.clj SEED`: what the planner makes of each action where the agent is stuck. `hold.clj SEED`: what the memory holds after learning
