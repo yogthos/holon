@@ -179,8 +179,8 @@
   sensed there, as {look {place probability}}. An action that leads nowhere
   shows what is sensed `now`, whatever the map says of the place. As in
   `sweep`, a step never taken may lead off the map: that is under `::untried`,
-  as it does not tell where the agent is."
-  [{:keys [places look-at firm]} belief now action]
+  as it does not tell where the agent is. Walls are walls, or `doubted?`."
+  [{:keys [places look-at]} belief now action doubted?]
   (let [add (fn [m k to p]
               (if (pos? (double p))
                 (let [look (cond (= k to) now (= :unmapped to) to :else (look-at to))]
@@ -191,7 +191,7 @@
                        new (double (get untried action 0.0))
                        m (if (pos? new) (update-in m [::untried :unmapped] (fnil + 0.0) (* (double p) new)) m)
                        p (* (double p) (- 1.0 new))
-                       [other doubt] (when firm (get perhaps action))
+                       [other doubt] (when doubted? (get perhaps action))
                        doubt (double (or doubt 0.0))]
                    (-> m
                        (add k (get next action k) (* (double p) (- 1.0 doubt)))
@@ -208,21 +208,23 @@
   worth something by itself: what is sensed can only go on the map once the
   place is known. An agent that does not learn would only go to look at what
   makes no difference."
-  ^double [{:keys [cost gamma info-weight] :as plan} belief now action ^long steps]
-  (let [groups (split plan belief now action)
-        total (mass belief)
-        told (- total (mass (::untried groups)))
-        ;; one wall in doubt is tried in a plan, see `sweep`
-        plan (if (and (:firm plan) (some #(get-in plan [:places % :perhaps action]) (keys belief)))
-               (assoc plan :value (:firm plan) :firm nil)
-               plan)]
-    (reduce (fn [acc [look group]]
-              (let [p (/ (mass group) total)]
-                (+ (double acc)
-                   (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
-                   (if (= ::untried look) 0.0 (* (double info-weight) p (Math/log (/ (mass group) told))))
-                   (* (double gamma) p (double (still-to-come plan group look (dec steps)))))))
-            0.0 groups)))
+  ^double [{:keys [places firm cost gamma info-weight] :as plan} belief now action ^long steps]
+  (let [total (mass belief)
+        by (fn [plan doubted?]
+             (let [groups (split plan belief now action doubted?) told (- total (mass (::untried groups)))]
+               (reduce (fn [acc [look group]]
+                         (let [p (/ (mass group) total)]
+                           (+ (double acc)
+                              (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
+                              (if (= ::untried look) 0.0 (* (double info-weight) p (Math/log (/ (mass group) told))))
+                              (* (double gamma) p (double (still-to-come plan group look (dec steps)))))))
+                       0.0 groups)))
+        walls (double (by plan false))]
+    ;; one wall in doubt may be tried in a plan, and does not have to be, as in
+    ;; `sweep`
+    (if (and firm (some #(get-in places [% :perhaps action]) (keys belief)))
+      (min walls (double (by (assoc plan :value firm :firm nil) true)))
+      walls)))
 
 (defn- still-to-come
   "The same for the best action. After `steps` more, or once it is settled

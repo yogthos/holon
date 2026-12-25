@@ -302,3 +302,22 @@
         dull (update varied :places update-vals #(assoc % :sensed [0]))]
     (is (< 0.0 (gain dull {}) (gain varied {})))
     (is (< (Math/abs (gain varied holon.agent.efe-math/no-parameter-learning)) (gain varied {})))))
+
+(deftest a-doubt-that-changes-nothing-changes-no-plan
+  ;; The same way to a need twice, as on a map that may be mirrored. Nothing is
+  ;; known of what comes after, and a wall there was never tried
+  (let [chart (fn [& names]
+                {:sensed [0] :here (zipmap (map #(vector % 0) names) [0.99 0.01])
+                 :places (into {} (for [n names [i e] {0 {:next {:on [n 1] :stay [n 0]} :perhaps {:stay [:unmapped 0.0001]}}
+                                                       1 {:next {:on [n 2] :stay [n 1]} :perhaps {:stay [:unmapped 0.0001]}}
+                                                       2 {:next {:on [n 2] :stay [n 1]} :perhaps {:on [:unmapped 0.2]} :untried {:stay 0.2}}}]
+                                    [[n i] (assoc e :at [i] :sensed [i])]))})
+        outcomes (reduce (fn [o [sensed delta]] (nth (iterate #(fp/observe % [sensed] (grounding/encode-observation-outcome schema {:need-deltas {:energy delta}})) o) 9))
+                         ;; enough sweeps for what is left to be rounding
+                         (assoc-in (fp/make-outcomes) [:config :sweeps] 2000) [[0 -0.1] [1 -0.1] [2 0.5]])
+        plan (fn [chart] (update-vals (:actions (fp/outlook outcomes chart model
+                                                            (merge {:preferences {:need/energy (mapv #(Math/log (double %)) [0.05 0.15 0.8])}} holon.agent.efe-math/no-parameter-learning)
+                                                            {:on 0 :stay 1})) :ahead))
+        sure (plan (chart :a)) unsure (plan (chart :a :b))]
+    (is (< (sure 0) (sure 1)) "there is something to go for")
+    (is (every? (fn [[a v]] (< (Math/abs (- (double v) (double (unsure a)))) 1.0e-4)) sure))))
