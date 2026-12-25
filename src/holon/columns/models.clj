@@ -222,9 +222,11 @@
                (then (* each (reduce + 1.0 (map blocked? others))) here at nil true a)]
               (map #(goes % each true)) others)))))
 
+(def ^:private blank {:places {} :walls {} :visits 0})
+
 (defn- drawn
-  "The model of a thing as these visits to it showed it."
-  [visits]
+  "The model with what these paths showed."
+  [model paths]
   (reduce (fn [model {:keys [at look wall slip? from change]}]
             (let [[way i] wall tally #(update (or % [0 0]) i inc)]
               (cond-> (update-in model [:places at look] (fnil inc 0))
@@ -232,17 +234,18 @@
                 from (update-in [:ways from] tally)
                 change (update-in [:changes change look] (fnil inc 0))
                 slip? (update :slips (fnil inc 0)))))
-          {:places {} :walls {} :visits (count visits)} (mapcat :path visits)))
+          model (apply concat paths)))
 
 (defn- another
   "What came of an action, if the agent is not at the thing it is taken for
   but at a new one much like it. Only where it shows what that never did does
   this say anything else. It is known by what this visit showed, and shares
   the frame of the other, which tells the rest. `price` is what a new thing is
-  more surprising than a known one."
-  [{:keys [models next]} [_ _ _ {:keys [tells]}] read price {[at look & how] :then :keys [id model last path] :as h}]
+  more surprising than a known one. What ended before in this account may have
+  taken a name already."
+  [{:keys [models next]} [_ _ _ {:keys [tells]}] read price {[at look & how] :then :keys [id model last path ended] :as h}]
   (when (and (contains? models id) (nil? (get last at)) (get-in model [:places at]) (not (get-in model [:places at look])))
-    (let [like (assoc h :id next :model (assoc (drawn [{:path path}]) :visits 0 :frame (:frame model)))
+    (let [like (assoc h :id (reduce max next (map (comp inc :id) ended)) :model (drawn (assoc blank :frame (:frame model)) [path]))
           [c look*] (read (there tells like at nil)) [known] (read (there tells h at nil))]
       (assoc like :cost (+ (double (:cost h)) (- (double c) (double known)) (double price)) :then (into [at look*] how)))))
 
@@ -314,7 +317,7 @@
         {:keys [ways entered]} (links state) from (peek past) out (when from (way from action))
         ;; the way tells what it leads to, as far as it was gone
         prior (fn [id at turn usual] (cost (if from (share ways out [id at (when (get-in ways [:came out]) (between (:turn from) turn))] usual) usual)))
-        fresh {:id next :turn (first turns) :model {:places {} :walls {} :visits 0} :came action :cost (+ (double (prior next nil (first turns) (likely next))) (double (first (read [nil]))))}]
+        fresh {:id next :turn (first turns) :model blank :came action :cost (+ (double (prior next nil (first turns) (likely next))) (double (first (read [nil]))))}]
     (cons (assoc fresh :then [(vec (repeat n 0.0)) (second (read [nil])) nil])
           (for [[id model] models
                 :let [there (likely id) size (double (count (:places model)))]
@@ -350,9 +353,10 @@
   "How likely each way leads to something else: as often as it did so far, and
   as far as that does not tell, as often as any step did. How much one time
   tells is counted: whether ways that led out once did so again. Stairs do,
-  where something was put in place of another it does not."
-  [{:keys [models steps past] :as state}]
-  (let [ever (/ (+ 0.5 (double (reduce + 0 (map :visits (vals models))))) (+ 1.0 (double steps)))
+  where something was put in place of another it does not. A visit that began
+  without an action says nothing about ways."
+  [{:keys [models steps past after] :as state}]
+  (let [ever (/ (+ 0.5 (double (count (filter :came (concat past after))))) (+ 1.0 (double steps)))
         out (into {} (map (fn [[way to]] [way (long (reduce + (vals to)))])) (get-in (links state) [:ways :came]))
         ;; how often it was taken and led nowhere else. One that moves nothing has no walls
         stayed (memoize (fn [{:keys [walls changes]} at a]
@@ -409,11 +413,13 @@
   "The models as if a visit had not been."
   [{:keys [models] :as state} {:keys [id turn known? path]}]
   (let [less (fn [m k] (let [n (dec (long (get m k)))] (if (zero? n) (dissoc m k) (assoc m k n))))
+        ;; a way that is not known any more is asked of others, so nothing may be left of it
+        untried (fn [m k i] (let [tally (update (get m k) i dec)] (if (= [0 0] tally) (dissoc m k) (assoc m k tally))))
         model (reduce (fn [model {:keys [at look wall from change]}]
                         (let [shown (less (get-in model [:places at]) look) [way i] wall came (when change (less (get-in model [:changes change]) look))]
                           (cond-> (if (empty? shown) (update model :places dissoc at) (assoc-in model [:places at] shown))
-                            wall (update-in [:walls way] update i dec)
-                            from (update-in [:ways from] update i dec)
+                            wall (update :walls untried way i)
+                            from (update :ways untried from i)
                             change (update :changes #(if (empty? came) (dissoc % change) (assoc % change came))))))
                       (-> (models id) (update :visits dec) (update :slips (fnil - 0) (count (filter :slip? path)))) path)]
     (cond-> (if (zero? (long (:visits model))) (update state :models dissoc id) (assoc-in state [:models id] model))
@@ -431,32 +437,44 @@
                        [] (filter #(and (= id (:id %)) (not (:open? %))) (concat past after)))]
     (if (< (count groups) 2)
       state
-      (let [whole id ids (into [id] (range next (+ (long next) (dec (count groups))))) named (map vector ids groups)
+      (let [more (dec (count groups)) ids (into [id] (range next (+ (long next) more))) named (map vector ids groups)
             rename (fn [visit] (if (= id (:id visit)) (assoc visit :id (or (some (fn [[id places]] (when (some places (map :at (:path visit))) id)) named) id)) visit))
-            past (mapv rename past) after (map rename after) {:keys [places walls ways changes frame]} (models id) of (fn [m on] (into {} (filter #(on (first (key %)))) m))]
-        (assoc state :past past :after after :next (+ (long next) (dec (count groups))) :frames (+ (long (:frames state)) (dec (count groups)))
-               :models (reduce (fn [models [id on]]
-                                 (let [mine (filter #(and (= id (:id %)) (not (:open? %))) (concat past after))]
-                                   (assoc models id {:frame (if (= id whole) frame (+ (long (:frames state)) (- (long id) (long next)))) :places (into {} (filter #(on (key %))) places) :walls (of walls on) :ways (of ways on) :changes (of changes on)
-                                                     :visits (count mine) :slips (count (filter :slip? (mapcat :path mine)))})))
-                               (dissoc models id) named))))))
+            past (mapv rename past) after (map rename after) frames (cons (get-in models [id :frame]) (iterate inc (:frames state)))]
+        (assoc state :past past :after after :next (+ (long next) more) :frames (+ (long (:frames state)) more)
+               :models (into (dissoc models id) (map (fn [id frame] (let [mine (filter #(and (= id (:id %)) (not (:open? %))) (concat past after))] [id (drawn (assoc blank :frame frame :visits (count mine)) (map :path mine))])) ids frames)))))))
+
+(defn- held-out
+  "The state had a visit not been. What it is now known by, or as two things if
+  only this visit connected them, holds for all guesses as well."
+  [{:keys [models next] :as state} {:keys [id] :as visit}]
+  (let [less (without state visit) now (if (contains? (:models less) id) (apart less id) less) more (- (long (:next now)) (long next))
+        again (fn [[known out] {:keys [path] :as h}]
+                (let [was (:id h) is (cond (not (contains? models was)) (if (<= (long next) (long was)) (+ (long was) more) was)
+                                           (= id was) (or (some (fn [i] (when (some #(contains? (get-in now [:models i :places]) (:at %)) path) i)) (cons id (range next (:next now)))) id)
+                                           :else was)
+                      base (or (known is) (assoc blank :frame (:frame (:model h)))) h (assoc h :id is :model (drawn base [path]))]
+                  [(assoc known is (update (:model h) :visits inc)) (conj out h)]))]
+    (assoc now :hypotheses (mapv (fn [h] (let [[_ all] (reduce again [(:models now) []] (conj (:ended h []) h))] (cond-> (peek all) (:ended h) (assoc :ended (pop all))))) (:hypotheses now)))))
 
 (defn- sorted-out
   "Goes through the visits once more, each as if it had not been, with all that
   is known from the others. What was taken for two things may be one, or the
-  other way round. As long as that makes all of it less surprising."
+  other way round. As long as that makes all of it less surprising.
+
+  Where an action led to the next visit, it may as well have been a step at the
+  same thing. So the guesses go on there, and the next one is held out too."
   [{:keys [log] :as state}]
   (let [all (count log)
-        ended (fn [state] (if-let [h (first (:hypotheses state))] (known-by state h) state))
+        ended (fn [state] (if-let [h (first (:hypotheses state))] (assoc (known-by state h) :hypotheses []) state))
+        ;; what is held out is not part of any model
+        hold (fn [{[visit & more] :after :as state}]
+               (if (or (nil? visit) (:open? visit)) state (held-out (assoc state :after (cons (assoc visit :open? true) more)) visit)))
         once (fn [state]
-               (loop [state (assoc state :surprise 0.0) [visit & more] (:past state) from 0 done []]
-                 (let [to (+ from (count (:path visit))) [[action sensed] & steps] (subvec log from to)
-                       state (-> (if more (without state visit) state) (assoc :hypotheses [] :past done :after more :steps (- all (count (:path visit)))))
-                       {more :after :as state} (if (contains? (:models state) (:id visit)) (apart state (:id visit)) state)
-                       seen (went state (cons [action sensed] steps))]
-                   (if (seq more)
-                     (let [seen (ended seen)] (recur seen more to (:past seen)))
-                     (dissoc seen :after)))))
+               (loop [state (hold (assoc state :surprise 0.0 :hypotheses [] :past [] :after (:past state))) from 0]
+                 (let [[visit & more] (:after state) size (count (:path visit)) to (+ from size)
+                       state (cond-> state (nil? (:came visit)) ended)
+                       state (went (assoc (hold (assoc state :after more)) :steps (- all size)) (subvec log from to))]
+                   (if (seq more) (recur state to) (dissoc state :after)))))
         ;; the last visit still goes on
         whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj (assoc h :open? true)))))]
     (loop [state (once (whole state))]
@@ -473,7 +491,8 @@
                         [{} #{}] (sort-by (fn [[pair times]] [(- (long times)) pair]) had))
         fresh (reduce max (long (:next before)) (map inc (vals names))) others (sort (remove #(or (names %) (= next %)) (keys models)))
         names (into names (map vector (concat others [next]) (iterate inc fresh)))
-        rename (fn [visit] (update visit :id names))]
+        ;; a guess may have several things that are not known yet
+        rename (fn [visit] (update visit :id #(or (names %) (+ (long (names next)) (- (long %) (long next))))))]
     (assoc state :next (names next) :models (update-keys models names) :past (mapv rename (:past state))
            :hypotheses (mapv #(cond-> (rename %) (:ended %) (update :ended (partial mapv rename))) (:hypotheses state)))))
 
