@@ -1,6 +1,6 @@
 (ns holon.columns.things-test
-  "Whatever stands at a place is an object of its own. What one was seen to do,
-  the next one like it does as well. Nothing says what it is."
+  "Whatever stands at a place is a frame of its own, in memory as a room is, and
+  a feature at that place. The next one like it is the same frame met again."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.models :as models]
             [holon.rng :as rng]))
@@ -43,3 +43,13 @@
         (is (= (other 0) (models/expected (seen other) :use)) "nothing is claimed of what was never met")
         (testing "what only looks like it is told apart by what comes of it"
           (is (= (one 0) (models/expected (nth (iterate #(models/observe % :use (one 0)) alike) 3) :use))))))))
+
+(deftest what-stands-at-a-place-is-a-frame
+  ;; how it is held in memory, not only what is expected of it
+  (let [r (rng/make-rng 3) look #(vec (sort (rng/sample-indices r 150 10))) room (fn [] (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look)))
+        one [(look) (look)] first-room (room) second-room (room)
+        [once] (lived r models/nothing first-room [1 1] one [0 0] 300 true)
+        [twice] (lived r (dissoc once :none) second-room [2 1] one [0 0] 300 true)
+        sizes (fn [state] (sort (map (comp count :places) (vals (:models (models/observe state nil (first-room [0 0])))))))]
+    (is (= [2 9] (sizes once)) "the room, and what stands in it with its two places")
+    (is (= [2 9 9] (sizes twice)) "another room, and the same thing met again")))
