@@ -48,7 +48,7 @@
 
 (defn run
   "Per epoch [things known in %, median steps until known, looks foretold in %]."
-  [{:keys [make] :as engine} {:keys [things pool noise turned repainted untold slips epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
+  [{:keys [make] :as engine} {:keys [things pool noise turned repainted untold slips ordered epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
   (let [r (rng/make-rng seed) look #(vec (sort (rng/sample-indices r 150 10)))
         looks (vec (repeatedly pool look)) others (vec (repeatedly pool look))
         all (vec (repeatedly things (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool))))))]
@@ -57,7 +57,7 @@
         {:epochs out :state t :looks looks :all all}
         (let [setup {:r r :noise noise :turned turned :untold untold :slips slips :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
               [t visits] (reduce (fn [[t visits] i] (let [[t v] (visit engine t (all i) setup)] [t (conj visits v)]))
-                                 [t []] (sort-by (fn [_] (rng/next-double! r)) (range things)))]
+                                 [t []] (if ordered (range things) (sort-by (fn [_] (rng/next-double! r)) (range things))))]
           (recur (inc epoch) t
                  (conj out [(quot (* 100 (count (filter :known visits))) things)
                             (nth (sort (map :after visits)) (quot things 2))
@@ -91,7 +91,9 @@
    ;; nothing tells that it is another thing now, the action before seems to have led there
    "untold" {:untold true}
    ;; one of ten moves goes another way than meant
-   "slips" {:slips 0.1}})
+   "slips" {:slips 0.1}
+   ;; each thing is always followed by the same one
+   "ordered" {:ordered true}})
 
 (defn -main
   "ENGINE CASE SEED [THINGS EPOCHS STEPS]. Cases can be joined, as in noise+untold.
