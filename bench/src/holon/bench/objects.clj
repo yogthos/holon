@@ -33,7 +33,7 @@
   "One visit of `thing`: [engine state, {:known :after :right}]. It is known if
   nine of the last ten looks were foretold, `:after` as many steps as it took
   to foretell five in a row."
-  [{:keys [observe expected]} t thing {:keys [r looks noise turned steps untold]}]
+  [{:keys [observe expected]} t thing {:keys [r looks noise turned steps untold slips]}]
   (let [turn (if turned (rng/next-int! r 4) 0) start (cells (rng/next-int! r (count cells)))
         nearest (fn [guess] (apply max-key #(count (filter (set guess) (looks %))) (range (count looks))))
         sense #(noisy r (looks (thing %)) noise)]
@@ -41,19 +41,21 @@
       (if (= i steps)
         [t {:known (<= 9 (count (filter true? (take-last 10 log)))) :right (count (filter true? log))
             :after (or (first (keep-indexed (fn [i xs] (when (every? true? xs) i)) (partition 5 1 log))) steps)}]
-        (let [a (rng/next-int! r 4) to (mapv + at (ways (mod (+ a turn) 4))) to (if (thing to) to at) guess (expected t (actions a))]
-          (recur (inc i) to (observe t (actions a) (sense to)) (conj log (boolean (when guess (= (nearest guess) (thing to)))))))))))
+        (let [a (rng/next-int! r 4) lead (fn [a] (let [to (mapv + at (ways (mod (+ a turn) 4)))] (if (thing to) to at)))
+              ;; at times it goes another way than it means to. What it foretells is about the way it meant
+              meant (lead a) to (if (and slips (< (rng/next-double! r) (double slips))) (lead (mod (+ a 1 (rng/next-int! r 3)) 4)) meant) guess (expected t (actions a))]
+          (recur (inc i) to (observe t (actions a) (sense to)) (conj log (boolean (when guess (= (nearest guess) (thing meant)))))))))))
 
 (defn run
   "Per epoch [things known in %, median steps until known, looks foretold in %]."
-  [{:keys [make] :as engine} {:keys [things pool noise turned repainted untold epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
+  [{:keys [make] :as engine} {:keys [things pool noise turned repainted untold slips epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
   (let [r (rng/make-rng seed) look #(vec (sort (rng/sample-indices r 150 10)))
         looks (vec (repeatedly pool look)) others (vec (repeatedly pool look))
         all (vec (repeatedly things (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool))))))]
     (loop [epoch 0 t (make) out []]
       (if (= epoch epochs)
         {:epochs out :state t :looks looks :all all}
-        (let [setup {:r r :noise noise :turned turned :untold untold :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
+        (let [setup {:r r :noise noise :turned turned :untold untold :slips slips :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
               [t visits] (reduce (fn [[t visits] i] (let [[t v] (visit engine t (all i) setup)] [t (conj visits v)]))
                                  [t []] (sort-by (fn [_] (rng/next-double! r)) (range things)))]
           (recur (inc epoch) t
@@ -87,7 +89,9 @@
 (def cases
   {"distinct" {} "similar" {:pool 6} "alike" {:pool 3} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}
    ;; nothing tells that it is another thing now, the action before seems to have led there
-   "untold" {:untold true}})
+   "untold" {:untold true}
+   ;; one of ten moves goes another way than meant
+   "slips" {:slips 0.1}})
 
 (defn -main
   "ENGINE CASE SEED [THINGS EPOCHS STEPS]. Cases can be joined, as in noise+untold.
