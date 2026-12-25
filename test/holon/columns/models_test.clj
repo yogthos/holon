@@ -18,3 +18,13 @@
   (let [{:keys [state]} (objects/run (objects/engines "models") (assoc (objects/cases "similar") :epochs 2 :seed 4 :steps 100))
         {:keys [places]} ((:outline (objects/engines "models")) state)]
     (is (= [9 9 9 9 9] (vec places)))))
+
+(deftest another-thing-is-noticed-without-being-told
+  ;; the action before seems to have led there. Nothing says it is another thing
+  (doseq [[which seed steps] [["distinct" 4 60] ["similar" 9 100]]]
+    (testing which
+      (let [{:keys [epochs state]} (objects/run (objects/engines "models") (assoc (merge (objects/cases which) (objects/cases "untold")) :epochs 2 :seed seed :steps steps))]
+        (println " " which "untold" epochs ((:outline (objects/engines "models")) state))
+        (is (<= 80 (first (peek epochs))) "things are known again")
+        (is (= (count (:log state)) (reduce + (map (comp count :path) (concat (:past state) (:ended (first (:hypotheses state))) [(first (:hypotheses state))]))))
+            "each step belongs to one visit")))))

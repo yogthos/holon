@@ -13,7 +13,8 @@
 
   An engine is {:make (fn []) :observe (fn [t action inputs]) :expected (fn [t action])}.
   The action is nil at the first step of a visit, which is all it is told."
-  (:require [holon.columns.models :as models]
+  (:require [clojure.string :as str]
+            [holon.columns.models :as models]
             [holon.rng :as rng]))
 
 (def engines
@@ -32,11 +33,11 @@
   "One visit of `thing`: [engine state, {:known :after :right}]. It is known if
   nine of the last ten looks were foretold, `:after` as many steps as it took
   to foretell five in a row."
-  [{:keys [observe expected]} t thing {:keys [r looks noise turned steps]}]
+  [{:keys [observe expected]} t thing {:keys [r looks noise turned steps untold]}]
   (let [turn (if turned (rng/next-int! r 4) 0) start (cells (rng/next-int! r (count cells)))
         nearest (fn [guess] (apply max-key #(count (filter (set guess) (looks %))) (range (count looks))))
         sense #(noisy r (looks (thing %)) noise)]
-    (loop [i 0 at start t (observe t nil (sense start)) log []]
+    (loop [i 0 at start t (observe t (when untold (actions (rng/next-int! r 4))) (sense start)) log []]
       (if (= i steps)
         [t {:known (<= 9 (count (filter true? (take-last 10 log)))) :right (count (filter true? log))
             :after (or (first (keep-indexed (fn [i xs] (when (every? true? xs) i)) (partition 5 1 log))) steps)}]
@@ -45,14 +46,14 @@
 
 (defn run
   "Per epoch [things known in %, median steps until known, looks foretold in %]."
-  [{:keys [make] :as engine} {:keys [things pool noise turned repainted epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
+  [{:keys [make] :as engine} {:keys [things pool noise turned repainted untold epochs seed steps] :or {things 5 pool 30 noise 0 epochs 4 seed 1 steps 30}}]
   (let [r (rng/make-rng seed) look #(vec (sort (rng/sample-indices r 150 10)))
         looks (vec (repeatedly pool look)) others (vec (repeatedly pool look))
         all (vec (repeatedly things (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool))))))]
     (loop [epoch 0 t (make) out []]
       (if (= epoch epochs)
         {:epochs out :state t}
-        (let [setup {:r r :noise noise :turned turned :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
+        (let [setup {:r r :noise noise :turned turned :untold untold :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
               [t visits] (reduce (fn [[t visits] i] (let [[t v] (visit engine t (all i) setup)] [t (conj visits v)]))
                                  [t []] (sort-by (fn [_] (rng/next-double! r)) (range things)))]
           (recur (inc epoch) t
@@ -61,13 +62,15 @@
                             (quot (* 100 (reduce + (map :right visits))) (* things steps))])))))))
 
 (def cases
-  {"distinct" {} "similar" {:pool 6} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}})
+  {"distinct" {} "similar" {:pool 6} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}
+   ;; nothing tells that it is another thing now, the action before seems to have led there
+   "untold" {:untold true}})
 
 (defn -main
-  "ENGINE CASE SEED [THINGS EPOCHS STEPS]"
+  "ENGINE CASE SEED [THINGS EPOCHS STEPS]. Cases can be joined, as in noise+untold."
   [engine which seed & [things epochs steps]]
   (let [start (System/nanoTime)
-        config (cond-> (assoc (cases which) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)) steps (assoc :steps (parse-long steps)))]
+        config (cond-> (assoc (reduce merge (map cases (str/split which #"\+"))) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)) steps (assoc :steps (parse-long steps)))]
     (println "OBJECTS" engine which "seed" seed "| known % / steps until / foretold %, per epoch"
              (let [{:keys [epochs state]} (run (engines engine) config)] [epochs (when-let [outline (:outline (engines engine))] (outline state))])
              "|" (quot (- (System/nanoTime) start) 1000000000) "s")))
