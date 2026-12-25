@@ -69,6 +69,8 @@
   two rounds of learning. Both start at the same places."
   [{:keys [things pool noise turned seed tries] :or {things 5 pool 30 noise 0 seed 1 tries 60}}]
   (let [{:keys [state looks all]} (run (engines "models") {:things things :pool pool :noise noise :turned turned :seed seed :steps 100 :epochs 2})
+        ;; only what is known by now counts, nothing is sorted out anew meanwhile
+        state (assoc state :next-fit Long/MAX_VALUE)
         r (rng/make-rng (+ 1000 (long seed))) sense (fn [thing at] (noisy r (looks (thing at)) noise))
         go (fn [thing at a turn] (let [to (mapv + at (ways (mod (+ a turn) 4)))] (if (thing to) to at)))
         ;; the name each thing got, from a long look at it

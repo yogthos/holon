@@ -56,3 +56,10 @@
         likely ((ns-resolve 'holon.columns.models 'following) state) odds (sort > (map likely (keys (:models state))))]
     (println " " "odds of what comes next" odds)
     (is (< 0.75 (first odds)))))
+
+(deftest the-grid-is-found-though-most-places-look-the-same
+  ;; 3 looks for 9 places. No grid was found here at first
+  (let [{:keys [epochs state]} (objects/run (objects/engines "models") (assoc (objects/cases "alike") :epochs 2 :seed 5 :steps 100))]
+    (println " " "alike" epochs)
+    (is (= [9 9 9 9 9] (vec (:places ((:outline (objects/engines "models")) state)))))
+    (is (<= 80 (first (peek epochs))))))
