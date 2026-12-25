@@ -543,14 +543,13 @@
       at (update :at there)
       last (update :last update-keys there))))
 
-(defn- known-after-all
-  "Something was new when it was left. Now that all it showed is there, it may
-  still have been one of the things known before, turned and moved, though the
-  guess was given up when only little of it was seen. If that is less
-  surprising than that there is one more thing, it was (Bayesian model
-  reduction, Friston, Parr and Zeidman 2018)."
+(defn- joined
+  "What was taken for a thing of its own may be one of the others, turned and
+  moved: the guess was given up when only little of it was seen. If all it
+  showed is less surprising then than with one more thing, the state with the
+  two as one (Bayesian model reduction, Friston, Parr and Zeidman 2018)."
   [{:keys [models moves turns turned past] :as state} id]
-  (let [mine (filter #(= id (:id %)) past) rest (-> state (update :models dissoc id) (assoc :next id :past (into [] (take-while #(not= id (:id %))) past)))
+  (let [mine (filter #(= id (:id %)) past) rest (-> state (update :models dissoc id) (assoc :past (into [] (remove #(= id (:id %))) past)))
         path (into [] (mapcat :path) mine) sure (peek (habits rest)) likely (following rest) shows #(key (apply max-key val %))
         all (reduce + 1.0 (vals turned))
         fits (for [[known {:keys [frame places]}] (:models rest)
@@ -560,23 +559,23 @@
                          shifts (frequencies (for [[at look] (distinct (map (juxt :at :look) turned-path)) to (at-look look)] (mapv - to at)))]
                    :when (seq shifts)
                    :let [shift (key (apply max-key val shifts))]]
-               [(- (+ (double (foretold rest sure known frame (map #(update % :at (partial mapv + shift)) turned-path))) (double (cost (likely id))))
+               [(- (+ (double (foretold rest sure known frame (map #(update % :at (partial mapv + shift)) turned-path))) (double (cost (likely (:next state)))))
                    (double (cost (/ (* (double (likely known)) (+ (double (get turned (update-vals (:turn (first mine)) #(get by % %)) 0)) (/ 1.0 (count turns)))) (* all (count places))))))
                 known by shift])
         [saved known by shift] (when (seq fits) (apply max-key first fits))]
-    (if-not (and saved (pos? (double saved)))
-      state
+    (when (and saved (pos? (double saved)))
       (let [there #(assoc (laid-on state by shift %) :id known) mine? #(= id (:id %))
             past (mapv #(if (mine? %) (assoc (there %) :known? true) %) past)
             models (assoc (:models rest) known (drawn (update (get-in rest [:models known]) :visits + (count mine)) (map :path (filter #(= known (:id %)) (map there mine)))))
             again (fn [h] (let [h (if (mine? h) (there h) h)] (if (= known (:id h)) (assoc h :model (drawn (models known) [(:path h)])) h)))]
-        (assoc state :past past :models models :turned (reduce (fn [m v] (update m (:turn (there v)) (fnil inc 0))) turned (remove :known? mine))
+        (assoc state :past past :models models :turned (reduce (fn [m v] (cond-> (update m (:turn (there v)) (fnil inc 0)) (:known? v) (update (:turn v) dec))) turned mine)
                :hypotheses (mapv #(cond-> (again %) (:ended %) (update :ended (partial mapv again))) (:hypotheses state)))))))
 
 (defn- sorted-out
   "Goes through the visits once more, each as if it had not been, with all that
   is known from the others. What was taken for two things may be one, or the
-  other way round. As long as that makes all of it less surprising.
+  other way round, see also `joined`. As long as that makes all of it less
+  surprising.
 
   Where an action led to the next visit, it may as well have been a step at the
   same thing. So the guesses go on there, and the next one is held out too."
@@ -593,10 +592,17 @@
                        state (went (assoc (hold (assoc state :after more)) :steps (- all size)) (subvec log from to))]
                    (if (seq more) (recur state to) (dissoc state :after)))))
         ;; the last visit still goes on
-        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj (assoc h :open? true)))))]
-    (loop [state (once (whole state))]
-      (let [other (once (whole state))]
-        (if (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)) (recur other) state)))))
+        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj (assoc h :open? true)))))
+        less? (fn [other state] (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)))
+        settled (fn [state]
+                  (loop [state (once (whole state))]
+                    (let [other (once (whole state))] (if (less? other state) (recur other) state))))]
+    ;; One visit at a time never leaves a thing for another that it is the same
+    ;; as, so all its visits are tried at once
+    (loop [state (settled state)]
+      (if-let [other (some (fn [id] (when-let [one (joined state id)] (let [other (settled one)] (when (less? other state) other)))) (sort (keys (:models state))))]
+        (recur other)
+        state))))
 
 (defn- named-as-before
   "Gives things the names they had: each the one it mostly had `before`, if no
@@ -660,7 +666,7 @@
   ([state action sensed] (observe state action sensed true))
   ([{:keys [moves past] :as state} action sensed learn?]
    (let [followed (if moves (dissoc (follow (assoc state :learn? learn?) action sensed) :learn?) state)
-         followed (if (and moves learn?) (reduce known-after-all followed (distinct (keep #(when-not (:known? %) (:id %)) (subvec (:past followed) (min (count past) (count (:past followed))))))) followed)]
+         followed (if (and moves learn?) (reduce #(or (joined %1 %2) %1) followed (distinct (keep #(when-not (:known? %) (:id %)) (subvec (:past followed) (min (count past) (count (:past followed))))))) followed)]
      (if-not learn?
        (merge followed (select-keys state [:models :past :turned :next :frames :steps]))
        (let [h (first (:hypotheses followed))
