@@ -266,14 +266,16 @@
 (defn- settled
   "Asks for each piece again where it belongs, as if it had not been filed, for
   the frames whether they are one, and how much what is alike is alike. All is
-  filed from nothing as well: what was mixed up does not come apart one by one."
+  filed from nothing as well, and from each in a frame of its own: what was
+  mixed up does not come apart one by one."
   [cost-of level]
   (let [pieces (sort-by (comp str key) (update-vals (:where level) peek))
         pass (fn [level] (joined cost-of (reduce (fn [level [key piece]] (filed cost-of level key piece)) level pieces)))
         same (fn [level] (into #{} (map set) (vals (group-by #(first (get-in level [:where %])) (keys (:where level))))))
         from (fn [level] (loop [level (learned cost-of level) n 0] (let [now (learned cost-of (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
-        [a b] (map from [level (merge level (select-keys (none) [:frames :with :where :size]))])]
-    (if (< (all-surprise cost-of b) (- (all-surprise cost-of a) 1.0e-9)) b a)))
+        empty (merge level (select-keys (none) [:frames :with :where :size]))
+        apart (joined cost-of (learned cost-of (reduce (fn [level [key piece]] (put-in level key :new nil piece)) empty pieces)))]
+    (second (reduce (fn [[best _ :as a] level] (let [cost (double (all-surprise cost-of level))] (if (< cost (- (double best) 1.0e-9)) [cost level] a))) [##Inf level] (map from [level empty apart])))))
 
 ;; ------------------------------------------------------- what stands at a place
 
