@@ -15,6 +15,7 @@
   The action is nil at the first step of a visit, which is all it is told."
   (:require [clojure.string :as str]
             [holon.columns.models :as models]
+            [holon.columns.voting :as voting]
             [holon.rng :as rng]))
 
 (def engines
@@ -88,6 +89,34 @@
         random (fn [_] (rng/next-int! r 4))]
     {:random (rated random) :telling (rated (fn [t] (if-let [a (models/telling t)] (- a 100) (random t)))) :names names}))
 
+(defn voting
+  "How many steps it takes to be 95 % sure of what a known thing is, for 1, 2,
+  .. columns together, with random actions: {columns {:steps :right}}. Each
+  column senses something else at each place, as with sensors at different
+  spots, or of different kinds. After two rounds of learning."
+  [{:keys [things pool noise turned slips untold seed tries most] :or {things 5 pool 30 noise 0 seed 1 tries 60 most 4}}]
+  (let [r (rng/make-rng seed) look #(vec (sort (rng/sample-indices r 150 10)))
+        looks (vec (repeatedly most #(vec (repeatedly pool look))))
+        all (vec (repeatedly things (fn [] (vec (repeatedly most (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool)))))))))
+        sense (fn [thing at] (mapv #(noisy r (%1 (%2 at)) noise) looks thing))
+        go (fn [at a turn] (let [a (if (and slips (< (rng/next-double! r) (double slips))) (rng/next-int! r 4) a) to (mapv + at (ways (mod (+ a turn) 4)))] (if (some #{to} cells) to at)))
+        visit (fn [t thing steps]
+                (let [turn (if turned (rng/next-int! r 4) 0)]
+                  (loop [i 0 at (cells (rng/next-int! r 9)) t (voting/observe t (when untold (actions (rng/next-int! r 4))) (sense thing at))]
+                    (if (= i steps) t (let [a (rng/next-int! r 4) to (go at a turn)] (recur (inc i) to (voting/observe t (actions a) (sense thing to))))))))
+        t (reduce (fn [t i] (visit t (all i) 100)) (voting/columns most) (mapcat (fn [_] (sort-by (fn [_] (rng/next-double! r)) (range things))) (range 2)))
+        still (fn [t] (update t :columns (fn [cs] (mapv #(assoc % :next-fit Long/MAX_VALUE) cs)))) t (still t)
+        names (mapv (fn [thing] (first (voting/recognized (visit t thing 60) 0))) all)
+        starts (vec (repeatedly tries (fn [] [(rng/next-int! r things) (cells (rng/next-int! r 9)) (if turned (rng/next-int! r 4) 0) (vec (repeatedly 60 #(rng/next-int! r 4)))])))
+        ;; the same walks for all, with only the first `n` columns listened to
+        ask (fn [n [i at turn acts]]
+              (loop [steps 0 at at t (voting/observe t nil (sense (all i) at))]
+                (let [[id p] (voting/recognized (assoc t :columns (subvec (:columns t) 0 n)) 0)]
+                  (if (or (<= 0.95 (or p 0.0)) (= steps 60))
+                    [steps (and (some? id) (= id (names i)))]
+                    (let [a (acts steps) to (go at a turn)] (recur (inc steps) to (voting/observe t (actions a) (sense (all i) to))))))))]
+    (into (sorted-map) (for [n [1 2 most]] [n (let [out (mapv #(ask n %) starts)] {:steps (/ (reduce + (map first out)) (double tries)) :right (quot (* 100 (count (filter second out))) tries)})]))))
+
 (def cases
   {"distinct" {} "similar" {:pool 6} "alike" {:pool 3} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}
    ;; nothing tells that it is another thing now, the action before seems to have led there
@@ -99,12 +128,13 @@
 
 (defn -main
   "ENGINE CASE SEED [THINGS EPOCHS STEPS]. Cases can be joined, as in noise+untold.
-  With `asking` as ENGINE, how fast known things are told apart."
+  With `asking` as ENGINE, how fast known things are told apart,
+  with `voting` how fast by 1, 2 and 4 columns."
   [engine which seed & [things epochs steps]]
   (let [start (System/nanoTime)
         config (cond-> (assoc (reduce merge (map cases (str/split which #"\+"))) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)) steps (assoc :steps (parse-long steps)))]
-    (if (= engine "asking")
-      (println "ASKING" which "seed" seed (asking config) "|" (quot (- (System/nanoTime) start) 1000000000) "s")
+    (if-let [ask ({"asking" asking "voting" voting} engine)]
+      (println (str/upper-case engine) which "seed" seed (ask config) "|" (quot (- (System/nanoTime) start) 1000000000) "s")
       (println "OBJECTS" engine which "seed" seed "| known % / steps until / foretold %, per epoch"
              (let [{:keys [epochs state]} (run (engines engine) config)] [epochs (when-let [outline (:outline (engines engine))] (outline state))])
              "|" (quot (- (System/nanoTime) start) 1000000000) "s"))))
