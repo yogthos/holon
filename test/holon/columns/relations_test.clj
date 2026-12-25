@@ -46,12 +46,13 @@
 
 (deftest what-is-least-surprising-decides
   (let [ranked [[[1 2] -1.0] [[1 3] -2.0] [[2 4] -3.0]] truth (relations/grid [1 2 3 4] [[1 3] [2 4]])
-        surprise (fn [grid] (cond (= grid truth) 0.0 (= grid (relations/grid [1 2 3 4] [[1 3]])) 50.0 :else 100.0))]
+        surprise (fn [grid] (cond (= grid truth) 0.0 (= grid (relations/grid [1 2 3 4] [[1 3]])) 50.0 (= grid (relations/grid [1 2 3 4] [])) 150.0 :else 100.0))]
     (is (= (relations/grid [1 2 3 4] [[1 2]]) (first (relations/search (take 1 ranked) [1 2 3 4] surprise))))
     (is (= truth (first (relations/search (rest ranked) [1 2 3 4] surprise))))
     (is (nil? (first (relations/search [] [1 2] surprise))))))
 
 (deftest an-action-that-moves-nothing-is-not-on-the-grid
   (let [truth (relations/grid [1 2 3] [[1 2] [3]]) surprise (fn [grid] (if (= grid truth) 0.0 (* 50.0 (count grid))))]
-    (doseq [ranked [[[[3] 1.0] [[1 2] 0.5]] [[[1 2] 1.0] [[3] 0.5]]]]
+    ;; a door that is opened and closed by the same action leads back when that is done twice
+    (doseq [ranked [[[[3] 1.0] [[1 2] 0.5]] [[[1 2] 1.0] [[3] 0.5]] [[[1 2] 1.0] [[3 3] 0.5]]]]
       (is (= truth (first (relations/search ranked [1 2 3] surprise)))))))

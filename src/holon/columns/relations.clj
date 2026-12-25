@@ -28,22 +28,26 @@
   (* (double (count word)) (Math/log (double (count actions)))))
 
 (defn ranked
-  "The relations that may hold, the best first: words that led back more
-  often than words as long as they did, less what it takes to name them. That is no proof, where many places
-  look the same it hardly shows. It only tells what to try first. `actions`
-  are those that led to each name, nil where nothing is known about how the
-  agent got there. [[word how much more it explains than it takes to
-  name it], ..]."
+  "The relations that may hold, the best first: words that led back more often
+  than words as long as they did, less what it takes to name them. That is no
+  proof, where many places look the same it hardly shows. It only tells what to
+  try first. So all that is said about one action or two is on the list, last
+  what did not lead back more often: there are few of them, and what is left
+  out here is never found. `actions` are those that led to each name, nil where
+  nothing is known about how the agent got there. [[word how much more it
+  explains than it takes to name it], ..]."
   [names actions]
-  (let [tally (words names actions 3) all (set (remove nil? actions))
-        base (reduce (fn [base [word [back tried]]] (update base (count word) (fn [[b t]] [(+ (long back) (long (or b 0))) (+ (long tried) (long (or t 0)))]))) {} tally)]
-    (->> tally
+  (let [tally (words names actions 3) all (vec (sort (distinct (remove nil? actions))))
+        base (reduce (fn [base [word [back tried]]] (update base (count word) (fn [[b t]] [(+ (long back) (long (or b 0))) (+ (long tried) (long (or t 0)))]))) {} tally)
+        few (concat (map vector all) (for [i (range (count all)) j (range (inc (long i)) (count all))] [(all i) (all j)]))]
+    (->> (merge (zipmap few (repeat [0 0])) tally)
          (keep (fn [[word [back tried]]]
-                 (let [[b t] (base (count word)) usual (/ (+ 0.5 (double b)) (+ 1.0 (double t))) back (double back) tried (double tried)
+                 (let [[b t] (get base (count word) [0 0]) usual (/ (+ 0.5 (double b)) (+ 1.0 (double t))) back (double back) tried (double tried)
                        ;; came back at a rate of its own, against at the usual one
-                       gain (- (double (fe/log-evidence-of back tried 0.5 0.5)) (+ (* back (Math/log usual)) (* (- tried back) (Math/log (- 1.0 usual)))))]
-                   (when (< usual (/ back tried)) [word (- gain (named word all))]))))
-         (sort-by (comp - second)) vec)))
+                       gain (- (double (fe/log-evidence-of back tried 0.5 0.5)) (+ (* back (Math/log usual)) (* (- tried back) (Math/log (- 1.0 usual)))))
+                       more? (< (* usual tried) back)]
+                   (when (or more? (<= (count word) 2)) [word (- (if more? gain (- (Math/abs gain))) (named word all))]))))
+         (sort-by (fn [[word gain]] [(- (double gain)) word])) vec)))
 
 (defn grid
   "How each action moves if these relations hold: {action coordinates}, without
@@ -67,17 +71,23 @@
                           (when-not (every? zero? v) [(actions i) v]))))
           (range n))))
 
+(defn- alone?
+  "Whether a relation is about one action alone. It says that this moves
+  nothing: what leads back when it is done again did not lead on."
+  [word]
+  (apply = word))
+
 (defn- stills?
   "Whether a relation would leave an action nowhere to go that moved so far,
   without saying just that."
   [word before after]
-  (and (< 1 (count word)) (< (count after) (count before))))
+  (and (not (alone? word)) (< (count after) (count before))))
 
 (defn- taken
   "Takes one relation after the other and keeps it if that helps by more than
   it takes to name it: [cost moves]."
   [relations actions surprise]
-  (loop [[word & more] relations held [] best ##Inf]
+  (loop [[word & more] relations held [] best (if (seq relations) (double (surprise (grid actions []))) ##Inf)]
     (if (nil? word)
       [best (when (seq held) (grid actions held))]
       (let [with (conj held word) before (grid actions held) after (grid actions with)]
@@ -92,7 +102,9 @@
   an action nowhere to go is not taken, unless it says just that.
 
   Once it is said that an action moves nothing, that keeps out what ties it to
-  others, and the other way round. So it is tried first as well as last."
+  others, and the other way round. So it is tried before what ties two as well
+  as after it. What ties three comes last: it can say in a roundabout way what
+  is not so, as that a door is half a step."
   [ranked actions surprise]
-  (let [relations (map first ranked) alone? #(= 1 (count %))]
-    (distinct (keep second (sort-by first (map #(taken (sort-by % relations) actions surprise) [(complement alone?) alone?]))))))
+  (let [relations (map first ranked) order (fn [alone] #(if (alone? %) alone (count %)))]
+    (distinct (keep second (sort-by first (map #(taken (sort-by (order %) relations) actions surprise) [1 2.5]))))))

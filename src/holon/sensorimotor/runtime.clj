@@ -31,7 +31,8 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.spacetime :as spacetime]
-            [holon.columns.frame-tracker :as frame-tracker]
+            [holon.columns.atlas :as atlas]
+            [holon.columns.models :as models]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
             [holon.columns.sensory-regions :as regions]
@@ -686,7 +687,7 @@
   (when-let [tracker (:frame-tracker ctx)]
     (let [index (into {} (for [a (range (long (:actions model)))]
                            [(vec (sm/decode-joint-action action-space (long a))) a]))]
-      (frame-plan/outlook (:frame-outcomes ctx) (frame-tracker/chart tracker)
+      (frame-plan/outlook (:frame-outcomes ctx) (atlas/chart tracker)
                           model opts (comp index vec)))))
 
 (defn- standard-decision [action-space descriptor config ctx]
@@ -1012,7 +1013,7 @@
      :reference-frames-fn (ctx -> all frames we are in, from the smallest to
      the largest, or nil if unknown; what was learned in a frame is
      consolidated when it is left, while the frames around it stay as they
-     are; the default are the frames found by :initial {:frame-tracker (frame-tracker/make-tracker ...)}, which
+     are; the default are the frames found by :initial {:frame-tracker holon.columns.models/nothing}, which
      maps frames from actions and sensed features alone; its :minicolumns
      is the width of the feature space),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
@@ -1370,13 +1371,6 @@
                             :steps (vec steps))))
                item)]
     (consolidation/enqueue-realized! state item)))
-
-(defn- frames-of
-  "All frames the agent is in, from the smallest to the largest. While it knows
-  the map but not the place, they are the ones it was in `before`."
-  [{:keys [frame] :as tracker} before]
-  (or (frame-tracker/whereabouts tracker)
-      (when frame (if (some #{[frame]} before) before [[frame]]))))
 
 (defn- left?
   "Whether `trajectory` is from a frame that is not one of `frames`, those the
@@ -1895,7 +1889,7 @@
         lasting (when frame-tracker
                   (features/lasting (get-in runtime [::config :feature-space]) features))]
     [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))
-     (some-> frame-tracker (frame-tracker/observe action-vector lasting learn?))
+     (some-> frame-tracker (models/observe action-vector lasting learn?))
      (cond-> frame-outcomes
        (and frame-tracker learn?) (frame-plan/observe lasting outcome))]))
 
@@ -2031,7 +2025,7 @@
         ;; depends on where the agent came from.
         lasting (when (:frame-tracker runtime) (features/lasting space features))
         frame-tracker' (some-> (:frame-tracker runtime)
-                               (frame-tracker/observe (:prev-action runtime) lasting
+                               (models/observe (:prev-action runtime) lasting
                                                       (learning? ecfg)))
         frame-outcomes' (when frame-tracker'
                           (cond-> (or (:frame-outcomes runtime) (frame-plan/make-outcomes))
@@ -2041,7 +2035,7 @@
         ctx1 (cond-> ctx1
                frame-tracker' (assoc :frame-tracker frame-tracker'
                                      :frame-outcomes frame-outcomes'
-                                     :reference-frames (frames-of frame-tracker' (:reference-frames runtime))))
+                                     :reference-frames (atlas/whereabouts frame-tracker')))
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (tm/with-code-share (:htm runtime) code-share)
                                  ctx1))
