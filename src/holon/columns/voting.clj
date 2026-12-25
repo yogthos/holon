@@ -54,17 +54,18 @@
 
 (defn observe
   "All columns are moved by the same action, and each has a sensation of its
-  own."
-  [{:keys [columns] :as state} action sensations]
-  (let [columns (mapv #(models/observe %1 action %2) columns sensations)
-        ;; what is held for good only changes when something was left or sorted out
-        stamp (mapv (juxt #(count (:past %)) :next-fit) columns)]
-    (if (= stamp (:held state))
-      (assoc state :columns columns)
-      (let [held (mapv #(delay (held %)) columns) n (range (count columns))]
-        {:columns columns :held stamp
-         ;; worked out when it is asked for
-         :meant (into {} (for [a n b n :when (not= a b)] [[a b] (delay (meaning @(held a) @(held b)))]))}))))
+  own. Without `learn?` they know no more than before afterwards."
+  ([state action sensations] (observe state action sensations true))
+  ([{:keys [columns] :as state} action sensations learn?]
+   (let [columns (mapv #(models/observe %1 action %2 learn?) columns sensations)
+         ;; what is held for good only changes when something was left or sorted out
+         stamp (mapv (juxt #(count (:past %)) :next-fit) columns)]
+     (if (= stamp (:held state))
+       (assoc state :columns columns)
+       (let [held (mapv #(delay (held %)) columns) n (range (count columns))]
+         {:columns columns :held stamp
+          ;; worked out when it is asked for
+          :meant (into {} (for [a n b n :when (not= a b)] [[a b] (delay (meaning @(held a) @(held b)))]))})))))
 
 (defn- share
   "How likely `b` is given `a`, falling back on `usual`."

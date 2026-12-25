@@ -31,7 +31,8 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.spacetime :as spacetime]
-            [holon.columns.frame-tracker :as frame-tracker]
+            [holon.columns.atlas :as atlas]
+            [holon.columns.models :as models]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
             [holon.columns.sensory-regions :as regions]
@@ -686,7 +687,7 @@
   (when-let [tracker (:frame-tracker ctx)]
     (let [index (into {} (for [a (range (long (:actions model)))]
                            [(vec (sm/decode-joint-action action-space (long a))) a]))]
-      (frame-plan/outlook (:frame-outcomes ctx) (frame-tracker/chart tracker)
+      (frame-plan/outlook (:frame-outcomes ctx) (atlas/chart tracker)
                           model opts (comp index vec)))))
 
 (defn- standard-decision [action-space descriptor config ctx]
@@ -1375,7 +1376,7 @@
   "All frames the agent is in, from the smallest to the largest. While it knows
   the map but not the place, they are the ones it was in `before`."
   [{:keys [frame] :as tracker} before]
-  (or (frame-tracker/whereabouts tracker)
+  (or (atlas/whereabouts tracker)
       (when frame (if (some #{[frame]} before) before [[frame]]))))
 
 (defn- left?
@@ -1895,7 +1896,7 @@
         lasting (when frame-tracker
                   (features/lasting (get-in runtime [::config :feature-space]) features))]
     [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))
-     (some-> frame-tracker (frame-tracker/observe action-vector lasting learn?))
+     (some-> frame-tracker (models/observe action-vector lasting learn?))
      (cond-> frame-outcomes
        (and frame-tracker learn?) (frame-plan/observe lasting outcome))]))
 
@@ -2031,7 +2032,7 @@
         ;; depends on where the agent came from.
         lasting (when (:frame-tracker runtime) (features/lasting space features))
         frame-tracker' (some-> (:frame-tracker runtime)
-                               (frame-tracker/observe (:prev-action runtime) lasting
+                               (models/observe (:prev-action runtime) lasting
                                                       (learning? ecfg)))
         frame-outcomes' (when frame-tracker'
                           (cond-> (or (:frame-outcomes runtime) (frame-plan/make-outcomes))

@@ -70,3 +70,9 @@
     (println "  doors" right)
     (is (= 24 (count (:places (:model (first (:hypotheses state)))))) "two rooms are one map")
     (is (sure? right))))
+
+(deftest what-moves-nothing-is-not-taken-for-a-fresh-start
+  ;; both have no place on the grid, and were counted as one way
+  (let [turn {:a :a} from {:id 0 :turn turn :path [{:at [0.0]}]} way (ns-resolve 'holon.columns.models 'way)]
+    (is (= [0 [0.0] :e] (way from :e)))
+    (is (= [0 [0.0] nil] (way from nil)))))
