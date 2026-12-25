@@ -70,21 +70,21 @@
   two rounds of learning. Both start at the same places."
   [{:keys [things pool noise turned seed tries] :or {things 5 pool 30 noise 0 seed 1 tries 60}}]
   (let [{:keys [state looks all]} (run (engines "models") {:things things :pool pool :noise noise :turned turned :seed seed :steps 100 :epochs 2})
-        ;; only what is known by now counts, nothing is sorted out anew meanwhile
-        state (assoc state :next-fit Long/MAX_VALUE)
+        ;; only what is known by now counts
+        look (fn [t action sensed] (models/observe t action sensed false))
         r (rng/make-rng (+ 1000 (long seed))) sense (fn [thing at] (noisy r (looks (thing at)) noise))
         go (fn [thing at a turn] (let [to (mapv + at (ways (mod (+ a turn) 4)))] (if (thing to) to at)))
         ;; the name each thing got, from a long look at it
-        names (mapv (fn [thing] (loop [i 0 at [1 1] t (models/observe state nil (sense thing [1 1]))]
-                                  (if (= i 60) (first (models/recognized t)) (let [a (rng/next-int! r 4) to (go thing at a 0)] (recur (inc i) to (models/observe t (actions a) (sense thing to)))))))
+        names (mapv (fn [thing] (loop [i 0 at [1 1] t (look state nil (sense thing [1 1]))]
+                                  (if (= i 60) (first (models/recognized t)) (let [a (rng/next-int! r 4) to (go thing at a 0)] (recur (inc i) to (look t (actions a) (sense thing to)))))))
                     all)
         starts (vec (repeatedly tries (fn [] [(rng/next-int! r things) (cells (rng/next-int! r (count cells))) (if turned (rng/next-int! r 4) 0)])))
         ask (fn [choose [i at turn]]
-              (loop [steps 0 at at t (models/observe state nil (sense (all i) at))]
+              (loop [steps 0 at at t (look state nil (sense (all i) at))]
                 (let [[id p] (models/recognized t)]
                   (if (or (<= 0.95 (or p 0.0)) (= steps 60))
                     [steps (and (some? id) (= id (names i)))]
-                    (let [a (choose t) to (go (all i) at a turn)] (recur (inc steps) to (models/observe t (actions a) (sense (all i) to))))))))
+                    (let [a (choose t) to (go (all i) at a turn)] (recur (inc steps) to (look t (actions a) (sense (all i) to))))))))
         rated (fn [choose] (let [out (mapv #(ask choose %) starts)] {:steps (/ (reduce + (map first out)) (double tries)) :right (quot (* 100 (count (filter second out))) tries)}))
         random (fn [_] (rng/next-int! r 4))]
     {:random (rated random) :telling (rated (fn [t] (if-let [a (models/telling t)] (- a 100) (random t)))) :names names}))
@@ -100,21 +100,20 @@
         all (vec (repeatedly things (fn [] (vec (repeatedly most (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool)))))))))
         sense (fn [thing at] (mapv #(noisy r (%1 (%2 at)) noise) looks thing))
         go (fn [at a turn] (let [a (if (and slips (< (rng/next-double! r) (double slips))) (rng/next-int! r 4) a) to (mapv + at (ways (mod (+ a turn) 4)))] (if (some #{to} cells) to at)))
-        visit (fn [t thing steps]
-                (let [turn (if turned (rng/next-int! r 4) 0)]
-                  (loop [i 0 at (cells (rng/next-int! r 9)) t (voting/observe t (when untold (actions (rng/next-int! r 4))) (sense thing at))]
-                    (if (= i steps) t (let [a (rng/next-int! r 4) to (go at a turn)] (recur (inc i) to (voting/observe t (actions a) (sense thing to))))))))
-        t (reduce (fn [t i] (visit t (all i) 100)) (voting/columns most) (mapcat (fn [_] (sort-by (fn [_] (rng/next-double! r)) (range things))) (range 2)))
-        still (fn [t] (update t :columns (fn [cs] (mapv #(assoc % :next-fit Long/MAX_VALUE) cs)))) t (still t)
-        names (mapv (fn [thing] (first (voting/recognized (visit t thing 60) 0))) all)
+        visit (fn [t thing steps learn?]
+                (let [turn (if turned (rng/next-int! r 4) 0) sense-it #(voting/observe %1 %2 %3 learn?)]
+                  (loop [i 0 at (cells (rng/next-int! r 9)) t (sense-it t (when untold (actions (rng/next-int! r 4))) (sense thing at))]
+                    (if (= i steps) t (let [a (rng/next-int! r 4) to (go at a turn)] (recur (inc i) to (sense-it t (actions a) (sense thing to))))))))
+        t (reduce (fn [t i] (visit t (all i) 100 true)) (voting/columns most) (mapcat (fn [_] (sort-by (fn [_] (rng/next-double! r)) (range things))) (range 2)))
+        names (mapv (fn [thing] (first (voting/recognized (visit t thing 60 false) 0))) all)
         starts (vec (repeatedly tries (fn [] [(rng/next-int! r things) (cells (rng/next-int! r 9)) (if turned (rng/next-int! r 4) 0) (vec (repeatedly 60 #(rng/next-int! r 4)))])))
         ;; the same walks for all, with only the first `n` columns listened to
         ask (fn [n [i at turn acts]]
-              (loop [steps 0 at at t (voting/observe t nil (sense (all i) at))]
+              (loop [steps 0 at at t (voting/observe t nil (sense (all i) at) false)]
                 (let [[id p] (voting/recognized (assoc t :columns (subvec (:columns t) 0 n)) 0)]
                   (if (or (<= 0.95 (or p 0.0)) (= steps 60))
                     [steps (and (some? id) (= id (names i)))]
-                    (let [a (acts steps) to (go at a turn)] (recur (inc steps) to (voting/observe t (actions a) (sense (all i) to))))))))]
+                    (let [a (acts steps) to (go at a turn)] (recur (inc steps) to (voting/observe t (actions a) (sense (all i) to) false)))))))]
     (into (sorted-map) (for [n [1 2 most]] [n (let [out (mapv #(ask n %) starts)] {:steps (/ (reduce + (map first out)) (double tries)) :right (quot (* 100 (count (filter second out))) tries)})]))))
 
 (def cases

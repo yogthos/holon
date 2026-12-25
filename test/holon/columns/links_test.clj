@@ -54,10 +54,15 @@
 (defn- sure? [right] (every? (fn [[_ [_ wrong no-idea]]] (and (<= wrong 1) (<= no-idea 4))) right))
 
 (deftest stairs-lead-to-another-map
-  (let [{:keys [right]} (wander (partial inside :stairs) 5 600)]
+  (let [{:keys [right state]} (wander (partial inside :stairs) 16 600)]
     (println "  stairs" right)
     (is (= 4 (count right)) "it went both ways")
+    (is (= [9 12] (:places (models/outline state))) "each room is a map of its own")
     (is (sure? right))))
+
+(deftest rooms-that-were-mixed-up-are-sorted-out
+  ;; one was laid over the other here, until all was gone through at step 512
+  (is (= [9 12] (:places (models/outline (:state (wander (partial inside :stairs) 5 600)))))))
 
 (deftest a-call-is-no-other-than-stairs
   (let [{:keys [right state]} (wander (partial inside :call) 17 600)]
@@ -70,3 +75,9 @@
     (println "  doors" right)
     (is (= 24 (count (:places (:model (first (:hypotheses state)))))) "two rooms are one map")
     (is (sure? right))))
+
+(deftest what-moves-nothing-is-not-taken-for-a-fresh-start
+  ;; both have no place on the grid, and were counted as one way
+  (let [turn {:a :a} from {:id 0 :turn turn :path [{:at [0.0]}]} way (ns-resolve 'holon.columns.models 'way)]
+    (is (= [0 [0.0] :e] (way from :e)))
+    (is (= [0 [0.0] nil] (way from nil)))))
