@@ -352,6 +352,27 @@
     (cond-> (if (zero? (long (:visits model))) (update state :models dissoc id) (assoc-in state [:models id] model))
       known? (update-in [:turned turn] dec))))
 
+(defn- drawn
+  "The model of a thing as these visits to it showed it."
+  [visits]
+  (reduce (fn [model {:keys [at look wall slip? from change]}]
+            (let [[way i] wall tally #(update (or % [0 0]) i inc)]
+              (cond-> (update-in model [:places at look] (fnil inc 0))
+                wall (update-in [:walls way] tally)
+                from (update-in [:ways from] tally)
+                change (update-in [:changes change look] (fnil inc 0))
+                slip? (update :slips inc))))
+          {:places {} :walls {} :visits (count visits) :slips 0} (mapcat :path visits)))
+
+(defn- renamed
+  "The state had each visit been to the thing that `named` says, for all visits
+  to `id`. The one that is still `:open?` is not part of a model yet."
+  [{:keys [past after] :as state} id named]
+  (let [rename (fn [visit] (if (= id (:id visit)) (assoc visit :id (named visit)) visit)) past (mapv rename past) after (map rename after)
+        now (group-by :id (remove :open? (concat past after))) ids (distinct (map named (filter #(= id (:id %)) (concat (:past state) (:after state)))))]
+    (assoc state :past past :after after :next (reduce max (:next state) (map inc ids))
+           :models (into (dissoc (:models state) id) (keep #(when-let [visits (now %)] [% (drawn visits)])) ids))))
+
 (defn- apart
   "Places no visit leads between are not on one map. If the visits to a thing
   fall into groups that share no place, each group was to a thing of its own.
@@ -364,20 +385,91 @@
                        [] (filter #(and (= id (:id %)) (not (:open? %))) (concat past after)))]
     (if (< (count groups) 2)
       state
-      (let [ids (into [id] (range next (+ (long next) (dec (count groups))))) named (map vector ids groups)
-            rename (fn [visit] (if (= id (:id visit)) (assoc visit :id (or (some (fn [[id places]] (when (some places (map :at (:path visit))) id)) named) id)) visit))
-            past (mapv rename past) after (map rename after) {:keys [places walls ways changes]} (models id) of (fn [m on] (into {} (filter #(on (first (key %)))) m))]
-        (assoc state :past past :after after :next (+ (long next) (dec (count groups)))
-               :models (reduce (fn [models [id on]]
-                                 (let [mine (filter #(and (= id (:id %)) (not (:open? %))) (concat past after))]
-                                   (assoc models id {:places (into {} (filter #(on (key %))) places) :walls (of walls on) :ways (of ways on) :changes (of changes on)
-                                                     :visits (count mine) :slips (count (filter :slip? (mapcat :path mine)))})))
-                               (dissoc models id) named))))))
+      (let [named (map vector (cons id (iterate inc next)) groups)]
+        (renamed state id (fn [{:keys [path]}] (or (some (fn [[id places]] (when (some places (map :at path)) id)) named) id)))))))
+
+(defn- mixture
+  "How surprising it is which of its looks a place shows, all times together."
+  ^double [names]
+  (let [n (double (reduce + 0 (vals names)))] (reduce (fn [s c] (- (double s) (* (double c) (Math/log (/ (double c) n))))) 0.0 (vals names))))
+
+(defn- splits
+  "Each thing taken for two, where visits to it differ most, those that differ
+  most first: [what is tried, the state then]. It is where the same led to this
+  in one visit and to that in another: to get to a place, or to do something
+  there while it showed a look."
+  [{:keys [models past next] :as state}]
+  (let [came (fn [{:keys [path]}] (into {} (keep (fn [[on entries]] (let [looks (distinct (map :look entries))] (when (= 1 (count looks)) [on (first looks)]))))
+                                        (group-by #(or (:change %) [(:at %)]) path)))]
+    (->> (keys models)
+         (keep (fn [id]
+                 (let [mixed (for [[on looks] (update-vals (group-by first (mapcat came (filter #(and (= id (:id %)) (not (:open? %))) past))) #(frequencies (map second %))) :when (< 1 (count looks))]
+                               [(mixture looks) on (key (apply max-key val (sort-by key looks)))])]
+                   (when (seq mixed)
+                     (let [[much on usual] (last (sort-by first mixed))]
+                       [much [[:split id on usual] (renamed state id #(if (and (not (:open? %)) (not= usual (get (came %) on usual))) next id))]])))))
+         (sort-by (comp - first)) (map second))))
+
+(defn- stitched
+  "The state with visits made one where the second only goes on with the first:
+  it starts where the action that led there leads to on the same map."
+  [{:keys [past moves] :as state}]
+  (let [goes-on (fn [done {:keys [id turn came path] :as visit}]
+                  (let [before (peek done) at (:at (first path)) {was :at shown :look} (peek (:path before)) a (get turn came)
+                        i (when (and came before (= [id turn] [(:id before) (:turn before)]))
+                            (cond (= at was) 0 (and a (= at (mapv + was (moves a)))) 1))]
+                    (if-not i
+                      (conj done visit)
+                      (conj (pop done)
+                            (assoc before :open? (:open? visit)
+                                   :path (-> (:path before)
+                                             (conj (assoc (first path) :wall (when a [[was a] i]) :from (when a [was shown a]) :change (when (zero? (long i)) [at shown (or a came)])))
+                                             (into (rest path))))))))
+        now (reduce goes-on [] past)]
+    (if (= (count now) (count past))
+      state
+      (reduce (fn [state id] (renamed state id (constantly id)))
+              (assoc state :past now :models {} :turned (frequencies (map :turn (filter #(and (:known? %) (not (:open? %))) now))))
+              (distinct (map :id now))))))
+
+(defn- joins
+  "What was taken for a way into something else taken for a step to the next
+  place, for each kind of such ways, those gone most first: all that lead from
+  one map to another one laid over it the same way, or to elsewhere on the same.
+  Either what came after was at the thing before, or the other way round. That
+  saves the price of the ways. What costs more than that, as places would show
+  now this and now that, is left out. Gives [what is tried, the state then]."
+  [{:keys [models past moves log] :as state}]
+  (let [kind (fn [a {:keys [came turn] :as b}]
+               (when (and came (= turn (:turn a)) (models (:id a)) (models (:id b)))
+                 (let [was (:at (peek (:path a))) step (moves (get turn came))] [(:id a) (:id b) (mapv - (if step (mapv + was step) was) (:at (first (:path b))))])))
+        laid (fn [visit id by]
+               (let [on #(mapv + % by) move #(when % (update % 0 on))]
+                 (assoc visit :id id :known? true
+                        :path (mapv #(-> % (update :at on) (update :wall (fn [w] (when w (update w 0 move)))) (update :from move) (update :change move)) (:path visit)))))
+        ;; each goes on where the one before is by now
+        along (fn [wanted visits kind by-of]
+                (first (reduce (fn [[done before by] visit]
+                                 (if (and before (= wanted (kind before visit)))
+                                   (let [by (mapv + by (by-of wanted))] [(conj done (laid visit (:id (peek done)) by)) visit by])
+                                   [(conj done visit) visit (mapv (constantly 0.0) (peek wanted))]))
+                               [[] nil nil] visits)))
+        mixed (fn [state] (reduce + 0.0 (mapcat #(map mixture (vals (:places %))) (vals (:models state))))) now (double (mixed state))]
+    (for [[wanted n] (sort-by (fn [[kind n]] [(- (long n)) kind]) (frequencies (keep (fn [[a b]] (kind a b)) (partition 2 1 past))))
+          [way past] [[:on (along wanted past kind peek)]
+                      [:back (vec (rseq (along wanted (rseq past) #(kind %2 %1) #(mapv - (peek %)))))]]
+          :let [joined (stitched (assoc state :past past))]
+          :when (< (- (double (mixed joined)) now) (* (double n) (cost (never (count log)))))]
+      [[way wanted] joined])))
 
 (defn- sorted-out
   "Goes through the visits once more, each as if it had not been, with all that
   is known from the others. What was taken for two things may be one, or the
-  other way round. As long as that makes all of it less surprising."
+  other way round. As long as that makes all of it less surprising.
+
+  No visit alone gains by leaving what was mixed up of two things, so each
+  thing is tried as two as well, and what led elsewhere as a step on the same
+  map (split and merge as in Jain and Neal 2004)."
   [{:keys [log] :as state}]
   (let [all (count log)
         ended (fn [state] (if-let [h (first (:hypotheses state))] (known-by state h) state))
@@ -391,10 +483,19 @@
                      (let [seen (ended seen)] (recur seen more to (:past seen)))
                      (dissoc seen :after)))))
         ;; the last visit still goes on
-        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj (assoc h :open? true)))))]
-    (loop [state (once (whole state))]
-      (let [other (once (whole state))]
-        (if (< (double (:surprise other)) (- (double (:surprise state)) 1.0e-6)) (recur other) state)))))
+        whole (fn [state] (let [h (first (:hypotheses state))] (-> (reduce (fn [state h] (left (assoc state :hypotheses [h]))) state (:ended h)) (update :past conj (assoc h :open? true)))))
+        less? (fn [a b] (< (double (:surprise a)) (- (double (:surprise b)) 1.0e-6)))
+        settled (fn [state] (loop [state (once state)] (let [other (once (whole state))] (if (less? other state) (recur other) state))))]
+    ;; one time through tells whether a try is any good, and one that was not
+    ;; is not made again
+    (loop [state (settled (whole state)) better? false refused #{}]
+      (let [now (whole state)
+            [other refused] (reduce (fn [[_ refused] [what other]]
+                                      (if (refused what)
+                                        [nil refused]
+                                        (let [other (once other)] (if (less? other state) (reduced [other refused]) [nil (conj refused what)]))))
+                                    [nil refused] (concat (joins now) (splits now)))]
+        (cond other (recur other true refused) better? (settled now) :else state)))))
 
 (defn- named-as-before
   "Gives things the names they had: each the one it mostly had `before`, if no
