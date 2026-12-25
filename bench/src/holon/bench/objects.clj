@@ -52,7 +52,7 @@
         all (vec (repeatedly things (fn [] (zipmap cells (repeatedly #(rng/next-int! r pool))))))]
     (loop [epoch 0 t (make) out []]
       (if (= epoch epochs)
-        {:epochs out :state t}
+        {:epochs out :state t :looks looks :all all}
         (let [setup {:r r :noise noise :turned turned :untold untold :steps steps :looks (if (and repainted (= epoch (dec epochs))) others looks)}
               [t visits] (reduce (fn [[t visits] i] (let [[t v] (visit engine t (all i) setup)] [t (conj visits v)]))
                                  [t []] (sort-by (fn [_] (rng/next-double! r)) (range things)))]
@@ -61,16 +61,42 @@
                             (nth (sort (map :after visits)) (quot things 2))
                             (quot (* 100 (reduce + (map :right visits))) (* things steps))])))))))
 
+(defn asking
+  "How many steps it takes to be 95 % sure of what a known thing is, with
+  random actions and with those that tell most: {way {:steps :right}}. After
+  two rounds of learning. Both start at the same places."
+  [{:keys [things pool noise turned seed tries] :or {things 5 pool 30 noise 0 seed 1 tries 60}}]
+  (let [{:keys [state looks all]} (run (engines "models") {:things things :pool pool :noise noise :turned turned :seed seed :steps 100 :epochs 2})
+        r (rng/make-rng (+ 1000 (long seed))) sense (fn [thing at] (noisy r (looks (thing at)) noise))
+        go (fn [thing at a turn] (let [to (mapv + at (ways (mod (+ a turn) 4)))] (if (thing to) to at)))
+        ;; the name each thing got, from a long look at it
+        names (mapv (fn [thing] (loop [i 0 at [1 1] t (models/observe state nil (sense thing [1 1]))]
+                                  (if (= i 60) (first (models/recognized t)) (let [a (rng/next-int! r 4) to (go thing at a 0)] (recur (inc i) to (models/observe t (actions a) (sense thing to)))))))
+                    all)
+        starts (vec (repeatedly tries (fn [] [(rng/next-int! r things) (cells (rng/next-int! r (count cells))) (if turned (rng/next-int! r 4) 0)])))
+        ask (fn [choose [i at turn]]
+              (loop [steps 0 at at t (models/observe state nil (sense (all i) at))]
+                (let [[id p] (models/recognized t)]
+                  (if (or (<= 0.95 (or p 0.0)) (= steps 60))
+                    [steps (and (some? id) (= id (names i)))]
+                    (let [a (choose t) to (go (all i) at a turn)] (recur (inc steps) to (models/observe t (actions a) (sense (all i) to))))))))
+        rated (fn [choose] (let [out (mapv #(ask choose %) starts)] {:steps (/ (reduce + (map first out)) (double tries)) :right (quot (* 100 (count (filter second out))) tries)}))
+        random (fn [_] (rng/next-int! r 4))]
+    {:random (rated random) :telling (rated (fn [t] (if-let [a (models/telling t)] (- a 100) (random t)))) :names names}))
+
 (def cases
-  {"distinct" {} "similar" {:pool 6} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}
+  {"distinct" {} "similar" {:pool 6} "alike" {:pool 3} "noise" {:noise 2} "turned" {:turned true} "repainted" {:repainted true}
    ;; nothing tells that it is another thing now, the action before seems to have led there
    "untold" {:untold true}})
 
 (defn -main
-  "ENGINE CASE SEED [THINGS EPOCHS STEPS]. Cases can be joined, as in noise+untold."
+  "ENGINE CASE SEED [THINGS EPOCHS STEPS]. Cases can be joined, as in noise+untold.
+  With `asking` as ENGINE, how fast known things are told apart."
   [engine which seed & [things epochs steps]]
   (let [start (System/nanoTime)
         config (cond-> (assoc (reduce merge (map cases (str/split which #"\+"))) :seed (parse-long seed)) things (assoc :things (parse-long things)) epochs (assoc :epochs (parse-long epochs)) steps (assoc :steps (parse-long steps)))]
-    (println "OBJECTS" engine which "seed" seed "| known % / steps until / foretold %, per epoch"
+    (if (= engine "asking")
+      (println "ASKING" which "seed" seed (asking config) "|" (quot (- (System/nanoTime) start) 1000000000) "s")
+      (println "OBJECTS" engine which "seed" seed "| known % / steps until / foretold %, per epoch"
              (let [{:keys [epochs state]} (run (engines engine) config)] [epochs (when-let [outline (:outline (engines engine))] (outline state))])
-             "|" (quot (- (System/nanoTime) start) 1000000000) "s")))
+             "|" (quot (- (System/nanoTime) start) 1000000000) "s"))))
