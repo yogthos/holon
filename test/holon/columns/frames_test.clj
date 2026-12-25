@@ -8,8 +8,7 @@
 
 (def ^:private walk {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]})
 
-;; the grid and the looks are given for now
-(defn- nothing [& looks] (assoc models/nothing :moves walk :looks (reduce (fn [known look] (nth (iterate #(first (looks/learn % look)) known) 3)) looks/nothing (distinct (apply concat looks)))))
+(defn- nothing [& _] models/nothing)
 
 (defn- lived
   "The state after random `steps` in `places` {place look}. At `spot`, :use
