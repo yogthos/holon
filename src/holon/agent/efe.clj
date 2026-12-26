@@ -361,11 +361,12 @@
 (defn- outlook-candidate
   "Score an action by what the map of the current frame says. It replaces the
   continuation of the state table, and also the first step if the map knows
-  where the action leads."
+  where the action leads. On the map every action takes one step, in what it
+  costs and in what follows it, so none is taken for longer here."
   [ctx a]
   (let [{:keys [here actions]} (:outlook (:opts ctx))
         {mapped :step ahead :ahead} (get actions a)
-        step (cond-> (root-step ctx a)
+        step (cond-> (root-step (update ctx :opts dissoc :root-action-durations) a)
                mapped (merge (select-keys mapped [:terms :outcome-dist :method :fallback?])))]
     (vswap! (:evaluated ctx) inc)
     (build-candidate ctx a step {:total (or ahead here) :steps [] :sequence [] :evaluated 0})))

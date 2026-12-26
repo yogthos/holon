@@ -385,6 +385,18 @@
     (let [{:keys [efes]} (weigh (assoc-in open-fork [0 :next :left] :unmapped) {:costs 1.0})]
       (is (every? true? (map close? [5.2465307217 5.2465307217] efes)) efes))))
 
+(deftest a-first-step-is-no-better-for-taking-longer
+  ;; Going on for ever at 10 + 1.0986122887 a step comes to 27.7465307217. If the
+  ;; first step takes 3, that costs 20 more. What follows counts 0.216 instead of
+  ;; 0.6, which only saves 10.6546677971.
+  (let [at (fn [places opts] (:efes (weigh places (assoc opts :costs 10.0))))
+        long-now {:root-action-durations {0 3.0 1 3.0}}]
+    (is (every? true? (map close? [27.7465307217 27.7465307217] (at open-fork {}))))
+    (is (every? true? (map <= (at open-fork {}) (at open-fork long-now))) (at open-fork long-now))
+    (testing "and two that take as long are as good, on the map or not"
+      (let [[left right :as efes] (at (update-in open-fork [0 :next] dissoc :left) long-now)]
+        (is (close? left right) efes)))))
+
 (deftest without-a-future-only-the-step-itself-counts
   (let [{:keys [efes ahead chosen]} (weigh open-fork {:gamma 0.0 :costs {1 2.0}})]
     (is (every? true? (map close? [1.0986122887 3.0986122887] efes)) efes)
