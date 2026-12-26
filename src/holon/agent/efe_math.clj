@@ -268,6 +268,14 @@
      :dp dp
      :term (if dp (double (:duration-cost dp)) cost)}))
 
+(defn action-price
+  "What `action` adds to the total of a step wherever it is taken: its cost,
+  less what it is worth by itself."
+  ^double [opts action]
+  (let [{:keys [cw intw]} (term-weights opts)]
+    (- (* (double cw) (double (:term (step-cost-duration opts action))))
+       (* (double intw) (double (action-intrinsic opts action))))))
+
 (defn- step-total [{:keys [latent w cost-term pn tn intrinsic td risk ad]}]
   (let [base (+ latent (* (double (:cw w)) (double cost-term))
                 (- (* (double (:pw w)) pn))

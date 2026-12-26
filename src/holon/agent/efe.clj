@@ -455,10 +455,11 @@
   least 2), :gamma, :preferences (legacy vector or factored modality->vector
   map), :modality-weights, :beta, :costs, :cost-weight, :risk-weight,
   :info-gain-weight, :parameter-novelty-weight, :intrinsic-weight,
-  :intrinsic-bonus (now only), :planning-temperature, :outlook (what the map of
-  the current frame says, from frame-plan/outlook), :state-prior with
-  :state-prior-precision, and optional :action-durations,
-  :duration-discount-mode, :duration-cost-mode, :duration-cost-weight.
+  :intrinsic-bonus (now only, but in an :outlook on every step),
+  :planning-temperature, :outlook (what the map of the current frame says, from
+  frame-plan/outlook), :state-prior with :state-prior-precision, and optional
+  :action-durations, :duration-discount-mode, :duration-cost-mode,
+  :duration-cost-weight.
 
   Planning on beliefs, see `efe-sweep`: :look-ahead, :recognition,
   :observation-mass, :observation-width.
