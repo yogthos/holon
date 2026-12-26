@@ -786,19 +786,16 @@
   (let [hab0 (:habitual ctx)
         action (:action ctx)
         [aux-state learning-reward]
-        (if (or (:credit ctx) (:curiosity ctx))
-          (auxiliary/compose-credit
-           (select-keys ctx [:credit :curiosity :attention])
-           {:observation-key (hierarchy-runtime/observation-state-id ctx)
-            :env-reward (double (or (:reward ctx) 0.0))
-            :drive-reduction (double (or (:drive-reduction (:env-result ctx))
-                                         (:drive-reduction ctx) 0.0))
-            :drive (double (or (:total-drive ctx) 0.0))
-            :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
-                                     (get-in ctx [:efe :uncertainty]) 0.0))
-            :prediction-error (double (or (:prediction-error ctx) 0.0))})
-          [(select-keys ctx [:attention :arbiter :skill])
-           (double (or (:reward ctx) 0.0))])
+        (auxiliary/compose-credit
+         (select-keys ctx [:credit :curiosity :attention])
+         {:observation-key (hierarchy-runtime/observation-state-id ctx)
+          :env-reward (double (or (:reward ctx) 0.0))
+          :drive-reduction (double (or (:drive-reduction (:env-result ctx))
+                                       (:drive-reduction ctx) 0.0))
+          :drive (double (or (:total-drive ctx) 0.0))
+          :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
+                                   (get-in ctx [:efe :uncertainty]) 0.0))
+          :prediction-error (double (or (:prediction-error ctx) 0.0))})
         aux-state (if (or (:arbiter ctx) (:skill ctx))
                     (merge aux-state
                            (auxiliary/observe-outcome

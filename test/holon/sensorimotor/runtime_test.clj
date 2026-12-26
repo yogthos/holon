@@ -588,7 +588,8 @@
     (is (= 1.0 (:last-reward r1)))
     (is (= 0 (long (:step (:habitual r1))))
         "the first value update waits for the state it leads to")
-    (is (= 1.0 (:reward (:habitual-pending r1))))
+    (is (= 1.3 (:reward (:habitual-pending r1)))
+        "the drive that fell by 0.3 counts beside the reward")
     (let [habit (:habitual (rt/step (rt/restore (rt/snapshot r1))))]
       (is (= 1 (long (:step habit))))
       (is (seq (:weights habit))
@@ -1156,6 +1157,22 @@
     (is (= (:weights (run 1 1)) (:weights (run 1 [0 1] 1)))
         "what an action without a number was worth is not known")
     (is (empty? (:traces (run 1 [0 1]))) "nothing later is credited past it")))
+
+(deftest what-a-need-gained-is-learned-from-with-or-without-credit
+  (let [learned-from (comp :reward :habitual-pending)]
+    (doseq [learners [{} {:credit {}} {:curiosity {}} {:credit {} :curiosity {}}]]
+      (is (= 1.3 (learned-from (rt/step (rt/make-runtime
+                                         (update (synthetic-opts) :config merge learners)))))
+          (str "the reward of 1.0 and the 0.3 that a drive fell, with " learners)))
+    (testing "the agent feels it itself if the environment says nothing"
+      (let [start #(rt/make-runtime
+                    (with-env-step (integration-opts) (fn [res] (dissoc res :reward :drive-reduction))))
+            {:keys [needs-config prev-need-values need-values] :as after} (rt/step (start))
+            gained (goals/goal-reward needs-config prev-need-values need-values)]
+        (is (pos? gained))
+        (is (= gained (learned-from after)))
+        (is (seq (:weights (:habitual (rt/advance (start) 2))))
+            "a habit forms from needs alone")))))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)
