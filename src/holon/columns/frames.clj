@@ -337,19 +337,22 @@
   something else is what is usual. What is shown first calls up the frames that
   have it, so it is told before it is asked which one it is. `shift` tells how the
   piece lies in the frame, `id`, and what other frames may lie at places that are
-  new to it (`arranged`)."
+  new to it (`arranged`). That saves no more than what these places show, as if it
+  might have been any look. If it is dearer than `most` even so, that is enough."
   [state other]
-  (fn [level id piece shift]
+  (fn [level id piece shift & [most]]
     (let [table (get-in level [:frames id :table]) to (memoize (fn [_ [_ id]] (into-filed state level id)))
           part (fn [known row outs]
                  (let [base #(anywhere state row %) other (run-cost level nil outs base)]
-                   (if (and known (not= :first (peek row))) (either (:alike level) (run-cost level known outs base) other) other)))]
-      (- (double (reduce-kv (fn [sum at rows]
-                              (+ (double sum)
-                                 (if other (double (place-cost state level to (partial other at) (when-let [known (get table (on at shift))] (resolved level known)) (resolved level rows)))
-                                     (of-all #(part (get-in table [(on at shift) %1]) %1 %2) rows))))
-                            0.0 piece))
-         (if other (arranged state level id (all-found table) (all-found (reduce-kv (fn [m at rows] (let [at (on at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece))) 0.0)))))
+                   (if (and known (not= :first (peek row))) (either (:alike level) (run-cost level known outs base) other) other)))
+          told (double (reduce-kv (fn [sum at rows]
+                                    (+ (double sum)
+                                       (if other (double (place-cost state level to (partial other at) (when-let [known (get table (on at shift))] (resolved level known)) (resolved level rows)))
+                                           (of-all #(part (get-in table [(on at shift) %1]) %1 %2) rows))))
+                                  0.0 piece))
+          new (when other (all-found (reduce-kv (fn [m at rows] (let [at (on at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece)))]
+      (if (or (empty? new) (and most (<= (double most) (- told (* (count new) (Math/log (inc (double (count (get-in state [:looks :looks])))))))))) told
+          (- told (arranged state level id (all-found table) new))))))
 
 (defn- indexed
   "The world with which frames have a look, `:with` {look #{id}}."
@@ -422,9 +425,9 @@
   the first. `alone` is how surprising the second is by itself. `came` tells how
   many pieces of a frame no way led into."
   ^double [cost level came alone [i a] [j b] shift]
-  (let [ways (fn [^long n] (reduce + 0.0 (map #(Math/log (double %)) (range 1 n)))) n (long (came i)) m (long (came j))]
-    (- (+ (double alone) (double (ways (+ n m))))
-       (+ (double (cost (assoc level :but j) i (:table b) shift)) (double (ways n)) (double (ways m)) (Math/log (count (:table a))) (Math/log (double (reduce + (map * (:news level) news))))))))
+  (let [ways (fn [^long n] (reduce + 0.0 (map #(Math/log (double %)) (range 1 n)))) n (long (came i)) m (long (came j))
+        most (- (+ (double alone) (double (ways (+ n m)))) (+ (double (ways n)) (double (ways m)) (Math/log (count (:table a))) (Math/log (double (reduce + (map * (:news level) news))))))]
+    (- most (double (cost (assoc level :but j) i (:table b) shift most)))))
 
 (defn- in-order "Filed pieces, those met on the way as they came." [filed]
   (let [{:keys [met stands]} (group-by (comp role key) filed)] (concat (sort-by key met) (sort-by (comp str key) stands))))

@@ -110,7 +110,9 @@
     (is (every? #(< 0.7 % 1.0) [(get (told i [5.0 1.0]) 21) (get (told j [0.0 0.0]) 10)]) "each knows from the other what it did not see itself")
     (is (= [{} {}] [(told i [6.0 0.0]) (told j [6.0 0.0])]) "but not what neither has seen")
     (let [more (put world [2 {[4.0 0.0] 18 [5.0 1.0] 21}]) [k] (remove #{i j} (keys (:frames more)))]
-      (is (= (dissoc (:frames more) k) (:frames world)) "what one shows is filed there alone"))))
+      (is (= (dissoc (:frames more) k) (:frames world)) "what one shows is filed there alone"))
+    ;; so to see whether two are one, it is enough to know what they show if that is too dear with this off
+    (is (< 1.0 (@#'frames/arranged state world i (@#'frames/all-found (get-in world [:frames i :table])) {[4.0 0.0] 18 [5.0 0.0] 20 [5.0 1.0] 21}) (* 3 (Math/log 101.0))) "it saves no more than three of a hundred looks cost")))
 
 (deftest all-that-may-come-is-one-thing
   ;; what is foretold by a frame that lies there is taken from what else may come. In a hall with a table, on the way to it, on it and off again
