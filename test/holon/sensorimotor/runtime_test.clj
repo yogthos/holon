@@ -3138,8 +3138,9 @@
 (defn- recalling-opts
   "An agent with no experience of its own that recalls what came of each action
   where it is now: `recalled`, by the parts of an outcome. What does come of it
-  is that both needs stay as they were, that an alarm sounds, and no reward."
-  [recalled weights]
+  is that both needs stay as they were, that an alarm sounds, and no reward.
+  `recorded` is what else is special about these episodes."
+  [recalled weights & [recorded]]
   (let [base (integration-opts)
         schema (grounding/make-outcome-schema
                 (get-in base [:config :needs]) [:alarm]
@@ -3147,11 +3148,12 @@
         store (episodic/memory-episodic-store)]
     (store/append-episodes!
      store (for [action [0 1]]
-             {:ep-id (str "recalled-" action) :level 0 :layout-epoch 0 :regime-epoch 0
-              :episode-number 0 :start-tick 0 :end-tick 0 :time-bucket 0
-              :state-id :scope/a :action-or-option action :outcome recalled
-              :need-deltas {} :duration 1.0 :reward 0.0 :damage 0.0
-              :salience 2.0 :cue-sdr [] :payload {:to-micro :scope/a}}))
+             (merge {:ep-id (str "recalled-" action) :level 0 :layout-epoch 0 :regime-epoch 0
+                     :episode-number 0 :start-tick 0 :end-tick 0 :time-bucket 0
+                     :state-id :scope/a :action-or-option action :outcome recalled
+                     :need-deltas {} :duration 1.0 :reward 0.0 :damage 0.0
+                     :salience 2.0 :cue-sdr [] :payload {:to-micro :scope/a}}
+                    recorded)))
     (-> base
         (update :config dissoc :preferences)
         (assoc-in [:config :episodic-store] store)
@@ -3182,6 +3184,40 @@
     (testing "but not if nothing was recalled about it"
       (is (= (rounded (+ three three))
              (rounded (gain (select-keys came [:need/ammo :reward/external]) {})))))))
+
+(deftest recalling-is-judged-whatever-the-place-was-called
+  (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
+        looks (vec (cols-for (:feature-space (synthetic-opts)) :a))
+        ;; the gain, and what was recalled about the action that was taken
+        judged (fn [recorded change]
+                 (let [opts (change (recalling-opts came {} recorded))
+                       r (rt/step (rt/make-runtime opts))]
+                   [(get-in r [:working-context :context-gain])
+                    (into #{} (comp (filter #(pos? (long (:recall-count % 0)))) (map :ep-id))
+                          (store/query-episodes (get-in opts [:config :episodic-store]) {}))]))
+        [gain counted :as as-usual] (judged {} identity)]
+    (is (pos? gain))
+    (is (= 1 (count counted)))
+    (testing "by a name that stands for another one by now"
+      (is (= as-usual
+             (judged {:state-id :scope/before}
+                     #(assoc-in % [:config :grounding :registry]
+                                (assoc (first (grounding/ensure-state
+                                               (grounding/make-state-registry {:max-active 2}) :scope/a))
+                                       :redirects {:scope/before :scope/a}
+                                       :redirect-order [:scope/before]))))))
+    (testing "in another run, where it looked the same"
+      (is (= as-usual (judged {:state-id 7 :cue-sdr looks :payload {:named-by 0}} identity))))
+    (testing "but not what another run says about another place of this name"
+      (is (= as-usual
+             (judged {} (fn [opts]
+                          (let [store (get-in opts [:config :episodic-store])]
+                            (store/append-episodes!
+                             store (map #(-> (assoc % :ep-id (str "elsewhere, " (:ep-id %))
+                                                    :cue-sdr [(inc (long (apply max looks)))])
+                                             (assoc-in [:payload :named-by] 0))
+                                        (store/query-episodes store {})))
+                            opts))))))))
 
 (deftest canonical-runtime-samples-and-restores-one-rng-stream
   (let [clamp-scope (fn [ctx]

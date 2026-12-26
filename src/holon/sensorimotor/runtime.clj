@@ -1642,6 +1642,11 @@
                           :else nil))))
           entries)))
 
+(defn- told-entries
+  "Recalled entries as they are to be understood here and now."
+  [ctx entries]
+  (canonical-entries (get-in ctx [:grounding :registry]) (recognized-entries ctx entries)))
+
 (defn- attach-working-context [runtime ecfg ctx step-no]
   (if-let [episodic-store (:episodic-store ecfg)]
     (let [started (System/nanoTime)
@@ -1650,8 +1655,7 @@
                   episodic-store previous (retrieval-request ctx step-no))
           elapsed (/ (double (- (System/nanoTime) started)) 1.0e6)
           context (working-context/rebuild-overlay
-                   (canonical-entries (get-in ctx [:grounding :registry])
-                                      (recognized-entries ctx (:entries result)))
+                   (told-entries ctx (:entries result))
                    {:blend-log-weights (:blend-log-weights previous [0.0 0.0])})
           state (merge (select-keys previous [:rerun? :passes])
                        (:state result)
@@ -1841,9 +1845,9 @@
                       (grounding/state-index registry external-state)
                       (when (integer? external-state) external-state))
         model (get-in ctx [:beliefs :action-model])
-        entries (vec (filter #(and (= external-state (:state-id %))
-                                   (= action-id (:action-or-option %)))
-                             (:entries working)))
+        entries (filterv #(and (= external-state (:state-id %))
+                               (= action-id (:action-or-option %)))
+                         (told-entries ctx (:entries working)))
         recalled (get-in working [:overlays :outcomes [external-state action-id]])
         weights (:blend-log-weights working [0.0 0.0])]
     (if-not (and model (integer? action-id) (some? state-index) (seq entries))
