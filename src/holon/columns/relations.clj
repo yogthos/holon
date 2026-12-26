@@ -122,6 +122,20 @@
 
 (def ^:private near "How much too dear one may look by a rough price, in nats." 5.0)
 
+(defn- axes [moves] (count (some-> (first moves) val)))
+
+(defn- shortest
+  "The rules of a grid in as few and as short words as can be: each that leads back
+  on it, unless that follows from those before. Which rules led to the grid does not
+  matter then, it always takes as much to say."
+  [words on moves]
+  (reduce (fn [held word]
+            (cond (= (axes (grid on held)) (axes moves)) (reduced held)
+                  (and (every? moves word) (every? #(< (Math/abs (double %)) 1.0e-9) (apply mapv + (map moves word)))
+                       (< (long (axes (grid on (conj held word)))) (long (axes (grid on held))))) (conj held word)
+                  :else held))
+          [] (sort-by count words)))
+
 (defn cheapest
   "The grid that makes all that was sensed least surprising, together with what it
   takes to say it: {:on the signals on it, :relations, :moves}. If nothing is said
@@ -130,7 +144,9 @@
 
   A signal is on the grid if a rule names it, so one alone never is. On the way
   there each one has an axis of its own at first, as if all orders were the same,
-  and one relation after the other is taken if that helps. Then each signal is
+  and one relation after the other is taken if that helps. Those that led back more
+  often than by chance come first: any other may do as well for a while, and keep
+  out the one that is true. Then each signal is
   tried off the grid again. That takes many tries, so for them it is enough to
   know `roughly` how surprising all is. Then they have to win by `surprise`, those
   first that look cheapest, until the next one looks too dear for that.
@@ -138,15 +154,15 @@
   Where many places look the same a rough price can be far too dear. So the grid of
   all that leads back more often than it would by chance is asked in any case."
   [ranked signals roughly surprise held]
-  (let [made (fn [{:keys [on relations] :as rules}] (assoc rules :moves (if (or (seq relations) (next on)) (grid on relations) {})))
-        by (fn [surprise] (memoize (fn [{:keys [relations moves]}] (+ (double (surprise moves)) (says relations (count (some-> (first moves) val)) signals)))))
+  (let [made (fn [{:keys [on relations]}] (let [moves (if (or (seq relations) (next on)) (grid on relations) {})] {:on on :relations (shortest (concat (map first ranked) relations) on moves) :moves moves}))
+        by (fn [surprise] (memoize (fn [{:keys [relations moves]}] (+ (double (surprise moves)) (says relations (axes moves) signals)))))
         rough (by roughly) cost (by surprise) better (fn [cost a b] (if (< (double (cost b)) (double (cost a))) b a))
         tried (fn [[best all] with] [(better rough best with) (conj all with)])
         own (fn [signals] (made {:on (vec signals) :relations []})) links (own []) ranked (remove #(apply = (first %)) ranked)
         ;; if a signal has nowhere to go any more, the relations do not go together
         and-that (fn [held word] (let [with (made (update held :relations conj word))] (when-not (or (= (:moves with) (:moves held)) (< (count (:moves with)) (count (:moves held)))) with)))
         shown (map first (filter #(pos? (double (second %))) ranked)) shows (reduce #(or (and-that %1 %2) %1) (own (sort (distinct (apply concat shown)))) shown)
-        tied (reduce (fn [[held :as so-far] word] (if-let [with (and-that held word)] (tried so-far with) so-far)) [(own signals) [(own signals)]] (map first (sort-by (comp count first) ranked)))
+        tied (reduce (fn [[held :as so-far] word] (if-let [with (and-that held word)] (tried so-far with) so-far)) [(own signals) [(own signals)]] (map first (sort-by (fn [[word gain]] [(if (pos? (+ (double gain) (named word signals))) 0 1) (count word)]) ranked)))
         ;; each signal has to be worth all that is said of it, or it is better off by itself
         [_ all] (reduce (fn [[held :as so-far] signal] (if (some #{signal} (:on held)) (tried so-far (made {:on (vec (remove #{signal} (:on held))) :relations (vec (remove #(some #{signal} %) (:relations held)))})) so-far)) tied signals)]
     ;; roughly, links alone and what is held may look far too dear

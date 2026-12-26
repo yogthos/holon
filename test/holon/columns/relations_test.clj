@@ -104,3 +104,16 @@
     (testing "what looked best and is not hides nothing"
       (let [less (relations/grid [1 2 3] [[1 2]]) by (fn [with-all without] (fn [grid] (cond (= grid truth) with-all (= grid less) without :else ((price 60.0) grid))))]
         (is (= less (:moves (relations/cheapest ranked signals (by -60.0 0.0) (by 90.0 0.0) nil))) "the next one is asked, though it looked much dearer")))))
+
+(deftest what-never-showed-keeps-out-nothing-that-did
+  ;; as on hexagons: three pairs undo each other, and 1, 3 and 5 together lead back. That shows, if not enough to be worth
+  ;; its name. That 3 undoes 1 never did, but it leaves one axis less as well, so for a while it is better than nothing
+  (let [signals [1 2 3 4 5 6] pairs [[1 4] [2 5] [3 6]] truth (relations/grid signals (conj pairs [1 3 5])) wrong (relations/grid signals (conj pairs [1 3])) axes #(count (some-> (first %) val))
+        price (fn [grid & _] (cond (= grid truth) 100.0 (= grid wrong) 150.0 (= 3 (axes grid)) 160.0 (= 6 (count grid)) (+ 150.0 (* 20.0 (axes grid))) :else 230.0))]
+    (is (= truth (:moves (relations/cheapest [[[1 4] 9.0] [[2 5] 8.0] [[3 6] 7.0] [[1 3 5] -1.0] [[1 3] -9.0]] signals price price nil))))))
+
+(deftest a-grid-costs-the-same-whichever-rules-led-to-it
+  (let [signals [1 2 3 4 5 6] rules [[1 4] [2 5] [3 6] [1 3 5]] truth (relations/grid signals rules) shortest (fn [words] (@#'relations/shortest words signals truth))]
+    (is (= rules (shortest [[1 4] [2 5] [3 6] [1 3 5] [2 4 6]])))
+    (is (= rules (shortest [[1 3 5] [2 4 6] [1 3] [1 4] [2 5] [3 6]])) "three that lead back are not said if two pairs say it, and what does not lead back is not said at all")
+    (is (= [] (@#'relations/shortest rules signals (relations/grid signals []))) "nothing is said of axes that no rule ties")))
