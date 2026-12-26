@@ -152,19 +152,23 @@
   first that look cheapest, until the next one looks too dear for that.
 
   Where many places look the same a rough price can be far too dear. So the grid of
-  all that leads back more often than it would by chance is asked in any case."
+  all that leads back more often than it would by chance is asked in any case.
+
+  Both are told how much all may cost at most on a grid if that is to win. If it is
+  more, they need only tell about how much. This is no price then, it helps to
+  choose what to try next. What wins is known exactly."
   [ranked signals roughly surprise held]
   (let [made (fn [{:keys [on relations]}] (let [moves (if (or (seq relations) (next on)) (grid on relations) {})] {:on on :relations (shortest (concat (map first ranked) relations) on moves) :moves moves}))
-        by (fn [surprise] (memoize (fn [{:keys [relations moves]}] (+ (double (surprise moves)) (says relations (axes moves) signals)))))
-        rough (by roughly) cost (by surprise) better (fn [cost a b] (if (< (double (cost b)) (double (cost a))) b a))
-        tried (fn [[best all] with] [(better rough best with) (conj all with)])
+        by (fn [surprise] (fn [{:keys [relations moves]} most] (let [said (says relations (axes moves) signals)] (+ said (double (surprise moves (- (double most) said)))))))
+        exactly (by surprise) cheaper (fn [a b] (if (< (double (peek b)) (double (peek a))) b a))
         own (fn [signals] (made {:on (vec signals) :relations []})) links (own []) ranked (remove #(apply = (first %)) ranked)
         ;; if a signal has nowhere to go any more, the relations do not go together
         and-that (fn [held word] (let [with (made (update held :relations conj word))] (when-not (or (= (:moves with) (:moves held)) (< (count (:moves with)) (count (:moves held)))) with)))
         shown (map first (filter #(pos? (double (second %))) ranked)) shows (reduce #(or (and-that %1 %2) %1) (own (sort (distinct (apply concat shown)))) shown)
+        ;; roughly, these may look far too dear. What is held most likely wins, so it is asked first
+        [_ least :as found] (reduce cheaper (rseq (reduce (fn [asked with] (conj asked [with (exactly with (reduce min ##Inf (map peek asked)))])) [] (if held [held shows links] [shows links]))))
+        rough (let [ask (by roughly)] (memoize #(ask % (+ (double least) near)))) tried (fn [[best all] with] [(if (< (double (rough with)) (double (rough best))) with best) (conj all with)])
         tied (reduce (fn [[held :as so-far] word] (if-let [with (and-that held word)] (tried so-far with) so-far)) [(own signals) [(own signals)]] (map first (sort-by (fn [[word gain]] [(if (pos? (+ (double gain) (named word signals))) 0 1) (count word)]) ranked)))
         ;; each signal has to be worth all that is said of it, or it is better off by itself
         [_ all] (reduce (fn [[held :as so-far] signal] (if (some #{signal} (:on held)) (tried so-far (made {:on (vec (remove #{signal} (:on held))) :relations (vec (remove #(some #{signal} %) (:relations held)))})) so-far)) tied signals)]
-    ;; roughly, links alone and what is held may look far too dear
-    (reduce (fn [found with] (if (< (+ (double (cost found)) near) (double (rough with))) (reduced found) (better cost found with)))
-            (reduce (partial better cost) links (if held [shows held] [shows])) (sort-by rough all))))
+    (first (reduce (fn [[_ least :as found] with] (if (< (+ (double least) near) (double (rough with))) (reduced found) (cheaper found [with (exactly with least)]))) found (sort-by rough all)))))

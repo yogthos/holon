@@ -251,10 +251,11 @@
   that look the same are the least to be asked. `:but` is a frame of the level
   that is left out."
   [state {:keys [frames size but] :as level} id looks]
-  (let [others (when (next looks) (filterv (fn [[other {:keys [looks]}]] (and (next looks) (not= other id) (not= other but))) frames)) all (reduce + 0 (map (comp :met :size val) others))
+  (let [alike (frequencies (mapcat (:with level) (vals looks))) ; how many looks each has in common with it
+        others (when (next looks) (filterv (fn [[other {:keys [looks]}]] (and (next looks) (not= other id) (not= other but))) frames)) all (reduce + 0 (map (comp :met :size val) others))
         begins (naming level (get size :stands 0) nil) looks' (update-vals looks vector)]
     (sort-by (comp - first)
-             (for [[other {:keys [table size] :as frame}] others :let [odds (/ (Math/exp (- (+ begins (naming level all (:met size))))) (* (count shares) (count table)))]
+             (for [[other {:keys [table size] :as frame}] others :when (< 1 (long (alike other 0))) :let [odds (/ (Math/exp (- (+ begins (naming level all (:met size))))) (* (count shares) (count table)))]
                    [shift alike] (agreeing (:looks frame) looks') :when (< 1 (long alike))
                    :let [places (filterv #(contains? table (on % shift)) (keys looks))
                          by-share (reduce (fn [by-share at]
@@ -268,7 +269,7 @@
   "The state with `:lying` as a function that asks only once what may lie in a
   frame of a level."
   [state]
-  (let [ask (memoize (fn [level id looks] (lying state level id looks)))] (assoc state :lying (fn [level id looks] (ask (select-keys level [:frames :size :doubts :news :but]) id looks)))))
+  (let [ask (memoize (fn [level id looks] (lying state level id looks)))] (assoc state :lying (fn [level id looks] (ask (select-keys level [:frames :with :size :doubts :news :but]) id looks)))))
 
 (defn- arranged
   "How much less surprising the places are that a frame shows for the first time,
@@ -905,11 +906,14 @@
   "All that was sensed gone through again, had the signals moved like this from
   the start. How much is alike, new and in doubt is known by now. As long as
   nothing came back, that a signal led on and that all changed on the spot say
-  the same. `leads?` is the belief to begin with that it led on."
-  [state moves leads?]
+  the same. `leads?` is the belief to begin with that it led on. A visit that is
+  over never costs less later. So once those cost more than `most` the rest is
+  left out, and `:log` is what was gone through."
+  [state moves leads? & [most]]
   (let [world (merge (none) (select-keys (:world state) [:alike :doubts :news])) usual (if leads? (update-vals moves (constantly {:step 1 :same 1})) {})]
-    (doubted (reduce (fn [s [signal _ look]] (step s signal look))
-                     (merge nothing (select-keys state [:looks :log :next-fit :most]) {:moves moves :usual usual :world world :before {:world world :usual usual :cost 0.0}}) (:log state)))))
+    (doubted (reduce (fn [state [signal _ look :as moment]]
+                       (let [state (step state signal look)] (if (and most (nil? signal) (< (double most) (double (:cost (:before state))))) (reduced state) (update state :log conj moment))))
+                     (merge nothing (select-keys state [:looks :next-fit :most]) {:moves moves :usual usual :world world :before {:world world :usual usual :cost 0.0}}) (:log state)))))
 
 (defn- again
   "Goes through all once more when there is twice as much: what was taken for one
@@ -917,10 +921,18 @@
   [{:keys [log rules] :as state}]
   (let [[known names] (looks/reconsider (:looks state) (mapv second log) (mapv peek log)) log (mapv (fn [[signal sensed] look] [signal sensed look]) log names)
         signals (mapv first log) state (assoc state :looks known :log log :next-fit (* 2 (count log)))
+        ;; one that was left is gone through again only if it may cost more now
+        once (fn [state] (let [seen (atom {})]
+                           (fn [moves most]
+                             (let [now (@seen moves)]
+                               (if (and now (or (= (count log) (count (:log now))) (< (double most) (double (:cost (:before now)))))) now
+                                   (let [now (lived state moves true most)] (swap! seen assoc moves now) now))))))
+        ;; what was left out counts as if it might have been any look. So of two that were left the one that came further
+        ;; looks cheaper, else the one that was cheaper by then. That is no price, it only tells what to try next
+        price (fn [now] (+ (in-hindsight now) (* (- (count log) (count (:log now))) (Math/log (inc (count (:looks known)))))))
         ;; what the rules take to say is paid once, so all that was sensed has to make up for it
-        life (memoize #(lived state % true)) roughly (memoize #(in-hindsight (lived (assoc state :most few) % true)))
-        rules (relations/cheapest (relations/ranked (vec names) signals) (distinct (remove nil? signals)) roughly (comp in-hindsight life) rules)]
-    (assoc (life (:moves rules)) :rules rules)))
+        life (once state) rules (relations/cheapest (relations/ranked (vec names) signals) (distinct (remove nil? signals)) (comp price (once (assoc state :most few))) (comp price life) rules)]
+    (assoc (life (:moves rules) ##Inf) :rules rules)))
 
 (defn observe
   "`signal` led to `sensed`. Without a signal the agent finds itself somewhere."

@@ -157,6 +157,41 @@
         (is (<= 0.0 (:hindsight known)) "what is found out later makes nothing dearer")
         (is (every? true? (drop 12 again)) "so in the next visit all is foreseen")))))
 
+(deftest a-visit-that-is-over-never-costs-less-later
+  ;; so if those that are over are dearer on a grid than it may be, it need not be gone through to its end
+  (doseq [[name world grids] [["a house" house [walk {} {:a [1.0] :b [-1.0]}]] ["squares" squares [{} {:next [1.0] :double [2.0]}]]]
+          :let [state (reduce (fn [state seed] (peek (walked world state (rng/make-rng seed) 20))) (assoc frames/nothing :next-fit 1000000) (range 1 6))] moves grids
+          :let [lived (partial @#'frames/lived state moves true) price @#'frames/in-hindsight whole (lived) left-out (atom 0)]]
+    (testing (str name " on " moves)
+      (is (= (:log state) (:log whole)))
+      (doseq [part [0.2 0.5 0.8 1.1] :let [most (* (double part) (double (price whole))) now (lived most)]]
+        (if (= (count (:log now)) (count (:log whole)))
+          (is (= (price whole) (price now)) "all is gone through, and it costs the same")
+          (do (swap! left-out inc) (is (< most (:cost (:before now)) (price whole)) "what is over costs too much, and no more than all of it"))))
+      (is (< 1 @left-out)))))
+
+(deftest a-grid-is-found-by-way-of-one-that-was-left
+  ;; one rule is added after the other, and a grid that lacks some is far dearer than links alone, so it is left after a
+  ;; few visits. It has to lead on to the true one all the same. On hexagons three signals together lead back, which does
+  ;; not show well enough by then to be asked at once
+  (doseq [[name moves cells truth at-once?] [["powers" {:times-x [1 0] :over-x [-1 0] :times-y [0 1] :over-y [0 -1]} (for [x (range 4) y (range 4)] [x y]) [[:over-x :times-x] [:over-y :times-y]] true]
+                                             ["hexagons" {:a [1 0] :b [0 1] :c [-1 1] :d [-1 0] :e [0 -1] :f [1 -1]} (for [x (range 4) y (range 4) :when (<= 1 (+ x y) 5)] [x y]) [[:a :d] [:b :e] [:c :f] [:a :c :e]] false]]
+          from [1 11]
+          :let [world {:from [1 1] :signals (vec (sort (keys moves))) :see identity :go (fn [at signal] (let [to (mapv + at (moves signal))] (if (some #{to} cells) to at)))}
+                state (reduce (fn [state seed] (peek (walked world state (rng/make-rng seed) 20))) (assoc frames/nothing :next-fit 1000000) (range from (+ from 4)))
+                lived @#'frames/lived truth (relations/grid (:signals world) truth) axes (fn [moves] (count (val (first moves))))
+                search (fn [whole?] (let [passes (atom [])
+                                          found (with-redefs-fn {#'frames/lived (fn [state moves leads? & [most]] (let [now (lived state moves leads? (when-not whole? most))] (swap! passes conj {:moves moves :guesses (:most state) :steps (count (:log now)) :over (:cost (:before now)) :most most}) now))}
+                                                  #(@#'frames/again state))]
+                                      [(:rules found) (@#'frames/in-hindsight found) @passes]))
+                [rules nats passes] (search false) [whole whole-nats all] (search true) left (filter #(< (:steps %) (count (:log state))) passes)]]
+    (testing (str name " from " from)
+      (is (= truth (:moves rules)) "the true grid is found")
+      (is (= [whole whole-nats] [rules nats]) "with the same rules and at the same price as with nothing left out")
+      (is (every? #(< (:most %) (:over %)) left) "each that was left was too dear by what was over")
+      (is (some #(and (= (set (:signals world)) (set (keys (:moves %)))) (< (axes truth) (axes (:moves %)))) left) "one that lacks a rule was left")
+      (is (= at-once? (boolean (some #(= truth (:moves %)) (take-while #(= (:guesses (first passes)) (:guesses %)) passes)))) "whether the true one was asked at once"))))
+
 (deftest what-hides-behind-looks-that-are-alike-is-found
   ;; a room of 4 x 3 places with 4 or 5 looks, and the squares, where doubling is no way of going on. As long as
   ;; the agent takes a few places for one that changes, all looks doubtful to it. That counts for no grid and against none
