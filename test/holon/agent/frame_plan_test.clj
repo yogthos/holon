@@ -321,3 +321,39 @@
         sure (plan (chart :a)) unsure (plan (chart :a :b))]
     (is (< (sure 0) (sure 1)) "there is something to go for")
     (is (every? (fn [[a v]] (< (Math/abs (- (double v) (double (unsure a)))) 1.0e-4)) sure))))
+
+(defn- close? [a b] (< (Math/abs (- (double a) (double b))) 1.0e-5))
+
+(defn- weigh
+  "What the planner makes of :left and :right at place 0 of `places`, where all
+  outcomes are as welcome and nothing is known of them. So arriving anywhere
+  costs log 3 = 1.0986122887. With `:here` the agent may be at several places."
+  [places {:keys [here] :or {here {0 1.0}} :as opts}]
+  (let [opts (merge {:state 0 :actions [0 1] :gamma 0.6
+                     :preferences {:need/energy (vec (repeat 3 (Math/log (/ 1.0 3.0))))}}
+                    holon.agent.efe-math/no-parameter-learning (dissoc opts :here))
+        outlook (fp/outlook (fp/make-outcomes) {:here here :places places} model opts {:left 0 :right 1})
+        {:keys [method efes chosen]} (efe/select-action model (assoc opts :outlook outlook))]
+    {:method method :efes (mapv efes [0 1]) :chosen ([:left :right] chosen)
+     :ahead (mapv #(get-in outlook [:actions % :ahead]) [0 1])}))
+
+(def open-fork
+  "Anything can be done anywhere."
+  (update-vals {0 [1 2] 1 [1 1] 2 [2 2]} (fn [[left right]] {:sensed [0] :next {:left left :right right}})))
+
+(deftest without-a-future-only-the-step-itself-counts
+  (let [{:keys [efes ahead chosen]} (weigh open-fork {:gamma 0.0 :costs {1 2.0}})]
+    (is (every? true? (map close? [1.0986122887 3.0986122887] efes)) efes)
+    (is (every? true? (map close? [1.0986122887 1.0986122887] ahead)) "one more step, which does not count")
+    (is (= :left chosen)))
+  (testing "with what it tells of where the agent is"
+    ;; To the right the two places look different, which tells log 2. An outcome
+    ;; with 1/3 of an observation each teaches digamma(4/3) - digamma(2) + log 3
+    ;; = -0.1320337800 - 0.4227843351 + 1.0986122887 = 0.5437941736, wherever.
+    ;; left 1.0986122887 - 0.5437941736, right 0.6931471806 less
+    (let [places (into {} (for [[twin sign] {:a [1] :b [2]}, [i sensed] {0 [0] 1 sign}]
+                            [[twin i] {:sensed sensed :next {:left [twin i] :right [twin 1]}}]))
+          at (fn [gamma] (:efes (weigh places {:here {[:a 0] 0.5 [:b 0] 0.5} :gamma gamma
+                                               :parameter-novelty-weight 1.0 :transition-novelty-weight 1.0})))]
+      (is (every? true? (map close? [0.5548181151 -0.1383290655] (at 0.0))) (at 0.0))
+      (is (every? true? (map close? (at 1.0e-9) (at 0.0))) "as with next to none"))))
