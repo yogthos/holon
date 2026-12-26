@@ -533,11 +533,26 @@
   ^double [guesses]
   (let [best (double (reduce min (map :cost guesses)))] (- best (Math/log (double (reduce + 0.0 (map #(Math/exp (- best (double (:cost %)))) guesses)))))))
 
+(defn- both
+  "What two that exclude each other cost together, in nats."
+  ^double [a b]
+  (let [a (double a) b (double b) best (min a b)] (- best (Math/log (+ (Math/exp (- best a)) (Math/exp (- best b)))))))
+
+(defn- merged
+  "The guesses with those as one that are the same in all that later prices are
+  made of. They came about in different ways, so each counts: together they are
+  as likely as all of them."
+  [guesses]
+  (let [future (juxt :rows :pieces :sizes :places :last :frame :at :said)
+        one (fn [guesses] (reduce (fn [a b] (assoc (if (<= (double (:cost a)) (double (:cost b))) a b) :cost (both (:cost a) (:cost b)) :prior (both (:prior a) (:prior b)))) guesses))]
+    ;; few are at the same place after as many pieces, so few are looked at closely
+    (into [] (mapcat (fn [some] (if (next some) (map one (vals (group-by future some))) some)))
+          (vals (group-by (juxt :frame :at (comp count :pieces) (comp count :rows)) guesses)))))
+
 (defn- likeliest [guesses]
-  (let [best (double (reduce min (map :cost guesses)))]
+  (let [guesses (merged guesses) best (double (reduce min (map :cost guesses)))]
     (->> guesses (filter #(< (- (double (:cost %)) best) 20.0)) (sort-by :cost) ; the rest is less likely than one in 10^8
-         (reduce (fn [[out seen] {:keys [frame at sizes] :as g}] (let [k [frame at (when (some vector? (keys sizes)) (:last g))]] (if (seen k) [out seen] [(conj out g) (conj seen k)]))) [[] #{}])
-         first (take room) (mapv #(update % :cost - best)))))
+         (take room) (mapv #(update % :cost - best)))))
 
 (defn- begun
   "The guesses when the agent finds itself somewhere: at any place of any frame,

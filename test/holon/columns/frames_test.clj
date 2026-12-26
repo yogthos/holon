@@ -162,6 +162,25 @@
     (is (= 3 (count pieces)) "what came after the way back is a piece still")
     (is (= #{[[first-room [0.0 0.0]] :e [(first (second pieces)) [0.0 0.0]]] [[(first (second pieces)) [1.0 1.0]] :e [first-room [1.0 2.0]]]} (set ways)) "both ways lead where they do")))
 
+(defn- guessed
+  "A guess at a place of a room, that got there by a way from `from`."
+  [from cost]
+  (let [here [[:new 0] [0.0 0.0]] row [7 :e] out [:to [:new 0] [0.0 0.0]]]
+    {:frame [:new 0] :at [0.0 0.0] :last {here 7} :sizes {[:new 0] 2} :places {[:new 0] #{[0.0 0.0] from}} :cost cost :prior 1.0 :nats {}
+     :rows {[[:new 0] from] {row {out 1}}} :pieces [[[:new 0] {from {row {[:to 1 [0.0 0.0]] 1}}} nil] [[:new 0] {} nil]] :said {[[[:new 0] from] row out] 0.5}}))
+
+(def ^:private likeliest @#'models/likeliest)
+
+(deftest guesses-are-one-only-if-they-hold-the-same
+  (testing "they are at the same place and saw the same last, but by different ways"
+    (is (= 2 (count (likeliest [(guessed [1.0 0.0] 0.0) (guessed [2.0 0.0] 1.0)])))))
+  (testing "two that hold the same are as likely as both, and one that differs is not touched"
+    (let [chances (fn [costs] (let [ws (map #(Math/exp (- (double %))) costs) all (reduce + ws)] (map #(/ % all) ws)))
+          [a b :as left] (likeliest [(guessed [1.0 0.0] 2.0) (guessed [2.0 0.0] 1.5) (guessed [1.0 0.0] 2.0)]) [p q r] (chances [2.0 1.5 2.0])]
+      (is (= 2 (count left)))
+      (is (every? #(< (abs %) 1e-9) (map - (chances (map :cost [a b])) [(+ p r) q])))
+      (is (< (abs (- (:prior a) (- 1.0 (Math/log 2.0)))) 1e-9) "and still are when they are weighed again"))))
+
 (deftest ways-that-lie-differently-are-told-apart
   ;; one signal leads to the other part from two places, and no grid holds both
   (let [lived (wander (partial two-ways :clashes) 3 600)]
