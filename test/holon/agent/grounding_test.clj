@@ -413,6 +413,27 @@
                       [:inference-model :emission :state-discovery])
             "and no model is made up")))))
 
+(deftest merged-coupling-uses-the-prior-its-model-was-built-with
+  ;; The two children of one parent become one, with 3 + 2 = 5 counts. With a
+  ;; prior of 3 for each of 2 columns that is (3 + 5) / (2 * 3 + 5) = 8 / 11
+  ;; for the survivor and 3 / 11 for the slot that is free now.
+  (let [registry (reduce #(first (gr/ensure-state %1 %2))
+                         (gr/make-state-registry {:max-active 2}) [:a :b])
+        merged (:inference-model
+                (gr/merge-and-recycle
+                 {:registry registry :survivor-id :a :retired-id :b
+                  :action-model (gr/grounded-action-model
+                                 registry {:actions 1 :outcomes 2})
+                  :inference-model (im/make-model
+                                    {:sizes [2 1] :G [[[1.0 1.0]]]
+                                     :coupling-prior 3.0
+                                     :coupling-counts [{[0 0] 3.0 [0 1] 2.0}]})}))]
+    (is (every? #(< (Math/abs (double %)) 1e-12)
+                (map - (map #(Math/exp %) (get-in merged [:log-G 0 0]))
+                     [(/ 8.0 11.0) (/ 3.0 11.0)])))
+    (is (= 3.0 (:coupling-prior merged)) "for the next one too")
+    (is (= merged (im/restore (edn/read-string (pr-str (im/snapshot merged))))))))
+
 (deftest redirects-follow-chained-merges-and-stay-bounded
   (let [model (belief/make-action-model {:actions 1 :states 3 :outcomes 2
                                          :prior 1.0 :forget 1.0})

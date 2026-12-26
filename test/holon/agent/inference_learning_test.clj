@@ -318,6 +318,31 @@
       (is (approx? 12.0 (get cm [0 1] 0.0) 1e-10)))
     (is (map? (htransfer/partition-transfer-map old-part split-part {})))))
 
+(deftest a-learner-keeps-the-coupling-prior-of-its-model
+  (let [options {:sizes [2 2] :G [[[0.6 0.4] [0.4 0.6]]] :coupling-prior 3.0}
+        model (inf/make-model (assoc options :coupling-counts [{[0 0] 2.0 [1 1] 4.0}]))
+        learner (learn/make-learner {:model model})
+        partitions {:old-partition (full-partition {:m0 :a :m1 :a :m2 :b :m3 :b})
+                    :old-parents [:a :b]
+                    :new-partition (full-partition {:m0 :m :m1 :m :m2 :m :m3 :m})
+                    :new-parents [:m]}]
+    (doseq [[label m]
+            {"of the model" (:model learner)
+             "given to the learner" (:model (learn/make-learner
+                                             {:model (assoc model :coupling-prior 1.0)
+                                              :coupling-prior 3.0}))
+             "among the options of a model" (:model (learn/make-learner options))
+             "after a step" (:model (learn/observe-step
+                                     learner {:log-psi [[0.2 -0.1] [-0.3 0.4]]}))
+             "after seeding" (learn/seed-counts
+                              model {:partition {:micro->basin {0 0 1 1}}
+                                     :micros [0 1] :basins [0 1]})
+             "after a transfer" (:model (learn/transfer-across-partition
+                                         learner partitions))}]
+      (testing label
+        (is (= 3.0 (:coupling-prior m)))
+        (is (= (inf/coupling-log-G m (:coupling-counts m) 3.0) (:log-G m)))))))
+
 (deftest merge-state-evidence-remaps-parents-at-the-next-level
   (let [model (inf/make-model
                {:sizes [3 3 3]

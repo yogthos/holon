@@ -19,17 +19,18 @@
    :grad-tol 1.0e-8
    :coupling-forget 0.99
    :coupling-prune 1.0e-12
+   :coupling-prior 1.0
    :max-effective-count 100.0})
 
 (def ^:private option-keys
   [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
    :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune
-   :max-effective-count])
+   :coupling-prior :max-effective-count])
 
 (def ^:private snapshot-keys
   [:sizes :log-G :precisions :pi0 :lambda :min-pi :max-pi :step-size
    :backtrack-factor :max-backtracks :max-sweeps :grad-tol :coupling-forget
-   :coupling-prune :max-effective-count :coupling-counts])
+   :coupling-prune :coupling-prior :max-effective-count :coupling-counts])
 
 (defn fail! [msg data]
   (throw (ex-info msg (assoc data :error :invalid-inference))))
@@ -180,6 +181,7 @@
   (checked-opt spec :grad-tol #(>= % 0.0))
   (checked-opt spec :coupling-forget #(and (>= % 0.0) (<= % 1.0)))
   (checked-opt spec :coupling-prune #(>= % 0.0))
+  (checked-opt spec :coupling-prior pos?)
   (checked-opt spec :max-effective-count pos?)
   {:step-size (double (get spec :step-size (:step-size defaults)))
    :backtrack-factor (double (get spec :backtrack-factor
@@ -190,6 +192,7 @@
    :coupling-forget (double (get spec :coupling-forget
                                  (:coupling-forget defaults)))
    :coupling-prune (double (get spec :coupling-prune (:coupling-prune defaults)))
+   :coupling-prior (double (get spec :coupling-prior (:coupling-prior defaults)))
    :max-effective-count (double (get spec :max-effective-count
                                       (:max-effective-count defaults)))})
 
@@ -229,7 +232,8 @@
   optional :precisions (default 1.0 per edge), :coupling-counts sparse maps,
   and update/coupling options (:pi0 :lambda :min-pi :max-pi :step-size
   :backtrack-factor :max-backtracks :max-sweeps :grad-tol :coupling-forget
-  :coupling-prune)."
+  :coupling-prune :coupling-prior :max-effective-count). :coupling-prior is what
+  log-G is made with when it is made from the counts again."
   [spec]
   (when-not (map? spec)
     (fail! "make-model expects a map" {:spec spec}))
@@ -340,9 +344,10 @@
 
 (defn coupling-log-G
   "Convert sparse coupling counts N_l(p,c) to log conditional matrices
-  log G_l(c|p) with a symmetric Dirichlet prior (default 1.0). Accepts an
-  explicit counts vector or reads the model's :coupling-counts."
-  ([model] (coupling-log-G model (:coupling-counts model) 1.0))
+  log G_l(c|p) with a symmetric Dirichlet prior (default the model's
+  :coupling-prior, or 1.0). Accepts an explicit counts vector or reads the
+  model's :coupling-counts."
+  ([model] (coupling-log-G model (get model :coupling-prior 1.0)))
   ([model prior] (coupling-log-G model (:coupling-counts model) prior))
   ([model counts prior]
    (let [prior (validate-hyper-number "coupling-prior" prior pos?)
@@ -403,5 +408,4 @@
                         (range (count (:coupling-counts model)))
                         (:coupling-counts model))
            model' (assoc model :coupling-counts counts)]
-       (assoc model' :log-G
-              (coupling-log-G model' (get model :coupling-prior 1.0)))))))
+       (assoc model' :log-G (coupling-log-G model'))))))

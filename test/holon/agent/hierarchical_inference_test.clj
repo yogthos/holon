@@ -750,6 +750,26 @@
                  {:consolidation-interval 100
                   :min-evidence-observations 100})))
 
+(deftest configured-coupling-prior-holds-when-a-full-registry-merges-states
+  (let [opts (hierarchical-opts {:learner {:coupling-prior 3.0}})
+        env-step (get-in opts [:env :step])
+        ;; four slots, four states, and a fifth at tick 9
+        opts (assoc-in opts [:env :step]
+                       (fn [env action]
+                         (cond-> (env-step env action)
+                           (= 8 (:tick env)) (-> (assoc-in [:env :micro] 4)
+                                                 (assoc-in [:transition :next-state-id] 4)))))
+        seen (mapv (fn [r] {:model (get-in r [:inference :learner :model])
+                            :states (get-in r [:grounding :registry :active])})
+                   (take 12 (rest (iterate rt/step (rt/make-runtime opts)))))]
+    (is (= [[4 2] [0 1 2 3]] ((juxt (comp :sizes :model) :states) (nth seen 7))))
+    (is (= [[4 2] [0 1 3 4]] ((juxt (comp :sizes :model) :states) (nth seen 8)))
+        "merged below a basin level that is there")
+    (doseq [[tick {:keys [model]}] (map-indexed vector seen)]
+      (is (= (inf/coupling-log-G model (:coupling-counts model) 3.0)
+             (:log-G model))
+          (str "tick " (inc tick))))))
+
 (deftest free-energy-growth-routing-ablation
   (let [on (rt/advance (rt/make-runtime (no-spawn-opts {})) 5)
         off (rt/advance (rt/make-runtime

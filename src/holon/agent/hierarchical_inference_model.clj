@@ -101,6 +101,7 @@
      :max-sweeps (:max-sweeps l) :grad-tol (:grad-tol l)
      :coupling-forget (:coupling-forget l)
      :coupling-prune (:coupling-prune l)
+     :coupling-prior (:coupling-prior l)
      :max-effective-count (:max-effective-count l)}))
 
 (defn- rotate-rows [rows]
