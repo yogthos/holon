@@ -482,18 +482,24 @@
    "reward" "damage" "failure_p" "surprise" "salience" "repeat_count"
    "recall_count" "last_recalled_tick" "cue_sdr" "payload" "landmark_p"])
 
+(defn- value->text
+  "Text for a value that is compared in the database. Equal maps and sets have the
+  same, whatever the order they were put together in."
+  [value]
+  (some-> value canon/canonical-edn))
+
 (defn- episode-params [row]
   [(:ep-id row) (long (:level row)) (:cell-id row) (:cell-p2 row) (:cell-p1 row)
    (long (:layout-epoch row)) (long (:regime-epoch row))
    (long (:episode-number row)) (long (:start-tick row)) (long (:end-tick row))
-   (long (:time-bucket row)) (some-> (:state-id row) store/->text)
-   (some-> (:action-or-option row) store/->text)
-   (some-> (:outcome row) store/->text) (store/->text (:need-deltas row))
+   (long (:time-bucket row)) (value->text (:state-id row))
+   (value->text (:action-or-option row))
+   (value->text (:outcome row)) (value->text (:need-deltas row))
    (double (:duration row)) (double (:reward row)) (double (:damage row))
    (if (:failure? row) 1 0) (double (:surprise row)) (double (:salience row))
    (long (:repeat-count row)) (long (:recall-count row))
    (:last-recalled-tick row) (store/->text (:cue-sdr row))
-   (store/->text (:payload row)) (if (:landmark? row) 1 0)])
+   (value->text (:payload row)) (if (:landmark? row) 1 0)])
 
 (defn- sql-row->episode [row]
   {:ep-id (:ep_id row) :level (long (:level row))
@@ -531,7 +537,7 @@
                              (long (:level row)) (long bit) (:ep-id row)])))))
 
 (defn- all-sql-rows [conn]
-  (mapv sql-row->episode (jdbc/fetch conn ["select * from episodes"])))
+  (mapv sql-row->episode (jdbc/fetch conn ["select * from episodes order by ep_id"])))
 
 (defn- sql-episodes-by-ids [conn ids]
   (let [ids (vec (distinct ids))]
@@ -555,11 +561,11 @@
            [sql (long (:level row)) (:cell-id row) (:cell-p2 row) (:cell-p1 row)
             (long (:layout-epoch row)) (long (:regime-epoch row))
             (long (:episode-number row)) (long (:time-bucket row))
-            (some-> (:state-id row) store/->text)
-            (some-> (:action-or-option row) store/->text)
-            (some-> (:outcome row) store/->text)
-            (store/->text (:need-deltas row)) (if (:failure? row) 1 0)
-            (store/->text (:payload row)) (if (:landmark? row) 1 0)]))))
+            (value->text (:state-id row))
+            (value->text (:action-or-option row))
+            (value->text (:outcome row))
+            (value->text (:need-deltas row)) (if (:failure? row) 1 0)
+            (value->text (:payload row)) (if (:landmark? row) 1 0)]))))
 
 (defn- append-sql-candidates [conn episodes]
   (let [rows (mapv normalize-episode episodes)
@@ -578,7 +584,7 @@
                                    "where cb.ep_id = episodes.ep_id and "
                                    "cb.level = episodes.level and cb.bit_id = ?)")))
      :params (concat (map #(cond-> (get query %)
-                             (#{:state-id :action-or-option} %) (some-> store/->text))
+                             (#{:state-id :action-or-option} %) value->text)
                           fields)
                      (map long bits))}))
 

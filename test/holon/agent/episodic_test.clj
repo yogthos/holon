@@ -256,6 +256,49 @@
                                                    stores)))
                                    queries)))))))))
 
+(deftest equal-values-are-found-and-folded-however-they-were-put-together
+  (with-each-store
+    (fn [s]
+      (store/append-episodes!
+       s [(sample {:ep-id "a" :state-id {:x 1 :y 2} :payload {:to-micro :b :cause :step}
+                   :need-deltas {:energy 0.25 :warmth 0.5}})])
+      (is (= ["a"] (map :ep-id (store/query-episodes s {:state-id {:y 2 :x 1}}))))
+      (store/append-episodes!
+       s [(sample {:ep-id "b" :state-id {:y 2 :x 1} :payload {:cause :step :to-micro :b}
+                   :need-deltas {:warmth 0.5 :energy 0.25}})])
+      (is (= [["a" 2]] (map (juxt :ep-id :repeat-count) (store/query-episodes s {})))
+          "the same event twice"))))
+
+(deftest the-stores-keep-the-same-episodes
+  (dotimes [seed 3]
+    (let [r (rng/make-rng seed)
+          pick (fn [xs] (nth xs (rng/next-int! r (count xs))))
+          db (sqlite/open ":memory:")
+          stores [(episodic/memory-episodic-store) (episodic/sqlite-episodic-store db)]]
+      (close-after
+       db
+       (fn []
+         (dotimes [round 5]
+           (let [now (* 20 (inc round))
+                 episodes (vec (for [i (range 12)]
+                                 {:ep-id (str (rng/next-int! r 1000) "-" round "-" i)
+                                  :level (pick [0 0 1]) :cell-id 1 :cell-p1 (pick [1 2]) :cell-p2 1
+                                  :end-tick (- now (rng/next-int! r 20)) :episode-number (pick [0 1])
+                                  :state-id (pick [:a :b]) :action-or-option (pick [0 1])
+                                  :outcome (pick [0 1]) :reward (rng/next-double! r)
+                                  :salience (rng/next-double! r)
+                                  :need-deltas (pick [{} {:energy 0.1 :warmth 0.7}])
+                                  :cue-sdr (rng/sample-indices r 90 40)
+                                  :payload (pick [{} {:to-micro :a} {:to-micro :b}])}))
+                 updates (for [{:keys [ep-id]} (take 4 episodes)]
+                           {:ep-id ep-id :recall-delta 1 :salience (rng/next-double! r)})
+                 opts {:caps {0 (pick [3 6]) 1 (pick [3 6]) 2 5} :now-tick now}]
+             (doseq [[what f] [["appended" #(store/append-episodes! % episodes)]
+                               ["updated" #(store/update-episode-stats! % updates)]
+                               ["pruned" #(store/prune-episodes! % opts)]
+                               ["kept" #(store/query-episodes % {:limit 256})]]]
+               (is (apply = (map f stores)) (str what " in round " round " of " seed))))))))))
+
 (deftest sqlite-stat-updates-are-atomic
   (let [db (sqlite/open ":memory:")]
     (close-after
