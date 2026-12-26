@@ -302,6 +302,48 @@
     (is (= {[0 0] 2.0 [0 1] 6.0} merge-counts)
         "merge combines old parent rows into surviving parent index")))
 
+(deftest configured-evidence-caps-hold-through-construction-updates-and-rebuilds
+  (let [{:keys [action-model registry]} (two-state-context)
+        one-basin (basin-hierarchy {:s0 :b0 :s1 :b0} {:b0 [:s0 :s1]})
+        two-basins (basin-hierarchy {:s0 :b0 :s1 :b1} {:b0 [:s0] :b1 [:s1]})
+        caps (juxt #(get-in % [:learner :model :max-effective-count])
+                   #(get-in % [:emission :max-effective-count]))
+        walk (fn [inf hierarchy]
+               (reduce (fn [inf id]
+                         (:state (hinf/step
+                                  inf (-> (inference-ctx action-model {} registry)
+                                          (assoc :hierarchy hierarchy
+                                                 :features [0 1 2 3])
+                                          (assoc-in [:env-observation :state-id] id)))))
+                       inf (concat (repeat 20 :s0) (repeat 20 :s1))))]
+    (doseq [max-entries [256 2]
+            :let [made (hinf/make-state
+                        {:runtime-config
+                         {:hierarchical-inference
+                          {:learner {:max-effective-count 3.0}
+                           :emission {:max-effective-count 4.0 :max-bits-per-state 2}
+                           :max-coupling-entries max-entries}}
+                         :action-model action-model :width 8
+                         :registry registry :hierarchy one-basin})]]
+      (is (= [3.0 4.0] (caps made)) "as constructed")
+      (reduce (fn [inf [stage hierarchy]]
+                (let [inf (walk inf hierarchy)
+                      {:keys [sizes coupling-counts]} (get-in inf [:learner :model])
+                      rows (for [counts coupling-counts
+                                 row (vals (group-by ffirst counts))]
+                             (reduce + (map val row)))
+                      visits (map :n (vals (get-in inf [:emission :states])))]
+                  (testing (str stage " " sizes ", at most " max-entries " entries")
+                    (is (= [3.0 4.0] (caps inf)))
+                    (is (every? #(<= (double %) 3.000001) rows) (pr-str rows))
+                    (is (every? #(<= (double %) 4.000001) visits) (pr-str visits))
+                    (is (< 2.9 (apply max rows))
+                        "enough was seen to fill a row, but for entries dropped after")
+                    (is (approx? 4.0 (apply max visits) 1e-6) "and to fill a state"))
+                  inf))
+              made [["one basin" one-basin] ["split" two-basins]
+                    ["one again" one-basin]]))))
+
 (deftest region-channels-use-current-tick-regions
   (let [bnode {:channel-id :seen :type :binary :K 2
                :prior {:alpha 1.0 :beta 1.0}

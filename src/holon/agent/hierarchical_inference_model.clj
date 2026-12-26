@@ -19,10 +19,6 @@
 (def defaults config/defaults)
 (def normalize-config config/normalize-config)
 
-(def ^:private model-opt-keys
-  [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
-   :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune])
-
 (defn observation-state-id
   "Best current observation state identifier from runtime ctx."
   [ctx]
@@ -104,7 +100,8 @@
      :backtrack-factor 0.5 :max-backtracks (:backtracks l)
      :max-sweeps (:max-sweeps l) :grad-tol (:grad-tol l)
      :coupling-forget (:coupling-forget l)
-     :coupling-prune (:coupling-prune l)}))
+     :coupling-prune (:coupling-prune l)
+     :max-effective-count (:max-effective-count l)}))
 
 (defn- rotate-rows [rows]
   (if (> (count rows) 1)
@@ -229,29 +226,19 @@
       (let [n (double (:n node 0.0))]
         {:n n :counts capped :Z (em/baseline-Z model n capped)}))))
 
-(defn- emission-opts-from [model]
-  (select-keys model [:width :alpha0 :beta0 :forget :count-prune
-                      :support-threshold :pi-emit :kbar :prob-floor]))
-
 (defn- cap-emission [model max-bits]
   (let [states' (into {} (for [[sid node] (:states model)]
                            [sid (cap-emission-node model node max-bits)]))]
     (if (= states' (:states model))
       model
-      (em/make-model (merge (emission-opts-from model)
-                            {:states states'
-                             :observations (:observations model)})))))
+      (assoc model :states states'))))
 
 (defn- model-with-counts [model counts cfg]
   (let [prior (get-in cfg [:learner :coupling-prior] 1.0)
         lg (if (get-in cfg [:ablate :coupling?] true)
              (inf/coupling-log-G model counts prior)
              (uniform-log-G (:sizes model)))
-        m (inf/make-model
-           (merge (select-keys model model-opt-keys)
-                  {:sizes (:sizes model) :log-G lg
-                   :precisions (:precisions model)
-                   :coupling-counts counts}))]
+        m (inf/make-model (assoc model :log-G lg :coupling-counts counts))]
     (shuffle-coupling-model m cfg)))
 
 (defn cap-model [model cfg]

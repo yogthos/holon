@@ -109,6 +109,22 @@
     (is (approx? 4.0 (get c [1 0] 0.0) 1e-10)
         "unvisited row is not rescaled")))
 
+(deftest learner-made-from-model-options-keeps-each-of-them
+  (let [options {:precisions [0.7] :pi0 0.8 :lambda 0.3 :min-pi 0.1 :max-pi 4.0
+                 :step-size 0.2 :backtrack-factor 0.4 :max-backtracks 4
+                 :max-sweeps 2 :grad-tol 1.0e-6 :coupling-forget 0.9
+                 :coupling-prune 1.0e-9 :max-effective-count 3.0}
+        made (learn/make-learner (merge {:sizes [2 2] :G [[[0.6 0.4] [0.4 0.6]]]}
+                                        options))
+        psi [[2.0 -2.0] [2.0 -2.0]]
+        learned (nth (iterate #(:learner (learn/observe-step
+                                          % {:log-psi psi :state-changed? true}))
+                              made) 40)
+        row (for [[[p _] v] (get-in learned [:model :coupling-counts 0])
+                  :when (zero? (long p))] v)]
+    (is (= options (select-keys (:model made) (keys options))))
+    (is (approx? 3.0 (reduce + row) 1e-9) "and the cap on evidence is the one used")))
+
 (deftest shock-signals-remain-targeted-after-evidence-update
   (let [base (learn/make-learner {:model (two-level)
                                   :update-precisions? false})

@@ -63,7 +63,8 @@
                     [:sizes :G :log-G :precisions :pi0 :lambda
                      :min-pi :max-pi :step-size :backtrack-factor
                      :max-backtracks :max-sweeps :grad-tol
-                     :coupling-forget :coupling-prune]))))
+                     :coupling-forget :coupling-prune
+                     :max-effective-count]))))
 
 (defn- seed-model [opts model]
   (if (contains? opts :partition)
