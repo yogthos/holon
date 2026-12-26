@@ -1831,7 +1831,8 @@
 
 (defn- score-working-context
   "Score what was recalled for the current state and action against the outcome
-  they just produced."
+  they just produced, by every part of it that something was recalled about. A
+  part counts as much as it does in planning."
   [ecfg ctx action-id outcome step-no]
   (let [working (:working-context ctx)
         external-state (hierarchy-runtime/observation-state-id ctx)
@@ -1840,41 +1841,41 @@
                       (grounding/state-index registry external-state)
                       (when (integer? external-state) external-state))
         model (get-in ctx [:beliefs :action-model])
-        factored? (and model (belief/factored-action-model? model))
-        modality (when factored?
-                   (let [ids (mapv :id (:modalities model))]
-                     (if (contains? (set ids) :reward/external)
-                       :reward/external (first ids))))
-        observed-outcome (if factored? (get outcome modality) outcome)
         entries (vec (filter #(and (= external-state (:state-id %))
                                    (= action-id (:action-or-option %)))
                              (:entries working)))
-        raw-episodic (get-in working [:overlays :outcomes [external-state action-id]])
-        episodic (if factored?
-                   (working-context/episodic-modality-probs raw-episodic modality)
-                   raw-episodic)]
-    (if-not (and (integer? observed-outcome) (integer? action-id) (some? state-index)
-                 (seq entries) (seq episodic) model)
+        recalled (get-in working [:overlays :outcomes [external-state action-id]])
+        weights (:blend-log-weights working [0.0 0.0])]
+    (if-not (and model (integer? action-id) (some? state-index) (seq entries))
       working
-      (let [param (if factored?
-                    (get (belief/outcome-probs model action-id state-index) modality)
-                    (vec (belief/outcome-probs model action-id state-index)))
+      (let [expected (belief/outcome-probs model action-id state-index)
             n-hot (transition-hot-count model state-index action-id)
-            pooled-map (working-context/hydrate-distribution
-                        {:param-probs (zipmap (range (count param)) param)
-                         :ep-probs episodic :n-hot n-hot
-                         :weight-scale (working-context/blend-context-scale
-                                        (:blend-log-weights working [0.0 0.0]))})
-            pooled (mapv #(double (get pooled-map % 0.0)) (range (count param)))
-            scored (working-context/score-prequential
-                    {:log-weights (:blend-log-weights working [0.0 0.0])}
-                    [(double-array param) (double-array pooled)] (long observed-outcome))
-            gain (working-context/update-recall-stats!
-                  (:episodic-store ecfg) entries scored step-no)]
-        (assoc working :blend-log-weights (:log-weights scored)
-               :weight-scale (working-context/blend-context-scale (:log-weights scored))
-               :rerun? (neg? (double gain))
-               :context-gain gain :prequential-scores (:expert-log-scores scored))))))
+            part (fn [weight param episodic observed]
+                   (when (and (integer? observed) (seq episodic))
+                     (let [param (vec param)
+                           pooled (working-context/hydrate-distribution
+                                   {:param-probs (zipmap (range (count param)) param)
+                                    :ep-probs episodic :n-hot n-hot
+                                    :weight-scale (working-context/blend-context-scale weights)})]
+                       {:weight weight :outcome observed
+                        :expert-probs [param (mapv #(get pooled % 0.0) (range (count param)))]})))
+            parts (if (belief/factored-action-model? model)
+                    (let [weight-of (efe-math/modality-weights model (:efe-opts ecfg))]
+                      (keep (fn [{:keys [id]}]
+                              (part (weight-of id) (get expected id)
+                                    (working-context/episodic-modality-probs recalled id)
+                                    (get outcome id)))
+                            (:modalities model)))
+                    (keep identity [(part 1.0 expected recalled outcome)]))]
+        (if (empty? parts)
+          working
+          (let [scored (working-context/score-parts {:log-weights weights} parts)
+                gain (working-context/update-recall-stats!
+                      (:episodic-store ecfg) entries scored step-no)]
+            (assoc working :blend-log-weights (:log-weights scored)
+                   :weight-scale (working-context/blend-context-scale (:log-weights scored))
+                   :rerun? (neg? (double gain))
+                   :context-gain gain :prequential-scores (:expert-log-scores scored))))))))
 
 (defn- commit-transition [regions transition]
   (cond-> regions

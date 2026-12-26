@@ -3135,6 +3135,54 @@
     (is (not (contains? (:working-context (rt/snapshot stepped)) :store)))))
 
 
+(defn- recalling-opts
+  "An agent with no experience of its own that recalls what came of each action
+  where it is now: `recalled`, by the parts of an outcome. What does come of it
+  is that both needs stay as they were, that an alarm sounds, and no reward."
+  [recalled weights]
+  (let [base (integration-opts)
+        schema (grounding/make-outcome-schema
+                (get-in base [:config :needs]) [:alarm]
+                {:factored? true :reward {:id :external} :modality-weights weights})
+        store (episodic/memory-episodic-store)]
+    (store/append-episodes!
+     store (for [action [0 1]]
+             {:ep-id (str "recalled-" action) :level 0 :layout-epoch 0 :regime-epoch 0
+              :episode-number 0 :start-tick 0 :end-tick 0 :time-bucket 0
+              :state-id :scope/a :action-or-option action :outcome recalled
+              :need-deltas {} :duration 1.0 :reward 0.0 :damage 0.0
+              :salience 2.0 :cue-sdr [] :payload {:to-micro :scope/a}}))
+    (-> base
+        (update :config dissoc :preferences)
+        (assoc-in [:config :episodic-store] store)
+        (assoc-in [:config :grounding :outcome-schema] schema)
+        (assoc-in [:initial :regions :action-model]
+                  (belief/make-action-model {:actions 2 :states 2 :outcome-schema schema
+                                             :prior 1.0 :forget 1.0}))
+        (with-env-step #(assoc % :need-deltas {} :need-values {:health 0.1 :ammo 0.6}
+                               :events [:alarm])))))
+
+(deftest recalling-is-judged-by-all-parts-of-an-outcome
+  (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
+        gain (fn [recalled weights]
+               (let [r (rt/step (rt/make-runtime (recalling-opts recalled weights)))]
+                 (is (= came (get-in r [:grounding :last-grounded :outcome])))
+                 (get-in r [:working-context :context-gain])))
+        rounded #(/ (Math/round (* 1.0e6 (double %))) 1.0e6)
+        three (Math/log 3.0) two (Math/log 2.0)]
+    (testing "a part that was recalled right was one of three or two without that"
+      (is (= (rounded (+ three three two three)) (rounded (gain came {})))))
+    (testing "each counts by the weight it was given"
+      (is (= (rounded (+ (* 0.5 three) (* 2.0 three) (* 3.0 two)))
+             (rounded (gain came {:need/health 0.5 :need/ammo 2.0 :event/alarm 3.0
+                                  :reward/external 0.0})))))
+    (testing "and one that was recalled wrong is held against it"
+      (doseq [part (keys came)]
+        (is (neg? (gain (assoc came part 0) {})) part)))
+    (testing "but not if nothing was recalled about it"
+      (is (= (rounded (+ three three))
+             (rounded (gain (select-keys came [:need/ammo :reward/external]) {})))))))
+
 (deftest canonical-runtime-samples-and-restores-one-rng-stream
   (let [clamp-scope (fn [ctx]
                       (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
