@@ -18,9 +18,10 @@
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
             [holon.agent.working-context :as working-context]
+            [holon.columns.atlas :as atlas]
             [holon.columns.checkpoint :as ck]
+            [holon.columns.models :as models]
             [holon.columns.spatial-pooler :as sp]
-            [holon.columns.frame-tracker :as frame-tracker]
             [holon.rng :as rng]
             [holon.columns.temporal-memory :as tm]
             [holon.region.checkpoint :as rcp]
@@ -2925,12 +2926,20 @@
         looks (vec (repeatedly 15 #(vec (sort (rng/sample-indices r width 10)))))
         halls (vec (repeatedly 2 (fn [] (vec (repeatedly 30 #(looks (rng/next-int! r 15)))))))
         move {[0] 1 [1] -1}
-        walk (fn [tracker hall start steps]
-               (loop [i 0 at start t (frame-tracker/observe tracker nil (get-in halls [hall start]))]
-                 (if (= i steps) t
-                     (let [a [(rng/next-int! r 2)] to (max 0 (min 29 (+ at (move a))))]
-                       (recur (inc i) to (frame-tracker/observe t a (get-in halls [hall to])))))))
-        trained (-> (frame-tracker/make-tracker {:minicolumns width}) (walk 0 5 900) (walk 0 20 700) (walk 1 5 700) (walk 1 20 700))
+        ;; to one end, to the other one, and half of the way back
+        walk (fn [tracker hall]
+               (first (reduce (fn [[t at] a]
+                                (let [to (max 0 (min 29 (+ at (move a))))]
+                                  [(models/observe t a (get-in halls [hall to])) to]))
+                              [(models/observe tracker nil (get-in halls [hall 5])) 5]
+                              (concat (repeat 30 [0]) (repeat 30 [1]) (repeat 15 [0])))))
+        began (System/nanoTime)
+        after-one (walk models/nothing 0)
+        trained (walk after-one 1)
+        _ (println "learned the halls in" (count (:log trained)) "steps and"
+                   (quot (- (System/nanoTime) began) 1000000) "ms")
+        first-hall (atlas/whereabouts after-one)
+        second-hall (atlas/whereabouts trained)
         opts (-> (two-room-opts {})
                  (update :config dissoc :reference-frames-fn)
                  (assoc-in [:initial :frame-tracker] trained)
@@ -2968,21 +2977,29 @@
                                           (update ctx :spatial-columns
                                                   (fn [cols] (vec (sort (distinct (map #(mod % 16) cols))))))))])))))))
         steps (vec (take 26 (iterate rt/step (rt/make-runtime opts))))
-        frames (mapv #(get-in % [:frame-tracker :frame]) steps)
+        frames (mapv :reference-frames steps)
         saved (keep-indexed (fn [i s] (when (= :frame-change (get-in s [:consolidation :quiet-reason])) i)) steps)]
     (println "runtime frames" frames "saved at" (vec saved))
-    (is (some? (frames 11)))
-    (is (some? (peek frames)))
-    (is (not= (frames 11) (peek frames)))
-    (is (= 1 (count saved)) "the first hall was saved once, when the second was recognized")
+    (is (some? first-hall))
+    (is (some? second-hall))
+    (is (not= first-hall second-hall))
+    (is (= [first-hall nil second-hall] (take 3 (dedupe (subvec frames 11))))
+        "sure of the first hall, then not sure, then sure of the other")
+    (is (= second-hall (peek frames)))
+    (is (= [(.indexOf frames second-hall)] saved) "the first hall was saved once, when the second was recognized")
     (testing "decisions look ahead on the map, also while the agent finds out where it is"
       (let [method #(get-in % [:decision :efe :method])]
         (is (= :frame-efe-sweep (method (steps 11))))
         (is (= :frame-efe-sweep
                (method (first (filter #(and (:decision %) (pos? (:step %))
-                                            (nil? (get-in % [:frame-tracker :frame])))
+                                            (nil? (:reference-frames %)))
                                       steps)))))
         (is (seq (get-in (steps 11) [:frame-outcomes :looks])))))
     (testing "a snapshot goes on the same"
-      (let [copy (rt/restore (rt/snapshot (steps 25)))]
-        (is (= (get-in (rt/step copy) [:frame-tracker :frame]) (peek frames)))))))
+      (let [copy (rt/restore (rt/snapshot (steps 25)))
+            ahead (fn [runtime]
+                    (mapv (juxt :reference-frames :frame-tracker :env #(get-in % [:decision :action]))
+                          (take 4 (iterate rt/step runtime))))
+            of-copy (ahead copy)]
+        (is (= second-hall (first (second of-copy))))
+        (is (= of-copy (ahead (steps 25))))))))
