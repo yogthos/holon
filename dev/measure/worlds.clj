@@ -5,9 +5,9 @@
 ;; five that share looks, a visit of 30 steps to one after the other. In slip-... one signal in ten does nothing.
 ;;
 ;; crossed|inverse: two frames in which the same signals relate differently, joined by :e. In the first room :a undoes :b, in
-;; the second it undoes :c. In the second algebra y is 1/x, so that times y undoes times x. There is one grid for all frames
-;; so far, so in one of them each step has to be a link of its own. uncrossed is the same walk with both rooms alike
-(require '[clojure.string :as str] '[holon.columns.frames :as f] '[holon.columns.relations :as relations] '[holon.rng :as rng] 'holon.columns.links-test 'holon.columns.algebra-test)
+;; the second it undoes :c. In the second algebra y is 1/x, so that times y undoes times x. uncrossed is the same walk with
+;; both rooms alike
+(require '[clojure.string :as str] '[holon.columns.frame-rules :as rules] '[holon.columns.frames :as f] '[holon.columns.ruled :as ruled] '[holon.rng :as rng] 'holon.columns.links-test 'holon.columns.algebra-test)
 
 (def all-worlds ["stairs" "call" "clashes" "fits" "doors" "powers" "rewriting" "clear" "turn" "line" "plane" "hexagons" "cube" "ring" "squares" "row" "degree" "room" "rooms" "crossed" "uncrossed" "inverse"])
 
@@ -29,7 +29,7 @@
 
 (defn stepped
   "A walk by random signals, [[signal place sensed] ..]. Each place has a look of its own unless `see` says that some
-  have the same. `relations` are what leads back on the true grid, none if there is none."
+  have the same. `relations` are what leads back, none if there is no grid."
   [{:keys [from signals go see relations] :or {see identity}} r steps]
   {:relations relations
    :walk (loop [at from walk [[nil from (pattern (see from))]]]
@@ -56,7 +56,12 @@
   (let [places (vec (sort (keys (first rooms)))) order (mapcat (fn [_] (sort-by (fn [_] (rng/next-double! r)) (range (count rooms)))) (range))]
     {:relations two :walk (vec (take (inc steps) (mapcat (fn [id] (let [room (nth rooms id)] (map (fn [[signal at sensed]] [signal [id at] sensed]) (:walk (stepped {:from (nth places (rng/next-int! r (count places))) :signals [:a :b :c :d] :go (within (set places) walking) :see room} r visit))))) order)))}))
 
-(defn walk-of [world seed steps]
+(defn part "The part of the world that a place is in." [world at] (if (and (#{"stairs" "call" "clashes" "fits" "crossed" "uncrossed" "inverse"} (str/replace world "slip-" "")) (vector? at)) (first at) :all))
+
+(defn walk-of
+  "A walk through a world, `:walk` [[signal place sensed] ..], and what leads back there, `:relations`, or in some parts
+  of it, `:others` {part relations}."
+  [world seed steps]
   (let [r (rng/make-rng seed) slips? (str/starts-with? world "slip-") name (if slips? (subs world 5) world) maybe (fn [of] (if slips? (update of :go #(slipping r %)) of)) square (cells 3 3)
         algebra (fn [of] (let [{:keys [from step rules]} of] {:from from :signals rules :go step}))
         own (fn [of] (stepped (maybe of) r steps)) plain (fn [places moves relations] (own {:from (first (sort places)) :signals (vec (sort (keys moves))) :go (within (set places) moves) :relations relations}))
@@ -78,19 +83,15 @@
       "degree" (own {:from [0 0] :signals [:a :b :c :d] :see (partial apply +) :go (within square walking) :relations two})
       "room" (own {:from [0 0] :signals [:a :b :c :d] :see (with-looks (cells 4 3) 5) :go (within (cells 4 3) walking) :relations two})
       "rooms" (one-after-the-other (vec (repeatedly 5 #(with-looks square 20))) 30 r steps)
-      ("crossed" "uncrossed") (own {:from [0 [0 0]] :signals [:a :b :c :d :e] :go (joined [square walking [1 1]] [square (if (= name "crossed") crossed walking) [1 1]]) :relations two})
-      "inverse" (own {:from [0 [2 1]] :signals [:a :b :c :d :e] :go (joined [(cells 4 4) walking [0 0]] [(set (map vector (range -3 4))) {:a [1] :b [-1] :c [-1] :d [1]} [0]]) :relations two}))))
+      ("crossed" "uncrossed") (cond-> (own {:from [0 [0 0]] :signals [:a :b :c :d :e] :go (joined [square walking [1 1]] [square (if (= name "crossed") crossed walking) [1 1]]) :relations two})
+                                (= name "crossed") (assoc :others {1 [[:a :c] [:b :d]]}))
+      "inverse" (assoc (own {:from [0 [2 1]] :signals [:a :b :c :d :e] :go (joined [(cells 4 4) walking [0 0]] [(set (map vector (range -3 4))) {:a [1] :b [-1] :c [-1] :d [1]} [0]]) :relations two}) :others {1 [[:a :b] [:c :d] [:a :c]]}))))
 
 (defn in-visits
   "The walk as visits of so many steps: the agent finds itself where it is, but is not told how that lies to where it was."
   [walk visit]
   (vec (map-indexed (fn [i [signal at sensed]] [(when-not (zero? (mod i (inc visit))) signal) at sensed]) walk)))
 
-(defn true-grid [relations] (if (seq relations) (relations/grid (vec (sort (distinct (flatten relations)))) (map (comp vec sort) relations)) {}))
-
-(defn same-grid?
-  "Whether two grids say the same: the same signals are on them, and the same of what up to three signals do leads back."
-  [a b]
-  (let [on (keys a) back? (fn [grid word] (every? #(< (abs (double %)) 1.0e-6) (reduce #(mapv + %1 %2) (map grid word))))]
-    (and (= (set on) (set (keys b)))
-         (every? #(= (back? a %) (back? b %)) (concat (map vector on) (for [x on y on] [x y]) (for [x on y on z on] [x y z]))))))
+(defn true-rules "The rules of a part of a world: which words lead back there, and that no order matters. None if there is no grid." [{:keys [relations others]} part]
+  (let [words (get others part relations)] (if (seq words) (ruled/in-any-order (distinct (flatten words)) words) ruled/links-only)))
+(defn words "What the rules of a frame say, as the words that lead back." [known] (:back (rules/says known)))

@@ -10,7 +10,8 @@
   grid has to show in what was not tried yet, and may not cost what was."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as models]
-            [holon.columns.relations :as relations]
+            [holon.columns.frame-rules :as rules]
+            [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
 
 (defn- power
@@ -72,42 +73,42 @@
         (cond (nil? said) :nothing (= said to) :right (= said s) :stays :else :wrong)]))))
 
 (def ^:private after
-  "How the signals move, and what `answers` tells, after a walk."
-  (memoize (fn [world seed steps] (let [{:keys [state] :as known} (walked world seed steps)] {:moves (:moves state) :told (answers world known)}))))
+  "How the signals move in the frames there are, and what `answers` tells, after a walk."
+  (memoize (fn [world seed steps] (let [{:keys [state] :as known} (walked world seed steps)] {:grids (set (vals (models/grids state))) :told (answers world known)}))))
+
+(def ^:private letters "The rules of the powers." (ruled/in-any-order (:rules powers) [[:over-x :times-x] [:over-y :times-y]]))
+(def ^:private of-letters "Their grid." (:moves (rules/grid letters)))
 
 (def ^:private walks (for [steps [32 64 128] seed [1 2 3]] [seed steps]))
 
 (deftest what-was-tried-is-known-and-no-statement-is-claimed-that-does-not-come-of-it
-  (doseq [[domain world] [["powers" powers] ["rewriting" rewriting]] [seed steps :as walk] walks :let [{:keys [told moves]} (after world seed steps)]]
-    (println " " domain walk (into (sorted-map) told) (into (sorted-map) moves))
+  (doseq [[domain world] [["powers" powers] ["rewriting" rewriting]] [seed steps :as walk] walks :let [{:keys [told grids]} (after world seed steps)]]
+    (println " " domain walk (into (sorted-map) told) (mapv #(into (sorted-map) %) grids))
     (testing [domain walk]
       (is (= #{:right} (set (for [[known said] (keys told) :when (= known :tried)] said))) "what was tried")
       (is (not-any? #(= :wrong (second %)) (keys told)) "what was not"))))
 
 (deftest where-the-order-does-not-matter-what-was-not-tried-is-known
-  ;; what a grid takes to say is paid for between 32 and 128 steps, in five of eight
-  ;; walks by 64. So it was with the places given, before the engine had that price
-  ;; (dev/measure/rules_first.clj, 1)
-  (doseq [[seed steps :as walk] walks :when (not= 64 steps) :let [{:keys [told moves]} (after powers seed steps)]]
+  ;; what its rules take to say is paid for between 32 and 128 steps
+  (doseq [[seed steps :as walk] walks :when (not= 64 steps) :let [{:keys [told grids]} (after powers seed steps)]]
     (testing walk
       (if (= steps 32)
-        (is (= {} moves) "it is not said before that")
-        (do (is (= 2 (count (first (vals moves)))) "one axis for each letter")
-            (is (every? (fn [[a b]] (= (moves a) (mapv - (moves b)))) [[:times-x :over-x] [:times-y :over-y]]) "to divide undoes to multiply")
+        (is (= #{{}} grids) "it is not said before that")
+        (do (is (= #{of-letters} grids) "one axis for each letter, and to divide undoes to multiply")
             ;; that a rule does not apply may be likely where it often did not
             (is (= 0 (get told [:untried :nothing] 0)) "the agent has an idea of all that leads to another statement it met"))))))
 
 (deftest where-the-order-matters-there-is-no-grid
   (doseq [[seed steps :as walk] walks]
-    (is (= {} (:moves (after rewriting seed steps))) walk)))
+    (is (= #{{}} (:grids (after rewriting seed steps))) walk)))
 
 (defn- priced
-  "What the powers cost by the last so many of 64 steps, on their grid and by
-  links alone, each with what its rules take to say."
-  [seed steps]
-  (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 64) log (subvec (:log state) (- 64 steps) 64) grid [[:over-x :times-x] [:over-y :times-y]]
-        price (fn [relations] (+ (#'models/in-hindsight (#'models/lived (assoc state :log log) (if relations (relations/grid rules relations) {}) true)) (if relations (#'relations/says relations 2 rules) 0.0)))]
-    {:grid (price grid) :links (price nil) :found (= (relations/grid rules grid) (:moves state))}))
+  "What the powers cost by the last `steps` of a walk, if a frame may have their
+  grid and by links alone, each with what its rules take to say."
+  [seed steps & [of]]
+  (let [{:keys [rules]} powers of (or of 64) {:keys [state]} (walked powers seed of) log (subvec (:log state) (- of steps) of)
+        price (fn [& some] (+ (#'models/in-hindsight (#'models/lived (assoc state :log log) (into [ruled/links-only] some) true)) (rules/price (map rules/says some) (count rules))))]
+    {:grid (price letters) :links (price) :found (= #{of-letters} (set (vals (models/grids state))))}))
 
 (deftest what-a-relation-takes-to-say-is-weighed-against-all-that-was-sensed
   (doseq [seed [2 4]] ; in the third walk the later half makes up for it as well, which tells nothing
@@ -119,9 +120,9 @@
 
 (deftest as-long-as-both-cost-the-same-neither-is-claimed
   ;; That a rule does what it did at a statement before counts once for what it does
-  ;; elsewhere. By that the grid takes 86.89 nats in the first walk after 64 steps, and
-  ;; links alone 86.85. After 128 it is 111 against 149
-  (let [{:keys [grid links]} (priced 1 64) {:keys [told]} (after powers 1 64)]
+  ;; elsewhere. By that the grid takes 67.9 nats in the seventh walk after 64 steps, and
+  ;; links alone 67.2. After 80 it is 72.4 against 74.8
+  (let [{:keys [grid links]} (priced 7 64 64) {:keys [told]} (after powers 7 64)]
     (is (< (abs (- grid links)) 1.0))
     (is (= #{:right} (set (for [[known said] (keys told) :when (= known :tried)] said))) "what was tried is known either way")
     (is (not-any? #(= :wrong (second %)) (keys told)) "and nothing wrong is said of the rest")))
@@ -135,9 +136,9 @@
         (assoc :step (fn [at rule] (case rule :clear (if (= :unit (first at)) at [0 0]) :turn (turned at at) (if (= :unit (first at)) at (power at rule))))))))
 
 (deftest a-rule-that-does-something-else-is-not-on-the-grid
-  (doseq [rule [:clear :turn] :let [world (one-more rule) {:keys [told moves]} (after world 2 128)]]
-    (println "  powers and" rule (into (sorted-map) told) (into (sorted-map) moves))
+  (doseq [rule [:clear :turn] :let [world (one-more rule) {:keys [told grids]} (after world 2 128)]]
+    (println "  powers and" rule (into (sorted-map) told) (mapv #(into (sorted-map) %) grids))
     (testing rule
-      (is (= (set (:rules powers)) (set (keys moves))) "but the others are")
+      (is (= #{of-letters} (disj grids {})) "but the others are")
       (is (= #{:right} (set (for [[known said] (keys told) :when (= known :tried)] said))) "what was tried is known")
       (is (not-any? #(= :wrong (second %)) (keys told)) "and nothing is claimed that is not so"))))

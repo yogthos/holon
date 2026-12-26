@@ -4,15 +4,17 @@
   and the agent, a pointer to one of them. If it holds anything else that is
   wrong, whatever it is called and whichever test it passes."
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-rules :as rules]
+            [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
-            [holon.columns.relations :as relations]
+            [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
 
 (defn- words-in "All words in the names of a form, but not what it says in strings." [form]
   (into #{} (comp (filter #(or (symbol? %) (keyword? %))) (mapcat #(re-seq #"[a-z]+" (name %)))) (tree-seq coll? seq form)))
 
 (deftest the-core-has-no-word-for-what-a-frame-is-of
-  (doseq [file ["frames" "relations"]]
+  (doseq [file ["frames" "frame_rules" "frame_topology" "rule_proposals"]]
     (is (= [] (sort (filter #(re-matches #"(room|space|thing|object|door|stair|wall|floor|call|function|statement|power)s?" %) (words-in (read-string (str "[" (slurp (str "src/holon/columns/" file ".clj")) "\n]")))))) file)))
 
 ;; --------------------------------------------------------------- two domains
@@ -52,31 +54,42 @@
 
 ;; ------------------------------------------------------------ what is allowed
 
+(def ^:private place-by? "A place is what the rules of its frame make of the way there." (memoize (fn [known at] (and (vector? at) (= at (topology/again known known at 1000))))))
+
 (defn- strange
   "All that a state holds and that is not allowed, [what, that]."
-  [{:keys [world before moves guesses best here] :as state}]
-  (let [before (:world before) axes (count (some-> (first moves) val)) place? (fn [at] (and (vector? at) (= axes (count at)) (every? number? at)))
+  [{:keys [world before rulesets held guesses best here] :as state}]
+  (let [before (:world before) word? (fn [word] (and (vector? word) (every? some? word)))
+        ;; rules only say of words of signals that they lead to the same place, and where that holds
+        rules? (fn [known frame] (every? (fn [{:keys [frame-id guard left right provenance] :as rule}] (and (= #{:frame-id :guard :left :right :provenance} (set (keys rule))) (= frame frame-id) (or (= :all guard) (set? guard)) (word? left) (word? right) (set? provenance))) (:rules known)))
+        place? place-by?
+        ;; it lies with its origin on that, or at a place, and if its signals are called otherwise there it is told what they are, by its own rules
+        lies? (fn [known by] (or (nil? by) (place? known by)
+                                 (and (map? by) (= #{:source :origin :signals} (set (keys by))) (place? known (:origin by)) (rules? (:source by) (:frame-id (:source by))) (= (set (keys (:signals by))) (:names (:source by))) (every? (:names known) (vals (:signals by))))))
         piece? (fn [key] (and (vector? key) (= 2 (count key)) (every? int? key)))
         by-now (fn [frames] (into (set (keys (:rows best))) (for [[id {:keys [table]}] frames at (keys table)] [id at]))) ; places of frames that are filed, and those of this visit
-        leads? (fn [out] (or (int? out) (= :step out) (and (vector? out) (= 3 (count out)) (= :to (first out)) (piece? (second out)) (place? (peek out)))))
+        leads? (fn [{:keys [frames where]}] (fn [out] (or (int? out) (= :step out) (and (vector? out) (= 3 (count out)) (= :to (first out)) (piece? (second out)) (place? (get-in frames [(first (where (second out))) :rules]) (peek out))))))
         ;; a row tells what came of a signal while a look was shown, or what is shown when the agent comes for the first time or, in a piece, when it ends
         row? (fn [out? ends] (fn [[[look signal :as row] outs]] (and (= 2 (count row)) (or (int? look) (contains? ends row)) (seq outs) (every? (fn [[out n]] (and (out? out) (pos-int? n))) outs))))
-        frame? (fn [frame] (and (map? frame) (= #{:table :size :looks} (set (keys frame)))))]
+        ;; each frame has rules of its own
+        frame? (fn [id frame] (and (map? frame) (= #{:table :size :looks :rules} (set (keys frame))) (= id (:frame-id (:rules frame))) (rules? (:rules frame) id)))]
     (concat
-     (for [key (keys state) :when (not (#{:world :moves :rules ; frames with their links, the grid, and the rules it follows from
+     (for [key (keys state) :when (not (#{:world ; frames, each with its links and its rules
+                                          :rulesets :held ; which rules a new one may begin with, and which of them some frame has
                                           :guesses :best :here :before :usual ; where the agent is, as far as that is known
                                           :looks :log :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed, and clocks
        ["not told of the world" key])
+     (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
      (for [{:keys [frames with where size] :as world} [world before] 
-           :let [places (by-now frames)]
+           :let [places (by-now frames) leads? (leads? world) place? (fn [id at] (place? (get-in frames [id :rules]) at))]
            it (concat (for [key (keys world) :when (not (#{:frames :with :where :next :size :alike :doubts :news} key))] ["not a part of a world" key])
-                      (for [[id frame] frames :when (not (and (int? id) (frame? frame)))] ["not like the other frames" id (keys frame)])
-                      (for [[id {:keys [table]}] frames at (keys table) :when (not (place? at))] ["not a place" id at])
-                      (for [[id {:keys [table]}] frames [at rows] table row rows :when (not ((row? #(or (= :out %) (leads? %)) #{[nil :first]}) row))] ["leads to no place" id at row])
-                      (for [[key [id shift piece]] where
+                      (for [[id frame] frames :when (not (and (int? id) (frame? id frame)))] ["not like the other frames" id (keys frame)])
+                      (for [[id {:keys [table]}] frames at (keys table) :when (not (place? id at))] ["not a place" id at])
+                      (for [[id {:keys [table]}] frames [at rows] table row rows :when (not ((row? #(or (= :out %) (leads? %)) #{[nil ::frames/first]}) row))] ["leads to no place" id at row])
+                      (for [[key [id shift piece]] where :let [known (get-in frames [id :rules])]
                             it (concat (when-not (or (piece? key) (places key)) [["stands at no place" key]])
-                                       (when-not (and (contains? frames id) (or (nil? shift) (place? shift)) (every? place? (keys piece))) [["is of no frame, or does not lie in it" key id shift]])
-                                       (for [[at rows] piece row rows :when (not ((if (piece? key) (row? leads? #{[nil :first] [nil :left]}) (row? #(or (int? %) (= :out %)) #{[nil :first]})) row))] ["leads to no place" key at row]))]
+                                       (when-not (and (contains? frames id) (lies? known shift) (every? #(place-by? (topology/rules-in known shift) %) (keys piece))) [["is of no frame, or does not lie in it" key id shift]])
+                                       (for [[at rows] piece row rows :when (not ((if (piece? key) (row? leads? #{[nil ::frames/first] [nil ::frames/left]}) (row? #(or (int? %) (= :out %)) #{[nil ::frames/first]})) row))] ["leads to no place" key at row]))]
                         it)
                       (let [many (reduce (fn [m [key [id]]] (-> m (update-in [id (if (piece? key) :met :stands)] (fnil inc 0)))) {} where)]
                         (concat (when-not (= many (update-vals frames :size)) [["counted wrong" many (update-vals frames :size)]])
@@ -84,19 +97,46 @@
                       (let [shown (reduce (fn [m [id {:keys [looks]}]] (reduce (fn [m look] (update m look (fnil conj #{}) id)) m (mapcat val looks))) {} frames)] (when-not (= shown with) [["found by a look that it does not show" (remove (set shown) with)]])))]
        it)
      ;; a guess is a way through frames, what it told, and what it is worth
-     (for [guess guesses key (keys guess) :when (not (#{:frame :at :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold} key))] ["not told of a way" key])
+     (for [guess guesses key (keys guess) :when (not (#{:frame :at :own :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold} key))] ["not told of a way" key])
      ;; the agent is at a place of a frame, one that is filed or one of its way
-     (for [{:keys [frame at pieces]} guesses :when (not (and (place? at) (or (contains? (:frames world) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
-     (when-let [[key at] here] (when-not (and (place? at) (contains? (:where world) key)) [["the agent was at no place" here]])))))
+     (for [{:keys [frame at own pieces]} guesses :let [known (@#'frames/rules-of state frame)] :when (not (and (place? known at) (= at (topology/on known own (peek (peek pieces)))) (every? (fn [[id _ by]] (lies? (@#'frames/rules-of state id) by)) pieces) (or (contains? (:frames world) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
+     (when-let [[key at] here] (when-not (place? (get-in world [:frames (first (get-in world [:where key])) :rules]) at) [["the agent was at no place" here]])))))
 
 (deftest all-that-is-known-is-frames
   (doseq [[name {:keys [grid] :as domain}] {"house" house "powers" powers} [way moves] {"by its grid" grid "by links alone" {}}]
     (testing (str name " " way)
-      (let [r (rng/make-rng 1) start (assoc frames/nothing :moves moves :next-fit 1000000)
+      (let [r (rng/make-rng 1) start (assoc frames/nothing :rulesets [(ruled/by-moves moves)] :next-fit 1000000)
             first-time (walked domain start r 40) again (walked domain (peek first-time) r 25) all (concat first-time again)]
         (is (= [] (into [] (comp (mapcat strange) (take 3)) all)) "on the way")
         (is (= [] (take 3 (strange (@#'frames/ended (peek again))))) "and when a visit is over")
         (is (= #{:met :stands} (into #{} (mapcat (comp keys :size)) (vals (get-in (@#'frames/ended (peek again)) [:world :frames])))) "what the agent has been in, and what stands somewhere")))))
+
+;; ------------------------------------------------- whose the rules are
+
+(deftest each-frame-has-rules-of-its-own
+  (doseq [[name {:keys [grid] :as domain} signal more] [["house" house :a [[:a :a] []]] ["powers" powers :times-x [[:times-x :times-x] []]]]]
+    (testing name
+      (let [r (rng/make-rng 1) known (ruled/by-moves grid) state (@#'frames/ended (peek (walked domain (assoc frames/nothing :rulesets [known] :next-fit 1000000) r 60))) all (get-in state [:world :frames])
+            ids (map key (filter (comp :met :size val) all)) [id] ids [left right] more
+            other (update-in state [:world :frames id :rules] rules/with-rule {:frame-id id :left left :right right :provenance #{:more}} 1000)]
+        (is (seq ids))
+        (is (= (count all) (count (distinct (map (comp :frame-id :rules val) all)))) "not two have the same")
+        (is (nil? (:frame-id known)) "what it began with is no one's")
+        (is (every? #(= id (:frame-id %)) (get-in all [id :rules :rules])))
+        (testing "what one learns no other one knows, nor what it began with"
+          (is (not= (get-in all [id :rules :shape]) (get-in other [:world :frames id :rules :shape])))
+          (is (= (dissoc all id) (dissoc (get-in other [:world :frames]) id)))
+          (is (= [known] (:rulesets state) (:rulesets other))))
+        (is (thrown? Exception (rules/with-rule (get-in all [id :rules]) {:frame-id (inc id) :left left :right right} 1000)) "and none takes a rule of another one")))))
+
+(deftest what-was-known-once-stays-as-it-was
+  ;; a state is a value: whoever goes on from it, and wherever to, what it says is the same afterwards, and so is what comes of it
+  (doseq [[name domain] {"house" house "powers" powers}]
+    (testing name
+      (let [state (peek (walked domain frames/nothing (rng/make-rng 2) 20)) told (juxt :guesses :best :world :log :surprise :rulesets frames/ways frames/links) before (pr-str (told state))
+            on (fn [seed] (peek (walked domain state (rng/make-rng seed) 20))) once (on 3) _ (on 4) twice (on 3)]
+        (is (= before (pr-str (told state))))
+        (is (= (pr-str (told once)) (pr-str (told twice))))))))
 
 (deftest the-search-for-a-grid-adds-nothing-else
   (is (= [] (into [] (comp (mapcat strange) (take 3)) (walked powers frames/nothing (rng/make-rng 1) 33)))))
@@ -110,23 +150,22 @@
   order it came: [what, that] for all that is not so."
   [{:keys [world log]}]
   (let [{:keys [frames where]} world met (into {} (filter (comp int? peek key)) where)
-        at-shift (fn [at shift] (if shift (mapv + at shift) at))
         ;; which pieces of a visit were at a place of a frame, [frame place] {visit [[k rows] ..]}, in the order they came
-        been (reduce (fn [m [[v k] [id shift piece]]] (reduce-kv (fn [m at rows] (update-in m [[id (at-shift at shift)] v] (fnil conj (sorted-map)) [k rows])) m piece)) {} met)
+        been (reduce (fn [m [[v k] [id shift piece]]] (reduce-kv (fn [m at rows] (update-in m [[id (topology/on (get-in frames [id :rules]) at shift)] v] (fnil conj (sorted-map)) [k rows])) m piece)) {} met)
         told (into {} (for [[[id at] _] been] [[id at] (get-in frames [id :table at])]))
-        looks (frequencies (map peek log)) outs (for [[_ rows] told [row outs] rows [out n] outs] [row out n])]
+        looks (frequencies (map #(nth % 2) log)) outs (for [[_ rows] told [row outs] rows [out n] outs] [row out n])]
     (concat
-     (for [[place visits] been :let [n (reduce + 0 (vals (get-in told [place [nil :first]])))] :when (not= n (count visits))] ["came for the first time more or less than once in a visit" place n (count visits)])
+     (for [[place visits] been :let [n (reduce + 0 (vals (get-in told [place [nil ::frames/first]])))] :when (not= n (count visits))] ["came for the first time more or less than once in a visit" place n (count visits)])
      (when-not (= looks (reduce (fn [m [_ out n]] (if (int? out) (update m out (fnil + 0) n) m)) {} outs)) [["a look is told twice or not at all" looks]])
-     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (contains? #{nil :first} signal))] n))) [["a signal is told twice or not at all"]])
+     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (contains? #{nil ::frames/first} signal))] n))) [["a signal is told twice or not at all"]])
      ;; what a place showed when the agent came back is told by how it was left
      (for [[place visits] been [visit pieces] visits [[_ before] [k rows]] (partition 2 1 pieces)
-           :let [was (key (first (get before [nil :left]))) came (key (first (get rows [nil :first])))] :when (not (pos? (get-in told [place [was nil] came] 0)))] ["not told by how it was left" place visit k was came]))))
+           :let [was (key (first (get before [nil ::frames/left]))) came (key (first (get rows [nil ::frames/first])))] :when (not (pos? (get-in told [place [was nil] came] 0)))] ["not told by how it was left" place visit k was came]))))
 
 (deftest what-is-filed-counts-as-it-came
   (doseq [[name domain moves] [["ring by links alone" ring {}] ["squares by links alone" squares {}] ["ring on a line" ring (:grid ring)] ["house by its grid" house walk] ["house by links alone" house {}] ["powers by links alone" powers {}]] seed [1 3]]
     (testing (str name ", " seed)
-      (let [r (rng/make-rng seed) once (ended (peek (walked domain (assoc frames/nothing :moves moves :next-fit 1000000) r 64))) twice (ended (peek (walked domain once r 32)))]
+      (let [r (rng/make-rng seed) once (ended (peek (walked domain (assoc frames/nothing :rulesets [(ruled/by-moves moves)] :next-fit 1000000) r 64))) twice (ended (peek (walked domain once r 32)))]
         (is (= [] (take 2 (of-pieces once))) "after a visit")
         (is (= [] (take 2 (of-pieces twice))) "and after the next one")))))
 
@@ -157,53 +196,63 @@
         (is (<= 0.0 (:hindsight known)) "what is found out later makes nothing dearer")
         (is (every? true? (drop 12 again)) "so in the next visit all is foreseen")))))
 
+(deftest the-log-tells-what-each-moment-costs-by-what-is-known-now
+  ;; what was only found out later is not held against a moment any more, so all moments together cost what all does in hindsight
+  (let [found-out (atom 0)]
+    (doseq [[name domain steps] [["ring" ring 40] ["squares" squares 40] ["a house" house 30]] seed [1 2 3]]
+      (let [state (reduce (fn [state seed] (peek (walked domain state (rng/make-rng seed) steps))) (assoc frames/nothing :next-fit 1000000) [seed (+ seed 10)])]
+        (when (< 0.1 (:hindsight (ended state))) (swap! found-out inc))
+        (doseq [[what state] [["as it came" state] ["with the visit over" (ended state)] ["gone through again" (@#'frames/lived state [ruled/links-only] true)]]]
+          (is (< (abs (- (@#'frames/in-hindsight state) (reduce + (map peek (:log state))))) 1.0e-6) (str name ", " seed ", " what)))))
+    (is (< 2 @found-out) "and in some there was something to find out")))
+
 (deftest a-visit-that-is-over-never-costs-less-later
   ;; so if those that are over are dearer on a grid than it may be, it need not be gone through to its end
   (doseq [[name world grids] [["a house" house [walk {} {:a [1.0] :b [-1.0]}]] ["squares" squares [{} {:next [1.0] :double [2.0]}]]]
           :let [state (reduce (fn [state seed] (peek (walked world state (rng/make-rng seed) 20))) (assoc frames/nothing :next-fit 1000000) (range 1 6))] moves grids
-          :let [lived (partial @#'frames/lived state moves true) price @#'frames/in-hindsight whole (lived) left-out (atom 0)]]
+          :let [lived (partial @#'frames/lived state [(ruled/by-moves moves)] true) price @#'frames/in-hindsight whole (lived) left-out (atom 0)]]
     (testing (str name " on " moves)
-      (is (= (:log state) (:log whole)))
+      (is (= (mapv #(subvec % 0 3) (:log state)) (mapv #(subvec % 0 3) (:log whole))))
       (doseq [part [0.2 0.5 0.8 1.1] :let [most (* (double part) (double (price whole))) now (lived most)]]
         (if (= (count (:log now)) (count (:log whole)))
           (is (= (price whole) (price now)) "all is gone through, and it costs the same")
           (do (swap! left-out inc) (is (< most (:cost (:before now)) (price whole)) "what is over costs too much, and no more than all of it"))))
       (is (< 1 @left-out)))))
 
-(deftest a-grid-is-found-by-way-of-one-that-was-left
-  ;; one rule is added after the other, and a grid that lacks some is far dearer than links alone, so it is left after a
-  ;; few visits. It has to lead on to the true one all the same. On hexagons three signals together lead back, which does
-  ;; not show well enough by then to be asked at once
-  (doseq [[name moves cells truth at-once?] [["powers" {:times-x [1 0] :over-x [-1 0] :times-y [0 1] :over-y [0 -1]} (for [x (range 4) y (range 4)] [x y]) [[:over-x :times-x] [:over-y :times-y]] true]
-                                             ["hexagons" {:a [1 0] :b [0 1] :c [-1 1] :d [-1 0] :e [0 -1] :f [1 -1]} (for [x (range 4) y (range 4) :when (<= 1 (+ x y) 5)] [x y]) [[:a :d] [:b :e] [:c :f] [:a :c :e]] false]]
+(deftest what-is-left-early-changes-nothing
+  ;; a life with other rules is left once the visits that are over cost too much. What is found is the same as if each was
+  ;; gone through to its end
+  (doseq [[name moves cells truth] [["powers" {:times-x [1 0] :over-x [-1 0] :times-y [0 1] :over-y [0 -1]} (for [x (range 4) y (range 4)] [x y]) [[:over-x :times-x] [:over-y :times-y]]]
+                                    ["hexagons" {:a [1 0] :b [0 1] :c [-1 1] :d [-1 0] :e [0 -1] :f [1 -1]} (for [x (range 4) y (range 4) :when (<= 1 (+ x y) 5)] [x y]) [[:a :d] [:b :e] [:c :f] [:a :c :e]]]]
           from [1 11]
           :let [world {:from [1 1] :signals (vec (sort (keys moves))) :see identity :go (fn [at signal] (let [to (mapv + at (moves signal))] (if (some #{to} cells) to at)))}
                 state (reduce (fn [state seed] (peek (walked world state (rng/make-rng seed) 20))) (assoc frames/nothing :next-fit 1000000) (range from (+ from 4)))
-                lived @#'frames/lived truth (relations/grid (:signals world) truth) axes (fn [moves] (count (val (first moves))))
+                lived @#'frames/lived truth (ruled/in-any-order (:signals world) truth)
                 search (fn [whole?] (let [passes (atom [])
-                                          found (with-redefs-fn {#'frames/lived (fn [state moves leads? & [most]] (let [now (lived state moves leads? (when-not whole? most))] (swap! passes conj {:moves moves :guesses (:most state) :steps (count (:log now)) :over (:cost (:before now)) :most most}) now))}
+                                          found (with-redefs-fn {#'frames/lived (fn [state rulesets leads? & [most]] (let [now (lived state rulesets leads? (when-not whole? most))] (swap! passes conj {:steps (count (:log now)) :over (:cost (:before now)) :most most}) now))}
                                                   #(@#'frames/again state))]
-                                      [(:rules found) (@#'frames/in-hindsight found) @passes]))
-                [rules nats passes] (search false) [whole whole-nats all] (search true) left (filter #(< (:steps %) (count (:log state))) passes)]]
+                                      [(map :shape (:held found)) (@#'frames/in-hindsight found) @passes]))
+                [shapes nats passes] (search false) [whole whole-nats all] (search true) left (filter #(< (:steps %) (count (:log state))) passes)]]
     (testing (str name " from " from)
-      (is (= truth (:moves rules)) "the true grid is found")
-      (is (= [whole whole-nats] [rules nats]) "with the same rules and at the same price as with nothing left out")
-      (is (every? #(< (:most %) (:over %)) left) "each that was left was too dear by what was over")
-      (is (some #(and (= (set (:signals world)) (set (keys (:moves %)))) (< (axes truth) (axes (:moves %)))) left) "one that lacks a rule was left")
-      (is (= at-once? (boolean (some #(= truth (:moves %)) (take-while #(= (:guesses (first passes)) (:guesses %)) passes)))) "whether the true one was asked at once"))))
+      (is (= [(:shape truth)] shapes) "the true rules are found")
+      (is (= [whole whole-nats] [shapes nats]) "with the same rules and at the same price as with nothing left out")
+      (is (every? #(= (count (:log state)) (:steps %)) all))
+      (is (every? #(< (:most %) (:over %)) left) "each that was left was too dear by what was over"))))
+
+(defn- shapes-of "What the rules say of the frames that the agent went through, by its best guess." [{:keys [best] :as state}] (into #{} (comp (map first) (map #(:shape (@#'frames/rules-of state %)))) (:pieces best)))
 
 (deftest what-hides-behind-looks-that-are-alike-is-found
   ;; a room of 4 x 3 places with 4 or 5 looks, and the squares, where doubling is no way of going on. As long as
   ;; the agent takes a few places for one that changes, all looks doubtful to it. That counts for no grid and against none
   (let [room (fn [seed] (let [r (rng/make-rng (+ 100 seed)) looks (into {} (for [x (range 4) y (range 3)] [[x y] (rng/next-int! r 5)]))]
                           {:from [0 0] :signals [:a :b :c :d] :see looks :go (fn [at signal] (let [to (mapv (comp long +) at (walk signal))] (if (looks to) to at)))}))]
-    (doseq [seed [7 12] :let [{:keys [moves best]} (peek (walked (room seed) frames/nothing (rng/make-rng seed) 128))]]
+    (doseq [seed [7 12] :let [{:keys [best] :as state} (peek (walked (room seed) frames/nothing (rng/make-rng seed) 128))]]
       (testing (str "room " seed)
-        (is (= (relations/grid [:a :b :c :d] [[:a :b] [:c :d]]) moves) "on the grid as it is")
+        (is (= #{(:shape (ruled/by-moves walk))} (shapes-of state)) "by the rules as they are")
         (is (= 12 (count (:rows best))) "all places, and none twice")))
-    (doseq [[seed steps] [[2 64] [3 64] [4 64] [14 64] [7 128]] :let [{:keys [moves best]} (peek (walked squares frames/nothing (rng/make-rng seed) steps))]]
+    (doseq [[seed steps] [[2 64] [3 64] [4 64] [14 64] [7 128]] :let [{:keys [best] :as state} (peek (walked squares frames/nothing (rng/make-rng seed) steps))]]
       (testing (str "squares " seed)
-        (is (= {} moves) "by links alone")
+        (is (= #{(:shape ruled/links-only)} (shapes-of state)) "by links alone")
         (is (= 5 (count (:rows best))))))))
 
 (deftest two-that-are-not-one-cost-more-as-one
@@ -213,6 +262,6 @@
     (with-redefs-fn {#'frames/settled (fn [asks level] (let [now (settled asks level)] (swap! seen #(or % [asks now])) now))} (fn [] (ended state)))
     (let [[asks level] @seen cost (fn [level] (@#'frames/all-surprise asks level)) mine (filter (comp int? peek key) (:where level)) looks (fn [id] (into #{} (mapcat val) (get-in level [:frames id :looks])))
           ids (distinct (map (comp first val) mine)) twins (filter next (vals (group-by looks ids))) others (remove (set (flatten twins)) ids)
-          one (fn [level ids] (reduce (fn [level [key [_ shift piece]]] (@#'frames/put-in (@#'frames/taken-out level key) key (first ids) shift piece)) level (filter #((set (rest ids)) (first (val %))) mine)))]
+          one (fn [level ids] (reduce (fn [level [key [_ shift piece]]] (@#'frames/put-in (@#'frames/taken-out level key) key (first ids) shift piece ruled/links-only)) level (filter #((set (rest ids)) (first (val %))) mine)))]
       (is (= [4 1 2] [(count ids) (count twins) (count others)]) "four places are known, two of them look the same")
       (is (< (+ (cost level) (* 0.4 64 (Math/log 2.0))) (cost (one (one level (first twins)) others))) "what is seen at every other step would have to be guessed"))))
