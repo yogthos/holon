@@ -232,3 +232,11 @@
     (doseq [[what on turn turns] [["a corridor" :right :press 3] ["the powers of x" :times-x :turn 4]]]
       (is (nil? (read-again (concat [[nil 0]] (map (fn [i] [turn (if (zero? (mod i turns)) 0 (+ 7 (mod i turns)))]) (range 1 (inc (* 2 turns)))) (map (fn [at] [on at]) (range 1 5))))) what))
     (is (seq (read-again [[nil 0] [:on 1] [:on 0] [:on 2] [:on 0] [:on 1] [:on 0]])) "a, b, a, c in a ring, by the time it closes")))
+
+(deftest few-guesses-are-kept-once-it-is-clear-where-the-agent-is
+  ;; to and fro in a corridor where no two places look the same. Each step might have led anywhere, so there is no end of guesses
+  (let [r (rng/make-rng 1) looks (vec (repeatedly 10 #(vec (sort (rng/sample-indices r 150 10)))))
+        walk (concat [[nil 0]] (cycle (concat (map (fn [at] [:right at]) (range 1 10)) (map (fn [at] [:left at]) (range 8 -1 -1)))))
+        kept (map (comp count :guesses) (reductions (fn [state [signal at]] (models/observe state signal (looks at))) models/nothing (take 100 walk)))]
+    (println "  guesses kept" (vec (take-nth 10 kept)))
+    (is (every? #(< 0 % 30) (drop 50 kept)))))

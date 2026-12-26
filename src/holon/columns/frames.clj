@@ -52,7 +52,7 @@
    :usual {} ; {signal {kind times}}
    :before {:world (none) :usual {}} ; both when the visit began: what was filed since is no proof
    :guesses [] :visit 0
-   :most 64 ; as many guesses are kept
+   :most 64 ; as many guesses are kept, if as many are likely enough
    :trail [] ; what was sensed in this visit, [[signal look] ..]
    :surprise 0.0 ; of all steps, one after the other
    :hindsight 0.0 ; how much less it would have been with what was only found out later
@@ -747,9 +747,11 @@
     (into [] (mapcat (fn [some] (if (next some) (map one (vals (group-by what-counts some))) some)))
           (vals (group-by (juxt :frame :at (comp count :pieces) (comp count :rows)) guesses)))))
 
+(def ^:private far "How far behind the best one a guess may be, in nats: one in 20 000." 10.0)
+
 (defn- likeliest [guesses most]
   (let [guesses (merged guesses) best (double (reduce min (map :cost guesses)))]
-    (->> guesses (filter #(< (- (double (:cost %)) best) 20.0)) (sort-by #(Math/round (* 1.0e9 (double (:cost %))))) ; the rest is less likely than one in 10^8, and rounding is not to tell which of two alike is kept
+    (->> guesses (filter #(< (- (double (:cost %)) best) (double far))) (sort-by #(Math/round (* 1.0e9 (double (:cost %))))) ; rounding is not to tell which of two alike is kept
          (take most) (mapv #(update % :cost - best)))))
 
 (defn- begun
@@ -795,7 +797,7 @@
   agent where it `may?` be. What is far less likely than the best is left out."
   [{:keys [most] :as state} guesses signal look may?]
   (let [asked (mapv (fn [{:keys [frame at last] :as guess}] [guess (dearer state guess [frame at] [(last [frame at]) signal])]) guesses)
-        on (into [] (mapcat (fn [[guess nats]] (onward state guess nats signal look may?))) asked) costs (sort (map :cost on)) most (+ 1.0e-9 (min (+ 20.0 (double (or (first costs) ##Inf))) (double (nth costs most ##Inf))))]
+        on (into [] (mapcat (fn [[guess nats]] (onward state guess nats signal look may?))) asked) costs (sort (map :cost on)) most (+ 1.0e-9 (min (+ (double far) (double (or (first costs) ##Inf))) (double (nth costs most ##Inf))))]
     (into on (mapcat (fn [[guess nats]] (elsewhere state guess nats signal look may? most))) asked)))
 
 (defn- as-told
@@ -810,7 +812,7 @@
               (< was now) (= place (was-at guess was))
               :else (not-any? #(= place (was-at guess %)) (others now)))))))
 
-(def ^:private few "How many guesses do if it is told where the agent was, or if all is only asked roughly." 8)
+(def ^:private few "How many guesses do if it is told where the agent was, or if all is only asked roughly." 4)
 
 (defn- gone-through
   "The guesses that are left of the visit if they have the agent only where it

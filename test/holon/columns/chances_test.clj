@@ -58,7 +58,7 @@
     (testing (str what ", " how)
       (is (< (abs (- 1.0 start)) 1e-9) "it may find itself anywhere")
       (is (every? #(< % 1.000001) more) "nothing counts twice")
-      (is (every? #(< (if (empty? moves) 0.999999 0.8) %) more) "and only what is too unlikely to be kept is left out"))))
+      (is (every? #(< (if (empty? moves) 0.999 0.8) %) more) "and only what is too unlikely to be kept is left out"))))
 
 (deftest one-of-all-looks-comes-in-the-next-visit-too
   ;; after 40 steps the agent does not know any more where it is, and goes on. By
