@@ -73,6 +73,16 @@
       :else (invalid! "EFE :action-durations must be a scalar or map"
                       {:action-durations d}))))
 
+(defn root-options
+  "`opts` for taking `action` now. What `:root-action-durations` says of it goes
+  before `:action-durations`. Those hold for an action it does not name, and for
+  all actions on later steps. Both have the same form."
+  [opts action]
+  (let [now (:root-action-durations opts)]
+    (cond-> (dissoc opts :root-action-durations)
+      (if (map? now) (contains? now action) (some? now))
+      (assoc :action-durations now))))
+
 (defn- duration-discount-value [desc g mode]
   (cond
     (== g 1.0) 1.0
