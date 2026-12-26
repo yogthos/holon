@@ -213,10 +213,11 @@
          frequencies (sort-by (comp - val)) (take 4) (mapv key))))
 
 (defn- alikes
-  "The frames that a piece may belong to by what it shows, {id how many pieces of
-  it are where this one is}."
+  "The frames that a piece may belong to by what its places showed first, {id how
+  many pieces of it are where this one is}. What came of signals there tells how
+  well it fits. Did it name more frames as well, it would count twice."
   [{:keys [frames with]} role piece]
-  (into {} (comp (mapcat (comp shown val)) (mapcat with) (distinct) (keep (fn [id] (when-let [size (get-in frames [id :size role])] [id size])))) piece))
+  (into {} (comp (mapcat (fn [[_ rows]] (keys (get rows [nil :first])))) (mapcat with) (distinct) (keep (fn [id] (when-let [size (get-in frames [id :size role])] [id size])))) piece))
 
 (defn- fits
   "The frames a piece may belong to, and how it lies there: [[nats id shift] ..],

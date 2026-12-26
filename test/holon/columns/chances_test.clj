@@ -24,9 +24,11 @@
   [{:keys [from step rules]} undone seed steps]
   (let [r (rng/make-rng seed)] [(numbered (reductions (fn [[_ at] rule] [rule (step at rule)]) [nil from] (repeatedly steps #(rules (rng/next-int! r (count rules)))))) (relations/grid rules undone)]))
 
-(def ^:private walks
-  {"stairs" (in-rooms (partial @#'links-test/inside :stairs) 16 24) "doors" (in-rooms @#'links-test/doors 5 24)
-   "powers" (in-algebra @#'algebra-test/powers [[:times-x :over-x] [:times-y :over-y]] 1 24) "rewriting" (in-algebra @#'algebra-test/rewriting [[:expand :collect]] 2 24)})
+(defn- of-length "The walks of so many steps, with how the signals move there." [steps]
+  {"stairs" (in-rooms (partial @#'links-test/inside :stairs) 16 steps) "doors" (in-rooms @#'links-test/doors 5 steps)
+   "powers" (in-algebra @#'algebra-test/powers [[:times-x :over-x] [:times-y :over-y]] 1 steps) "rewriting" (in-algebra @#'algebra-test/rewriting [[:expand :collect]] 2 steps)})
+
+(def ^:private walks (of-length 24))
 
 (def ^:private step @#'models/step)
 
@@ -57,6 +59,14 @@
       (is (< (abs (- 1.0 start)) 1e-9) "it may find itself anywhere")
       (is (every? #(< % 1.000001) more) "nothing counts twice")
       (is (every? #(< (if (empty? moves) 0.999999 0.8) %) more) "and only what is too unlikely to be kept is left out"))))
+
+(deftest one-of-all-looks-comes-in-the-next-visit-too
+  ;; after 40 steps the agent does not know any more where it is, and goes on. By
+  ;; now frames are known that a place may be, and what came of signals there
+  (doseq [[what [walk moves]] (of-length 64) :let [walk (map-indexed (fn [i [signal look]] [(when (not= i 40) signal) look]) walk) [start & more] (drop 40 (chances walk moves))]]
+    (testing what
+      (is (< (abs (- 1.0 start)) 1e-9) "it may find itself anywhere")
+      (is (every? #(< 0.8 % 1.000001) more) "and nothing that came decides what it might have been"))))
 
 (deftest which-reading-is-ahead-is-nothing-to-the-others
   ;; another look came of the signal: it changed what is there, or it led on. What
