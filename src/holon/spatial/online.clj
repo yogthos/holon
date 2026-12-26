@@ -305,6 +305,15 @@
 
 (defn- table [L] (spatial/resolution-table (long L)))
 
+(defn- given-cell-idx
+  "Index in the table of the cell `addr` that feature `id` is given with. An
+  address that the table does not have, like one of another resolution, is an
+  error."
+  [tbl id addr]
+  (or (get (:cell-index tbl) addr)
+      (throw (ex-info "feature at an unknown cell address"
+                      {:id id :addr addr :L (:L tbl)}))))
+
 (defn- adjacent-or-same?
   [tbl cur-cell raw-cell]
   (if (= (long cur-cell) (long raw-cell))
@@ -854,9 +863,7 @@
                 _ (doseq [id ids
                           :let [spec (get init-features id)]
                           :when (contains? spec :addr)]
-                    (let [a (long (:addr spec))
-                          ai (int (or (get (:cell-index tbl) a) 0))]
-                      (aset occ ai 1)))
+                    (aset occ (int (given-cell-idx tbl id (:addr spec))) 1))
                 slots
                 (loop [ids ids
                        s base]
@@ -875,7 +882,7 @@
                         (throw (ex-info "initial-feature requires :u" {:id id})))
                       (if (contains? spec :addr)
                         (let [a (long (:addr spec))
-                              ai (int (or (get (:cell-index tbl) a) 0))
+                              ai (int (given-cell-idx tbl id a))
                               s1 (add-slot! s id u k version anchor? birth-event)
                               slot (long (get (:id->slot s1) id))]
                           (aset occ ai 1)
@@ -1956,8 +1963,9 @@
      :features features}))
 
 (defn restore
-  "Restore a map from snapshot/checkpoint. Validates layout version and epoch;
-  opts :expected-epoch (optional) must match or throws deterministically."
+  "Restore a map from snapshot/checkpoint. Validates layout version, epoch and
+  the cell address of each feature; opts :expected-epoch (optional) must match
+  or throws deterministically."
   ([cp] (restore cp {}))
   ([cp opts]
    (when-not (map? cp)
@@ -1999,7 +2007,6 @@
          anchor-flags (long-array nmax-int)
          birth-events (long-array nmax-int)
          occ (int-array M)
-         restore-cidx (:cell-index restore-tbl)
          _ (dotimes [i nmax-int]
              (aset raw-cache-idx i -1)
              (aset need-raw i -1)
@@ -2012,7 +2019,7 @@
                  (throw (ex-info "checkpoint missing feature" {:id id})))
                (let [u (mapv double (:u f))
                      o (* 3 i)
-                     ai (int (or (get restore-cidx (long (:addr f))) 0))]
+                     ai (int (given-cell-idx restore-tbl id (:addr f)))]
                  (aset positions o (double (nth u 0)))
                  (aset positions (+ o 1) (double (nth u 1)))
                  (aset positions (+ o 2) (double (nth u 2)))

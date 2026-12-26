@@ -919,6 +919,35 @@
                  (online/restore (assoc cp :M (inc table-M))))
         "mismatched checkpoint :M is rejected deterministically")))
 
+(deftest a-cell-address-that-is-not-on-the-map-is-rejected
+  (let [cp (online/snapshot (reduce online/step (online/make-map {:n-max 8})
+                                    [[:a] [:b] [:c] [:a :b]]))
+        known (long (get-in cp [:features :b :addr]))
+        finer (long (first (spatial/all-cells (inc (long (:L cp))))))
+        unknown [finer 0 -1 (bit-xor known 1) nil "cell" 123456789012345678901234567890N]
+        refused (fn [f] (try (f) :accepted
+                             (catch Exception e (select-keys (ex-data e) [:id :addr]))))]
+    (testing "by restore, which names the feature and the address"
+      (doseq [addr unknown]
+        (is (= {:id :b :addr addr}
+               (refused #(online/restore (assoc-in cp [:features :b :addr] addr))))))
+      (is (= {:id :b :addr nil}
+             (refused #(online/restore (update-in cp [:features :b] dissoc :addr))))))
+    (testing "by a map that is made of given features"
+      (doseq [addr unknown]
+        (is (= {:id :b :addr addr}
+               (refused #(online/make-map
+                          {:n-max 8 :initial-features {:a {:u [1.0 0.0 0.0]}
+                                                       :b {:u [0.0 1.0 0.0] :addr addr}}}))))))
+    (testing "but the first cell of the map is a cell like the others"
+      (let [cell (aget ^longs (:cells (spatial/resolution-table (:L cp))) 0)
+            m (online/make-map {:n-max 8 :initial-features {:a {:u (cell-center-unit cell) :addr cell}}})
+            r (online/restore (online/snapshot m))]
+        (doseq [s [m r]]
+          (is (= {:a cell} (online/addresses s)))
+          (is (= [0 1] [(aget ^ints (:addr-idxs s) 0) (aget ^ints (:occ s) 0)])))
+        (is (= (online/snapshot m) (online/snapshot r)))))))
+
 (deftest step-copy-on-write-shares-unchanged-buffers-and-preserves-input
   (let [m (online/make-map {:n-max 4 :eta-rep 0.0
                             :initial-features {:a {:u [1.0 0.0 0.0]}}})
