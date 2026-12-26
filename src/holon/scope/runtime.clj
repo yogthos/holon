@@ -134,11 +134,13 @@
      (assoc rt :model model))))
 
 (defn regime-alarms
-  "Return active node regime flags as {:id :strength} maps, sorted by strength."
+  "Return active node regime flags of a runtime, or of a lattice model as such,
+  as {:id :strength} maps, sorted by strength."
   [runtime]
-  (let [nodes (if (map? (:nodes runtime))
-                (vals (:nodes runtime))
-                (or (:nodes runtime) []))]
+  (let [model (:model runtime runtime)
+        nodes (if (map? (:nodes model))
+                (vals (:nodes model))
+                (or (:nodes model) []))]
     (vec
      (sort-by (fn [alarm] [(- (double (:strength alarm))) (str (:id alarm))])
               (keep (fn [node]
