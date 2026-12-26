@@ -385,6 +385,14 @@
     (let [{:keys [efes]} (weigh (assoc-in open-fork [0 :next :left] :unmapped) {:costs 1.0})]
       (is (every? true? (map close? [5.2465307217 5.2465307217] efes)) efes))))
 
+(deftest a-cost-known-only-for-now-is-charged-once
+  ;; for ever at 1 + 1.0986122887 a step is 5.2465307217, and now 3 more to the
+  ;; left and 1 more to the right
+  (doseq [on [weigh twice]
+          :let [{:keys [efes chosen]} (on open-fork {:costs {0 1.0 1 2.0} :root-costs {0 3.0}})]]
+    (is (every? true? (map close? [8.2465307217 6.2465307217] efes)) efes)
+    (is (= :right chosen))))
+
 (deftest a-first-step-is-no-better-for-taking-longer
   ;; Going on for ever at 10 + 1.0986122887 a step comes to 27.7465307217. If the
   ;; first step takes 3, that costs 20 more. What follows counts 0.216 instead of
