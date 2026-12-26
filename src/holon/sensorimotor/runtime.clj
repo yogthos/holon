@@ -2474,7 +2474,7 @@
                       :agenda agenda0
                       :grounding grounding'
                       :observation sm-obs
-                      :pipeline pipe'
+                      :pipeline (if ended? (sensory/pipeline-reset pipe') pipe')
                       :spatial-pooler sp'
                       :htm htm-final
                       :scope scope'

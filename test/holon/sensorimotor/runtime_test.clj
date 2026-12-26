@@ -32,6 +32,9 @@
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
+            [holon.sensory.audio :as audio]
+            [holon.sensory.binaural :as binaural]
+            [holon.sensory.network :as network]
             [holon.sensory.visual :as visual]
             [holon.spatial.online :as online]
             [holon.store :as store]))
@@ -1038,6 +1041,79 @@
     (is (some? (:action-sdr @final)) "the frame is seen as the action's result")
     (is (= (:step plain) (:step seen)))
     (is (empty? (vec (:active-cells (:htm seen)))) "activity is still reset")))
+
+(def ^:private senses-with-a-memory
+  "Senses that go by what came before, each with the frames of an episode. The
+  last one is what it ends on. Clocks start over with every episode."
+  (let [hum (fn [at]
+              {:samples (binaural/hear (mapv #(* 0.4 (Math/sin (* 0.7 (+ (long at) (long %)))))
+                                             (range 40))
+                                       16000.0 1.2 {})})]
+    {:cam [(visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                            :event-threshold 0.1})
+           (mapv slice-frame [:a :b :b :a])]
+     :ears [(audio/adapter {:channels 2 :binaural {:directions 12}
+                            :frame-size 64 :hop 64 :bands 4 :buckets 4})
+            (mapv hum [0 40 80 120])]
+     :load [(network/sample-adapter {:buckets 4}) [[0.1] [0.4] [0.8] [0.9]]]
+     :calls [(network/event-adapter {:buckets 4})
+             [[{:time 1 :bytes 10}] [{:time 3 :bytes 10} {:time 4 :bytes 90}]
+              [{:time 9 :bytes 20}] [{:time 10 :bytes 20}]]]}))
+
+(defn- sensed-alone
+  "What a new sense takes in, frame by frame."
+  [[adapter frames]]
+  (->> (reductions (fn [[pipeline _] frame]
+                     (sensory/pipeline-observe pipeline {:sense frame}))
+                   [(sensory/make-pipeline [{:id :sense :adapter adapter}])] frames)
+       rest (map second) agent-state/encode))
+
+(defn- sensed-by-agent
+  "What an agent with this sense takes in, frame by frame, during three
+  episodes. It is told of the last frame of each only if `final?`."
+  [[adapter frames] {:keys [end final? frozen? next-step]}]
+  (let [looks (atom [])
+        adapters [{:id :sense :adapter adapter}]
+        blocks (sensory/observation->feature-blocks
+                (second (sensory/pipeline-observe (sensory/make-pipeline adapters)
+                                                  {:sense (first frames)})))
+        steps (dec (count frames))
+        opts (-> (synthetic-opts)
+                 (assoc :adapters adapters
+                        :feature-space (holon.agent.features/make-space blocks)
+                        :collaborators {:spatial-pooler
+                                        (fn [state ctx]
+                                          (swap! looks conj (:sensory-observation ctx))
+                                          [state {:active-columns []}])}
+                        :env {:initial {:t 0}
+                              :observe (fn [{:keys [t]}]
+                                         {:inputs {:sense (frames t)} :decision-state 0})
+                              :step (fn [{:keys [t]} {:keys [action]}]
+                                      (let [t (inc t) over? (= t steps)]
+                                        (cond-> {:env {:t (if over? 0 t)} :reward 0.0 :outcome 0
+                                                 :transition {:action action :state 0 :next-state 0
+                                                              :outcome 0 :reward 0.0}}
+                                          over? (assoc end true)
+                                          (and over? final?)
+                                          (assoc :final-observation
+                                                 {:inputs {:sense (frames t)}}))))})
+                 (assoc-in [:config :regions-event-fn] (constantly {})))]
+    (nth (iterate next-step (cond-> (rt/make-runtime opts) frozen? rt/freeze)) (* 3 steps))
+    (agent-state/encode @looks)))
+
+(deftest an-episode-is-sensed-as-if-none-came-before
+  (doseq [[id sense] senses-with-a-memory
+          end [:terminal? :truncated?]
+          final? [false true]
+          [how frozen? next-step] [["learning" false rt/step]
+                                   ["frozen" true rt/step]
+                                   ["restored" false #(rt/step (rt/restore (rt/snapshot %)))]]
+          :let [alone (cond-> (sensed-alone sense) (not final?) butlast)]]
+    (testing (str id " " end (when final? " with the final frame") ", " how)
+      (is (= (repeat 2 alone)
+             (rest (partition (count alone)
+                              (sensed-by-agent sense {:end end :final? final? :frozen? frozen?
+                                                      :next-step next-step}))))))))
 
 (defn- learned-state [runtime]
   (let [snapshot (rt/snapshot runtime)]
