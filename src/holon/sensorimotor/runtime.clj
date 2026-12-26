@@ -37,7 +37,6 @@
             [holon.columns.models :as models]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
-            [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.free-energy :as fe]
@@ -1008,14 +1007,15 @@
   :feature-space features/make-space space for sensory observations
   :descriptor shared feature-space descriptor (HTM/region-modality/drive blocks)
   :initial map of initial stage states (:htm :spatial-pooler :scope
-     :regions :beliefs :decision :habitual :attention :credit :arbiter
-     :observation optional; initial observation is assigned automatically from
-     adapters+env when absent)
+     :regions :habitual; optional are :beliefs, :decision, :spatial-layout,
+     :observation, which is assigned automatically from adapters+env when
+     absent, and :frame-tracker, see :reference-frames-fn)
   :config engine collaborator config (:preferences :efe-opts :combine
      :regions-event-fn :scope-observation-fn :joint-features etc), plus
      default-off unified integration blocks :needs (need specs for
      goals/drive-features and outcome schema), :agenda (agenda opts/state),
-     :curiosity (curiosity opts/state), :grounding ({:state-fn :next-state-fn
+     :credit, :curiosity, :attention and :arbiter (their opts),
+     :grounding ({:state-fn :next-state-fn
      :beta :threshold :events :max-active :outcome-schema :registry}),
      :context-split? (states are what is sensed, split by sequence context
      only where the context changes what follows; the scope then takes the
@@ -1028,11 +1028,11 @@
      learns from actions and sensed features alone which things there are;
      without a tracker there are no frames),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
-     :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
-     top-level. Debug flag :validate? (default false; alias
-     :validate-state?) enables full sm/validate-state on step/snapshot/restore
-     for development and tests; production keeps the low-overhead path and
-     reuses canonical pipeline observations/features.
+     :skill-cues-fn, :skill-signal-fn, :epsilon). :needs, :agenda and
+     :grounding may also be passed top-level. Debug flag :validate? (default
+     false; alias :validate-state?) enables full sm/validate-state on
+     step/snapshot/restore for development and tests; production keeps the
+     low-overhead path and reuses canonical pipeline observations/features.
   :collaborators optional stage collaborator overrides merged over
      standard-collaborators."
   [opts]

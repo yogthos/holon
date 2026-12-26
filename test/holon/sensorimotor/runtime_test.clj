@@ -213,6 +213,14 @@
      :credit-channels (:credit-channels rt-state)
      :credit-reward (:credit-reward rt-state)}))
 
+(deftest the-runtime-requires-each-namespace-once
+  (let [ns-form (read-string (slurp "src/holon/sensorimotor/runtime.clj"))
+        required (for [part ns-form :when (and (seq? part) (= :require (first part)))
+                       [name] (rest part)]
+                   name)]
+    (is (< 20 (count required)))
+    (is (= (distinct required) required))))
+
 (deftest scope-preserves-negative-reward
   (let [opts (update-in (synthetic-opts) [:env :step]
                         (fn [step-fn]
