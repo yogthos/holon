@@ -147,7 +147,7 @@
   with the four signals of `walk` for a grid."
   [walked]
   (let [moves (into {} (map (fn [[a [x y]]] [a [(double x) (double y)]])) walk) looks (zipmap (distinct (map second walked)) (range))]
-    (@#'models/lived (assoc models/nothing :looks {:looks (update-vals (zipmap (range (count looks)) (range)) vector)} :log (mapv (fn [[signal at]] [signal at (looks at)]) walked)) moves true)))
+    (@#'models/lived (assoc models/nothing :looks {:looks (update-vals (zipmap (range (count looks)) (range)) vector)} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal at (looks at)]) walked)) moves true)))
 
 (deftest a-way-may-lead-to-a-place-not-seen-yet
   ;; into another room by one way, and back by a second one to a place of the
