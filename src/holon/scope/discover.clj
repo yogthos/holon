@@ -75,35 +75,30 @@
    :observations 0})
 
 (defn- scan-region
-  "Find the newest centroid most similar to the input over the flat bit-major
-  centroid array: shared mass over the larger of input size and centroid mass.
-  Writes best similarity into out[0] and returns its id."
-  ^long [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles mass ^doubles sims ^doubles out]
-  (native [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles mass ^doubles sims ^doubles out]
-    (let [w (alength bits)]
+  "Find the newest centroid most similar to an input of `size` valid bits over
+  the flat bit-major centroid array: shared mass over the larger of input size
+  and centroid mass, and 1.0 if both are empty. Writes best similarity into
+  out[0] and returns its id."
+  ^long [^doubles flat ^long cap ^long count ^long n ^longs bits ^double size ^doubles mass ^doubles sims ^doubles out]
+  (native [^doubles flat ^long cap ^long count ^long n ^longs bits ^double size ^doubles mass ^doubles sims ^doubles out]
+    (do
       (dotimes [i count] (aset sims i 0.0))
-      (if (zero? w)
-        (loop [i 0 bi -1]
-          (if (< i count)
-            (recur (inc i) i)
-            (do (aset out 0 0.0) bi)))
-        (do
-          (dotimes [k w]
-            (let [b (aget bits k)]
-              (if (and (>= b 0) (< b n))
-                (let [base (* b cap)]
-                  (dotimes [i count]
-                    (aset sims i (+ (aget sims i) (aget flat (+ base i))))))
-                nil)))
-          (let [dw (double w)]
-            (loop [i 0 bi -1 bs -1.0]
-              (if (< i count)
-                (let [m (aget mass i)
-                      s (/ (aget sims i) (if (> m dw) m dw))]
-                  (if (>= s bs)
-                    (recur (inc i) i s)
-                    (recur (inc i) bi bs)))
-                (do (aset out 0 bs) bi)))))))))
+      (dotimes [k (alength bits)]
+        (let [b (aget bits k)]
+          (if (and (>= b 0) (< b n))
+            (let [base (* b cap)]
+              (dotimes [i count]
+                (aset sims i (+ (aget sims i) (aget flat (+ base i))))))
+            nil)))
+      (loop [i 0 bi -1 bs -1.0]
+        (if (< i count)
+          (let [m (aget mass i)
+                larger (if (> m size) m size)
+                s (if (> larger 0.0) (/ (aget sims i) larger) 1.0)]
+            (if (>= s bs)
+              (recur (inc i) i s)
+              (recur (inc i) bi bs)))
+          (do (aset out 0 bs) bi))))))
 
 (defn- update-region
   [^doubles flat ^long cap ^long n ^long id ^longs bits ^double alpha ^doubles c]
@@ -162,9 +157,9 @@
     (update-region flat (long (:cap level)) n (long id) bits
                    (double (:alpha level)) c)
     (let [^doubles mass (:mass level)
-          alpha (double (:alpha level))]
-      (aset mass id (+ (* (- 1.0 alpha) (aget mass id))
-                       (* alpha (double (valid-bit-count n bits))))))
+          m (aget mass id)]
+      (aset mass id (+ m (* (double (:alpha level))
+                            (- (double (valid-bit-count n bits)) m)))))
     level))
 
 (defn- new-centroid-array ^doubles [^long n ^longs bits]
@@ -210,7 +205,8 @@
         cap (long (:cap level))
         sims (double-array (max 1 nc))
         out (double-array 1)
-        best-id (scan-region flat cap nc (long n) bits (:mass level) sims out)
+        best-id (scan-region flat cap nc (long n) bits (double (valid-bit-count n bits))
+                             (:mass level) sims out)
         best-sim (aget out 0)
         max-n (when-let [m (:max level)] (long m))
         clamped (if (neg? best-sim) 0.0 best-sim)]
@@ -276,7 +272,8 @@
         cap (long (:cap level))
         ^doubles sims (:sims level)
         ^doubles out (:out level)
-        best-id (scan-region flat cap nc (long n) bits (:mass level) sims out)
+        best-id (scan-region flat cap nc (long n) bits (double (valid-bit-count n bits))
+                             (:mass level) sims out)
         best-sim (aget out 0)
         max-n (when max (long max))]
     (cond

@@ -75,6 +75,34 @@
     (is (= 2 (scope/fine-count sc3)))
     (is (= 2 (scope/coarse-count sc3)))))
 
+(defn- paths-of
+  "Where the scope puts each of the patterns, one after the other."
+  [sc patterns]
+  (second (reduce (fn [[sc paths] bits]
+                    (let [[sc res] (scope/observe! sc bits)]
+                      [sc (conj paths (:path res))]))
+                  [sc []] patterns)))
+
+(deftest a-pattern-finds-the-scope-that-was-made-for-it-again
+  (testing "of any size, and rather than an older scope of the same pattern"
+    (doseq [alpha [0.05 0.1 0.2 0.3]]
+      (is (= [] (vec (for [size (range 65)
+                           :let [bits (long-array (range size))
+                                 [sc _] (scope/observe! (scope/make-scope {:n 64 :alpha alpha}) bits)
+                                 [sc made] (scope/force-observe! sc bits)
+                                 paths (paths-of sc (repeat 6 bits))]
+                           :when (not= (repeat 6 (:path made)) paths)]
+                       [size paths])))
+          (str "smoothing " alpha))))
+  (testing "when nothing is active, which is not the same as anything else"
+    (let [nothing (long-array 0)
+          something (long-array (range 20))]
+      (is (= [[0 0] [0 0] [1 1] [0 0] [1 1]]
+             (paths-of (scope/make-scope {:n 64}) [nothing nothing something nothing something])))))
+  (testing "when some of its bits lie beyond the width of the scope"
+    (is (= [[0 0] [0 0] [0 0]]
+           (paths-of (scope/make-scope {:n 64}) (repeat 3 (long-array (range 56 76))))))))
+
 (deftest duplicate-bits-match-deduped-input-and-stay-bounded
   (let [sc0 (scope/make-scope {:n 64 :fine-threshold 0.99 :coarse-threshold 0.99
                                :alpha 0.5})
