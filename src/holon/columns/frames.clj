@@ -647,9 +647,9 @@
   [{:keys [log] :as state}]
   (let [[known names] (looks/reconsider (:looks state) (mapv second log) (mapv peek log)) log (mapv (fn [[signal sensed] look] [signal sensed look]) log names)
         signals (mapv first log) state (assoc state :looks known :log log :next-fit (* 2 (count log)))
-        ;; what came lately is enough to find what may be better, all of it decides
-        lately (memoize #(:surprise (lived (assoc state :log (subvec log (quot (count log) 2))) % true)))
-        grids (relations/search (relations/ranked (vec names) signals) (distinct (remove nil? signals)) lately)]
+        ;; what a relation takes to say is paid once, so all that was sensed has to make up for it
+        surprise (memoize #(:surprise (lived state % true)))
+        grids (relations/search (relations/ranked (vec names) signals) (distinct (remove nil? signals)) surprise)]
     (apply min-key :surprise (for [moves (distinct (cons (:moves state) (take 2 grids))) leads? (if (seq moves) [true false] [false])] (lived state moves leads?)))))
 
 (defn observe

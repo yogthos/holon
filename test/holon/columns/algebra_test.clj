@@ -10,6 +10,7 @@
   grid has to show in what was not tried yet, and may not cost what was."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as models]
+            [holon.columns.relations :as relations]
             [holon.rng :as rng]))
 
 (defn- power
@@ -84,9 +85,18 @@
       (is (not-any? #(= :wrong (second %)) (keys told)) "what was not"))))
 
 (deftest where-the-order-does-not-matter-what-was-not-tried-is-known
-  (doseq [[seed steps :as walk] walks :let [{:keys [told moves]} (after powers seed steps) untried #(get told [:untried %] 0)]]
+  (doseq [[seed steps :as walk] walks :let [{:keys [told moves]} (after powers seed steps)]]
     (testing walk
       (is (= 2 (count (first (vals moves)))) "one axis for each letter")
       (is (every? (fn [[a b]] (= (moves a) (mapv - (moves b)))) [[:times-x :over-x] [:times-y :over-y]]) "to divide undoes to multiply")
-      (when (= steps 64)
-        (is (< (+ (untried :nothing) (untried :stays)) (untried :right)) "most of what leads to another statement it met is known before it is tried")))))
+      ;; that a rule does not apply may be likely where it often did not
+      (is (= 0 (get told [:untried :nothing] 0)) "the agent has an idea of all that leads to another statement it met"))))
+
+(deftest what-a-relation-takes-to-say-is-weighed-against-all-that-was-sensed
+  (doseq [seed [1 3]]
+    (testing seed
+      (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 32) log (subvec (:log state) 0 32) grid [[:over-x :times-x] [:over-y :times-y]]
+            price (fn [from held] (reduce + (:surprise (#'models/lived (assoc state :log (subvec log from)) (relations/grid rules held) true)) (map #(#'relations/named % rules) held)))]
+        (is (< (price 16 []) (price 16 grid)) "it is said once, and the later half does not make up for it")
+        (is (< (price 0 grid) (price 0 [])) "all of it does")
+        (is (= (relations/grid rules grid) (:moves state)) "so it is found")))))
