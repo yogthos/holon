@@ -694,13 +694,20 @@
   (cond-> (-> guess (assoc :frame frame :at at) (update :pieces conj [frame {} nil]) (update-in [:sizes frame] (fnil inc 0)))
     open (assoc-in [:open frame] open)))
 
+(defn- by-news
+  "The world with how often something new comes as a guess tells it by now: so
+  many of its pieces are in frames that were new."
+  [{:keys [size] :as world} {:keys [sizes pieces]}]
+  (let [n (double (get size :met 0)) times (count pieces) fresh (count (filter vector? (keys sizes)))]
+    (update world :news (fn [odds] (likely (mapv (fn [p new] (- (+ (Math/log (double p)) (* fresh (Math/log (double new)))) (rising (+ n (double new)) times))) odds news))))))
+
 (defn- choices
   "Where a way may lead that nothing is known of: `:each` {frame [places, how
   likely each]}, and `:new` how likely to none that is known. That is a frame of
   its own for now, `:open` tells how likely it is a part of which one, nil for
   none."
   [{:keys [world moves been] :as state} {:keys [sizes pieces] :as guess}]
-  (let [n (+ (long (get-in world [:size :met] 0)) (count pieces))
+  (let [world (by-news world guess) n (+ (long (get-in world [:size :met] 0)) (count pieces))
         each (into {} (for [id (distinct (concat (keys sizes) been))]
                         (let [ats (met state guess id)] [id [ats (dest state world n (+ (long (get-in world [:frames id :size :met] 0)) (long (get sizes id 0))) (count ats))]])))
         parts (assoc (if (empty? moves) {} (update-vals each peek)) nil (dest state world n nil 0)) new (double (reduce + 0.0 (vals parts)))]
@@ -844,7 +851,7 @@
         guesses (weighed state (:guesses state)) more (weighed state (read-again state))
         ;; one that was there already is none more
         all (vals (reduce (fn [all guess] (update all (what-counts guess) (fn [is] (if (and is (<= (double (:cost is)) (double (:cost guess)))) is guess)))) (into {} (map (juxt what-counts identity)) guesses) more))]
-    (noted (-> state (assoc :guesses (likeliest all most)) (update :hindsight + (- (evidence guesses) (evidence all)))))))
+    (noted (-> state (assoc :guesses (likeliest all most)) (update :hindsight + (max 0.0 (- (evidence guesses) (evidence all))))))))
 
 (defn- ended
   "Files the visit that is over, and asks again about all others: first where

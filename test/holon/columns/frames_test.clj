@@ -240,3 +240,10 @@
         kept (map (comp count :guesses) (reductions (fn [state [signal at]] (models/observe state signal (looks at))) models/nothing (take 100 walk)))]
     (println "  guesses kept" (vec (take-nth 10 kept)))
     (is (every? #(< 0 % 30) (drop 50 kept)))))
+
+(deftest something-new-is-likely-once-it-came-often
+  ;; statements that rules lead to, or rooms behind doors: how often one is new shows on the way, not only when all is filed
+  (let [state (@#'models/asking models/nothing) new-after (fn [frames] (:new (@#'models/choices state {:pieces (vec frames) :sizes (update-keys (frequencies frames) (fn [k] [:new k])) :places {}})))]
+    (is (< 0.5 (new-after (range 8))) "all eight were new")
+    (is (< (new-after (repeat 8 0)) 0.02) "only the first was")
+    (is (< (new-after (repeat 8 0)) (new-after [0 1 0 1 0 1 2 0]) (new-after (range 8))) "and some were")))
