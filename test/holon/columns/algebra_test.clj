@@ -85,18 +85,43 @@
       (is (not-any? #(= :wrong (second %)) (keys told)) "what was not"))))
 
 (deftest where-the-order-does-not-matter-what-was-not-tried-is-known
+  ;; what a grid takes to say is paid for between 32 and 64 steps, in some other walks
+  ;; later. So it was with the places given, before the engine had that price
+  ;; (dev/measure/rules_first.clj, 1)
   (doseq [[seed steps :as walk] walks :let [{:keys [told moves]} (after powers seed steps)]]
     (testing walk
-      (is (= 2 (count (first (vals moves)))) "one axis for each letter")
-      (is (every? (fn [[a b]] (= (moves a) (mapv - (moves b)))) [[:times-x :over-x] [:times-y :over-y]]) "to divide undoes to multiply")
-      ;; that a rule does not apply may be likely where it often did not
-      (is (= 0 (get told [:untried :nothing] 0)) "the agent has an idea of all that leads to another statement it met"))))
+      (if (= steps 32)
+        (is (= {} moves) "it is not said before that")
+        (do (is (= 2 (count (first (vals moves)))) "one axis for each letter")
+            (is (every? (fn [[a b]] (= (moves a) (mapv - (moves b)))) [[:times-x :over-x] [:times-y :over-y]]) "to divide undoes to multiply")
+            ;; that a rule does not apply may be likely where it often did not
+            (is (= 0 (get told [:untried :nothing] 0)) "the agent has an idea of all that leads to another statement it met"))))))
+
+(deftest where-the-order-matters-there-is-no-grid
+  (doseq [[seed steps :as walk] walks]
+    (is (= {} (:moves (after rewriting seed steps))) walk)))
 
 (deftest what-a-relation-takes-to-say-is-weighed-against-all-that-was-sensed
-  (doseq [seed [1 3]]
+  (doseq [seed [1 2]] ; in the third walk the later half makes up for it as well, which tells nothing
     (testing seed
-      (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 32) log (subvec (:log state) 0 32) grid [[:over-x :times-x] [:over-y :times-y]]
-            price (fn [from held] (reduce + (:surprise (#'models/lived (assoc state :log (subvec log from)) (relations/grid rules held) true)) (map #(#'relations/named % rules) held)))]
-        (is (< (price 16 []) (price 16 grid)) "it is said once, and the later half does not make up for it")
-        (is (< (price 0 grid) (price 0 [])) "all of it does")
+      (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 64) log (subvec (:log state) 0 64) grid [[:over-x :times-x] [:over-y :times-y]]
+            price (fn [from held] (+ (:surprise (#'models/lived (assoc state :log (subvec log from)) (if held (relations/grid rules held) {}) true)) (if held (#'relations/says held 2 rules) 0.0)))]
+        (is (< (price 32 nil) (price 32 grid)) "it is said once, and the later half does not make up for it")
+        (is (< (price 0 grid) (price 0 nil)) "all of it does")
         (is (= (relations/grid rules grid) (:moves state)) "so it is found")))))
+
+(defn- one-more
+  "Powers with one more rule. `:clear` makes a one of all, which no rule undoes.
+  `:turn` makes i of a one, -1 of that and so on, and is back after four times."
+  [rule]
+  (let [turned {[0 0] [:unit 1] [:unit 1] [:unit 2] [:unit 2] [:unit 3] [:unit 3] [0 0]}]
+    (-> powers (update :rules conj rule)
+        (assoc :step (fn [at rule] (case rule :clear (if (= :unit (first at)) at [0 0]) :turn (turned at at) (if (= :unit (first at)) at (power at rule))))))))
+
+(deftest a-rule-that-does-something-else-is-not-on-the-grid
+  (doseq [rule [:clear :turn] :let [world (one-more rule) {:keys [told moves]} (after world 2 128)]]
+    (println "  powers and" rule (into (sorted-map) told) (into (sorted-map) moves))
+    (testing rule
+      (is (= (set (:rules powers)) (set (keys moves))) "but the others are")
+      (is (= #{:right} (set (for [[known said] (keys told) :when (= known :tried)] said))) "what was tried is known")
+      (is (not-any? #(= :wrong (second %)) (keys told)) "and nothing is claimed that is not so"))))

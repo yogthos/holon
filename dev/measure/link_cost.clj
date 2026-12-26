@@ -47,10 +47,11 @@
   (say "truth " truth-path out)
   (say "looks " (mapv (constantly [0 [0.0 0.0]]) lived) {})
   ;; each guess carries where it was all along, so the path is that of one guess and not of whichever was best meanwhile
-  (let [after (core 'after) begin (fn [g] (if (:path g) g (assoc g :path [(:at g)])))
-        best (with-redefs-fn {(ns-resolve 'holon.columns.frames 'after) (fn [state guess signal look] (let [path (:path (begin guess))] (mapv #(assoc % :path (conj path (:at %))) (after state guess signal look))))}
-               (fn [] (first (:guesses (apply min-key :surprise (map #((core 'lived) state (:moves state) %) [true false]))))))
-        path (mapv (fn [at] [0 at]) (:path best))]
+  (let [i (atom -1) step (core 'step) likeliest (core 'likeliest) place (juxt :frame :at)
+        best (with-redefs-fn {(ns-resolve 'holon.columns.frames 'step) (fn [s signal look] (swap! i inc) (step s signal look))
+                              (ns-resolve 'holon.columns.frames 'likeliest) (fn [guesses] (likeliest (map #(cond-> % (<= (count (:path %)) @i) (update :path (fnil conj []) (place %))) guesses)))}
+               (fn [] (first (:guesses (apply min-key :surprise (mapv (fn [leads?] (reset! i -1) ((core 'lived) state (:moves state) leads?)) [true false]))))))
+        path (:path best)]
     (println "  path of the last best guess:" (count path) "steps," (count (distinct path)) "places")
     (say "found " path (:moves state))
     ;; which place of the world is held where

@@ -108,3 +108,37 @@
   [ranked actions surprise]
   (let [relations (map first ranked) order (fn [alone] #(if (alone? %) alone (count %)))]
     (distinct (keep second (sort-by first (map #(taken (sort-by (order %) relations) actions surprise) [1 2.5]))))))
+
+;; ------------------------------------------- rules that have to pay for themselves
+
+(defn- says
+  "What it takes to say the rules of a grid, in nats. A relation says that a word
+  leads back, and for each two axes it is said that their order does not matter,
+  [a b] = [b a]. Each time that there is one more, how long both sides are and
+  which signals are in them."
+  ^double [relations axes signals]
+  (let [each (Math/log (double (count signals))) rule (fn [left right] (+ (* (+ 3.0 (double left) (double right)) (Math/log 2.0)) (* each (+ (double left) (double right)))))]
+    (+ (double (reduce + 0.0 (map #(rule (count %) 0) relations))) (* 0.5 (double axes) (dec (double axes)) (double (rule 2 2))))))
+
+(defn cheapest
+  "The grid that makes all that was sensed least surprising, together with what it
+  takes to say it: {:on the signals on it, :relations, :moves}. If nothing is said
+  no signal is on a grid, each leads on by itself. That is asked too, and so is
+  the grid that is `held` by now.
+
+  A signal is on the grid if a rule names it, so one alone never is. On the way there each one has an axis
+  of its own at first, as if all orders were the same, and one relation after the
+  other is taken if that helps. Then each signal is tried off the grid again."
+  [ranked signals surprise held]
+  (let [made (fn [{:keys [on relations] :as rules}] (assoc rules :moves (if (or (seq relations) (next on)) (grid on relations) {})))
+        cost (memoize (fn [{:keys [relations moves]}] (+ (double (surprise moves)) (says relations (count (some-> (first moves) val)) signals))))
+        better (fn [a b] (if (< (double (cost b)) (double (cost a))) b a))
+        own (made {:on (vec signals) :relations []}) links (made {:on [] :relations []})
+        tied (reduce (fn [held word]
+                       (let [with (made (update held :relations conj word))]
+                         ;; if a signal has nowhere to go any more, the relations do not go together
+                         (if (or (= (:moves with) (:moves held)) (< (count (:moves with)) (count (:moves held)))) held (better held with))))
+                     own (remove #(apply = %) (map first (sort-by (comp count first) ranked))))
+        ;; each signal has to be worth all that is said of it, or it is better off by itself
+        worth (reduce (fn [held signal] (if (some #{signal} (:on held)) (better (made {:on (vec (remove #{signal} (:on held))) :relations (vec (remove #(some #{signal} %) (:relations held)))}) held) held)) tied signals)]
+    (reduce better links (cond-> [worth] held (conj held)))))

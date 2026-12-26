@@ -24,11 +24,11 @@
                 (with-redefs-fn {(ns-resolve 'holon.columns.frames 'step) (fn [s signal look] (if signal (do (swap! i inc) (let [s (step s signal look)] (swap! sums conj (:surprise s)) s)) (do (when (neg? @i) (swap! i inc)) (let [s (step s signal look)] (swap! sums conj (:surprise s)) s))))
                                  (ns-resolve 'holon.columns.frames 'likeliest) (fn [guesses] (let [marked (map #(cond-> % (<= (count (:path %)) @i) (update :path (fnil conj []) (place %))) guesses) ok (if path (filter #(= (there) (place %)) marked) marked)]
                                                                                              (when (and (empty? ok) (nil? @lost)) (reset! lost [@i (there)])) (likeliest (if path (take 1 (sort-by :cost (if (seq ok) ok marked))) ok))))
-                                 (ns-resolve 'holon.columns.frames 'elsewhere) (fn [s guess signal look most]
-                                                                                 (if-not path (elsewhere s guess signal look most)
+                                 (ns-resolve 'holon.columns.frames 'elsewhere) (fn [s guess nats signal look most]
+                                                                                 (if-not path (elsewhere s guess nats signal look most)
                                                                                          (let [[frame at] (there) new? (and (get (:sizes guess) frame) (not (contains? (get-in guess [:places frame]) at)) (not= signal nil) (not= [frame at] (when-let [m (moves signal)] [(:frame guess) (mapv + (:at guess) m)])))]
                                                                                            (when new? (swap! unseen conj @i))
-                                                                                           (elsewhere s (cond-> guess new? (update-in [:places frame] conj at)) signal look ##Inf))))}
+                                                                                           (elsewhere s (cond-> guess new? (update-in [:places frame] conj at)) nats signal look ##Inf))))}
                   (fn [] (let [s ((core 'lived) state moves true)] {:s s :lost @lost :unseen (distinct @unseen) :sums @sums})))))
       ;; [step true-place believed] where a true place is taken for another place than before, or a believed one stands for another
       partings (fn [s] (let [path (:path (first (:guesses s)))]
@@ -39,16 +39,16 @@
                       :said (let [firsts (for [[[place row out] p] (:said g) :when (get-in g [:rows place row out])] (- (Math/log p)))] [(count firsts) (round (reduce + 0.0 firsts))]) :g g}))
       parts-of (fn [s g] (let [to (fn [place] (fn [row out] (get-in g [:said [place row out]]))) sum (fn [ps] (round (reduce + 0.0 ps)))
                                every (for [[place rows] (:rows g) [row outs] rows] [place row outs])]
-                           {:shown (sum (for [[_ [_ signal :as row] outs] every :when (or (nil? signal) (= :first signal))] ((core 'run-cost) (:things s) nil outs #((core 'anywhere) s row %))))
-                            :walked (sum (for [[place [_ signal :as row] outs] every :when (and signal (not= signal :first) (not= signal e))] ((core 'run-cost) (:rooms s) nil outs #((core 'usually) s (to place) row %))))
-                            :ways (sum (for [[place [_ signal :as row] outs] every :when (= signal e)] ((core 'run-cost) (:rooms s) nil outs #((core 'usually) s (to place) row %))))}))
+                           {:shown (sum (for [[_ [_ signal :as row] outs] every :when (or (nil? signal) (= :first signal))] ((core 'run-cost) (:world s) nil outs #((core 'anywhere) s row %))))
+                            :walked (sum (for [[place [_ signal :as row] outs] every :when (and signal (not= signal :first) (not= signal e))] ((core 'run-cost) (:world s) nil outs #((core 'usually) s (to place) row %))))
+                            :ways (sum (for [[place [_ signal :as row] outs] every :when (= signal e)] ((core 'run-cost) (:world s) nil outs #((core 'usually) s (to place) row %))))}))
       grid {flat (* 5 (Math/log 5)) deep (* 4 (Math/log 5))}
       two-frames (let [[_ entry] (first into-it)] (mapv (fn [at] (if (= :out (first at)) [[:new 0] (xy at)] [[:new 1] (mapv - (xy at) (xy entry))])) lived))
       layered (fn [[from to]] (mapv (fn [at] [[:new 0] (if (= :out (first at)) (conj (xy at) 0.0) (conj (mapv + (mapv - (xy at) (xy to)) (xy from)) 1.0))]) lived))
       say (fn [name {:keys [s lost unseen]} moves] (let [{:keys [g] :as end} (ends s)] (println "TWO" what seed steps name "online" (round (:surprise s)) "end" (:end end) "grid" (round (grid moves)) "pieces" (:pieces end) "places" (:frames end) "[links nats-to-say-where]" (:said end) (parts-of s g) (if lost (str "TRUTH LOST at " lost) "") (if (seq unseen) (str "unseen " (vec unseen)) ""))))
       ;; what is filed at the end, against the truth
       check (fn [s] (let [look (fn [pattern] (second (looks/learn known pattern))) held (frequencies (map (fn [[x _ y]] [(look (:shows x)) (look (:shows y))]) (f/links s)))]
-                      (println "     filed: rooms" (:rooms (f/outline s)) "links" (reduce + 0 (vals held)) "missing" (remove held true-links) "invented" (remove true-links (keys held)) "twice" (keep (fn [[l n]] (when (< 1 n) l)) held))))]
+                      (println "     filed: frames" (f/outline s) "links" (reduce + 0 (vals held)) "missing" (remove held true-links) "invented" (remove true-links (keys held)) "twice" (keep (fn [[l n]] (when (< 1 n) l)) held))))]
   (println "ways in the order met" into-it "crossings" (count crossings) "true links" true-links)
   (doseq [[n moves truths] [["walking grid" flat [["two frames" two-frames]]] ["extra axis" deep (map (fn [pair] [(str "layers by " pair) (layered pair)]) into-it)]]]
     (let [found (along nil moves)]

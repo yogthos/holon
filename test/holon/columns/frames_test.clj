@@ -53,8 +53,8 @@
         one [(look) (look)] first-room (room) second-room (room)
         [once] (lived r (nothing (vals first-room) (vals second-room) one) first-room [1 1] one [0 0] 300 true)
         [twice] (lived r (dissoc once :none) second-room [2 1] one [0 0] 300 true)]
-    (is (= {:rooms [9] :things [2]} (models/outline once)) "the room, and what stands in it with its two places")
-    (is (= {:rooms [9 9] :things [2]} (models/outline twice)) "another room, and the same thing met again")))
+    (is (= [2 9] (models/outline once)) "the room, and what stands in it with its two places")
+    (is (= [2 9 9] (models/outline twice)) "another room, and the same thing met again")))
 
 (defn- five-rooms
   "What is known after four visits to each of five rooms, that share looks."
@@ -65,7 +65,7 @@
     (models/outline (reduce visit (nothing pool) (mapcat #(sort-by (fn [_] (rng/next-double! r)) %) (repeat 4 rooms))))))
 
 (deftest a-room-is-known-again
-  (is (= {:rooms [9 9 9 9 9] :things []} (five-rooms 5))))
+  (is (= [9 9 9 9 9] (five-rooms 5))))
 
 ;; ------------------------------------------------- signals that lead elsewhere
 
@@ -115,7 +115,7 @@
         (println "  frames" what seed right (models/outline state))
         (is (= 4 (count right)) "it went both ways")
         (is (sure? right))
-        (is (= rooms (:rooms (models/outline state))) "each is a frame of its own")
+        (is (= rooms (models/outline state)) "each is a frame of its own")
         (is (apart? lived) "no frame holds places of both")
         (is (joined-up? lived) "and they are linked, there and back")
         (is (every? (fn [[expected shown]] (= expected shown)) (led-to lived)) "so what is on the other side is known")))))
@@ -166,7 +166,7 @@
   "A guess at a place of a room, that got there by a way from `from`."
   [from cost]
   (let [here [[:new 0] [0.0 0.0]] row [7 :e] out [:to [:new 0] [0.0 0.0]]]
-    {:frame [:new 0] :at [0.0 0.0] :last {here 7} :sizes {[:new 0] 2} :places {[:new 0] #{[0.0 0.0] from}} :cost cost :prior 1.0
+    {:frame [:new 0] :at [0.0 0.0] :last {here 7} :sizes {[:new 0] 2} :places {[:new 0] #{[0.0 0.0] from}} :cost cost :prior 1.0 :nats {}
      :rows {[[:new 0] from] {row {out 1}}} :pieces [[[:new 0] {from {row {[:to 1 [0.0 0.0]] 1}}} nil] [[:new 0] {} nil]] :said {[[[:new 0] from] row out] 0.5}}))
 
 (def ^:private likeliest @#'models/likeliest)
@@ -189,6 +189,26 @@
 
 (deftest what-stays-as-it-was-left-is-in-one-frame
   (let [{:keys [right state]} (wander doors 5 600)]
-    (is (= {:rooms [24] :things [2 2 2 2]} (models/outline state)))
+    (is (= [2 2 2 2 24] (models/outline state)))
     (is (= [] (models/links state)) "a door leads nowhere else")
     (is (sure? right))))
+
+(defn- fifth
+  "A room of 4 x 3 where the fifth signal does something else. `:dial`: at one place
+  it shows the next of three looks. `:slide`: it leads from anywhere to the start."
+  [what r]
+  (let [cells (for [x (range 4) y (range 3)] [x y]) shown (@#'links-test/looks-of r (concat cells [[:dial 1] [:dial 2]])) spot [(rng/next-int! r 4) (rng/next-int! r 3)] dial? #(and (= what :dial) (= spot (:at %)))]
+    {:start {:at [0 0] :i 0} :near? dial? :kind (fn [w a _] (cond (not= a :e) :walk (dial? w) :dial :else what))
+     :see (fn [{:keys [at i] :as w}] (shown (if (and (dial? w) (pos? i)) [:dial i] at)))
+     :go (fn [{:keys [at] :as w} a]
+           (cond (not= a :e) (let [to (mapv + at (walk a))] (if (shown to) (assoc w :at to) w))
+                 (dial? w) (update w :i #(mod (inc %) 3))
+                 :else (if (= what :slide) (assoc w :at [0 0]) w)))}))
+
+(deftest a-signal-that-does-something-else-is-not-on-the-grid
+  (doseq [what [:dial :slide] :let [{:keys [state right names]} (wander (partial fifth what) 2 200)]]
+    (println "  a room with a" what right (models/outline state))
+    (testing what
+      (is (= (set (map names [:a :b :c :d])) (set (keys (:moves state)))) "but the others are")
+      (is (sure? (select-keys right [what])) "and what it does is known")
+      (is (= (case what :dial [3 12] :slide [12]) (models/outline state)) "it is one room, and the dial is a frame with three places"))))
