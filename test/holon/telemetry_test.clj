@@ -957,3 +957,13 @@
                              (pr-str {:config (update-vals (get-in snaps [:spatial-pooler :senses]) :config)})
                              "\"" "&quot;")
                      "</td>")))))
+
+(deftest report-shows-the-configuration-of-a-run-without-a-pooler
+  (let [config {:columns 64 :cells-per-column 8}
+        row (fn [run] (second (re-find #"Size / configuration.*?<td>r</td><td>(.*?)</td>"
+                                       (report/html-report {:title "t" :runs [(assoc run :label "r")]}))))]
+    (is (= (pr-str {:config config}) (row {:snapshots {:temporal-memory {:config config}}})))
+    (is (= (pr-str {:config {:columns 9}}) (row {:snapshots {:spatial-pooler {:config {:columns 9}}
+                                                             :temporal-memory {:config config}}})))
+    (is (= (pr-str {:cells 4}) (row {:config {:cells 4} :snapshots {:temporal-memory {:config config}}})))
+    (is (= "{}" (row {})))))

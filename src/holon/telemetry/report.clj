@@ -389,7 +389,7 @@
                          (esc (pr-str (or (:config r)
                                           (when-let [senses (:senses sp)]
                                             {:config (update-vals senses :config)})
-                                          (select-keys sp [:config])
+                                          (not-empty (select-keys sp [:config]))
                                           (select-keys tm [:config]))))
                          "</td><td>" (esc (pr-str ind)) "</td></tr>"))))
          "</tbody></table>"
