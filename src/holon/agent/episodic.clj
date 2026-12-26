@@ -146,18 +146,14 @@
    episodes))
 
 (defn- matches? [row query]
-  (let [fallback? (and (:epoch-fallback? query)
-                       (or (contains? query :state-id)
-                           (contains? query :action-or-option)))
-        exact-or (fn [k] (if (contains? query k)
+  (let [exact-or (fn [k] (if (contains? query k)
                            (= (get row k) (get query k))
                            true))]
     (and (every? #(not (false? %))
                  [(when-let [v (:ep-id query)] (= v (:ep-id row)))
                   (when-let [v (:level query)] (= (long v) (long (:level row))))
                   (exact-or :cell-id) (exact-or :cell-p2) (exact-or :cell-p1)
-                  (when (and (contains? query :layout-epoch) (not fallback?))
-                    (= (:layout-epoch query) (:layout-epoch row)))
+                  (exact-or :layout-epoch)
                   (when (contains? query :regime-epoch)
                     (= (:regime-epoch query) (:regime-epoch row)))
                   (exact-or :state-id) (exact-or :action-or-option)
@@ -207,20 +203,30 @@
     (min max-query-rows
          (integer-at-least (:scan-limit query) 1 :scan-limit))))
 
+(defn- query-with-fallback
+  "What `ask` finds for `query`, as {:rows :scanned}. Only if there is nothing
+  from the :layout-epoch asked for does :epoch-fallback? let any other do, within
+  what is left of the :scan-limit."
+  [ask query]
+  (let [{:keys [rows scanned] :as exact} (ask query)
+        left (when-let [limit (scan-limit query)] (- limit (long scanned)))]
+    (if (and (empty? rows) (:epoch-fallback? query)
+             (contains? query :layout-epoch) (not= 0 left))
+      (update (ask (cond-> (dissoc query :layout-epoch) left (assoc :scan-limit left)))
+              :scanned + scanned)
+      exact)))
+
 (defn- query-index-fields [query]
-  (let [fallback? (and (:epoch-fallback? query)
-                       (or (contains? query :state-id)
-                           (contains? query :action-or-option)))]
-    (cond-> []
-      (:ep-id query) (conj :ep-id)
-      (some? (:level query)) (conj :level)
-      (contains? query :cell-id) (conj :cell-id)
-      (contains? query :cell-p2) (conj :cell-p2)
-      (contains? query :cell-p1) (conj :cell-p1)
-      (and (contains? query :layout-epoch) (not fallback?)) (conj :layout-epoch)
-      (contains? query :regime-epoch) (conj :regime-epoch)
-      (contains? query :state-id) (conj :state-id)
-      (contains? query :action-or-option) (conj :action-or-option))))
+  (cond-> []
+    (:ep-id query) (conj :ep-id)
+    (some? (:level query)) (conj :level)
+    (contains? query :cell-id) (conj :cell-id)
+    (contains? query :cell-p2) (conj :cell-p2)
+    (contains? query :cell-p1) (conj :cell-p1)
+    (contains? query :layout-epoch) (conj :layout-epoch)
+    (contains? query :regime-epoch) (conj :regime-epoch)
+    (contains? query :state-id) (conj :state-id)
+    (contains? query :action-or-option) (conj :action-or-option)))
 
 (defn- query-candidates [state query]
   (let [fields (query-index-fields query)
@@ -245,6 +251,9 @@
             {:rows rows :scanned (inc scanned)}
             (let [rows (if (matches? row query) (conj rows row) rows)]
               (recur (next candidates) rows (inc scanned)))))))))
+
+(defn- query-memory [state query]
+  (query-with-fallback #(query-rows state %) (or query {})))
 
 (defn- nonneg-delta [update k]
   (integer-at-least (get update k 0) 0 k))
@@ -383,7 +392,7 @@
                      (reduce replace-memory-row current (vals (:stored r))))))
           (vec (vals @result))))
       (query-episodes [_ query]
-        (:rows (query-rows @state (or query {}))))
+        (:rows (query-memory @state query)))
       (update-episode-stats! [_ updates]
         (let [result (atom nil)]
           (swap! state
@@ -402,7 +411,7 @@
           (select-keys @result [:deleted :rolled-up])))
       store/EpisodicQueryAccounting
       (query-episodes-accounted [_ query]
-        (query-rows @state (or query {}))))))
+        (query-memory @state query)))))
 
 (defn- salient-level0? [event opts]
   (let [threshold (fn [k default] (double (get opts k default)))]
@@ -559,16 +568,13 @@
     (vec (vals (into {} (map (juxt :ep-id identity) (concat by-id by-fold)))))))
 
 (defn- sql-filter [query]
-  (let [fallback? (and (:epoch-fallback? query)
-                       (or (contains? query :state-id)
-                           (contains? query :action-or-option)))
-        entries (cond-> []
+  (let [entries (cond-> []
                   (:ep-id query) (conj ["ep_id = ?" (:ep-id query)])
                   (some? (:level query)) (conj ["level = ?" (long (:level query))])
                   (contains? query :cell-id) (conj ["cell_id = ?" (:cell-id query)])
                   (contains? query :cell-p2) (conj ["cell_p2 = ?" (:cell-p2 query)])
                   (contains? query :cell-p1) (conj ["cell_p1 = ?" (:cell-p1 query)])
-                  (and (contains? query :layout-epoch) (not fallback?))
+                  (contains? query :layout-epoch)
                   (conj ["layout_epoch = ?" (long (:layout-epoch query))])
                   (contains? query :regime-epoch)
                   (conj ["regime_epoch = ?" (long (:regime-epoch query))])
@@ -596,15 +602,12 @@
         limit (min (query-limit query) (or (scan-limit query) max-query-rows))
         sql (str "select * from episodes"
                  (when (seq clauses) (str " where " (str/join " and " clauses)))
-                 " order by end_tick desc, ep_id asc limit " limit)]
-    (mapv sql-row->episode (jdbc/fetch conn (into [sql] params)))))
+                 " order by end_tick desc, ep_id asc limit " limit)
+        rows (mapv sql-row->episode (jdbc/fetch conn (into [sql] params)))]
+    {:rows rows :scanned (count rows)}))
 
-(defn- query-sql-with-fallback [conn query]
-  (let [rows (query-sql conn query)]
-    (if (and (empty? rows) (:epoch-fallback? query)
-             (contains? query :layout-epoch))
-      (query-sql conn (dissoc query :layout-epoch))
-      rows)))
+(defn- query-database [conn query]
+  (query-with-fallback #(query-sql conn %) (or query {})))
 
 (defn sqlite-episodic-store
   "EpisodicStore over an open holon.store.sqlite database map."
@@ -618,7 +621,7 @@
           stored)))
     (query-episodes [_ query]
       (locking lock
-        (query-sql-with-fallback conn (or query {}))))
+        (:rows (query-database conn query))))
     (update-episode-stats! [_ updates]
       (locking lock
         (let [result (update-rows (into (sorted-map)
@@ -639,8 +642,7 @@
       store/EpisodicQueryAccounting
       (query-episodes-accounted [_ query]
         (locking lock
-          (let [rows (query-sql-with-fallback conn (or query {}))]
-            {:rows rows :scanned (count rows)})))))
+          (query-database conn query)))))
 
 
 (defn append-event!

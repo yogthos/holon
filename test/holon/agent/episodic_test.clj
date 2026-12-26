@@ -24,6 +24,14 @@
 (defn- close-after [db f]
   (try (f) (finally (sqlite/close db))))
 
+(defn- with-each-store
+  "Calls `f` with an empty store of either kind."
+  [f]
+  (testing "in memory" (f (episodic/memory-episodic-store)))
+  (testing "in SQLite"
+    (let [db (sqlite/open ":memory:")]
+      (close-after db #(f (episodic/sqlite-episodic-store db))))))
+
 (defn- exercise-roundtrip [s]
   (let [stored (store/append-episodes! s [(sample {})])
         row (first stored)]
@@ -151,6 +159,25 @@
       (is (= 106 (:cell-id reindexed)))
       (is (= 16 (:cell-p1 reindexed)))
       (is (= 1 (:repeat-count reindexed))))))
+
+(deftest the-layout-epoch-asked-for-comes-before-any-other
+  (with-each-store
+    (fn [s]
+      (store/append-episodes! s [(sample {:ep-id "asked for" :layout-epoch 2})
+                                 (sample {:ep-id "newer" :layout-epoch 1 :end-tick 205})])
+      (doseq [query [{} {:state-id [:state :a]}
+                     {:action-or-option [:option :reach :a :b]}
+                     {:level 1 :cell-p1 15 :state-id [:state :a] :cue-bits [3]}]
+              :let [found (fn [epoch]
+                            (map :ep-id (store/query-episodes s (merge query epoch))))]]
+        (testing (pr-str query)
+          (is (= ["asked for"] (found {:layout-epoch 2 :epoch-fallback? true})))
+          (is (= ["newer" "asked for"] (found {:layout-epoch 9 :epoch-fallback? true}))
+              "nothing there, so any will do")
+          (is (empty? (found {:layout-epoch 9}))
+              "unless only that one is wanted")
+          (is (empty? (found {:layout-epoch 9 :epoch-fallback? true :since-tick 300}))
+              "the rest of the query still holds"))))))
 
 (deftest sqlite-stat-updates-are-atomic
   (let [db (sqlite/open ":memory:")]
