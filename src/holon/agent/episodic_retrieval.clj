@@ -292,7 +292,7 @@
         state {:entries entries :pinned-ids pinned-ids
                :signature (request-signature request)
                :last-query-tick (if queried? tick (:last-query-tick state tick))
-               :last-surprise-tick (if queried?
+               :last-surprise-tick (if (and queried? (= :surprise trigger))
                                      tick (:last-surprise-tick state))
                :ttl (:ttl request (:ttl state))}]
     {:state state :entries entries :counters counters}))

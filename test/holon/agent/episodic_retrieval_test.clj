@@ -136,12 +136,37 @@
       (is (pos? after-cold))
       (is (= after-cold @calls) "steady ticks do not touch the database")
       (is (= (:entries cold) (:entries warm)))
-      (retrieval/retrieve-context
-       counted (:state warm) (assoc (request 2 cell-a) :surprise 1.0))
-      (is (= after-cold @calls) "surprise inside four ticks stays on cache")
-      (retrieval/retrieve-context
-       counted (:state warm) (assoc (request 4 cell-a) :surprise 1.0))
-      (is (> @calls after-cold) "surprise after four ticks refreshes evidence"))))
+      (let [surprised (retrieval/retrieve-context
+                       counted (:state warm) (assoc (request 2 cell-a) :surprise 1.0))
+            after-surprise @calls]
+        (is (> after-surprise after-cold) "a first surprise asks")
+        (retrieval/retrieve-context
+         counted (:state surprised) (assoc (request 5 cell-a) :surprise 1.0))
+        (is (= after-surprise @calls) "surprise inside four ticks stays on cache")
+        (retrieval/retrieve-context
+         counted (:state surprised) (assoc (request 6 cell-a) :surprise 1.0))
+        (is (> @calls after-surprise) "surprise after four ticks refreshes evidence")))))
+
+(deftest only-a-query-that-surprise-made-starts-its-cooldown
+  (let [store (episodic/memory-episodic-store)
+        surprised (fn [tick cell] (assoc (request tick cell) :surprise 1.0))
+        steps [[(request 0 cell-a) :cold]
+               [(surprised 1 cell-a) :surprise]
+               [(surprised 2 cell-a) nil]
+               [(surprised 3 cell-b) :structure]
+               [(surprised 4 cell-b) nil]
+               [(surprised 5 cell-b) :surprise]
+               [(assoc (request 7 cell-b) :force? true) :forced]
+               [(surprised 8 cell-b) nil]
+               [(surprised 9 cell-b) :surprise]
+               [(assoc (request 20 cell-b) :hot-evidence 0) :evidence]
+               [(surprised 21 cell-b) :surprise]]]
+    (store/append-episodes! store [(episode "a" cell-a 0 1 [0])])
+    (is (= (map second steps)
+           (map #(get-in % [:counters :trigger])
+                (rest (reductions (fn [{:keys [state]} [request _]]
+                                    (retrieval/retrieve-context store state request))
+                                  {} steps)))))))
 
 (deftest goals-widening-and-cue-fallback-cover-missing-current-evidence
   (let [inner (episodic/memory-episodic-store)]
