@@ -153,17 +153,33 @@
 
 (defn score-prequential
   "Score parametric and parametric+context experts using their pre-outcome
-  probabilities. All persistent values are pure EDN; blend arrays are local."
-  [{:keys [log-weights]} expert-probs outcome]
-  (let [pool (blend/make-pool
-              (count log-weights)
-              {:initial-log-weights (double-array log-weights)})
-        experts (mapv #(double-array %) expert-probs)
-        mixture (blend/observe! pool experts (long outcome))
-        scores (mapv #(blend/log-score % (long outcome)) experts)]
-    {:mixture (vec mixture)
-     :log-weights (vec (:log-weights pool))
-     :expert-log-scores scores}))
+  probabilities. The outcome counts by its `weight`, 1.0 if none is given. All
+  persistent values are pure EDN; blend arrays are local."
+  ([pool expert-probs outcome] (score-prequential pool expert-probs outcome 1.0))
+  ([{:keys [log-weights]} expert-probs outcome weight]
+   (let [weight (double weight)
+         pool (blend/make-pool
+               (count log-weights)
+               {:initial-log-weights (double-array log-weights) :temper weight})
+         experts (mapv #(double-array %) expert-probs)
+         mixture (blend/observe! pool experts (long outcome))
+         scores (mapv #(* weight (blend/log-score % (long outcome))) experts)]
+     {:mixture (vec mixture)
+      :log-weights (vec (:log-weights pool))
+      :expert-log-scores scores})))
+
+(defn score-parts
+  "Score the experts by all `parts` of what came, as {:expert-probs :outcome
+  :weight}. Each part was predicted by itself, so their log scores add up."
+  [{:keys [log-weights]} parts]
+  (reduce (fn [total {:keys [expert-probs outcome weight]}]
+            (let [scored (score-prequential total expert-probs outcome weight)]
+              {:log-weights (:log-weights scored)
+               :expert-log-scores (mapv + (:expert-log-scores total)
+                                        (:expert-log-scores scored))}))
+          {:log-weights (vec log-weights)
+           :expert-log-scores (vec (repeat (count log-weights) 0.0))}
+          parts))
 
 (defn context-gain [{:keys [expert-log-scores]}]
   (- (double (second expert-log-scores)) (double (first expert-log-scores))))

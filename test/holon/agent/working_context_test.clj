@@ -78,6 +78,29 @@
                                          (get-in scored [:expert-log-scores 0])))))
     (is (pos? (wc/context-gain scored)))))
 
+(deftest parts-of-an-outcome-add-up-by-their-weights
+  (let [need {:expert-probs [[0.25 0.5 0.25] [0.1 0.8 0.1]] :outcome 1 :weight 1.0}
+        event {:expert-probs [[0.5 0.5] [0.9 0.1]] :outcome 1 :weight 2.0}
+        rounded (fn [xs] (mapv #(/ (Math/round (* 1.0e9 (double %))) 1.0e9) xs))
+        log #(Math/log (double %))
+        param (+ (log 0.5) (* 2.0 (log 0.5)))
+        context (+ (log 0.8) (* 2.0 (log 0.1)))
+        scored (wc/score-parts {:log-weights [-0.5 -1.0]} [need event])]
+    (is (= (rounded [param context]) (rounded (:expert-log-scores scored))))
+    (is (neg? (wc/context-gain scored)) "the event outweighs the need")
+    (is (= (rounded [(+ (- param context) 0.5)])
+           (rounded [(apply - (:log-weights scored))]))
+        "the weights take in exactly that")
+    (is (= (rounded (:log-weights scored))
+           (rounded (:log-weights (wc/score-parts {:log-weights [-0.5 -1.0]} [event need])))))
+    (is (pos? (wc/context-gain (wc/score-parts {:log-weights [0.0 0.0]}
+                                               [need (assoc event :weight 0.0)]))))
+    (is (= (dissoc (wc/score-prequential {:log-weights [0.0 0.0]} (:expert-probs need) 1) :mixture)
+           (wc/score-parts {:log-weights [0.0 0.0]} [need]))
+        "one part alone is scored as before")
+    (is (= {:log-weights [-0.5 -1.0] :expert-log-scores [0.0 0.0]}
+           (wc/score-parts {:log-weights [-0.5 -1.0]} [])))))
+
 (deftest stale-regime-context-is-rejected-before-hydration
   (is (false? (wc/context-eligible? {:regime-epoch 2} {:regime-epoch 1})))
   (is (true? (wc/context-eligible? {:regime-epoch 1} {:regime-epoch 1}))))
