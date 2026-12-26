@@ -323,3 +323,14 @@
   (if (and model (some #(contains? model %) context-view-keys))
     (belief/reset-prepared-cache (apply dissoc model context-view-keys))
     model))
+
+(defn without-recall
+  "`ctx` as if nothing had been recalled: without overlays, and with action
+  models that know only what the agent has learned."
+  [ctx]
+  (reduce (fn [ctx owner]
+            (if (get-in ctx [owner :action-model])
+              (update-in ctx [owner :action-model] strip-context-view)
+              ctx))
+          (update ctx :working-context dissoc :overlays)
+          [:beliefs :regions]))

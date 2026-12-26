@@ -14,6 +14,7 @@
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.metastable :as metastable]
             [holon.agent.spacetime :as spacetime]
+            [holon.agent.working-context :as working-context]
             [holon.sensorimotor :as sm]))
 
 (set! *unchecked-math* true)
@@ -464,13 +465,28 @@
     :width (:n space) :registry (:registry grounding)
     :hierarchy hierarchy :descriptor descriptor :space space}))
 
+(defn- infer
+  "[result passes] of the inference step for `ctx`. If what was recalled made
+  the last prediction worse, the present is inferred once more without it, from
+  the same beliefs, and what explains it better is kept. Nothing remains of the
+  other, so what is sensed counts only once."
+  [inf ctx]
+  (let [res (hinf/step inf ctx)
+        {:keys [rerun? overlays]} (:working-context ctx)]
+    (if (and rerun? (seq overlays))
+      (let [without (hinf/step inf (working-context/without-recall ctx))
+            energy #(double (get-in % [:metrics :tree-free-energy]))]
+        [(if (< (energy res) (energy without)) res without) 2])
+      [res 1])))
+
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
-  attach the updated state/decision overrides to ctx."
+  attach the updated state/decision overrides to ctx. `:rerun?` of the working
+  context asks for a second pass without what was recalled. It holds for this
+  step only, and `:passes` then tells how many were made."
   [ctx runtime]
   (let [inf (:inference runtime)
-        res (when inf (hinf/step inf ctx))
-        passes (if res 1 0)
+        [res passes] (if inf (infer inf ctx) [nil 0])
         inf' (or (:state res) inf)
         action-model (:action-model inf')]
     (cond-> (assoc ctx :inference inf')
@@ -479,7 +495,7 @@
       action-model (assoc-in [:regions :action-model] action-model)
       (:alias-proposal inf') (assoc :alias-proposal (:alias-proposal inf'))
       (get-in ctx [:working-context :rerun?])
-      (assoc-in [:working-context :passes] passes))))
+      (update :working-context assoc :rerun? false :passes passes))))
 
 (defn finalize-inference [inf env-result ended?]
   (when inf
