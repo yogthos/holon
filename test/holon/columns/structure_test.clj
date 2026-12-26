@@ -64,7 +64,7 @@
     (concat
      (for [key (keys state) :when (not (#{:world :moves :rules ; frames with their links, the grid, and the rules it follows from
                                           :guesses :best :here :before :usual ; where the agent is, as far as that is known
-                                          :looks :log :trail :visit :again :next-fit :surprise :hindsight} key))] ; what was sensed, and clocks
+                                          :looks :log :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed, and clocks
        ["not told of the world" key])
      (for [{:keys [frames with where size] :as world} [world before] 
            :let [places (by-now frames)]

@@ -73,17 +73,30 @@
 
 (deftest a-grid-is-taken-if-it-makes-up-for-its-rules
   (let [signals [1 2 3 4] pairs [[1 2] [3 4]] truth (relations/grid signals pairs) ranked [[[1 3] 3.0] [[1 2] 2.0] [[3 4] 1.0]]
-        found (fn [gain held] (relations/cheapest ranked signals (as-told truth gain) held))]
+        price (partial as-told truth) found (fn [gain held] (relations/cheapest ranked signals (price gain) (price gain) held))]
     (is (= {} (:moves (found 22.0 nil))) "else each signal leads on by itself")
     (is (= truth (:moves (found 24.0 nil))))
     (is (= pairs (:relations (found 24.0 nil))) "what is not so is not said")
     (testing "the one that is held is asked too"
-      (is (= truth (:moves (relations/cheapest [] signals (as-told truth 24.0) (found 24.0 nil)))))
-      (is (= {} (:moves (relations/cheapest [] signals (as-told truth 22.0) (found 24.0 nil)))) "and given up if it does not pay any more"))))
+      (is (= truth (:moves (relations/cheapest [] signals (price 24.0) (price 24.0) (found 24.0 nil)))))
+      (is (= {} (:moves (relations/cheapest [] signals (price 22.0) (price 22.0) (found 24.0 nil)))) "and given up if it does not pay any more"))))
 
 (deftest a-signal-that-does-something-else-stays-off-the-grid
   (let [signals [1 2 3 4 5] pairs [[1 2] [3 4]] truth (relations/grid [1 2 3 4] pairs) on (relations/grid signals pairs)
-        found (fn [with-it] (relations/cheapest (map vector pairs [2.0 1.0]) signals (fn [grid] (if (= grid on) with-it ((as-told truth 60.0) grid))) nil))]
+        found (fn [with-it] (let [price (fn [grid] (if (= grid on) with-it ((as-told truth 60.0) grid)))] (relations/cheapest (map vector pairs [2.0 1.0]) signals price price nil)))]
     (is (= truth (:moves (found 0.0))) "an axis of its own is dear, and nothing is gained by it")
     (is (= on (:moves (found -30.0))) "unless it is worth that")
-    (is (= {} (:moves (relations/cheapest [] [1] (constantly 0.0) nil))) "one alone never is on a grid")))
+    (is (= {} (:moves (relations/cheapest [] [1] (constantly 0.0) (constantly 0.0) nil))) "one alone never is on a grid")))
+
+(deftest what-is-found-roughly-is-compared-by-what-it-costs
+  ;; to go through all again is dear, so most of what is tried is only asked roughly
+  (let [signals [1 2 3 4] pairs [[1 2] [3 4]] truth (relations/grid signals pairs) ranked [[[1 3] 3.0] [[1 2] 2.0] [[3 4] 1.0]] price (partial as-told truth) asked (atom [])
+        found (fn [roughly gain held] (reset! asked []) (relations/cheapest ranked signals (price roughly) (fn [grid] (swap! asked conj grid) ((price gain) grid)) held))]
+    (is (= {} (:moves (found 100.0 22.0 nil))) "it looked better than it is")
+    (is (= [{} truth] (sort-by count @asked)) "nothing else is asked")
+    (is (= truth (:moves (found 0.0 24.0 (found 24.0 24.0 nil)))) "what is held stays, if it does not look like much now but is")
+    (is (= [{} truth] (sort-by count (distinct @asked))))
+    (testing "what is about as cheap by a rough price may be cheaper"
+      (let [less (relations/grid [1 2 3] [[1 2]]) off (fn [nats] (fn [grid] (if (= grid less) nats ((price 60.0) grid)))) found (fn [roughly exactly] (:moves (relations/cheapest ranked signals (off roughly) (off exactly) nil)))]
+        (is (= less (found 4.0 4.0)) "one signal left out is cheaper if it is as told")
+        (is (= truth (found 4.0 10.0)) "and is not, if it was only told roughly")))))

@@ -223,3 +223,12 @@
             [there] (along (models/observe models/nothing nil (places 0)) there-by (range 1 20)) [back on-the-way-back] (along there back-by (range 18 -1 -1)) [_ once-more] (along back there-by (range 1 20))]
         (is (<= 5 on-the-way-back) "it takes some steps to see that back is the other way")
         (is (= 19 once-more))))))
+
+(deftest what-shows-several-looks-is-no-reason-to-read-a-visit-again
+  ;; a dial in a corridor, and the rule that makes i of a one, -1 of that and so on. No two places look the same, so what
+  ;; followed says nothing that was not known. In a ring where two do, it does
+  (let [r (rng/make-rng 1) looks (vec (repeatedly 12 #(vec (sort (rng/sample-indices r 150 10)))))
+        read-again (fn [walk] (@#'models/read-again (reduce (fn [state [signal at]] (models/observe state signal (looks at))) models/nothing walk)))]
+    (doseq [[what on turn turns] [["a corridor" :right :press 3] ["the powers of x" :times-x :turn 4]]]
+      (is (nil? (read-again (concat [[nil 0]] (map (fn [i] [turn (if (zero? (mod i turns)) 0 (+ 7 (mod i turns)))]) (range 1 (inc (* 2 turns)))) (map (fn [at] [on at]) (range 1 5))))) what))
+    (is (seq (read-again [[nil 0] [:on 1] [:on 0] [:on 2] [:on 0] [:on 1] [:on 0]])) "a, b, a, c in a ring, by the time it closes")))
