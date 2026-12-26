@@ -249,7 +249,7 @@
      :steps (conj (:steps path) step)}))
 
 (defn- step-options [ctx depth]
-  (assoc (dissoc (:opts ctx) :intrinsic-bonus :root-action-durations)
+  (assoc (dissoc (:opts ctx) :intrinsic-bonus :root-costs :root-action-durations)
          :depth (long depth) :horizon (:horizon ctx) :gamma (:gamma ctx)))
 
 (defn- continuation-step [ctx action state depth]
@@ -267,8 +267,9 @@
 (defn- beam-best-continuation
   "Beam search for the minimum cumulative total-EFE continuation sequence
   over `remaining` option steps. Continuation options strip the root
-  :intrinsic-bonus and :root-action-durations. Each step is discounted by all
-  those before it, but not by the root step, see `build-candidate`."
+  :intrinsic-bonus, :root-costs and :root-action-durations. Each step is
+  discounted by all those before it, but not by the root step, see
+  `build-candidate`."
   [ctx b remaining]
   (if (<= (long remaining) 0)
     {:total 0.0 :sequence [] :steps [] :evaluated 0}
@@ -354,9 +355,9 @@
   (math/step-efe-prepared
    (:prep ctx)
    {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
-    :opts (ext/root-options (assoc (:opts ctx) :depth 0
-                                   :horizon (:horizon ctx) :gamma (:gamma ctx))
-                            a)}))
+    :opts (math/root-options (assoc (:opts ctx) :depth 0
+                                    :horizon (:horizon ctx) :gamma (:gamma ctx))
+                             a)}))
 
 (defn- outlook-candidate
   "Score an action by what the map of the current frame says. It replaces the
@@ -441,8 +442,9 @@
   :intrinsic-bonus (now only, but in an :outlook on every step),
   :planning-temperature, :outlook (what the map of the current frame says, from
   frame-plan/outlook), :state-prior with :state-prior-precision, and optional
-  :action-durations, :root-action-durations (now only),
-  :duration-discount-mode, :duration-cost-mode, :duration-cost-weight.
+  :action-durations, :duration-discount-mode, :duration-cost-mode,
+  :duration-cost-weight. Now only: :root-costs, on top of :costs, and
+  :root-action-durations, before :action-durations.
 
   Planning on beliefs, see `efe-sweep`: :look-ahead, :recognition,
   :observation-mass, :observation-width.

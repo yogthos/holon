@@ -104,7 +104,7 @@
 
 (defn- step-options [opts]
   (select-keys opts [:beta :risk-weight :info-gain-weight :parameter-novelty-weight
-                     :transition-novelty-weight :modality-weights :cost-weight :costs
+                     :transition-novelty-weight :modality-weights :cost-weight :costs :root-costs
                      :intrinsic-weight :intrinsic-bonus :gamma :horizon :min-observations]))
 
 (defn- predictor
@@ -302,7 +302,7 @@
                             [step later] (acting plan here now action steps)
                             on-the-map (- (double step) (double (met to)))]
                         [a {:step (-> (predict (when-not (= :unmapped to) (counts-of (:sensed (places to))))
-                                               (assoc opts :action a))
+                                               (efe-math/root-options (assoc opts :action a) a))
                                       (assoc-in [:terms :map-term] on-the-map)
                                       (update-in [:terms :total-efe] + on-the-map))
                             :ahead later}])))

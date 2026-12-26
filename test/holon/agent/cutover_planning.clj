@@ -98,6 +98,14 @@
     (let [result (weigh plan (assoc-in open-fork [0 :next :left] :unmapped) {:costs {:left 1.0 :right 1.0}})]
       (is (close? {:left 5.2465307217 :right 5.2465307217} result) result))))
 
+(defn a-cost-known-only-for-now-is-charged-once [plan]
+  ;; as above it is 5.2465307217 to go left for ever, and now 3 more to the left
+  ;; and 1 more to the right
+  (doseq [on [weigh weigh-unsure]
+          :let [result (on plan open-fork {:costs {:left 1.0 :right 2.0} :root-costs {:left 3.0}})]]
+    (is (close? {:left 8.2465307217 :right 6.2465307217} result) result)
+    (is (= :right (:chosen result)))))
+
 (defn without-a-future-only-the-step-itself-counts [plan]
   (testing "it is what arriving costs, and 2 more to the right"
     (doseq [on [weigh weigh-unsure]
@@ -224,6 +232,7 @@
 
 (def cases
   [an-action-costs-the-same-whenever-it-is-taken
+   a-cost-known-only-for-now-is-charged-once
    without-a-future-only-the-step-itself-counts
    a-duration-known-only-for-now-holds-for-now
    the-map-counts-however-long-actions-take
@@ -241,7 +250,7 @@
   (fn [{:keys [places outcomes met]} belief actions opts]
     (let [index (zipmap actions (range))
           numbered (fn [opts k] (cond-> opts (map? (k opts)) (update k update-keys index)))
-          opts (reduce numbered opts [:costs :intrinsic-bonus :action-durations :root-action-durations])
+          opts (reduce numbered opts [:costs :root-costs :intrinsic-bonus :action-durations :root-action-durations])
           model (belief/make-action-model
                  (merge {:actions (count actions) :states 1}
                         (if (map? outcomes)
@@ -259,6 +268,7 @@
 (def without-a-map (present false))
 
 (deftest costs-now (an-action-costs-the-same-whenever-it-is-taken on-the-map))
+(deftest cost-of-the-first-step-now (a-cost-known-only-for-now-is-charged-once on-the-map))
 (deftest no-future-now (without-a-future-only-the-step-itself-counts on-the-map))
 (deftest duration-of-the-first-step-now (a-duration-known-only-for-now-holds-for-now on-the-map))
 (deftest duration-of-the-first-step-without-a-map-now (a-duration-known-only-for-now-holds-for-now without-a-map))
