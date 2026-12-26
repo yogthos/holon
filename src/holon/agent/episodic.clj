@@ -145,24 +145,6 @@
     :stored {}}
    episodes))
 
-(defn- matches? [row query]
-  (let [exact-or (fn [k] (if (contains? query k)
-                           (= (get row k) (get query k))
-                           true))]
-    (and (every? #(not (false? %))
-                 [(when-let [v (:ep-id query)] (= v (:ep-id row)))
-                  (when-let [v (:level query)] (= (long v) (long (:level row))))
-                  (exact-or :cell-id) (exact-or :cell-p2) (exact-or :cell-p1)
-                  (exact-or :layout-epoch)
-                  (when (contains? query :regime-epoch)
-                    (= (:regime-epoch query) (:regime-epoch row)))
-                  (exact-or :state-id) (exact-or :action-or-option)
-                  (when-let [v (:since-tick query)] (>= (long (:end-tick row)) (long v)))
-                  (when-let [v (:until-tick query)] (<= (long (:end-tick row)) (long v)))
-                  (when-let [v (:min-salience query)]
-                    (>= (double (:salience row)) (double v)))])
-         (every? (set (:cue-sdr row)) (:cue-bits query [])))))
-
 (defn- query-limit [query]
   (min max-query-rows
        (integer-at-least (:limit query default-query-rows) 1 :limit)))
@@ -216,7 +198,10 @@
               :scanned + scanned)
       exact)))
 
-(defn- query-index-fields [query]
+(defn- query-index-fields
+  "The fields in which a row has to equal `query`. Without :ep-id or :level any
+  will do, but nil in one of the others asks for the rows that have none."
+  [query]
   (cond-> []
     (:ep-id query) (conj :ep-id)
     (some? (:level query)) (conj :level)
@@ -228,32 +213,47 @@
     (contains? query :state-id) (conj :state-id)
     (contains? query :action-or-option) (conj :action-or-option)))
 
-(defn- query-candidates [state query]
+(defn- query-candidates
+  "The rows with the fields and cue bits of `query`, newest first."
+  [state query]
   (let [fields (query-index-fields query)
         order (if (seq fields)
                 (->> fields
                      (map #(get-in state [:indexes % (get query %)] (sorted-map)))
                      (apply min-key count))
-                (:order state))]
-    (keep (:rows state) (vals order))))
+                (:order state))
+        candidate? (fn [row]
+                     (and (every? #(= (get query %) (get row %)) fields)
+                          (every? (fn [bit] (some #(= bit %) (:cue-sdr row)))
+                                  (:cue-bits query))))]
+    (filter candidate? (keep (:rows state) (vals order)))))
 
-(defn- query-rows [state query]
+(defn- query-rows
+  "Looks at `candidates`, newest first, until there are :limit rows, the
+  :scan-limit is reached or they are older than :since-tick. Returns the :rows
+  that are also no later than :until-tick and have :min-salience, and as :scanned
+  how many were looked at."
+  [candidates query]
   (let [limit (query-limit query)
         scan-limit (scan-limit query)
-        since (:since-tick query)]
-    (loop [candidates (seq (query-candidates state query)) rows [] scanned 0]
-      (if (or (empty? candidates)
-              (= limit (count rows))
-              (and scan-limit (= scan-limit scanned)))
+        {:keys [since-tick until-tick min-salience]} query]
+    (loop [candidates candidates rows [] scanned 0]
+      (if (or (= limit (count rows))
+              (and scan-limit (= scan-limit scanned))
+              (empty? candidates))
         {:rows rows :scanned scanned}
-        (let [row (first candidates)]
-          (if (and since (< (long (:end-tick row)) (long since)))
+        (let [row (first candidates)
+              tick (long (:end-tick row))]
+          (if (and since-tick (< tick (long since-tick)))
             {:rows rows :scanned (inc scanned)}
-            (let [rows (if (matches? row query) (conj rows row) rows)]
-              (recur (next candidates) rows (inc scanned)))))))))
+            (let [fits? (and (or (nil? until-tick) (<= tick (long until-tick)))
+                             (or (nil? min-salience)
+                                 (>= (double (:salience row)) (double min-salience))))]
+              (recur (rest candidates) (if fits? (conj rows row) rows)
+                     (inc scanned)))))))))
 
 (defn- query-memory [state query]
-  (query-with-fallback #(query-rows state %) (or query {})))
+  (query-with-fallback #(query-rows (query-candidates state %) %) (or query {})))
 
 (defn- nonneg-delta [update k]
   (integer-at-least (get update k 0) 0 k))
@@ -567,47 +567,41 @@
         by-fold (mapcat #(sql-fold-candidates conn %) rows)]
     (vec (vals (into {} (map (juxt :ep-id identity) (concat by-id by-fold)))))))
 
-(defn- sql-filter [query]
-  (let [entries (cond-> []
-                  (:ep-id query) (conj ["ep_id = ?" (:ep-id query)])
-                  (some? (:level query)) (conj ["level = ?" (long (:level query))])
-                  (contains? query :cell-id) (conj ["cell_id = ?" (:cell-id query)])
-                  (contains? query :cell-p2) (conj ["cell_p2 = ?" (:cell-p2 query)])
-                  (contains? query :cell-p1) (conj ["cell_p1 = ?" (:cell-p1 query)])
-                  (contains? query :layout-epoch)
-                  (conj ["layout_epoch = ?" (long (:layout-epoch query))])
-                  (contains? query :regime-epoch)
-                  (conj ["regime_epoch = ?" (long (:regime-epoch query))])
-                  (contains? query :state-id)
-                  (conj ["state_id = ?" (store/->text (:state-id query))])
-                  (contains? query :action-or-option)
-                  (conj ["action_or_option = ?"
-                         (store/->text (:action-or-option query))])
-                  (some? (:since-tick query))
-                  (conj ["end_tick >= ?" (long (:since-tick query))])
-                  (some? (:until-tick query))
-                  (conj ["end_tick <= ?" (long (:until-tick query))])
-                  (some? (:min-salience query))
-                  (conj ["salience >= ?" (double (:min-salience query))]))
-        entries (reduce (fn [es bit]
-                          (conj es [(str "exists (select 1 from episodic_cue_bits cb "
-                                         "where cb.ep_id = episodes.ep_id and "
-                                         "cb.level = episodes.level and cb.bit_id = ?)")
-                                    (long bit)]))
-                        entries (sort (distinct (:cue-bits query []))))]
-    {:clauses (mapv first entries) :params (mapv second entries)}))
+(defn- sql-filter
+  "Where clauses for the fields and cue bits of `query`, and their parameters."
+  [query]
+  (let [fields (query-index-fields query)
+        bits (distinct (:cue-bits query))]
+    {:clauses (concat (map #(str (str/replace (name %) "-" "_") " is ?") fields)
+                      (repeat (count bits)
+                              (str "exists (select 1 from episodic_cue_bits cb "
+                                   "where cb.ep_id = episodes.ep_id and "
+                                   "cb.level = episodes.level and cb.bit_id = ?)")))
+     :params (concat (map #(cond-> (get query %)
+                             (#{:state-id :action-or-option} %) (some-> store/->text))
+                          fields)
+                     (map long bits))}))
 
-(defn- query-sql [conn query]
+(defn- sql-candidates
+  "As `query-candidates`, with only what `query-rows` looks at. They are fetched
+  as it goes on, since it seldom needs them all."
+  [conn query]
   (let [{:keys [clauses params]} (sql-filter query)
-        limit (min (query-limit query) (or (scan-limit query) max-query-rows))
-        sql (str "select * from episodes"
+        sql (str "select ep_id as \"ep-id\", end_tick as \"end-tick\", salience from episodes"
                  (when (seq clauses) (str " where " (str/join " and " clauses)))
-                 " order by end_tick desc, ep_id asc limit " limit)
-        rows (mapv sql-row->episode (jdbc/fetch conn (into [sql] params)))]
-    {:rows rows :scanned (count rows)}))
+                 " order by end_tick desc, ep_id asc limit ? offset ?")
+        pages (fn pages [offset size]
+                (lazy-seq
+                 (let [rows (jdbc/fetch conn (-> [sql] (into params) (conj size offset)))]
+                   (concat rows (when (= size (count rows))
+                                  (pages (+ offset size) (* 2 size)))))))]
+    (pages 0 64)))
 
 (defn- query-database [conn query]
-  (query-with-fallback #(query-sql conn %) (or query {})))
+  (let [found (query-with-fallback #(query-rows (sql-candidates conn %) %) (or query {}))
+        by-id (into {} (map (juxt :ep-id identity))
+                    (sql-episodes-by-ids conn (map :ep-id (:rows found))))]
+    (update found :rows #(mapv (comp by-id :ep-id) %))))
 
 (defn sqlite-episodic-store
   "EpisodicStore over an open holon.store.sqlite database map."

@@ -3,7 +3,8 @@
             [holon.agent.episodic :as episodic]
             [holon.agent.episodic-retrieval :as retrieval]
             [holon.spatial :as spatial]
-            [holon.store :as store]))
+            [holon.store :as store]
+            [holon.store.sqlite :as sqlite]))
 
 (def coarse-cells (spatial/all-cells 1))
 (def cell-a (nth coarse-cells 0))
@@ -105,6 +106,24 @@
                  (:entries (retrieval/retrieve-context
                             inner {} (assoc (request 40 nil) :frame (first frames) :goal-frames (rest frames)
                                             :state-id :here :cue-bits []))))))))
+
+(deftest what-looked-alike-long-ago-leaves-room-for-what-is-near
+  (let [db (sqlite/open ":memory:")
+        episodes (concat [(episode "alike" cell-far 1 1 [5 6])]
+                         (for [i (range 300)]
+                           (episode (str "other-" i) cell-far (+ 2 i) i [7 8]))
+                         [(episode "near" cell-a 400 1 [7 8])])]
+    (try
+      (doseq [[label s] {"in memory" (episodic/memory-episodic-store)
+                         "in SQLite" (episodic/sqlite-episodic-store db)}]
+        (testing label
+          (store/append-episodes! s episodes)
+          (let [result (retrieval/retrieve-context
+                        s {} (assoc (request 401 cell-a)
+                                    :cue-bits [5 6] :earlier-runs? true))]
+            (is (= #{"alike" "near"} (set (map :ep-id (:entries result)))))
+            (is (< (get-in result [:counters :scanned]) 10)))))
+      (finally (sqlite/close db)))))
 
 (deftest warm-cache-and-surprise-cooldown-avoid-redundant-queries
   (let [inner (episodic/memory-episodic-store)

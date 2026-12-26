@@ -4,6 +4,7 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-test]
             [holon.agent.working-context :as context]
+            [holon.rng :as rng]
             [holon.store :as store]
             [holon.store.sqlite :as sqlite]))
 
@@ -178,6 +179,82 @@
               "unless only that one is wanted")
           (is (empty? (found {:layout-epoch 9 :epoch-fallback? true :since-tick 300}))
               "the rest of the query still holds"))))))
+
+(defn- answer
+  "The IDs that `query` finds in `s`, and how many candidates were looked at."
+  [s query]
+  (let [{:keys [rows scanned]} (store/query-episodes-accounted s query)]
+    [(mapv :ep-id rows) scanned]))
+
+(deftest each-store-looks-at-the-newest-candidates-first-and-counts-them
+  (with-each-store
+    (fn [s]
+      ;; one episode in each of the cells 1 and 2 at ticks 1 to 6, salient at the
+      ;; even ones, and one that has neither cell nor state
+      (store/append-episodes!
+       s (cons (sample {:ep-id "nowhere" :cell-id nil :state-id nil :cue-sdr []
+                        :start-tick 0 :end-tick 0})
+               (for [tick (range 1 7) cell [1 2]]
+                 (sample {:ep-id (str cell "-" tick) :cell-id cell :cue-sdr [cell 9]
+                          :start-tick tick :end-tick tick :time-bucket tick
+                          :salience (if (even? tick) 2.0 0.0)}))))
+      (testing "what is not fit for the query is counted"
+        (is (= [["1-6" "1-4"] 3] (answer s {:cell-id 1 :min-salience 1.0 :limit 2}))
+            "tick 5 is not salient")
+        (is (= [["1-4"] 3] (answer s {:cell-id 1 :until-tick 4 :limit 1}))
+            "ticks 6 and 5 are too late")
+        (is (= [["1-6" "1-5"] 3] (answer s {:cell-id 1 :since-tick 5}))
+            "tick 4 is too early, and so are all after it")
+        (is (= [["1-6"] 2] (answer s {:cell-id 1 :min-salience 1.0 :scan-limit 2}))))
+      (testing "what lacks a field or a cue bit is no candidate"
+        (is (= [["2-6" "2-5"] 2] (answer s {:cue-bits [2 9] :limit 2})))
+        (is (= [["2-6"] 1] (answer s {:level 1 :cell-id 2 :cue-bits [2] :scan-limit 1})))
+        (is (= [[] 0] (answer s {:cell-id 2 :cue-bits [1]}))))
+      (testing "nil asks for what has none"
+        (is (= [["nowhere"] 1] (answer s {:cell-id nil})))
+        (is (= [["nowhere"] 1] (answer s {:state-id nil :level 1})))
+        (is (= [[] 0] (answer s {:action-or-option nil})))
+        (is (= [[] 0] (answer s {:layout-epoch nil}))))
+      (testing "both questions of a fallback count, and share one scan limit"
+        (let [query {:cell-id 1 :layout-epoch 2 :epoch-fallback? true :min-salience 3.0}]
+          (is (= [[] 12] (answer s query)))
+          (is (= [[] 8] (answer s (assoc query :scan-limit 8))))
+          (is (= [[] 6] (answer s (assoc query :scan-limit 6)))))))))
+
+(deftest the-stores-give-the-same-answers
+  (let [r (rng/make-rng 7)
+        pick (fn [xs] (nth xs (rng/next-int! r (count xs))))
+        cells [nil 5 6 7]
+        names [nil :a [:state :b] {:x 1 :y 2} "text" 3]
+        episodes (for [i (range 80)]
+                   {:ep-id (str "ep-" i) :level (pick [0 1 2]) :cell-id (pick cells)
+                    :cell-p2 (pick cells) :cell-p1 (pick cells) :layout-epoch (pick [0 1 2])
+                    :regime-epoch (pick [0 1]) :episode-number i
+                    :end-tick (rng/next-int! r 40) :state-id (pick names)
+                    :action-or-option (pick names) :salience (double (rng/next-int! r 4))
+                    :cue-sdr (rng/sample-indices r 6 (inc (rng/next-int! r 3)))})
+        choices {:level [0 1 2] :cell-id cells :cell-p2 cells :cell-p1 cells
+                 :layout-epoch [0 1 2 9] :regime-epoch [0 1 9] :state-id (conj names :gone)
+                 :action-or-option (conj names :gone) :since-tick [0 10 30]
+                 :until-tick [10 30 40] :min-salience [0.0 1.0 3.0] :cue-bits [[] [0] [3 1]]
+                 :limit [1 3 300] :scan-limit [1 4 300] :epoch-fallback? [true false]}
+        queries (vec (repeatedly
+                      600 (fn []
+                            (into {} (map (fn [i] (let [k (nth (vec (keys choices)) i)]
+                                                    [k (pick (choices k))])))
+                                  (rng/sample-indices r (count choices) (rng/next-int! r 6))))))
+        db (sqlite/open ":memory:")]
+    (close-after
+     db
+     (fn []
+       (let [stores [(episodic/memory-episodic-store) (episodic/sqlite-episodic-store db)]]
+         (doseq [s stores] (store/append-episodes! s episodes))
+         (is (< 200 (count (filter #(seq (first (answer (first stores) %))) queries)))
+             "most questions have an answer")
+         (is (= [] (take 3 (remove (fn [query]
+                                     (apply = (map #(store/query-episodes-accounted % query)
+                                                   stores)))
+                                   queries)))))))))
 
 (deftest sqlite-stat-updates-are-atomic
   (let [db (sqlite/open ":memory:")]
