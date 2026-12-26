@@ -942,6 +942,44 @@
           (str "bad stage 2B config should be rejected: " bad)))))
 
 
+(deftest constant-rate-dispersion-is-about-the-issued-rate
+  (let [ids ["a" "b"]
+        observed (fn [threshold unit opts]
+                   (let [m0 (lat/create {:nodes [{:id "a" :level 0 :neighbors ["b"]}
+                                                 {:id "b" :level 0 :neighbors ["a"]}]}
+                                        (cfg {:channels 2 :max-branching 0.3 :alpha-l1 0.0
+                                              :share {:mu 0.05 :self-same 0.05 :self-cross 0.005
+                                                      :parent-same 0.05 :parent-cross 0.005
+                                                      :neighbor-same 0.8 :neighbor-cross 0.02}
+                                              :disp-update :constant-rate :disp-rate 0.1
+                                              :sparse-pure-threshold threshold}))
+                         g (m/rng 123)
+                         counts (fn [] (into {} (for [id ids]
+                                                  [id (double-array [(* unit (m/poisson! g 20.0))
+                                                                     (* unit (m/poisson! g 1.0))])])))
+                         opts (assoc opts :unit unit)
+                         burst (into {} (for [id ids] [id (double-array [(* unit 60.0) (* unit 6.0)])]))
+                         m (reduce #(lat/observe! %1 %2 (counts) opts) m0 (range 159))
+                         m (lat/observe! m 159 burst opts)
+                         issued (update-vals (lat/predict-rates m) vec)
+                         before (mapv #(vec (:disp (lat/node m %))) ids)
+                         y [(* unit 34.0) (* unit 3.0)]
+                         after (lat/observe! m 160 (into {} (for [id ids] [id (double-array y)])) opts)]
+                     (doseq [[id disp] (map vector ids before)
+                             :let [node (lat/node after id)]]
+                       (is (= (issued id) (vec (:calib-pred node))))
+                       (is (< (* 5.0 unit) (- (aget ^doubles (:lam node) 0) (first (issued id))))
+                           "after a burst it learns with a much higher rate than it issued")
+                       (is (= (map (fn [d l y] (Math/max unit (+ (* (- 1.0 0.1) d)
+                                                                 (* 0.1 (/ (* (- y l) (- y l)) (Math/max unit l))))))
+                                   disp (issued id) y)
+                              (vec (:disp node)))))
+                     (mapv #(vec (:disp (lat/node after %))) ids)))]
+    (doseq [unit [1.0 0.5]
+            :let [dense (observed 16 unit {})]]
+      (testing "with the pure and the native kernels of a sparse observation too"
+        (is (= dense (observed 16 unit {:active ids}) (observed 0 unit {:active ids})))))))
+
 (deftest calibration-uses-projected-issued-rates
   (let [struct {:nodes [{:id "a" :level 0 :neighbors ["b"]}
                         {:id "b" :level 0 :neighbors ["a"]}]}

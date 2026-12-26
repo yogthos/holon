@@ -22,8 +22,9 @@
   over every source row (:prior-normalize :total; :kind opts into per-kind
   normalization), and the constant-rate dispersion rule (:disp-update
   :constant-rate, :disp-rate 0.02 on raw units with floor u; :adaptive-rate
-  selects an EWMA dispersion with :disp-min/:disp-max clamps). A baseline
-  level-discount keeps the baseline a local level. `predict-rates` caps
+  selects an EWMA dispersion with :disp-min/:disp-max clamps), either way of
+  the residuals of the rate that was issued. A baseline level-discount keeps
+  the baseline a local level. `predict-rates` caps
   excitation at :max-branching times the typical rate (excess moved to the
   baseline).
 
@@ -1337,7 +1338,7 @@
   (let [C (long (:C lctx))
         unit (double (:unit lctx))
         eta (double (:disp-rate lctx))
-        ^doubles lam (:lam node)
+        ^doubles lam (:calib-pred node)
         ^doubles disp (:disp node)]
     (dotimes [c C]
       (let [yc (aget y c)
