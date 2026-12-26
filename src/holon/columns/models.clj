@@ -59,7 +59,7 @@
 (defn- likelihoods
   "How much better than chance each look explains what is sensed: {look p}."
   [{:keys [looks]} sensed]
-  (into {} (map (fn [[id c]] [id (Math/exp (- (+ (double c) (if (= :new id) 0.0 (Math/log (double (get-in looks [:looks id :n])))))))])) (looks/surprises looks sensed)))
+  (into {} (map (fn [[id c]] [id (if (= :new id) 1.0 (Math/exp (- (+ (double c) (Math/log (double (get-in looks [:looks id :n])))))))])) (looks/surprises looks sensed)))
 
 (defn- reading
   "What is sensed if the agent is at a place: [surprise look]. `names` is what

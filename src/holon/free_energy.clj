@@ -68,7 +68,7 @@
   (let [y (/ 1.0 (* x x))]
     (+ (* (- x 0.5) (Math/log x)) (- x) (/ (- (/ 1.0 12.0) (* y (- (/ 1.0 360.0) (/ y 1260.0)))) x))))
 
-(defn- rising
+(defn rising
   "log of a (a+1) ... (a+n-1), also for counts that have faded to fractions."
   ^double [^double a ^double n]
   (let [whole (long n) part (- n whole) few (min whole 8)

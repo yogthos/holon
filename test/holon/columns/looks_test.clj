@@ -48,3 +48,36 @@
                                (and (= (count (set names)) (count (set (map vector names truth)))) (<= 2 (count (set names)) 4))))]
       (is (found? (vec (repeat 80 0))) "two that were taken for one")
       (is (found? (mapv #(+ %1 (* 2 (quot %2 40))) truth (range 80))) "each of the two taken for two"))))
+
+(defn- as-they-come "[known names] after one sensation after the other, each as the look it seems to be then." [sensed]
+  (reduce (fn [[known names] s] (let [[known id] (looks/learn known s)] [known (conj names id)])) [looks/nothing []] sensed))
+
+(defn- with-second-thoughts "The same, but all is gone through again whenever there is twice as much." [sensed]
+  (loop [[known names :as so-far] [looks/nothing []] n 16]
+    (let [[known names] (reduce (fn [[known names] s] (let [[known id] (looks/learn known s)] [known (conj names id)])) [known names] (subvec sensed (count names) (min n (count sensed))))]
+      (if (< (count names) n) [known names] (recur (looks/reconsider known (subvec sensed 0 n) names) (* 2 n))))))
+
+(defn- kinds-of [r n] (vec (repeatedly n #(vec (sort (rng/sample-indices r 150 10))))))
+
+(deftest one-new-look-after-the-other-is-told-apart
+  ;; that some inputs come in both of two looks is no sign that they are one, if there are many
+  (doseq [[what kinds] (cons ["no input in common" (mapv #(vec (range (* 10 %) (* 10 (inc %)))) (range 60))] (for [seed [1 2 3]] [(str "seed " seed) (kinds-of (rng/make-rng seed) 60)]))]
+    (testing what
+      (is (<= 59 (count (set (second (as-they-come kinds))))) "as they come")
+      (is (one-to-one? (second (with-second-thoughts kinds)) (range 60)) "and on second thoughts, though nothing has come back yet"))))
+
+(deftest what-comes-back-is-the-same
+  (doseq [seed [1 2 3]]
+    (testing seed
+      (let [r (rng/make-rng seed) kinds (kinds-of r 40)]
+        (is (= 1 (count (set (second (as-they-come (vec (repeat 5 (kinds 0)))))))) "at once, when nothing else is known")
+        (doseq [[how names] [["as they come" as-they-come] ["on second thoughts" with-second-thoughts]] times [1 2 3]
+                :let [there-and-back (vec (apply concat (repeat times (concat (range 40) (range 38 0 -1)))))]]
+          (is (one-to-one? (second (names (mapv kinds there-and-back))) there-and-back) (str how ", " times " times there and back")))))))
+
+(deftest however-noisy-the-senses-are
+  ;; half of what comes with a look is by chance. At first that looks as if all were new
+  (doseq [seed [1 2]]
+    (testing seed
+      (let [r (rng/make-rng seed) kinds (kinds-of r 10) truth (vec (sort-by (fn [_] (rng/next-double! r)) (vec (mapcat #(repeat 30 %) (range 10)))))]
+        (is (one-to-one? (second (with-second-thoughts (mapv #(noisy r (kinds %) 5) (take 256 truth)))) (take 256 truth)))))))

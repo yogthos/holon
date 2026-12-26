@@ -212,3 +212,14 @@
       (is (= (set (map names [:a :b :c :d])) (set (keys (:moves state)))) "but the others are")
       (is (sure? (select-keys right [what])) "and what it does is known")
       (is (= (case what :dial [3 12] :slide [12]) (models/outline state)) "it is one room, and the dial is a frame with three places"))))
+
+(deftest a-way-seen-once-is-known-on-the-way-back
+  ;; places in a row, no two alike, once to the end and back. As long as nothing came back the agent can not tell what
+  ;; is noise, but that is no reason to take all of them for one
+  (doseq [[what there-by back-by] [["a corridor" :right :left] ["the powers of x" :times-x :over-x]] seed [1 2]]
+    (testing (str what ", " seed)
+      (let [r (rng/make-rng seed) places (vec (repeatedly 20 #(vec (sort (rng/sample-indices r 150 10)))))
+            along (fn [state signal ats] (reduce (fn [[state right] at] [(models/observe state signal (places at)) (if (= (places at) (models/expected state signal)) (inc right) right)]) [state 0] ats))
+            [there] (along (models/observe models/nothing nil (places 0)) there-by (range 1 20)) [back on-the-way-back] (along there back-by (range 18 -1 -1)) [_ once-more] (along back there-by (range 1 20))]
+        (is (<= 5 on-the-way-back) "it takes some steps to see that back is the other way")
+        (is (= 19 once-more))))))
