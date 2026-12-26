@@ -43,6 +43,11 @@
           (let [signal (nth signals (rng/next-int! r (count signals))) w (go w signal)]
             (recur (inc n) w (conj states (frames/observe (peek states) signal (pattern (see w))))))))))
 
+;; Places that look the same, in both domains. A ring of four rooms, two of them alike, and numbers of which only
+;; the square is seen, modulo 5, so that 1 looks like 4 and 2 like 3
+(def ^:private ring {:from 0 :signals [:on :back] :grid {:on [1.0] :back [-1.0]} :see [:a :b :a :c] :go (fn [at signal] (mod (+ at (case signal :on 1 :back 3)) 4))})
+(def ^:private squares {:from 1 :signals [:next :double] :see #(mod (* % %) 5) :go (fn [x signal] (mod (case signal :next (inc x) :double (* 2 x)) 5))})
+
 ;; ------------------------------------------------------------ what is allowed
 
 (defn- strange
@@ -52,7 +57,8 @@
         piece? (fn [key] (and (vector? key) (= 2 (count key)) (every? int? key)))
         by-now (fn [frames] (into (set (keys (:rows best))) (for [[id {:keys [table]}] frames at (keys table)] [id at]))) ; places of frames that are filed, and those of this visit
         leads? (fn [out] (or (int? out) (= :step out) (and (vector? out) (= 3 (count out)) (= :to (first out)) (piece? (second out)) (place? (peek out)))))
-        row? (fn [out?] (fn [[[look signal :as row] outs]] (and (= 2 (count row)) (or (int? look) (= [nil :first] row)) (seq outs) (every? (fn [[out n]] (and (out? out) (pos-int? n))) outs))))
+        ;; a row tells what came of a signal while a look was shown, or what is shown when the agent comes for the first time or, in a piece, when it ends
+        row? (fn [out? ends] (fn [[[look signal :as row] outs]] (and (= 2 (count row)) (or (int? look) (contains? ends row)) (seq outs) (every? (fn [[out n]] (and (out? out) (pos-int? n))) outs))))
         frame? (fn [frame] (and (map? frame) (= #{:table :size :looks} (set (keys frame)))))]
     (concat
      (for [key (keys state) :when (not (#{:world :moves :rules ; frames with their links, the grid, and the rules it follows from
@@ -64,10 +70,11 @@
            it (concat (for [key (keys world) :when (not (#{:frames :with :where :next :size :alike :doubts :news} key))] ["not a part of a world" key])
                       (for [[id frame] frames :when (not (and (int? id) (frame? frame)))] ["not like the other frames" id (keys frame)])
                       (for [[id {:keys [table]}] frames at (keys table) :when (not (place? at))] ["not a place" id at])
+                      (for [[id {:keys [table]}] frames [at rows] table row rows :when (not ((row? #(or (= :out %) (leads? %)) #{[nil :first]}) row))] ["leads to no place" id at row])
                       (for [[key [id shift piece]] where
                             it (concat (when-not (or (piece? key) (places key)) [["stands at no place" key]])
                                        (when-not (and (contains? frames id) (or (nil? shift) (place? shift)) (every? place? (keys piece))) [["is of no frame, or does not lie in it" key id shift]])
-                                       (for [[at rows] piece row rows :when (not ((row? (if (piece? key) leads? #(or (int? %) (= :out %)))) row))] ["leads to no place" key at row]))]
+                                       (for [[at rows] piece row rows :when (not ((if (piece? key) (row? leads? #{[nil :first] [nil :left]}) (row? #(or (int? %) (= :out %)) #{[nil :first]})) row))] ["leads to no place" key at row]))]
                         it)
                       (let [many (reduce (fn [m [key [id]]] (-> m (update-in [id (if (piece? key) :met :stands)] (fnil inc 0)))) {} where)]
                         (concat (when-not (= many (update-vals frames :size)) [["counted wrong" many (update-vals frames :size)]])
@@ -89,3 +96,61 @@
 
 (deftest the-search-for-a-grid-adds-nothing-else
   (is (= [] (into [] (comp (mapcat strange) (take 3)) (walked powers frames/nothing (rng/make-rng 1) 33)))))
+
+;; ------------------------------------------- what is filed counts as it came
+
+(def ^:private ended @#'frames/ended)
+
+(defn- of-pieces
+  "Whether all that is filed says what was sensed, no more and no less, and in the
+  order it came: [what, that] for all that is not so."
+  [{:keys [world log]}]
+  (let [{:keys [frames where]} world met (into {} (filter (comp int? peek key)) where)
+        at-shift (fn [at shift] (if shift (mapv + at shift) at))
+        ;; which pieces of a visit were at a place of a frame, [frame place] {visit [[k rows] ..]}, in the order they came
+        been (reduce (fn [m [[v k] [id shift piece]]] (reduce-kv (fn [m at rows] (update-in m [[id (at-shift at shift)] v] (fnil conj (sorted-map)) [k rows])) m piece)) {} met)
+        told (into {} (for [[[id at] _] been] [[id at] (get-in frames [id :table at])]))
+        looks (frequencies (map peek log)) outs (for [[_ rows] told [row outs] rows [out n] outs] [row out n])]
+    (concat
+     (for [[place visits] been :let [n (reduce + 0 (vals (get-in told [place [nil :first]])))] :when (not= n (count visits))] ["came for the first time more or less than once in a visit" place n (count visits)])
+     (when-not (= looks (reduce (fn [m [_ out n]] (if (int? out) (update m out (fnil + 0) n) m)) {} outs)) [["a look is told twice or not at all" looks]])
+     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (contains? #{nil :first} signal))] n))) [["a signal is told twice or not at all"]])
+     ;; what a place showed when the agent came back is told by how it was left
+     (for [[place visits] been [visit pieces] visits [[_ before] [k rows]] (partition 2 1 pieces)
+           :let [was (key (first (get before [nil :left]))) came (key (first (get rows [nil :first])))] :when (not (pos? (get-in told [place [was nil] came] 0)))] ["not told by how it was left" place visit k was came]))))
+
+(deftest what-is-filed-counts-as-it-came
+  (doseq [[name domain moves] [["ring by links alone" ring {}] ["squares by links alone" squares {}] ["ring on a line" ring (:grid ring)] ["house by its grid" house walk] ["house by links alone" house {}] ["powers by links alone" powers {}]] seed [1 3]]
+    (testing (str name ", " seed)
+      (let [r (rng/make-rng seed) once (ended (peek (walked domain (assoc frames/nothing :moves moves :next-fit 1000000) r 64))) twice (ended (peek (walked domain once r 32)))]
+        (is (= [] (take 2 (of-pieces once))) "after a visit")
+        (is (= [] (take 2 (of-pieces twice))) "and after the next one")))))
+
+(defn- round
+  "What is known after so many random steps through the ring, and whether each was foreseen."
+  [r pattern state steps]
+  (let [{:keys [signals go see from]} ring]
+    (loop [n 0 at from state (frames/observe state nil (pattern (see from))) right []]
+      (if (= n steps) [state right]
+          (let [signal (signals (rng/next-int! r 2)) to (go at signal) said (frames/expected state signal)]
+            (recur (inc n) to (frames/observe state signal (pattern (see to))) (conj right (= said (pattern (see to))))))))))
+
+(defn- patterns [r] (into {} (map (fn [look] [look (vec (sort (rng/sample-indices r 150 10)))])) [:a :b :c]))
+
+(deftest what-was-foreseen-stays-foreseen-when-a-visit-ends
+  ;; the two rooms that look the same were told apart by what comes of them, and that is not lost by filing them
+  (let [r (rng/make-rng 3) pattern (patterns r) [state right] (round r pattern (assoc frames/nothing :next-fit 1000000) 128) [_ again] (round r pattern state 64)]
+    (is (every? true? (drop 96 right)) "known by the end of the first visit")
+    (is (= 4 (count (filter (comp :met :size) (vals (get-in (ended state) [:world :frames]))))) "as four places")
+    (is (every? true? (drop 8 again)) "and in the next one")))
+
+(deftest two-that-are-not-one-cost-more-as-one
+  ;; the four rooms as they are, against the two that look the same as one, and the two next to them as one: that would
+  ;; have to say each time which of the two is seen
+  (let [r (rng/make-rng 1) seen (atom nil) settled @#'frames/settled [state] (round r (patterns r) (assoc frames/nothing :next-fit 1000000) 128)]
+    (with-redefs-fn {#'frames/settled (fn [asks level] (let [now (settled asks level)] (swap! seen #(or % [asks now])) now))} (fn [] (ended state)))
+    (let [[asks level] @seen cost (fn [level] (@#'frames/all-surprise asks level)) mine (filter (comp int? peek key) (:where level)) looks (fn [id] (into #{} (mapcat val) (get-in level [:frames id :looks])))
+          ids (distinct (map (comp first val) mine)) twins (filter next (vals (group-by looks ids))) others (remove (set (flatten twins)) ids)
+          one (fn [level ids] (reduce (fn [level [key [_ shift piece]]] (@#'frames/put-in (@#'frames/taken-out level key) key (first ids) shift piece)) level (filter #((set (rest ids)) (first (val %))) mine)))]
+      (is (= [4 1 2] [(count ids) (count twins) (count others)]) "four places are known, two of them look the same")
+      (is (< (+ (cost level) (* 0.4 64 (Math/log 2.0))) (cost (one (one level (first twins)) others))) "what is seen at every other step would have to be guessed"))))
