@@ -71,7 +71,10 @@ automatic tuning gates:
   already includes never-active, so 25% inactive is not double-counted into
   half). SP per-step `:selection-saturated?` means
   `overlapping-columns > target slots` (excess demand), not merely selecting
-  the target number of columns.
+  the target number of columns. With a pooler for each sense
+  (`holon.columns.sensory-regions`) the snapshot has theirs under `:senses`.
+  The counts are then added, a flag is set if it is for any sense, and
+  `:senses` has the indicators of each.
 - **TM**: `:under-capacity?` is real pressure/fault — bounded cap saturation
   (only when a cap is actually configured; unbounded caps report nil), dead
   fraction >= 25%, or burst rate >= 50% *with less than 50% unused headroom*.
@@ -240,7 +243,8 @@ document with inline CSS/SVG and no external/network references:
   SP);
 - learning-curve polyline charts (reward and reached over episodes) with
   symmetric constant-y scaling;
-- utilization charts: SP active-duty histogram, TM basal permanence histogram,
+- utilization charts: SP active-duty histogram (one for each sense that has a
+  pooler of its own), TM basal permanence histogram,
   trace occupancy bars (policy/critic/Q/agent), per-module Q occupancy
   (`q-occupancy-bars` supports top-level groups with direct or nested
   `[:traces :occupancy]` and modular `:modules` maps), arbiter summary;

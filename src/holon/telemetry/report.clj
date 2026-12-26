@@ -154,6 +154,23 @@
     (seq lat) (let [s (tel/summary-stats lat)] [(:p50 s) (:p99 s)])
     :else [nil nil]))
 
+(defn- sense-name [sense]
+  (if (keyword? sense) (name sense) (str (or sense "unnamed"))))
+
+(defn- by-sense
+  "`(f x)`, or that of each of its :senses, with the name of the sense."
+  [f x]
+  (if-let [senses (:senses x)]
+    (str/join ", " (map (fn [[sense x]] (str (sense-name sense) " " (f x))) senses))
+    (f x)))
+
+(defn- active-duty-chart [title sp]
+  (svg-bar-chart
+   {:title title
+    :bars (mapv (fn [i c] {:label (str i) :value c})
+                (range) (get-in sp [:active-duty :histogram :counts]))
+    :threshold nil}))
+
 (defn- snapshot-section [run]
   (let [snaps (:snapshots run)
         sp (:spatial-pooler snaps)
@@ -162,12 +179,12 @@
         qa (:q-actor snaps)
         arb (:arbiter snaps)
         pol (:policy snaps)
-        sp-histo (when sp
-                   (svg-bar-chart
-                    {:title (str (:label run) ": active-duty distribution")
-                     :bars (mapv (fn [i c] {:label (str i) :value c})
-                                 (range) (get-in sp [:active-duty :histogram :counts]))
-                     :threshold nil}))
+        sp-title (str (:label run) ": active-duty distribution")
+        sp-histo (if-let [senses (:senses sp)]
+                   (str/join (map (fn [[sense sp]]
+                                    (active-duty-chart (str sp-title ", " (sense-name sense)) sp))
+                                  senses))
+                   (when sp (active-duty-chart sp-title sp)))
         tm-perm (when tm
                   (svg-bar-chart
                    {:title (str (:label run) ": basal permanence distribution")
@@ -201,7 +218,7 @@
                     :bars qbars
                     :threshold 0.8
                     :threshold-label "high occupancy"}))]
-    (str (when sp sp-histo) (when tm tm-perm)
+    (str sp-histo (when tm tm-perm)
          (when trace-bars trace-bars) (when qa-bars qa-bars)
          (when arb (str "<div style=\"font-size:11px;color:#374151\">arbiter: "
                         (esc (pr-str (select-keys arb [:active-count :clock :explore :tau])))
@@ -215,12 +232,14 @@
         [p50 p99] (latency-percentiles lat)
         tm (:temporal-memory snaps)
         sp (:spatial-pooler snaps)
+        flags (fn [ind] (str (boolean (:under-capacity? ind)) " / " (boolean (:over-capacity? ind))))
+        cols (fn [sp] (str (get-in sp [:config :columns]) " cols"))
         grid (cond
                (and tm (get-in tm [:config :columns]))
                (str (get-in tm [:config :columns]) "x"
                     (get-in tm [:config :cells-per-column]))
-               (and sp (get-in sp [:config :columns]))
-               (str (get-in sp [:config :columns]) " cols")
+               (or (:senses sp) (get-in sp [:config :columns]))
+               (by-sense cols sp)
                :else "-")]
     (str "<tr>"
          "<td>" (esc (:label run)) "</td>"
@@ -232,10 +251,8 @@
          "<td>" (esc (let [sb (or (:state-bytes run) (when tm (:state-bytes tm)))]
                        (if (some? sb) sb "-"))) "</td>"
          "<td>" (if p50 (fmt p50 3) "-") " / " (if p99 (fmt p99 3) "-") "</td>"
-         "<td>" (esc (str (boolean (get-in ind [:spatial-pooler :under-capacity?])))) " / "
-         (esc (str (boolean (get-in ind [:spatial-pooler :over-capacity?])))) "</td>"
-         "<td>" (esc (str (boolean (get-in ind [:temporal-memory :under-capacity?])))) " / "
-         (esc (str (boolean (get-in ind [:temporal-memory :over-capacity?])))) "</td>"
+         "<td>" (esc (by-sense flags (:spatial-pooler ind))) "</td>"
+         "<td>" (esc (flags (:temporal-memory ind))) "</td>"
          "<td>" (esc grid) "</td>"
          "</tr>")))
 
@@ -370,6 +387,8 @@
                         sp (:spatial-pooler snaps)]
                     (str "<tr><td>" (esc (:label r)) "</td><td>"
                          (esc (pr-str (or (:config r)
+                                          (when-let [senses (:senses sp)]
+                                            {:config (update-vals senses :config)})
                                           (select-keys sp [:config])
                                           (select-keys tm [:config]))))
                          "</td><td>" (esc (pr-str ind)) "</td></tr>"))))

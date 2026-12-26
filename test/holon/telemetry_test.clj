@@ -2,11 +2,13 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arb]
             [holon.agent.env :as env]
+            [holon.agent.features :as features]
             [holon.agent.loop :as loop]
             [holon.agent.q :as q]
             [holon.agent.state :as state]
             [holon.columns.checkpoint]
             [holon.columns.connections :as conn]
+            [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.lattice.model :as lat]
@@ -895,3 +897,63 @@
       (is (= :pressure (get-in dpress [:capacity :status])))
       (is (approx? 1.0 (get-in dpress [:capacity :pressure-rate]) 1e-12))
       (is (approx? 0.0 (get-in dpress [:capacity :headroom-rate]) 1e-12)))))
+
+(defn- two-senses
+  "Sight was used, and its columns have at least 32 synapses. Touch has fewer
+  and was never used."
+  [synapse-cap]
+  (let [views (mapv #(sdr/sdr (range % (+ (long %) 16))) [0 16 32 48])]
+    (reduce (fn [poolers view] (first (regions/step! poolers view true)))
+            (regions/make-regions
+             (features/make-space [{:id :field :width 64 :modality :sight}
+                                   {:id :level :width 10 :modality :touch}])
+             {:columns 64 :active 8
+              :pooler {:ff-potential-radius 1.0 :ff-init-frac 0.5 :duty-cycle-period 10
+                       :proximal {:stimulus-threshold 1 :max-synapse-count synapse-cap}}})
+            (take 40 (cycle views)))))
+
+(deftest capacity-indicators-tell-the-poolers-of-the-senses-apart
+  (let [indicators (fn [pooler] (:spatial-pooler (tel/capacity-indicators
+                                                  {:spatial-pooler (tel/spatial-pooler-snapshot pooler)})))
+        full (two-senses 16)
+        alone (into {} (map (juxt :modality (comp indicators :pooler))) (:senses full))
+        {:keys [senses] :as together} (indicators full)
+        flags [:under-capacity? :over-capacity? :saturated?]]
+    (testing "each sense has the indicators of its own pooler"
+      (is (= #{:sight :touch} (set (keys alone))))
+      (is (= alone senses))
+      (is (= [true false] (mapv #(:saturated? (senses %)) [:sight :touch])))
+      (is (< 0 (long (:stalled-columns (senses :sight))) (long (:stalled-columns (senses :touch))))))
+    (testing "together the counts are sums, and a flag that any sense has is set"
+      (is (= (apply merge-with + (map #(apply dissoc % flags) (vals alone)))
+             (apply dissoc together :senses flags)))
+      (is (every? true? (map together [:under-capacity? :saturated?]))))
+    (testing "a sense under pressure is not healthy, whatever the others are"
+      (let [snaps (fn [pooler] {:spatial-pooler (tel/spatial-pooler-snapshot pooler)})
+            pressed (tel/health-assessment (snaps full))]
+        (is (= [false [:spatial-under-capacity]] ((juxt :healthy? :reasons) pressed)))
+        (is (= [true false] (mapv #(get-in pressed [:indicators :spatial-pooler :senses % :under-capacity?])
+                                  [:sight :touch])))
+        (is (true? (:healthy? (tel/health-assessment (snaps (two-senses 300))))))
+        (is (= :saturated (:status (tel/capacity-diagnostics (repeat 3 {:snapshots (snaps full)}) {}))))))))
+
+(deftest report-shows-the-pooler-of-each-sense
+  (let [snaps {:spatial-pooler (tel/spatial-pooler-snapshot (two-senses 16))}
+        html (report/html-report {:title "t" :runs [{:label "r" :snapshots snaps
+                                                     :indicators (tel/capacity-indicators snaps)}]})
+        shown? (fn [text] (clojure.string/includes? html text))
+        bars (fn [title]
+               (let [chart (first (clojure.string/split
+                                   (or (second (clojure.string/split html (re-pattern (str ">" title "</text>")))) "")
+                                   #"</svg>"))]
+                 (mapv (comp parse-double second) (re-seq #"height=\"([0-9.]+)\" fill=\"#3b82f6\"" chart))))]
+    (doseq [[sense {:keys [active-duty]}] (get-in snaps [:spatial-pooler :senses])
+            :let [counts (get-in active-duty [:histogram :counts])]]
+      (is (some pos? counts))
+      (is (= (map pos? counts) (map pos? (bars (str "r: active-duty distribution, " (name sense)))))))
+    (is (shown? "sight true / true, touch false / true"))
+    (is (shown? "<td>sight 32 cols, touch 32 cols</td>"))
+    (is (shown? (str "<td>" (clojure.string/replace
+                             (pr-str {:config (update-vals (get-in snaps [:spatial-pooler :senses]) :config)})
+                             "\"" "&quot;")
+                     "</td>")))))
