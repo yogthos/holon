@@ -383,6 +383,36 @@
                                :horizon 2 :selection-mode :argmax})))
     (is (true? (:cache-invalidated result)))))
 
+(deftest states-are-merged-and-slots-reused-without-an-inference-model
+  (let [registry (reduce #(first (gr/ensure-state %1 %2))
+                         (gr/make-state-registry {:max-active 2}) [:a :b])
+        bare {:registry registry
+              :action-model (assoc (gr/grounded-action-model
+                                    registry {:actions 1 :outcomes 2})
+                                   :transition-counts [1.0 2.0 3.0 4.0]
+                                   :outcome-counts [1.0 2.0 3.0 4.0])}
+        inference (im/make-model {:sizes [2 1] :G [[[1.0 1.0]]]
+                                  :coupling-counts [{[0 0] 3.0 [0 1] 2.0}]})
+        others #(dissoc % :inference-model :parent-map)]
+    (doseq [[label merge-in]
+            {"merge-and-recycle" #(gr/merge-and-recycle
+                                   (assoc % :survivor-id :a :retired-id :b))
+             "fold-state" #(gr/fold-state (assoc % :merge-level 0) :a :b)
+             "ensure-state-with-capacity" #(gr/ensure-state-with-capacity
+                                            (assoc % :protected-ids #{:a}) :c)}
+            :let [with-inference (merge-in (assoc bare :inference-model inference))]]
+      (testing label
+        (is (= {[0 0] 5.0} (get-in with-inference
+                                   [:inference-model :coupling-counts 0])))
+        (is (= (others with-inference) (others (merge-in bare)))
+            "all else is merged as it is with one")
+        (is (= (assoc (merge-in bare) :inference-model nil)
+               (merge-in (assoc bare :inference-model nil)))
+            "nil stays nil")
+        (is (not-any? (partial contains? (merge-in bare))
+                      [:inference-model :emission :state-discovery])
+            "and no model is made up")))))
+
 (deftest redirects-follow-chained-merges-and-stay-bounded
   (let [model (belief/make-action-model {:actions 1 :states 3 :outcomes 2
                                          :prior 1.0 :forget 1.0})
