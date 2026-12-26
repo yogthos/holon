@@ -444,6 +444,30 @@
     (is (not (contains? (:terms (second trace)) :expected-duration)))
     (is (not (contains? (second trace) :duration)))))
 
+(deftest a-duration-known-only-for-now-discounts-all-that-follows
+  ;; Nothing happens here but that actions cost 1 and 3. Two later steps come to
+  ;; 1 + 0.5 * 1 = 1.5, as the cheaper one is taken.
+  (let [m (b/make-action-model {:actions 2 :states 1 :outcomes 1 :prior 1.0 :forget 1.0})
+        base {:state 0 :preferences [0.0] :horizon 3 :gamma 0.5 :costs [1.0 3.0]}
+        same? (fn [expected opts]
+                (every? true? (for [open-loop? [false true]
+                                    :let [{:keys [efes]} (efe/rollout m (merge base opts {:open-loop? open-loop?}))]]
+                                (every? true? (map #(approx= %1 (efes %2)) expected [0 1])))))]
+    (is (same? [1.75 3.75] {}) "1 + 0.5 * 1.5 and 3 + 0.5 * 1.5")
+    (testing "if it takes 3 steps it costs 3 times as much, and what follows counts 0.5 ^ 3"
+      (is (same? [3.1875 3.75] {:root-action-durations {0 3.0}}) "3 + 0.125 * 1.5")
+      (is (same? [3.1875 3.75] {:root-action-durations {0 {:mean 3.0}}}))
+      (is (same? [3.1875 9.1875] {:root-action-durations 3.0}) "9 + 0.125 * 1.5")
+      (is (same? [3.3333333333 3.75] {:root-action-durations {0 {:shape 2.0 :rate 1.0}}})
+          "3 on average, for which 0.5 * (1 / 1.5) ^ 2 = 0.2222222222 is to be expected")
+      (is (same? [1.1875 3.75] {:root-action-durations {0 3.0} :duration-cost-mode :none})))
+    (testing "what is not known for now is as in general"
+      ;; two later steps of 2 come to 2 + 0.25 * 2 = 2.5
+      (is (same? [3.3125 6.625] {:action-durations 2.0 :root-action-durations {0 3.0}})
+          "3 + 0.125 * 2.5 and 2 * 3 + 0.25 * 2.5")
+      (is (same? [2.625 6.625] {:action-durations {0 2.0 1 2.0} :root-action-durations {}})
+          "2 + 0.25 * 2.5"))))
+
 (deftest efe-top-down-state-prior-and-attenuation
   (let [m (topdown-model)
         base {:state 0 :preferences [2.0 0.0] :horizon 2 :gamma 0.95
