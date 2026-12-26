@@ -75,7 +75,7 @@
   "How the signals move, and what `answers` tells, after a walk."
   (memoize (fn [world seed steps] (let [{:keys [state] :as known} (walked world seed steps)] {:moves (:moves state) :told (answers world known)}))))
 
-(def ^:private walks (for [steps [32 64] seed [1 2 3]] [seed steps]))
+(def ^:private walks (for [steps [32 64 128] seed [1 2 3]] [seed steps]))
 
 (deftest what-was-tried-is-known-and-no-statement-is-claimed-that-does-not-come-of-it
   (doseq [[domain world] [["powers" powers] ["rewriting" rewriting]] [seed steps :as walk] walks :let [{:keys [told moves]} (after world seed steps)]]
@@ -85,10 +85,10 @@
       (is (not-any? #(= :wrong (second %)) (keys told)) "what was not"))))
 
 (deftest where-the-order-does-not-matter-what-was-not-tried-is-known
-  ;; what a grid takes to say is paid for between 32 and 64 steps, in some other walks
-  ;; later. So it was with the places given, before the engine had that price
+  ;; what a grid takes to say is paid for between 32 and 128 steps, in five of eight
+  ;; walks by 64. So it was with the places given, before the engine had that price
   ;; (dev/measure/rules_first.clj, 1)
-  (doseq [[seed steps :as walk] walks :let [{:keys [told moves]} (after powers seed steps)]]
+  (doseq [[seed steps :as walk] walks :when (not= 64 steps) :let [{:keys [told moves]} (after powers seed steps)]]
     (testing walk
       (if (= steps 32)
         (is (= {} moves) "it is not said before that")
@@ -101,14 +101,30 @@
   (doseq [[seed steps :as walk] walks]
     (is (= {} (:moves (after rewriting seed steps))) walk)))
 
+(defn- priced
+  "What the powers cost by the last so many of 64 steps, on their grid and by
+  links alone, each with what its rules take to say."
+  [seed steps]
+  (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 64) log (subvec (:log state) (- 64 steps) 64) grid [[:over-x :times-x] [:over-y :times-y]]
+        price (fn [relations] (+ (#'models/in-hindsight (#'models/lived (assoc state :log log) (if relations (relations/grid rules relations) {}) true)) (if relations (#'relations/says relations 2 rules) 0.0)))]
+    {:grid (price grid) :links (price nil) :found (= (relations/grid rules grid) (:moves state))}))
+
 (deftest what-a-relation-takes-to-say-is-weighed-against-all-that-was-sensed
-  (doseq [seed [1 2]] ; in the third walk the later half makes up for it as well, which tells nothing
+  (doseq [seed [2 4]] ; in the third walk the later half makes up for it as well, which tells nothing
     (testing seed
-      (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 64) log (subvec (:log state) 0 64) grid [[:over-x :times-x] [:over-y :times-y]]
-            price (fn [from held] (+ (#'models/in-hindsight (#'models/lived (assoc state :log (subvec log from)) (if held (relations/grid rules held) {}) true)) (if held (#'relations/says held 2 rules) 0.0)))]
-        (is (< (price 32 nil) (price 32 grid)) "it is said once, and the later half does not make up for it")
-        (is (< (price 0 grid) (price 0 nil)) "all of it does")
-        (is (= (relations/grid rules grid) (:moves state)) "so it is found")))))
+      (let [half (priced seed 32) all (priced seed 64)]
+        (is (< (:links half) (:grid half)) "it is said once, and the later half does not make up for it")
+        (is (< (:grid all) (:links all)) "all of it does")
+        (is (:found all) "so it is found")))))
+
+(deftest as-long-as-both-cost-the-same-neither-is-claimed
+  ;; That a rule does what it did at a statement before counts once for what it does
+  ;; elsewhere. By that the grid takes 86.89 nats in the first walk after 64 steps, and
+  ;; links alone 86.85. After 128 it is 111 against 149
+  (let [{:keys [grid links]} (priced 1 64) {:keys [told]} (after powers 1 64)]
+    (is (< (abs (- grid links)) 1.0))
+    (is (= #{:right} (set (for [[known said] (keys told) :when (= known :tried)] said))) "what was tried is known either way")
+    (is (not-any? #(= :wrong (second %)) (keys told)) "and nothing wrong is said of the rest")))
 
 (defn- one-more
   "Powers with one more rule. `:clear` makes a one of all, which no rule undoes.

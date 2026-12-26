@@ -241,6 +241,16 @@
     (println "  guesses kept" (vec (take-nth 10 kept)))
     (is (every? #(< 0 % 30) (drop 50 kept)))))
 
+(deftest what-is-done-often-at-one-place-says-no-more-of-the-others
+  ;; a dial at the first of some places in a row, and the rule that makes i of a one, -1 of that and so on. Neither does
+  ;; anything elsewhere. So it is at all places but the last, where it was not tried, and then it is done again and again
+  (doseq [[what on back turn turns] [["a corridor" :right :left :press 3] ["the powers of x" :times-x :over-x :turn 4]] times [1 10]]
+    (testing (str what ", " times " times round")
+      (let [r (rng/make-rng 1) looks (vec (repeatedly 12 #(vec (sort (rng/sample-indices r 150 10))))) shown (fn [i] (looks (if (zero? i) 0 (+ 7 i))))
+            walk (concat [[nil 0]] (mapcat (fn [at] [[on at] [turn at]]) (range 1 7)) (map (fn [at] [back at]) (range 5 -1 -1)) (map (fn [i] [turn (shown (mod i turns))]) (range 1 (inc (* times turns)))) (map (fn [at] [on at]) (range 1 8)))
+            state (reduce (fn [state [signal at]] (models/observe state signal (if (number? at) (looks at) at))) models/nothing walk)]
+        (is (= (looks 7) (models/expected state turn)))))))
+
 (deftest something-new-is-likely-once-it-came-often
   ;; statements that rules lead to, or rooms behind doors: how often one is new shows on the way, not only when all is filed
   (let [state (@#'models/asking models/nothing) new-after (fn [frames] (:new (@#'models/choices state {:pieces (vec frames) :sizes (update-keys (frequencies frames) (fn [k] [:new k])) :places {}})))]

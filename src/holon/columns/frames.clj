@@ -578,10 +578,13 @@
 
 (defn- told
   "The guess once this came where it is, for so many nats. `own` and `as` are how
-  the piece has the row and what came of it."
-  [{:keys [frame at pieces] :as guess} row out [own as] nats]
-  (-> guess (update :cost + nats) (update-in [:rows [frame at] row out] (fnil inc 0)) (cond-> (not= :first (peek row)) (update-in [:usual (peek row) (kind row out)] (fnil inc 0)))
-      (update-in [:pieces (dec (count pieces)) 1 (off at (peek (peek pieces))) own as] (fnil inc 0))))
+  the piece has the row and what came of it. That a signal does what it did there
+  before says nothing of other places, so what is usual counts it once. When the
+  agent comes back something may have changed each time."
+  [{:keys [known]} {:keys [frame at pieces] :as guess} [_ signal :as row] out [own as] nats]
+  (let [place [frame at] new? (or (nil? signal) (not (or (get-in guess [:rows place row out]) (get-in (known place) [row out]))))]
+    (-> guess (update :cost + nats) (update-in [:rows place row out] (fnil inc 0)) (cond-> (and new? (not= :first signal)) (update-in [:usual signal (kind row out)] (fnil inc 0)))
+        (update-in [:pieces (dec (count pieces)) 1 (off at (peek (peek pieces))) own as] (fnil inc 0)))))
 
 (defn- showing
   "The guess with what its place shows now."
@@ -611,9 +614,9 @@
 
 (defn- arriving "How much it takes that a place shows the look when the agent comes there." ^double [state guess place look] ((dearer state guess place (coming guess place)) look nil))
 
-(defn- arrived [{:keys [frame at pieces] :as guess} look nats]
+(defn- arrived [state {:keys [frame at pieces] :as guess} look nats]
   (let [row (coming guess [frame at]) own (if (get-in (peek pieces) [1 (off at (peek (peek pieces)))]) row [nil :first])]
-    (-> (told guess row look [own look] nats) (showing look) (update-in [:places frame] (fnil conj #{}) at))))
+    (-> (told state guess row look [own look] nats) (showing look) (update-in [:places frame] (fnil conj #{}) at))))
 
 (defn- met
   "The places a guess knows of a frame."
@@ -677,14 +680,14 @@
   `nats` tells what an outcome takes, and `may?` whether a guess may have the
   agent at a place now."
   [{:keys [moves] :as state} {:keys [at frame last] :as guess} nats signal look may?]
-  (let [row [(last [frame at]) signal] to (some->> (moves signal) (mapv + at)) stays (when (may? guess [frame at]) [(-> (told guess row look [row look] (nats look nil)) (showing look))])]
+  (let [row [(last [frame at]) signal] to (some->> (moves signal) (mapv + at)) stays (when (may? guess [frame at]) [(-> (told state guess row look [row look] (nats look nil)) (showing look))])]
     (into (or stays [])
           (when to
-            (let [went (assoc (told guess row :step [row :step] (nats :step nil)) :at to) known (met state guess frame) seen (delay (arriving state went [frame to] look))]
-              (if (contains? known to) (when (may? guess [frame to]) [(arrived went look @seen)])
+            (let [went (assoc (told state guess row :step [row :step] (nats :step nil)) :at to) known (met state guess frame) seen (delay (arriving state went [frame to] look))]
+              (if (contains? known to) (when (may? guess [frame to]) [(arrived state went look @seen)])
                   (let [others (foreseen state guess known [frame to])
                         gain (if (empty? others) 0.0 (Math/log (+ (- 1.0 (double (reduce + 0.0 (vals others)))) (/ (double (get others look 0.0)) (anywhere state [nil :first] look)))))
-                        there (cond-> (arrived (unmet state went) look (- (double @seen) gain)) (not (zero? gain)) (assoc-in [:foretold [frame to]] gain))]
+                        there (cond-> (arrived state (unmet state went) look (- (double @seen) gain)) (not (zero? gain)) (assoc-in [:foretold [frame to]] gain))]
                     (concat (when (may? guess [frame to]) [there]) (filter (fn [{:keys [frame at] :as laid}] (may? laid [frame at])) (known-again state there))))))))))
 
 (defn- begins
@@ -729,7 +732,7 @@
                    (for [to ats :let [place [id to] out [:to id to]] :when (and (not (or (= here place) (= step place))) (may? guess place))
                          :let [by-it (double (if (contains? known out) (nats out p) any)) so (+ (double cost) by-it)] :when (<= so most)
                          :let [seen (arriving state guess place look)] :when (<= (+ so seen) most)]
-                     (arrived (begins (told (update-in guess [:said [here row out]] #(or % p)) row out [row [:to (count pieces) to]] by-it) id to (when (= id fresh) open)) look seen))))]
+                     (arrived state (begins (told state (update-in guess [:said [here row out]] #(or % p)) row out [row [:to (count pieces) to]] by-it) id to (when (= id fresh) open)) look seen))))]
       (mapcat ends (cons [fresh [[(mapv (constantly 0.0) at)] new]] each)))))
 
 (defn- evidence
@@ -766,7 +769,7 @@
   or in a new one."
   [state look]
   (let [none {:rows {} :last {} :pieces [] :way [] :sizes {} :places {} :said {} :usual (:usual state)} s state {:keys [each new open]} (choices s none) o (origin state)
-        at (fn [id at p open] (let [nats (- (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (arrived guess look (arriving s guess [id at] look))))]
+        at (fn [id at p open] (let [nats (- (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (arrived s guess look (arriving s guess [id at] look))))]
     (vec (cons (at [:new 0] o new open) (for [[id [ats p]] each to ats] (at id to p nil))))))
 
 ;; ----------------------------------------------------------------------- steps
