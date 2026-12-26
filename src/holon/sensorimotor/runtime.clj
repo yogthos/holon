@@ -1072,19 +1072,20 @@
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
-        pipeline0 (make-pipeline-from opts)
-        [pipeline obs0 obs-spec]
+        pipeline (make-pipeline-from opts)
+        [obs0 obs-spec]
         (if-let [obs (:observation initial)]
           (do
             (sm/validate-observation obs)
-            [pipeline0 (clone-state obs) ((:observe env-spec) env0)])
+            [(clone-state obs) ((:observe env-spec) env0)])
           (let [spec ((:observe env-spec) env0)
                 _ (when-not (and (map? spec) (contains? spec :inputs))
                     (fail! "env :observe must return a map with :inputs" {:spec spec}))
-                [pipeline' raw] (sensory/pipeline-observe pipeline0 (:inputs spec))
+                ;; a preview: the first step takes this frame in
+                [_ raw] (sensory/pipeline-observe pipeline (:inputs spec))
                 obs (encode-observation raw aspace nil (:needs spec) (:drives spec)
                                        (:attention spec))]
-            [pipeline' obs spec]))
+            [obs spec]))
         _ (when-not (map? aspace)
             (fail! "runtime needs :action-space descriptor" {:action-space aspace}))
         _ (when-not (and (map? space) (integer? (:n space)))

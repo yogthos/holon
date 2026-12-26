@@ -575,7 +575,7 @@
     (is (sm/validate-state (dissoc r0 :holon.sensorimotor.runtime/config
                                    :holon.sensorimotor.runtime/collaborators)))
     (is (= 1 (:step r1)))
-    (is (= 2 (long (get-in r1 [:pipeline :step]))))
+    (is (= 1 (long (get-in r1 [:pipeline :step]))))
     (is (= 1 (long (get-in r1 [:spatial-pooler :timestep]))))
     (is (pos? (long (get-in r1 [:htm :lru-step]))))
     (is (= 1 (long (get-in r1 [:scope :scope :observations])))
@@ -756,8 +756,8 @@
     (is (= 0 (long (get-in reset0 [:decision :head :visits]))))
     (is (= 0 (long (get-in reset0 [:habitual :step]))))
     (is (= {} (:weights (:habitual reset0))))
-    (is (= 1 (long (get-in reset0 [:pipeline :step])))
-        "reset rebuilds fresh adapters and initial observation")
+    (is (= 0 (long (get-in reset0 [:pipeline :step])))
+        "reset rebuilds fresh adapters, which take in the first frame with the first step")
     (is (= (runtime-key r1) (runtime-key reset1)))
     (testing "reset does not share mutable state with prior runtime"
       (is (not (identical? (:htm reset0) (:htm r3a))))
@@ -1114,6 +1114,13 @@
              (rest (partition (count alone)
                               (sensed-by-agent sense {:end end :final? final? :frozen? frozen?
                                                       :next-step next-step}))))))))
+
+(deftest the-first-frame-is-taken-in-once
+  (doseq [[id sense] (update-in senses-with-a-memory [:calls 1 0] conj {:time 2 :bytes 10})
+          :let [alone (butlast (sensed-alone sense))]]
+    (testing id
+      (is (= alone (take (count alone)
+                         (sensed-by-agent sense {:end :terminal? :next-step rt/step})))))))
 
 (defn- learned-state [runtime]
   (let [snapshot (rt/snapshot runtime)]
