@@ -1245,6 +1245,72 @@
     (is (= #{{:outcome-novelty-weight 1.0 :transition-novelty-weight 1.0}}
            (weights trained)))))
 
+(def ^:private beside-the-habit
+  "Everything that can learn beside the habit."
+  {:credit {} :curiosity {}
+   :arbiter {:actions 4 :feature-width 64 :prior-var 0.04
+             :sigma2 0.01 :explore :greedy :tau 1.0}
+   :skill {:width 64 :actions 4 :mode :lags :horizon 1}
+   :attention {:items [:cam/tile-mean]}})
+
+(defn- learned-beside-the-habit [runtime]
+  (update-vals (select-keys runtime (keys beside-the-habit)) readable))
+
+(defn- two-groups-opts
+  "An agent with the `learners` beside its habit, that takes the `decisions`
+  given, over an action in each of two groups."
+  [learners decisions]
+  (let [left (atom decisions)]
+    (-> (synthetic-opts)
+        (assoc :action-space
+               (sm/action-space [{:id :act :actions 2} {:id :gaze :actions 2}]
+                                {:bits-per-action 6}))
+        (assoc-in [:env :step]
+                  (fn [env _] {:env (update env :state #(- 1 (long %)))
+                               :reward 1.0 :outcome 1 :drive-reduction 0.3}))
+        (update :config merge (select-keys beside-the-habit learners))
+        (assoc :collaborators
+               {:decision (fn [_] (assoc (ffirst (swap-vals! left rest)) :phi [0 1 2]))}))))
+
+(deftest without-a-habit-all-else-still-learns
+  (let [start #(rt/make-runtime (two-groups-opts (keys beside-the-habit)
+                                                 (repeat {:action 1 :action-vector [0 1]})))
+        with-habit (rt/advance (start) 2)
+        without (rt/advance (assoc (start) :habitual nil) 2)]
+    (doseq [[k learned] (learned-beside-the-habit with-habit)]
+      (is (not= (get (learned-beside-the-habit (start)) k) learned) (str k " learns"))
+      (is (= learned (get (learned-beside-the-habit without) k))
+          (str k " learns the same without a habit")))
+    (is (nil? (:habitual without)) "no habit is made up")
+    (is (nil? (:habitual-pending without)))))
+
+(deftest an-action-without-a-number-leaves-only-the-habit-as-it-was
+  (doseq [learners [[:credit :curiosity :attention] (keys beside-the-habit)]
+          action [[0 1] {:act 0 :gaze 1}]
+          :let [start #(rt/make-runtime (two-groups-opts learners (repeat %)))
+                ;; the same joint action by its number
+                numbered (rt/advance (start {:action 1 :action-vector [0 1]}) 2)
+                after (rt/advance (start {:action action}) 2)]]
+    (doseq [[k learned] (learned-beside-the-habit numbered)]
+      (is (not= (get (learned-beside-the-habit (start {})) k) learned) (str k " learns"))
+      (is (= learned (get (learned-beside-the-habit after) k))
+          (str k " learns the same from " action)))
+    (is (not= (:habitual (start {})) (:habitual numbered)))
+    (is (= (:habitual (start {})) (:habitual after)))
+    (is (nil? (:habitual-pending after)))))
+
+(deftest what-an-action-was-worth-is-learned-whatever-is-done-next
+  (let [run (fn [& actions]
+              (-> (two-groups-opts [] (map #(hash-map :action % :action-vector [0 1]) actions))
+                  rt/make-runtime
+                  (rt/advance (count actions))
+                  :habitual))]
+    (is (= [1] (keys (:weights (run 1 1)))))
+    (is (= (:weights (run 1 1)) (:weights (run 1 [0 1]))))
+    (is (= (:weights (run 1 1)) (:weights (run 1 [0 1] 1)))
+        "what an action without a number was worth is not known")
+    (is (empty? (:traces (run 1 [0 1]))) "nothing later is credited past it")))
+
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)
         r0 (rt/make-runtime opts)

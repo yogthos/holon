@@ -749,8 +749,9 @@
   later: finish the previous step's update with the current features and keep
   this one waiting. An ending settles at once, because nothing follows it. A
   time limit says nothing about what would have followed, so that update is
-  dropped."
-  [habit ctx {:keys [phi] :as current}]
+  dropped. Values are kept by the number of an action, so there is none to
+  learn for an action without a number."
+  [habit ctx {:keys [phi action] :as current}]
   (let [update-with (fn [h item next-phi done?]
                       (habitual/learn h (:phi item) (:action item) (:reward item)
                                       next-phi done?
@@ -760,6 +761,8 @@
                 habit)
         next-phi (get-in ctx [:env-result :next-phi])]
     (cond
+      (not (integer? action))
+      {:habitual (assoc habit :traces {}) :habitual-pending nil}
       (:terminal? ctx)
       {:habitual (update-with habit current [] true) :habitual-pending nil}
       next-phi
@@ -771,7 +774,14 @@
       :else
       {:habitual habit :habitual-pending current})))
 
-(defn- standard-learn [config ctx]
+(defn- joint-action-number
+  "Where an action vector stands among all joint actions, counted as
+  `sm/decode-joint-action` does."
+  [action-space actions]
+  (reduce (fn [n [group a]] (+ (* n (long (:actions group))) (long a)))
+          0 (map vector (:groups action-space) actions)))
+
+(defn- standard-learn [action-space config ctx]
   (let [hab0 (:habitual ctx)
         action (:action ctx)
         [aux-state learning-reward]
@@ -792,7 +802,11 @@
                     (merge aux-state
                            (auxiliary/observe-outcome
                             (select-keys ctx [:arbiter :skill])
-                            {:action action :reward learning-reward
+                            {:action (if (integer? action)
+                                       action
+                                       (joint-action-number
+                                        action-space (:action-vector ctx)))
+                             :reward learning-reward
                              :cues (vec (or (:phi ctx) []))
                              :terminal? (boolean (:terminal? ctx))}))
                     aux-state)
@@ -805,17 +819,15 @@
                       :precision (get-in ctx [:inference :last-attention :precision])
                       :surprise (get-in ctx [:inference :last-attention :surprise])})
                     aux-state)]
-    (if-not (and hab0 (integer? action))
-      {:habitual (update hab0 :step (fnil inc 0))}
-      (merge aux-state
-             (learn-habit hab0 ctx
-                          {:phi (vec (or (:phi ctx) []))
-                           :action action :reward learning-reward
-                           :greedy-action
-                           (or (get-in ctx [:efe :chosen])
-                               (get-in ctx [:selection :chosen]) action)
-                           :eta-scale
-                           (hierarchy-runtime/learning-gain config ctx)})))))
+    (cond-> aux-state
+      hab0 (merge (learn-habit hab0 ctx
+                               {:phi (vec (or (:phi ctx) []))
+                                :action action :reward learning-reward
+                                :greedy-action
+                                (or (get-in ctx [:efe :chosen])
+                                    (get-in ctx [:selection :chosen]) action)
+                                :eta-scale
+                                (hierarchy-runtime/learning-gain config ctx)})))))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
@@ -866,7 +878,7 @@
       (active? :learn)
       (assoc :learn (fn [ctx]
                       (if (learn? ctx)
-                        (standard-learn config ctx)
+                        (standard-learn action-space config ctx)
                         ;; sampling state still advances; nothing is learned
                         (merge (select-keys ctx [:arbiter :skill])
                                {:habitual (:habitual ctx)}))))
