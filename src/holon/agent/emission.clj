@@ -299,10 +299,11 @@
      :max-effective-count (im/validate-hyper-number
                            "max-effective-count" raw-cap pos?)}))
 
-(defn- updated-counts [node bits q]
+(defn- updated-counts [node bits q kept]
   (reduce (fn [m j]
             (update-in m [j] (fnil + 0.0) (double q)))
-          (:counts node) bits))
+          (update-vals (:counts node) #(* (double kept) (double %)))
+          bits))
 
 (defn- prune-count-map [counts prune]
   (reduce-kv (fn [m j c]
@@ -313,8 +314,9 @@
 
 (defn- updated-node [{:keys [model node bits q opts]}]
   (let [cap (double (:max-effective-count opts))
-        n0 (+ (double (:n node)) (double q))
-        counts0 (updated-counts node bits q)
+        kept (- 1.0 (* (double q) (- 1.0 (double (:forget opts)))))
+        n0 (+ (* kept (double (:n node))) (double q))
+        counts0 (updated-counts node bits q kept)
         scale (if (> n0 cap) (/ cap n0) 1.0)
         n (if (> n0 cap) cap n0)
         counts (prune-count-map
@@ -343,12 +345,14 @@
 
 (defn update
   "Update sparse emission counts from post-update responsibilities q(s):
-  supported states (q > support-threshold) accumulate n <- n+q and touched bit
-  counts c_j <- c_j+q. When n exceeds :max-effective-count, scale only that
-  state's n and counts back to the cap, prune tiny counts, and refresh Z_s.
-  Unsupported states and unvisited rows are untouched. opts may override
-  :support-threshold, :count-prune and :max-effective-count. Returns the next
-  pure emission model."
+  supported states (q > support-threshold) keep the part r = 1-q*(1-forget) of
+  what they counted before, n <- r*n+q and c_j <- r*c_j+q*1[j in bits]. A full
+  visit discounts by :forget. The trace of belief that every state has at every
+  tick is next to no visit, so what was learned elsewhere is kept. When n
+  exceeds :max-effective-count, scale only that state's n and counts back to the
+  cap, prune tiny counts, and refresh Z_s. Unsupported states are untouched.
+  opts may override :forget (also as :rho), :support-threshold, :count-prune and
+  :max-effective-count. Returns the next pure emission model."
   ([model bits responsibilities]
    (update model bits responsibilities nil))
   ([model bits responsibilities opts]

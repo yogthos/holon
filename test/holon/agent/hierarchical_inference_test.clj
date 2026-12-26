@@ -249,6 +249,33 @@
     (is (= 1.0 (get-in inf1 [:emission :states 0 :n]))
         "emission node keyed by index survives external id binding")))
 
+(deftest emission-evidence-is-discounted-by-the-visits-that-were-inferred
+  (let [{:keys [action-model registry]} (two-state-context)
+        look {:s0 [0 1 2 3] :s1 [0 4 5 6]}
+        made (hinf/make-state {:runtime-config {} :action-model action-model
+                               :width 16 :registry registry})
+        visit (fn [inf id]
+                (:state (hinf/step inf (-> (inference-ctx action-model {} registry)
+                                           (assoc :features (look id))
+                                           (assoc-in [:env-observation :state-id] id)))))
+        learned (reductions visit made (concat (repeat 15 :s0) (repeat 15 :s1)))
+        away (reductions visit (last learned) (repeat 200 :s0))
+        forget (get-in made [:emission :forget])
+        known (fn [inf]
+                (- (em/log-likelihood (:emission inf) 1 (look :s1))
+                   (em/novelty-log-likelihood (:emission inf) (look :s1))))]
+    (is (= 0.98 forget))
+    (doseq [i [0 1]
+            :let [beliefs (map #(nth (get-in % [:last-decision :state-belief]) i)
+                               (concat (rest learned) (rest away)))]]
+      (is (approx? (reduce (fn [n q] (+ (* (- 1.0 (* q (- 1.0 forget))) n) q))
+                           0.0 beliefs)
+                   (get-in (last away) [:emission :states i :n]) 1e-6)
+          (str "state " i)))
+    (is (> (known (last learned)) 5.0))
+    (is (approx? (known (last learned)) (known (last away)) 0.2)
+        "200 ticks elsewhere, each with a small belief in it, are no visit")))
+
 (defn- basin-hierarchy [micro->basin basin->micros]
   (let [basins (vec (keys basin->micros))]
     {:levels [{} {:basin-map {:micro->basin micro->basin
