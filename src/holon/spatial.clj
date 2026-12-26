@@ -941,8 +941,11 @@
         (aset w i (- (aget w i) (* p (aget u i)))))))
   w)
 
-(defn- spectral-vector ^doubles [rows n start orth iters]
-  (loop [v start iter 0]
+(defn- spectral-vector
+  "Power iteration from `start` for the leading direction that is orthogonal to
+  all in `orth`. It is zero if those leave none."
+  ^doubles [rows n start orth iters]
+  (loop [v (if (< (count orth) (long n)) start (double-array n)) iter 0]
     (if (< iter (long iters))
       (let [w (norm-row-matvec rows n v)
             _ (orth-against! w orth n)
@@ -1097,9 +1100,10 @@
       false)))
 
 (defn- spectral-right-eigenvectors
-  "Top three non-trivial right eigenvectors of Ahat = D^-1 A via symmetric
-  normalized adjacency S = D^-1/2 A D^-1/2, shifted power iteration on
-  (I+S)/2 with deterministic seeded starts and deflation."
+  "Top three non-trivial right eigenvectors of Ahat = D^-1 A, or all if there
+  are less than four nodes, via symmetric normalized adjacency
+  S = D^-1/2 A D^-1/2, shifted power iteration on (I+S)/2 with deterministic
+  seeded starts and deflation."
   [A]
   (let [n (long (:n A))
         {:keys [sqrtd row-ptr cols vals]} (symmetric-normalized-csr A)
@@ -1113,7 +1117,7 @@
     (if (< n 2)
       []
       (loop [k 0 prev []]
-        (if (< k 3)
+        (if (< k (min 3 (dec n)))
           (let [start (double-array n)]
             (dotimes [i n]
               (aset start i

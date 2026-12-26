@@ -527,6 +527,42 @@
       (is (= (vec (:addresses l)) (vec (:addresses l2))))
       (is (= (vec (:addresses l)) (vec (:addresses li)))))))
 
+(deftest spectral-directions-are-those-of-the-dense-matrix-and-no-more
+  (let [dot (fn [a b] (reduce + (map * a b)))
+        near? (fn [a b] (every? #(< (Math/abs (double %)) 1.0e-9) (map - a b)))]
+    (doseq [weights [[[0.0]]
+                     [[0.0 2.0] [2.0 0.0]]
+                     [[0.0 1.0 0.5] [1.0 0.0 0.2] [0.5 0.2 0.0]]
+                     [[0.0 1.0 0.5 0.1] [1.0 0.0 0.2 0.3] [0.5 0.2 0.0 0.9] [0.1 0.3 0.9 0.0]]]
+            :let [n (count weights)
+                  A {:n n :rows (mapv (fn [row] (into {} (filter (comp pos? val)) (zipmap (range) row)))
+                                      weights)}
+                  degrees (mapv #(reduce + %) weights)
+                  weighted (fn [a b] (dot (map * degrees a) b))
+                  passed-on (fn [v] (mapv #(/ (dot %1 v) %2) weights degrees))
+                  directions (mapv vec (@#'spatial/spectral-right-eigenvectors A))
+                  eigenvalues (mapv #(/ (weighted % (passed-on %)) (weighted % %)) directions)]]
+      (testing (str n " nodes")
+        (is (= (min 3 (dec n)) (count directions)))
+        (doseq [[v eigenvalue] (map vector directions eigenvalues)]
+          (is (near? (map #(* eigenvalue %) v) (passed-on v)))
+          (is (near? [0.0 (* eigenvalue eigenvalue)] [(reduce + (map * degrees v)) (weighted v v)])))
+        (is (every? #(near? [0.0] [%]) (for [i (range (count directions)) j (range i)]
+                                         (weighted (directions i) (directions j)))))
+        (when (< 1 n)
+          (is (near? [0.0] [(reduce + 1.0 eigenvalues)]) "with that of the even vector they are the trace"))
+        (doseq [[i u] (map-indexed vector (spatial/spectral-unit-vectors A))
+                :let [found (mapv #(% i) directions) size (Math/sqrt (dot found found))]]
+          (is (near? (if (pos? size) (map #(/ % size) found) [1.0]) u))
+          (is (every? zero? (drop (max 1 (dec n)) u)) "a direction that is not there has no coordinate")))))
+  (testing "the start of the SOM"
+    (let [spectral-vector @#'spatial/spectral-vector
+          rows [{0 0.3 1 1.0} {0 1.0 1 0.1}]
+          even (double-array 2 (Math/sqrt 0.5))
+          only (spectral-vector rows 2 (double-array [0.3 -0.7]) [even] 60)]
+      (is (< (Math/abs (+ (aget only 0) (aget only 1))) 1.0e-12))
+      (is (= [0.0 0.0] (vec (spectral-vector rows 2 (double-array [0.9 0.4]) [even only] 60)))))))
+
 (deftest coordinate-abstract-centroid-precompute-parity
   (let [ids [:a :b :c :d :e]
         coords {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0] :c [0.0 2.0 0.0]
