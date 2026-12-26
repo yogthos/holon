@@ -156,6 +156,14 @@
         (is (<= 0.0 (:hindsight known)) "what is found out later makes nothing dearer")
         (is (every? true? (drop 12 again)) "so in the next visit all is foreseen")))))
 
+(deftest what-hides-behind-looks-that-are-alike-is-found
+  ;; the squares, where doubling is no way of going on. As long as the agent takes a few places for one that changes, all
+  ;; looks doubtful to it. That counts for no grid and against none
+  (doseq [[seed steps] [[2 64] [3 64] [4 64] [14 64] [7 128]] :let [{:keys [moves best]} (peek (walked squares frames/nothing (rng/make-rng seed) steps))]]
+    (testing (str "squares " seed)
+      (is (= {} moves) "by links alone")
+      (is (= 5 (count (:rows best)))))))
+
 (deftest two-that-are-not-one-cost-more-as-one
   ;; the four rooms as they are, against the two that look the same as one, and the two next to them as one: that would
   ;; have to say each time which of the two is seen

@@ -37,7 +37,7 @@
   [walk moves]
   (let [looks (distinct (map second walk))] (@#'models/lived (assoc models/nothing :looks {:looks (zipmap looks (map vector looks))}) moves true)))
 
-(defn- on [state [signal look]] (step state signal look))
+(defn- on [state [signal look]] (@#'models/reconsidered (step state signal look)))
 
 (defn- chances
   "How likely all looks are together at each step of the walk."
@@ -82,7 +82,7 @@
 
 (deftest how-much-doubt-is-due-by-now-counts-for-all-that-came
   ;; it is asked again when twice as much is known, and the guesses are weighed again then
-  (doseq [[what [walk moves]] walks moves [{} moves] :let [{:keys [guesses] :as state} (reduce on (before walk moves) (take 17 walk)) costs (map :cost (@#'models/weighed state guesses)) best (reduce min costs)]]
+  (doseq [[what [walk moves]] walks moves [{} moves] :let [{:keys [guesses] :as state} (reduce on (before walk moves) (take 16 walk)) costs (map :cost (@#'models/weighed state guesses)) best (reduce min costs)]]
     (testing (str what (when (seq moves) ", as they do"))
       (is (= 32 (:again state)) "it was asked just now")
       (is (every? #(< (abs %) 1e-9) (map #(- %1 best (:cost %2)) costs guesses)) "so to weigh them once more changes nothing"))))
