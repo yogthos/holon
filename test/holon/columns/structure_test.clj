@@ -81,6 +81,8 @@
                                 (when-not (= (apply merge-with + {} (vals many)) (into {} (remove (comp zero? val)) size)) [["counted wrong in all" size]])))
                       (let [shown (reduce (fn [m [id {:keys [looks]}]] (reduce (fn [m look] (update m look (fnil conj #{}) id)) m (mapcat val looks))) {} frames)] (when-not (= shown with) [["found by a look that it does not show" (remove (set shown) with)]])))]
        it)
+     ;; a guess is a way through frames, what it told, and what it is worth
+     (for [guess guesses key (keys guess) :when (not (#{:frame :at :pieces :rows :last :places :sizes :said :open :usual :cost :prior :foretold} key))] ["not told of a way" key])
      ;; the agent is at a place of a frame, one that is filed or one of its way
      (for [{:keys [frame at pieces]} guesses :when (not (and (place? at) (or (contains? (:frames world) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
      (when-let [[key at] here] (when-not (and (place? at) (contains? (:where world) key)) [["the agent was at no place" here]])))))
