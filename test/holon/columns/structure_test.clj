@@ -34,14 +34,15 @@
    :see identity
    :go (fn [[m n :as at] signal] (let [[m n :as to] (case signal :times-x [(inc m) n] :over-x [(dec m) n] :times-y [m (inc n)] :over-y [m (dec n)])] (if (and (<= 0 m 2) (<= 0 n 2)) to at)))})
 
+(def ^:private pattern "What is sensed of something." (memoize (fn [seen] (vec (sort (rng/sample-indices (rng/make-rng (hash seen)) 150 10))))))
+
 (defn- walked
   "The states along so many random signals from `state`, one for each."
   [{:keys [from signals see go]} state r steps]
-  (let [pattern (memoize (fn [seen] (vec (sort (rng/sample-indices (rng/make-rng (hash seen)) 150 10)))))]
-    (loop [n 0 w from states [(frames/observe state nil (pattern (see from)))]]
-      (if (= n steps) states
-          (let [signal (nth signals (rng/next-int! r (count signals))) w (go w signal)]
-            (recur (inc n) w (conj states (frames/observe (peek states) signal (pattern (see w))))))))))
+  (loop [n 0 w from states [(frames/observe state nil (pattern (see from)))]]
+    (if (= n steps) states
+        (let [signal (nth signals (rng/next-int! r (count signals))) w (go w signal)]
+          (recur (inc n) w (conj states (frames/observe (peek states) signal (pattern (see w)))))))))
 
 ;; Places that look the same, in both domains. A ring of four rooms, two of them alike, and numbers of which only
 ;; the square is seen, modulo 5, so that 1 looks like 4 and 2 like 3
@@ -53,7 +54,7 @@
 (defn- strange
   "All that a state holds and that is not allowed, [what, that]."
   [{:keys [world before moves guesses best here] :as state}]
-  (let [axes (count (some-> (first moves) val)) place? (fn [at] (and (vector? at) (= axes (count at)) (every? number? at)))
+  (let [before (:world before) axes (count (some-> (first moves) val)) place? (fn [at] (and (vector? at) (= axes (count at)) (every? number? at)))
         piece? (fn [key] (and (vector? key) (= 2 (count key)) (every? int? key)))
         by-now (fn [frames] (into (set (keys (:rows best))) (for [[id {:keys [table]}] frames at (keys table)] [id at]))) ; places of frames that are filed, and those of this visit
         leads? (fn [out] (or (int? out) (= :step out) (and (vector? out) (= 3 (count out)) (= :to (first out)) (piece? (second out)) (place? (peek out)))))
@@ -63,7 +64,7 @@
     (concat
      (for [key (keys state) :when (not (#{:world :moves :rules ; frames with their links, the grid, and the rules it follows from
                                           :guesses :best :here :before :usual ; where the agent is, as far as that is known
-                                          :looks :log :visit :steps :again :next-fit :surprise} key))] ; what was sensed, and clocks
+                                          :looks :log :trail :visit :again :next-fit :surprise :hindsight} key))] ; what was sensed, and clocks
        ["not told of the world" key])
      (for [{:keys [frames with where size] :as world} [world before] 
            :let [places (by-now frames)]
@@ -82,7 +83,7 @@
                       (let [shown (reduce (fn [m [id {:keys [looks]}]] (reduce (fn [m look] (update m look (fnil conj #{}) id)) m (mapcat val looks))) {} frames)] (when-not (= shown with) [["found by a look that it does not show" (remove (set shown) with)]])))]
        it)
      ;; a guess is a way through frames, what it told, and what it is worth
-     (for [guess guesses key (keys guess) :when (not (#{:frame :at :pieces :rows :last :places :sizes :said :open :usual :cost :prior :foretold} key))] ["not told of a way" key])
+     (for [guess guesses key (keys guess) :when (not (#{:frame :at :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold} key))] ["not told of a way" key])
      ;; the agent is at a place of a frame, one that is filed or one of its way
      (for [{:keys [frame at pieces]} guesses :when (not (and (place? at) (or (contains? (:frames world) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
      (when-let [[key at] here] (when-not (and (place? at) (contains? (:where world) key)) [["the agent was at no place" here]])))))
@@ -129,27 +130,36 @@
         (is (= [] (take 2 (of-pieces twice))) "and after the next one")))))
 
 (defn- round
-  "What is known after so many random steps through the ring, and whether each was foreseen."
-  [r pattern state steps]
-  (let [{:keys [signals go see from]} ring]
-    (loop [n 0 at from state (frames/observe state nil (pattern (see from))) right []]
-      (if (= n steps) [state right]
-          (let [signal (signals (rng/next-int! r 2)) to (go at signal) said (frames/expected state signal)]
-            (recur (inc n) to (frames/observe state signal (pattern (see to))) (conj right (= said (pattern (see to))))))))))
+  "What is known after so many random steps, and whether each was foreseen."
+  [{:keys [signals go see from]} r pattern state steps]
+  (loop [n 0 at from state (frames/observe state nil (pattern (see from))) right []]
+    (if (= n steps) [state right]
+        (let [signal (signals (rng/next-int! r 2)) to (go at signal) said (frames/expected state signal)]
+          (recur (inc n) to (frames/observe state signal (pattern (see to))) (conj right (= said (pattern (see to)))))))))
 
 (defn- patterns [r] (into {} (map (fn [look] [look (vec (sort (rng/sample-indices r 150 10)))])) [:a :b :c]))
 
 (deftest what-was-foreseen-stays-foreseen-when-a-visit-ends
   ;; the two rooms that look the same were told apart by what comes of them, and that is not lost by filing them
-  (let [r (rng/make-rng 3) pattern (patterns r) [state right] (round r pattern (assoc frames/nothing :next-fit 1000000) 128) [_ again] (round r pattern state 64)]
+  (let [r (rng/make-rng 3) pattern (patterns r) [state right] (round ring r pattern (assoc frames/nothing :next-fit 1000000) 128) [_ again] (round ring r pattern state 64)]
     (is (every? true? (drop 96 right)) "known by the end of the first visit")
     (is (= 4 (count (filter (comp :met :size) (vals (get-in (ended state) [:world :frames]))))) "as four places")
     (is (every? true? (drop 8 again)) "and in the next one")))
 
+(deftest what-was-mixed-up-is-told-apart-once-it-shows
+  ;; what tells two places apart that look the same comes later than what they show, and by then the right guess may be
+  ;; gone. So it was in three of these rings, and in all of the squares
+  (doseq [[name domain places] [["ring" ring 4] ["squares" squares 5]] seed [1 2 3 4]]
+    (testing (str name ", " seed)
+      (let [r (rng/make-rng seed) known (peek (walked domain (assoc frames/nothing :next-fit 1000000) r 128)) [_ again] (round domain r pattern known 64)]
+        (is (= places (count (:rows (first (:guesses known))))) "all places, and none twice")
+        (is (<= 0.0 (:hindsight known)) "what is found out later makes nothing dearer")
+        (is (every? true? (drop 12 again)) "so in the next visit all is foreseen")))))
+
 (deftest two-that-are-not-one-cost-more-as-one
   ;; the four rooms as they are, against the two that look the same as one, and the two next to them as one: that would
   ;; have to say each time which of the two is seen
-  (let [r (rng/make-rng 1) seen (atom nil) settled @#'frames/settled [state] (round r (patterns r) (assoc frames/nothing :next-fit 1000000) 128)]
+  (let [r (rng/make-rng 1) seen (atom nil) settled @#'frames/settled [state] (round ring r (patterns r) (assoc frames/nothing :next-fit 1000000) 128)]
     (with-redefs-fn {#'frames/settled (fn [asks level] (let [now (settled asks level)] (swap! seen #(or % [asks now])) now))} (fn [] (ended state)))
     (let [[asks level] @seen cost (fn [level] (@#'frames/all-surprise asks level)) mine (filter (comp int? peek key) (:where level)) looks (fn [id] (into #{} (mapcat val) (get-in level [:frames id :looks])))
           ids (distinct (map (comp first val) mine)) twins (filter next (vals (group-by looks ids))) others (remove (set (flatten twins)) ids)

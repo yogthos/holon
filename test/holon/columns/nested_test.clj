@@ -105,7 +105,7 @@
   ;; are given that have a passage in common. Each was seen where the other one was not
   (let [put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil :first] {look 1}})))) passage (fn [xs] (for [x xs y [0 1]] [[(double x) (double y)] (+ 10 (* 2 x) y)]))
         one (into {[0.0 2.0] 50 [1.0 2.0] 51} (passage (range 0 4))) other (into {[4.0 2.0] 60 [5.0 2.0] 61} (passage (range 1 6))) moves {:a [1.0 0.0] :b [-1.0 0.0] :c [0.0 1.0] :d [0.0 -1.0]}
-        world (reduce put (@#'frames/none) [[0 one] [1 other]]) state (@#'frames/asking (assoc frames/nothing :moves moves :world world :before world :looks {:looks (zipmap (range 100) (range 100))}))
+        world (reduce put (@#'frames/none) [[0 one] [1 other]]) state (@#'frames/asking (assoc frames/nothing :moves moves :world world :before {:world world :usual {}} :looks {:looks (zipmap (range 100) (range 100))}))
         [i j] (sort-by (fn [id] (contains? (get-in world [:frames id :table]) [4.0 2.0])) (keys (:frames world))) told (fn [id at] (@#'frames/foreseen state {} (set (keys (get-in world [:frames id :table]))) [id at]))]
     (is (every? #(< 0.7 % 1.0) [(get (told i [5.0 1.0]) 21) (get (told j [0.0 0.0]) 10)]) "each knows from the other what it did not see itself")
     (is (= [{} {}] [(told i [6.0 0.0]) (told j [6.0 0.0])]) "but not what neither has seen")

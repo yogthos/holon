@@ -105,7 +105,7 @@
   (doseq [seed [1 2]] ; in the third walk the later half makes up for it as well, which tells nothing
     (testing seed
       (let [{:keys [rules]} powers {:keys [state]} (walked powers seed 64) log (subvec (:log state) 0 64) grid [[:over-x :times-x] [:over-y :times-y]]
-            price (fn [from held] (+ (:surprise (#'models/lived (assoc state :log (subvec log from)) (if held (relations/grid rules held) {}) true)) (if held (#'relations/says held 2 rules) 0.0)))]
+            price (fn [from held] (+ (#'models/in-hindsight (#'models/lived (assoc state :log (subvec log from)) (if held (relations/grid rules held) {}) true)) (if held (#'relations/says held 2 rules) 0.0)))]
         (is (< (price 32 nil) (price 32 grid)) "it is said once, and the later half does not make up for it")
         (is (< (price 0 grid) (price 0 nil)) "all of it does")
         (is (= (relations/grid rules grid) (:moves state)) "so it is found")))))
