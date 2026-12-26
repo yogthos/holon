@@ -91,9 +91,11 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
    hierarchical inference. The host owns the episodic store handle; the runtime
    owns only a bounded pure-EDN working context with normalized transition,
    emission, outcome, portal, duration and risk overlays. Recalled evidence is
-   pooled by pre-update log score rather than added to hot counts. TTL/regime
-   eviction rebuilds overlays from the remaining entries, leaving no residue
-   or live store handles in snapshots.
+   pooled by pre-update log score rather than added to hot counts. After a
+   negative gain the next inference is made once more without it, and the pass
+   that explains the present better is kept. TTL/regime eviction rebuilds
+   overlays from the remaining entries, leaving no residue or live store
+   handles in snapshots.
 8. **Act** — environment step using the selected action-space action; returns
    next raw observation + env reward + terminal flag.
 9. **Learn** — one composed learning reward/drive-delta/terminal-loss update

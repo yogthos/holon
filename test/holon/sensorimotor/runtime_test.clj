@@ -14,6 +14,7 @@
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
             [holon.agent.skill :as skill]
+            [holon.agent.hierarchical-inference :as hinf]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
@@ -2770,6 +2771,59 @@
                                         (store/query-episodes store {})))
                             opts))))))))
 
+(deftest what-misled-is-checked-by-inferring-the-present-without-it
+  (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
+        ;; most of what is recalled is that something else came of it
+        misled (fn [leads-to]
+                 (let [opts (recalling-opts (update-vals came dec) {}
+                                            {:repeat-count 3 :duration 3.0
+                                             :payload {:to-micro leads-to}})
+                       memory (get-in opts [:config :episodic-store])]
+                   (store/append-episodes!
+                    memory (mapv #(assoc % :ep-id (str "right, " (:ep-id %)) :outcome came
+                                         :repeat-count 1 :duration 1.0)
+                                 (store/query-episodes memory {})))
+                   [(rt/step (rt/make-runtime opts)) memory]))
+        ;; the next step, and how often the present was inferred in it
+        next-step (fn [runtime memory]
+                    (let [passes (atom 0)
+                          infer hinf/step
+                          runtime (rt/attach-episodic-store (rt/restore (rt/snapshot runtime)) memory)]
+                      [(with-redefs [hinf/step (fn [inf ctx] (swap! passes inc) (infer inf ctx))]
+                         (rt/step runtime))
+                       @passes]))
+        sure #(update % :working-context dissoc :rerun?)
+        nothing-recalled #(update % :working-context dissoc :entries)
+        [there there-memory] (misled :scope/b)
+        [here here-memory] (misled :scope/a)]
+    (is (neg? (double (get-in there [:working-context :context-gain]))))
+    (is (true? (get-in there [:working-context :rerun?])))
+    (testing "it said that the action leads elsewhere, and is left out"
+      (let [[doubting passes] (next-step there there-memory)
+            [trusting trusting-passes] (next-step (sure there) there-memory)
+            [forgetful forgetful-passes] (next-step (nothing-recalled there)
+                                                    (episodic/memory-episodic-store))]
+        (is (not= (:inference trusting) (:inference forgetful)))
+        (is (= (:inference forgetful) (:inference doubting)))
+        (is (= [2 1 1] [passes trusting-passes forgetful-passes]))
+        (is (= 2 (get-in doubting [:working-context :passes])))
+        (is (not (get-in forgetful [:working-context :rerun?]))
+            "the doubt does not outlast the step")))
+    (testing "it said rightly where the action leads, and stays"
+      (let [[doubting passes] (next-step here here-memory)
+            [trusting] (next-step (sure here) here-memory)
+            [forgetful] (next-step (nothing-recalled here) (episodic/memory-episodic-store))]
+        (is (not= (:inference trusting) (:inference forgetful)))
+        (is (= (:inference trusting) (:inference doubting)))
+        (is (= 2 passes))))
+    (testing "a frozen agent goes on as if there were no doubt"
+      (let [[frozen passes] (next-step (rt/freeze there) there-memory)
+            [trusting] (next-step (rt/freeze (sure there)) there-memory)]
+        (is (= 1 passes))
+        (is (= (:inference trusting) (:inference frozen)))
+        (is (= (agent-state/encode (:decision trusting))
+               (agent-state/encode (:decision frozen))))))))
+
 (deftest canonical-runtime-samples-and-restores-one-rng-stream
   (let [clamp-scope (fn [ctx]
                       (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
@@ -2931,7 +2985,7 @@
     (is (= (digest plain) (digest recalled)))))
 
 
-(deftest poor-prequential-score-reduces-context-influence-without-bp-rerun
+(deftest poor-prequential-score-reduces-context-influence-and-is-checked-by-one-rerun
   (let [episodic-store (episodic/memory-episodic-store)
         episode {:ep-id "bad-runtime-context" :level 1
                  :layout-epoch 0 :regime-epoch 0 :episode-number 0
@@ -2957,8 +3011,8 @@
     (is (neg? (double (get-in first-step [:working-context :context-gain]))))
     (is (true? (get-in first-step [:working-context :rerun?])))
     (is (< scale 1.0))
-    (is (true? (get-in second-context [:working-context :rerun?])))
-    (is (= 1 (get-in second-context [:working-context :passes])))))
+    (is (false? (get-in second-context [:working-context :rerun?])))
+    (is (= 2 (get-in second-context [:working-context :passes])))))
 
 
 (deftest retrieval-request-uses-current-and-active-goal-spacetime-frames

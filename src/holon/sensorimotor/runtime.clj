@@ -1601,7 +1601,7 @@
           context (working-context/rebuild-overlay
                    (told-entries ctx (:entries result))
                    {:blend-log-weights (:blend-log-weights previous [0.0 0.0])})
-          state (merge (select-keys previous [:rerun? :passes])
+          state (merge (when (learning? ecfg) (select-keys previous [:rerun?]))
                        (:state result)
                        (select-keys context [:overlays :recall-bits :blend-log-weights]))
           state (assoc state :weight-scale

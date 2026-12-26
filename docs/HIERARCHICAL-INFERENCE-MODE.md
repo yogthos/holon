@@ -124,7 +124,10 @@ model and a single precision-weighted policy posterior:
   hierarchical inference. Host-owned stores never enter snapshots. Bounded
   pure-EDN working entries hydrate normalized predictive overlays, which are
   weighted by pre-update expert log score and evicted on TTL/regime changes
-  without leaving stale overlay state.
+  without leaving stale overlay state. When they made a prediction worse, the
+  next step is inferred twice from the same beliefs, with and without them, and
+  the pass with the lower free energy is kept. The other one leaves nothing
+  behind, and there is never more than one such rerun in a step.
 - **Preserved control/safety/approximation modules** are separated from the
   removed ad hoc seams by `docs/CUTOVER-CLEANUP-MAP.md`: canonical safety gate,
   Bellman portal/control diffusion, anti-dwell/settle/sojourn shaping, risk
