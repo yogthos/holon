@@ -1,4 +1,4 @@
-;; plane|hexagons|stairs|call|clashes|fits|powers|rewriting SEED STEPS [search] : what if nothing is known but links to begin with, and each
+;; plane|hexagons|stairs|call|clashes|fits|powers|rewriting SEED STEPS [search|drop] : what if nothing is known but links to begin with, and each
 ;; rule about signals has to pay for itself? The places are given, so there are no guesses and no search in this.
 ;;
 ;; A rule says that two ways lead to the same place, from everywhere they go: [a b] = [] that b undoes a, [a b] = [b a]
@@ -13,6 +13,7 @@
 ;; `short` is the same if undoing, order, and moving nothing were known kinds of rules.
 ;; With `search` the rules are not given: of all that one or two signals may be the same as, those come first that look best
 ;; by how often they held, one after the other is taken if the price falls, and dropped again if it falls without it.
+;; With `drop` a rule that follows from the others is left out before that is weighed.
 ;;
 ;; EXPECTED, written before the first run:
 ;; 1 plane and powers: the true grid beats links only by more than 40 nats at 256 steps, and is ahead from 64 on.
@@ -29,6 +30,20 @@
 ;; 7 on hexagons each true rule pays when it is added to the others, in any order, by 256 steps. Today's search gets stuck there.
 ;; 8 taking one rule at a time finds a set as cheap as the true one or cheaper, that says the same, on plane, hexagons and
 ;;   powers at 256, the walking grid in the link worlds at 512, and no false rule in rewriting.
+;; Written after 8 had failed on plane 1 and hexagons 1, before the first run with `drop`:
+;; 9 the search gets stuck as it weighs a rule before what it makes needless is dropped. If what follows from the other rules
+;;   is dropped first, it finds a set that says the same as the true one and costs no more, on plane, hexagons and powers 1
+;;   and 2 at 256. Elsewhere it finds the same as without, or cheaper, and still no false rule in rewriting.
+;;
+;; WHAT CAME OF 9, nats found against those of the true or the walking grid:
+;; plane 1 and 2, 256 steps: 62.6 and 57.2, the true grid itself. Without `drop` plane 1 got stuck at 81.0.
+;; hexagons 1 and 2, 256: 92.8 against 95.3 and 98.4 against 100.9, five rules that say all of it, one less than were given.
+;;   Without `drop` 115.8 and 103.4.
+;; powers 1, 128, and 2, 64: 59.7 and 49.8, the true grid. More steps did not come back within 40 minutes, so that part is open.
+;; call 17, 256, and stairs 16, 128: 77.9 and 71.8, the walking grid. As without.
+;; clashes 3 and fits 3, 256: 88.6 against 90.1 and 93.0 against 94.2, the walking grid and that :e undoes itself. As without.
+;; rewriting 1 to 3, 256: 58.9, 57.8 and 59.8 against 66.9, 67.0 and 66.6, one to three of the five rules, none that is false.
+;;   As without.
 (require '[clojure.string :as str] '[holon.rng :as rng] 'holon.columns.relations-test 'holon.columns.links-test 'holon.columns.algebra-test)
 
 (defn from-test [n v] (deref (ns-resolve (symbol (str "holon.columns." n "-test")) v)))
@@ -126,11 +141,21 @@
     (concat (for [a signals] [[[a] []]]) (for [[a b] pairs] (distinct [[[a b] []] [[b a] []]])) (for [[a b] pairs :when (not= a b)] [[[a b] [b a]]])
             (for [a signals b signals c signals] [[[a b] [c]]]))))
 
+(defn follows?
+  "Whether a rule follows from others: its two words are brought to the same word by them."
+  [signals others rule]
+  (let [nf (shortest (completed (mapcat identity others) signals))] (every? (fn [[u v]] (= (nf u) (nf v))) rule)))
+
+(defn needed
+  "The rules without those that follow from the others, the dearest to say are asked first."
+  [signals says kinds]
+  (reduce (fn [kinds rule] (let [others (vec (remove #{rule} kinds))] (if (follows? signals others rule) others kinds))) (vec kinds) (sort-by (comp - says vector) kinds)))
+
 (defn found
   "The rules that are left if one after the other is taken for as long as the price falls: [price rules log]."
-  [cost ranked]
+  [cost ranked left]
   (loop [held [] best (cost []) log [] round 0]
-    (let [[held' best' log] (reduce (fn [[held best log] rule] (if (some #{rule} held) [held best log] (let [c (cost (conj held rule))] (if (< c best) [(conj held rule) c (conj log [:+ (first rule) (- c best)])] [held best log])))) [held best log] ranked)
+    (let [[held' best' log] (reduce (fn [[held best log] rule] (if (some #{rule} held) [held best log] (let [with (left (conj held rule)) c (cost with)] (if (< c best) [with c (conj log [:+ (first rule) (- c best)])] [held best log])))) [held best log] ranked)
           [held' best' log] (reduce (fn [[held best log] rule] (let [without (vec (remove #{rule} held)) c (cost without)] (if (< c best) [without c (conj log [:- (first rule) (- c best)])] [held best log]))) [held' best' log] held')]
       (if (or (= held held') (= round 5)) [best' held' log] (recur held' best' log (inc round))))))
 
@@ -163,8 +188,9 @@
             looks-like (fn [rule] (let [[h f] (tested did places (first rule)) kt (fn [n] (reduce + 0.0 (map #(Math/log (+ 0.5 %)) (range n))))] (- (* h k) (says [rule]) (- (reduce + 0.0 (map #(Math/log (+ 1.0 %)) (range (+ h f)))) (kt h) (kt f)))))
             ranked (map first (filter (comp pos? second) (sort-by (comp - second) (map (juxt identity looks-like) (may-hold signals)))))
             asked (atom 0) cost (memoize (fn [kinds] (swap! asked inc) (+ (says kinds) (reduce + 0.0 (vals (last (first (price steps signals (mapcat identity kinds) [n]))))))))
-            [best held log] (found cost ranked) true-set (last (filter #(or (str/starts-with? (first %) "TRUE") (= (first %) "walking grid")) sets))]
-        (println "SEARCH" what seed n "| links only" (r1 (cost [])) "found" (r1 best) "|" (first true-set) (r1 (cost (second true-set))) "| found" (map first held) "| of" (count ranked) "that look good," @asked "prices," (quot (- (System/nanoTime) t0) 1000000) "ms")
+            [best held log] (found cost ranked (if (= search? "drop") (memoize #(needed signals says %)) identity)) true-set (or (first (filter #(#{"TRUE grid" "walking grid"} (first %)) sets)) (last (filter #(str/starts-with? (first %) "TRUE") sets)))]
+        (println (str/upper-case search?) what seed n "| links only" (r1 (cost [])) "found" (r1 best) "|" (first true-set) (r1 (cost (second true-set))) "| found" (map first held) "| of" (count ranked) "that look good," @asked "prices," (quot (- (System/nanoTime) t0) 1000000) "ms")
+        (println "   " (if (every? #(follows? signals held %) (second true-set)) "says all of it," "does not say all of it,") (if (every? #(follows? signals (second true-set) %) held) "nothing else" "and something else"))
         (println "   " (map (fn [[sign rule by]] [sign rule (r1 by)]) log)) (flush)))
   (do (println "RULES" what seed (count steps) "steps, places" (count (distinct (mapcat (fn [[a _ b]] [a b]) steps))) "| nats with what the rules take to say, at" marks)
   (doseq [[label kinds] sets]
