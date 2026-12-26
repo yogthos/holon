@@ -93,12 +93,14 @@
   (let [signals [1 2 3 4] pairs [[1 2] [3 4]] truth (relations/grid signals pairs) ranked [[[1 3] 3.0] [[1 2] 2.0] [[3 4] 1.0]] price (partial as-told truth) asked (atom [])
         found (fn [roughly gain held] (reset! asked []) (relations/cheapest ranked signals (price roughly) (fn [grid] (swap! asked conj grid) ((price gain) grid)) held))]
     (is (= {} (:moves (found 100.0 22.0 nil))) "it looked better than it is")
-    (is (= [{} truth] (sort-by count @asked)) "nothing else is asked")
+    (is (= #{{} (relations/grid signals (map first ranked)) truth} (set @asked)) "besides links alone, all that leads back more often, and what looked best, nothing is asked")
     (is (= truth (:moves (found 0.0 24.0 (found 24.0 24.0 nil)))) "what is held stays, if it does not look like much now but is")
     (testing "what is about as cheap by a rough price may be cheaper"
       (let [less (relations/grid [1 2 3] [[1 2]]) off (fn [nats] (fn [grid] (if (= grid less) nats ((price 60.0) grid)))) found (fn [roughly exactly] (:moves (relations/cheapest ranked signals (off roughly) (off exactly) nil)))]
         (is (= less (found 4.0 4.0)) "one signal left out is cheaper if it is as told")
         (is (= truth (found 4.0 10.0)) "and is not, if it was only told roughly")))
+    (testing "what leads back more often than by chance is asked however dear it looked"
+      (is (= truth (:moves (relations/cheapest [[[1 2] 2.0] [[3 4] 1.0] [[1 3] -2.0]] signals (fn [grid] (if (= grid truth) 500.0 ((price 60.0) grid))) (price 60.0) nil)))))
     (testing "what looked best and is not hides nothing"
       (let [less (relations/grid [1 2 3] [[1 2]]) by (fn [with-all without] (fn [grid] (cond (= grid truth) with-all (= grid less) without :else ((price 60.0) grid))))]
         (is (= less (:moves (relations/cheapest ranked signals (by -60.0 0.0) (by 90.0 0.0) nil))) "the next one is asked, though it looked much dearer")))))

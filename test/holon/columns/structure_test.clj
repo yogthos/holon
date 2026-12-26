@@ -5,6 +5,7 @@
   wrong, whatever it is called and whichever test it passes."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as frames]
+            [holon.columns.relations :as relations]
             [holon.rng :as rng]))
 
 (defn- words-in "All words in the names of a form, but not what it says in strings." [form]
@@ -157,12 +158,18 @@
         (is (every? true? (drop 12 again)) "so in the next visit all is foreseen")))))
 
 (deftest what-hides-behind-looks-that-are-alike-is-found
-  ;; the squares, where doubling is no way of going on. As long as the agent takes a few places for one that changes, all
-  ;; looks doubtful to it. That counts for no grid and against none
-  (doseq [[seed steps] [[2 64] [3 64] [4 64] [14 64] [7 128]] :let [{:keys [moves best]} (peek (walked squares frames/nothing (rng/make-rng seed) steps))]]
-    (testing (str "squares " seed)
-      (is (= {} moves) "by links alone")
-      (is (= 5 (count (:rows best)))))))
+  ;; a room of 4 x 3 places with 4 or 5 looks, and the squares, where doubling is no way of going on. As long as
+  ;; the agent takes a few places for one that changes, all looks doubtful to it. That counts for no grid and against none
+  (let [room (fn [seed] (let [r (rng/make-rng (+ 100 seed)) looks (into {} (for [x (range 4) y (range 3)] [[x y] (rng/next-int! r 5)]))]
+                          {:from [0 0] :signals [:a :b :c :d] :see looks :go (fn [at signal] (let [to (mapv (comp long +) at (walk signal))] (if (looks to) to at)))}))]
+    (doseq [seed [7 12] :let [{:keys [moves best]} (peek (walked (room seed) frames/nothing (rng/make-rng seed) 128))]]
+      (testing (str "room " seed)
+        (is (= (relations/grid [:a :b :c :d] [[:a :b] [:c :d]]) moves) "on the grid as it is")
+        (is (= 12 (count (:rows best))) "all places, and none twice")))
+    (doseq [[seed steps] [[2 64] [3 64] [4 64] [14 64] [7 128]] :let [{:keys [moves best]} (peek (walked squares frames/nothing (rng/make-rng seed) steps))]]
+      (testing (str "squares " seed)
+        (is (= {} moves) "by links alone")
+        (is (= 5 (count (:rows best))))))))
 
 (deftest two-that-are-not-one-cost-more-as-one
   ;; the four rooms as they are, against the two that look the same as one, and the two next to them as one: that would
