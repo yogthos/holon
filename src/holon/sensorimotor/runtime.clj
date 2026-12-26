@@ -1292,13 +1292,15 @@
                  (get-in runtime [:inference :last-attention]) 4)))))
 
 (defn- ended-option
-  "The event of an option that ended in this very step."
-  [ctx]
-  (let [hierarchy (:hierarchy ctx)
-        tick (get-in hierarchy [:clock :tick])]
-    (last (filter #(and (= tick (:tick %))
-                        (#{:option-terminated :option-interrupted} (:kind %)))
-                  (:events hierarchy)))))
+  "The event of an option that ended with the last step the hierarchy knows of,
+  or `before` steps earlier."
+  ([ctx] (ended-option ctx 0))
+  ([ctx before]
+   (let [hierarchy (:hierarchy ctx)
+         tick (- (long (get-in hierarchy [:clock :tick] 0)) (long before))]
+     (last (filter #(and (= tick (:tick %))
+                         (#{:option-terminated :option-interrupted} (:kind %)))
+                   (:events hierarchy))))))
 
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
@@ -1306,8 +1308,11 @@
         efe (:efe ctx)
         candidate (get-in efe [:candidate-scores action])
         grounded (or (:realized-transition ctx)
-                     (get-in ctx [:grounding :last-grounded]))
-        last-event (ended-option ctx)
+                     ;; nobody saw where this step led
+                     (dissoc (get-in ctx [:grounding :last-grounded])
+                             :next-state :next-state-id))
+        ;; what ended when the last step was closed is told of that one
+        last-event (when-not (:open-step? ctx) (ended-option ctx))
         option-id (get-in ctx [:hierarchy :active :option])
         option-level (get-in ctx [:hierarchy :active :top-level] 0)
         option-kind (or (:option-kind last-event)
@@ -1330,7 +1335,7 @@
                              (get-in ctx [:hierarchy :shock :shock-count]) 0))
      :kind option-kind
      ;; one that was cut short would have taken longer
-     :duration (if (= :option-interrupted (:kind last-event))
+     :duration (if (or (:open-step? ctx) (= :option-interrupted (:kind last-event)))
                  nil
                  (or (:duration last-event) (get-in ctx [:env-result :duration])))
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
@@ -1372,6 +1377,27 @@
                item)]
     (consolidation/enqueue-realized! state item)))
 
+(defn- close-last-step
+  "The step of `tick`, if it is the last one waiting to be saved, with what is
+  known since: where it led, and `ended`, the event of an option that ended with
+  it, if one did."
+  [state tick closed ended]
+  (let [pending (:pending state)
+        waiting (peek pending)]
+    (if-not (= tick (:tick waiting))
+      state
+      (let [known (cond-> (select-keys closed [:next-state-id :next-state-index :duration])
+                    ended (assoc :kind (or (:option-kind ended) (:kind waiting))
+                                 :duration (when (= :option-terminated (:kind ended))
+                                             (:duration ended))))
+            waiting (cond-> (merge waiting known)
+                      (:steps waiting)
+                      (update :steps #(conj (pop %) (merge (peek %) known))))]
+        (cond-> (assoc state :pending (conj (pop pending) waiting))
+          (<= 1.0 (double (or (:duration waiting) 0.0)))
+          (consolidation/update-wing-statistics!
+           [(or (:wing waiting) :global) (:kind waiting)] (:duration waiting)))))))
+
 (defn- left?
   "Whether `trajectory` is from a frame that is not one of `frames`, those the
   agent is in now."
@@ -1406,7 +1432,8 @@
       state)))
 
 (defn- resume-frame
-  "Take up the first step of the new frame, after the old one was saved."
+  "Take up the step that was set aside, the first in the new frame or the first
+  after what was saved."
   [state]
   (if-let [item (:first-of-frame state)]
     (enqueue-realized-step (dissoc state :first-of-frame) item)
@@ -1414,7 +1441,7 @@
 
 (defn- consolidate-left
   "Save the frames that were left. What waits in the frames that the agent is
-  still in goes on waiting."
+  still in goes on waiting. If it left none, all is saved."
   [{:keys [state] :as components}]
   (let [frames (:frames-now state)
         stays? #(and (some? (:reference-frame %)) (not (left? frames %)))
@@ -1424,32 +1451,45 @@
         (update :state #(-> (assoc % :pending waiting) (dissoc :frames-now) resume-frame)))))
 
 (defn- consolidate
-  "Save the old frame before anything else, also when the new one comes as a
-  surprise. The surprise is about the new frame and is handled after that."
+  "Save what came before a step that was set aside before anything else, also
+  when that step comes as a surprise. The surprise is about what is new and is
+  handled after that."
   [{:keys [state shock?] :as components}]
-  (if (= :frame-change (:quiet-reason state))
+  (if (and (:quiet-reason state) (:first-of-frame state))
     (let [saved (consolidate-left components)]
       (if shock?
         (assoc-in (consolidation/consolidate! (assoc saved :shock? true))
-                  [:state :quiet-reason] :frame-change)
+                  [:state :quiet-reason] (:quiet-reason state))
         saved))
     (consolidation/consolidate! components)))
 
-(defn- update-consolidation [state ctx terminal? step-no]
+(defn- update-consolidation
+  "The steps that wait to be saved, with the present one, and the reason to save
+  them now, if there is one. A step in a new frame is set aside, and so is one
+  that is still open, as only the next one shows where it led."
+  [state ctx terminal? step-no]
   (if-not state
     nil
     (let [state (if (contains? consolidation/context-boundaries (:quiet-reason state))
                   (assoc state :quiet-reason nil)
                   state)
+          open? (:open-step? ctx)
           changed? (and (not terminal?) (frame-changed? state ctx))
           item (realized-trajectory ctx step-no)
-          state (if changed?
-                  (assoc state :first-of-frame item :frames-now (vec (:reference-frames ctx)))
-                  (enqueue-realized-step state item))
+          continued (enqueue-realized-step state item)
           kind (cond terminal? :terminal (ended-option ctx) :option-terminated)
-          quiet (consolidation/quiet-boundary?
-                 state {:terminal? terminal? :frame-changed? changed?
-                        :kind kind :tick step-no})
+          ;; while a step is open this is asked for the one before it, and a
+          ;; surprise is no quiet moment
+          quiet (when-not (and open? (not changed?) (:shock? (peek (:pending state))))
+                  (consolidation/quiet-boundary?
+                   (if open? state continued)
+                   {:terminal? terminal? :frame-changed? changed?
+                    :kind kind :tick (if open? (dec step-no) step-no)}))
+          state (cond
+                  changed? (assoc state :first-of-frame item
+                                  :frames-now (vec (:reference-frames ctx)))
+                  (and open? quiet) (assoc state :first-of-frame item)
+                  :else continued)
           precisions (get-in ctx [:inference :learner :model :precisions])
           state (if (and quiet (seq precisions)
                          (get-in ctx [:inference :learner :metrics :converged?])
@@ -2220,6 +2260,7 @@
                               :reward reward :deltas deltas
                               :events (vec (or (:events env-result) []))
                               :terminal? false
+                              :duration (:duration env-result)
                               :damage (double (or (:damage env-result) 0.0))
                               :drive-features (or drive-features' drive-features)
                               :need-values need-values
@@ -2245,7 +2286,9 @@
                       :outcome deferred-outcome :reward reward
                       :state-id sid-deferred}
                      (and grounding' (:last-grounded grounding'))
-                     (merge (or (:transition env-result) {})
+                     (merge (select-keys (:last-grounded grounding')
+                                         [:state-id :next-state-id])
+                            (:transition env-result)
                             {:action action-id
                              :state (get-in grounding' [:last-grounded :state])
                              :next-state (get-in grounding' [:last-grounded :next-state])
@@ -2338,8 +2381,11 @@
                           (assoc ctx5 :drive-features df) collab))))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         consolidation' (update-consolidation
-                        (:consolidation runtime)
-                        (cond-> ctx5'
+                        (cond-> (:consolidation runtime)
+                          close (close-last-step
+                                 (dec step-no) closed-pending
+                                 (ended-option ctx5' (if defer-active? 0 1))))
+                        (cond-> (assoc ctx5' :open-step? defer-active?)
                           (:reference-frames-fn ecfg)
                           (assoc :reference-frames ((:reference-frames-fn ecfg) ctx5')))
                         ended? step-no)

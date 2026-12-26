@@ -2931,6 +2931,125 @@
                      (take 31 (iterate rt/step (rt/make-runtime opts))))]
     (is (= 10 (count (filter #{:frame-change} reasons))))))
 
+(defn- route-opts
+  "An agent that is led along `route` again and again, whatever it does. `end`,
+  if any, is how each round ends, and nobody tells where that led. With
+  :deferred? no other step tells it either: the agent sees it when it looks."
+  [route {:keys [deferred? end consolidation]}]
+  (-> (hierarchy-runtime-opts)
+      (update :config dissoc :hierarchy)
+      ;; one action, and nothing that comes as a shock
+      (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+      (assoc-in [:config :regions-event-fn] (constantly {}))
+      (assoc-in [:config :consolidation] (merge {:enabled? true} consolidation))
+      (assoc :env {:initial {:t 0}
+                   :observe (fn [{:keys [t]}]
+                              {:inputs {:cam (slice-frame :a)}
+                               :state-id (route t) :decision-state (route t)
+                               :needs {:energy 0.5} :drives {:drive 0.8}
+                               :attention {:focus []}})
+                   :step (fn [{:keys [t]} _]
+                           (let [to (mod (inc t) (count route))
+                                 over? (and (some? end) (zero? to))]
+                             (cond-> {:env {:t to} :reward 0.0 :outcome 0
+                                      :transition {:action 0 :outcome 0 :reward 0.0}}
+                               over? (assoc end true)
+                               (not (or over? deferred?))
+                               (assoc-in [:transition :next-state-id] (route to)))))})))
+
+(deftest a-step-is-the-same-evidence-if-it-shows-later-where-it-led
+  (let [learned (fn [runtime]
+                  {:evidence (select-keys (:consolidation runtime) [:prior-evidence :wing-statistics])
+                   :model (get-in runtime [:beliefs :action-model])
+                   :habits (get-in runtime [:habitual :weights])})
+        ;; how often each room was left alone, and how often left
+        rooms {:a [2.0 2.0] :b [4.0 2.0] :c [0.0 2.0]}]
+    (doseq [[route end stays] [[[:a :a :b :b :b :c :a] :truncated? rooms]
+                               [[:a :a :b :b :b :c :a] :terminal? (assoc rooms :a [2.0 4.0])]
+                               ;; more rooms than the agent has states for
+                               [[:a :b :c :d :e :f :b :a] :truncated? nil]]
+            consolidation [{} {:min-interval 1 :idle-interval 3}]
+            :let [rounds (* 2 (count route))
+                  start (fn [deferred?]
+                          (rt/make-runtime (route-opts route {:deferred? deferred? :end end
+                                                              :consolidation consolidation})))
+                  told (rt/advance (start false) rounds)
+                  seen (rt/advance (start true) rounds)
+                  again (nth (iterate #(rt/step (rt/restore (rt/snapshot %))) (start true)) rounds)
+                  stay-counts (get-in seen [:consolidation :prior-evidence :stay-counts])]]
+      (testing (str route " " end " " consolidation)
+        (if stays
+          (is (= {[:global 0] stays} stay-counts))
+          (is (= (double (- rounds 2)) (reduce + 0.0 (mapcat val (stay-counts [:global 0]))))))
+        (is (= (learned told) (learned seen)))
+        (is (= (:consolidation seen) (:consolidation again)))
+        (is (= (learned seen) (learned again)))))))
+
+(deftest a-step-is-saved-once-it-shows-where-it-led
+  (let [steps (fn [r k] (mapcat #(or (:steps %) [%]) (get-in r [:consolidation k])))
+        runs (vec (take 13 (iterate rt/step (rt/make-runtime
+                                             (route-opts [:a :b :c :d :e :f :b :a]
+                                                         {:deferred? true
+                                                          :consolidation {:idle-interval 3}})))))]
+    (is (< 2 (get-in (peek runs) [:consolidation :counters :consolidations])))
+    (is (seq (get-in (peek runs) [:grounding :registry :redirects])))
+    (doseq [r (rest runs)
+            :let [open (last (steps r :pending))]]
+      (is (= (dec (:step r)) (:tick open)))
+      (is (nil? (:next-state-id open)))
+      (doseq [step (concat (steps r :baseline) (butlast (steps r :pending)))
+              [id slot] [[:state-id :state-index] [:next-state-id :next-state-index]]]
+        (is (some? (get step id)))
+        (is (= (get step slot) (grounding/state-index (get-in r [:grounding :registry]) (get step id))))))))
+
+(deftest an-option-ends-with-the-step-that-led-out-of-it
+  (doseq [deferred? [false true]
+          :let [opts (cond-> (assoc-in (hierarchy-runtime-opts) [:config :consolidation]
+                                       {:enabled? true :min-interval 10})
+                       deferred? (update :env update :step drop-next-state-id))
+                runs (vec (take 41 (iterate rt/step (rt/make-runtime opts))))
+                ;; as they were seen last, before they were saved or forgotten
+                steps (into {} (for [{:keys [consolidation]} runs
+                                     waiting (concat (:baseline consolidation) (:pending consolidation))
+                                     step (or (:steps waiting) [waiting])]
+                                 [(:tick step) step]))
+                ;; the hierarchy counts from one
+                ended (into {} (for [{:keys [kind tick duration option-kind]} (get-in (peek runs) [:hierarchy :events])
+                                     :when (#{:option-terminated :option-interrupted} kind)]
+                                 [(dec tick) [option-kind (when (= :option-terminated kind) duration)]]))]]
+    (testing (if deferred? "deferred" "immediate")
+      (is (= (range 40) (sort (keys steps))))
+      (is (< 5 (count (filter second (vals ended)))))
+      (is (some (comp nil? second) (vals ended)) "one was cut short")
+      (is (= ended (into {} (for [[tick {:keys [kind duration]}] steps :when (or duration (ended tick))]
+                              [tick [kind duration]]))))
+      (is (= (frequencies (map first (filter second (vals ended))))
+             (into {} (for [[[_ kind] {:keys [n]}] (get-in (peek runs) [:consolidation :wing-statistics])]
+                        [kind n])))))))
+
+(deftest an-option-is-saved-before-the-surprise-that-follows-it
+  (let [run (fn [deferred?]
+              (let [opts (-> (hierarchy-runtime-opts)
+                             (assoc-in [:config :regions-event-fn] (constantly {}))
+                             (update-in [:env :step]
+                                        (fn [step-fn]
+                                          (fn [env action]
+                                            ;; the first option ends with step 6
+                                            (cond-> (step-fn env action)
+                                              (= 7 (:step action)) (assoc :shock? true)))))
+                             (assoc-in [:config :consolidation] {:enabled? true :min-interval 1}))]
+                (vec (take 11 (iterate rt/step (rt/make-runtime
+                                                (cond-> opts
+                                                  deferred? (update :env update :step drop-next-state-id))))))))
+        bias (fn [r] (get-in r [:beliefs :action-model :prior-table :stay-bias]))
+        [told seen] (map run [false true])]
+    (is (some? (bias (told 7))))
+    (is (nil? (bias (seen 7))) "it shows only now that the option ended")
+    (doseq [i [8 9 10]]
+      (is (= (bias (told 7)) (bias (told i)) (bias (seen i))) i)
+      (is (empty? (get-in (seen i) [:consolidation :prior-evidence])) i)
+      (is (= 1 (get-in (seen i) [:consolidation :counters :consolidations])) i))))
+
 (deftest the-agent-notices-by-itself-that-it-is-in-another-frame
   (let [r (rng/make-rng 11)
         width (:n (:feature-space (two-room-opts {})))
