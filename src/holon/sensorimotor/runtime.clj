@@ -2426,7 +2426,8 @@
             :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
             :inference-model (get-in inference' [:learner :model])
             :shock? current-shock?
-            :regime-epoch (:regime-epoch (last (:pending consolidation')) 0)
+            :regime-epoch (:regime-epoch (or (:first-of-frame consolidation')
+                                             (last (:pending consolidation'))) 0)
             :options {:distill-rate (* (double (or (:habitual-distill-rate ecfg) 0.15))
                                        (hierarchy-runtime/learning-gain ecfg ctx5))
                       :min-confidence (:habitual-distill-min-confidence ecfg)

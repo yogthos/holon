@@ -4,6 +4,7 @@
             [clojure.walk :as walk]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
+            [holon.agent.consolidation :as consolidation]
             [holon.agent.credit :as credit]
             [holon.agent.decision :as decision]
             [holon.agent.episodic :as episodic]
@@ -3090,10 +3091,20 @@
           :let [opts (cond-> (assoc-in (hierarchy-runtime-opts) [:config :consolidation]
                                        {:enabled? true :min-interval 10})
                        deferred? (update :env update :step drop-next-state-id))
-                runs (vec (take 41 (iterate rt/step (rt/make-runtime opts))))
+                ;; after each step and at each saving, as a step can be closed,
+                ;; saved and forgotten all in one
+                states (atom [])
+                save consolidation/consolidate!
+                runs (with-redefs [consolidation/consolidate! (fn [components]
+                                                                (swap! states conj (:state components))
+                                                                (save components))]
+                       (vec (take 41 (iterate #(let [r (rt/step %)]
+                                                 (swap! states conj (:consolidation r))
+                                                 r)
+                                              (rt/make-runtime opts)))))
                 ;; as they were seen last, before they were saved or forgotten
-                steps (into {} (for [{:keys [consolidation]} runs
-                                     waiting (concat (:baseline consolidation) (:pending consolidation))
+                steps (into {} (for [{:keys [baseline pending]} @states
+                                     waiting (concat baseline pending)
                                      step (or (:steps waiting) [waiting])]
                                  [(:tick step) step]))
                 ;; the hierarchy counts from one
@@ -3132,6 +3143,27 @@
       (is (= (bias (told 7)) (bias (told i)) (bias (seen i))) i)
       (is (empty? (get-in (seen i) [:consolidation :prior-evidence])) i)
       (is (= 1 (get-in (seen i) [:consolidation :counters :consolidations])) i))))
+
+(deftest a-shock-is-handled-in-the-regime-of-the-present-step
+  ;; the agent sees a shock at step 3, and with that step the regime changes
+  (doseq [[quiet deferred? after] [[:idle true 5] [:frame-change false 4] [:frame-change true 5]]
+          :let [opts (-> (route-opts [:a :b :c :a :b :c :a :b]
+                                     {:deferred? deferred?
+                                      :consolidation (when (= :idle quiet) {:min-interval 1 :idle-interval 4})})
+                         (assoc-in [:config :hierarchy] (get-in (hierarchy-runtime-opts) [:config :hierarchy]))
+                         (cond-> (= :frame-change quiet)
+                           (assoc-in [:config :reference-frames-fn]
+                                     (fn [{:keys [step]}] [(if (< step after) :here :there)])))
+                         (update-in [:env :observe]
+                                    (fn [observe]
+                                      (fn [{:keys [t] :as env}]
+                                        (cond-> (observe env) (= 3 t) (assoc :shock? true))))))
+                {:keys [quiet-reason baseline pending]}
+                (:consolidation (rt/advance (rt/make-runtime opts) (inc after)))]]
+    (testing (str quiet (when deferred? " deferred"))
+      (is (= quiet quiet-reason))
+      (is (= [[after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
+          "nothing is left of what was before"))))
 
 (deftest the-agent-notices-by-itself-that-it-is-in-another-frame
   (let [r (rng/make-rng 11)
