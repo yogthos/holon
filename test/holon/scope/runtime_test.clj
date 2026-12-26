@@ -189,3 +189,36 @@
     (is (every? #(= {:strongest nil :residual nil} %) (take calm steps)))
     (is (some :strongest steps) "the change raised an alarm in the lattice")
     (is (= (map :strongest steps) (map :residual steps)))))
+
+(defn- alarms-after
+  "The alarms after each of the events, which are [sdr channel-values]."
+  [config events]
+  (second (reduce (fn [[r seen] [sdr y]]
+                    (let [[r _] (rt/observe! r (long-array sdr) (double-array y))]
+                      [r (conj seen (into {} (map (juxt :id :strength)) (rt/regime-alarms r)))]))
+                  [(rt/make-runtime {:n 128} (cfg config)) []] events)))
+
+(deftest alarms-cover-every-channel-and-tell-how-strong-they-are-now
+  (let [here (range 20)
+        there (range 40 60)
+        config (assoc quick-to-alarm :channels 2)
+        calm (repeat 14 [here [1.0 1.0]])
+        both (fn [strength] {"scope/c0" strength "scope/f0" strength})]
+    (testing "a change in any channel is an alarm"
+      (doseq [changed [[12.0 1.0] [1.0 12.0]]]
+        (is (= (both 0.85) (peek (alarms-after config (concat calm (repeat 2 [here changed]))))))))
+    (testing "the channel that changes most tells how strong"
+      (let [alarms (alarms-after config (concat calm (repeat 5 [here [12.0 1.0]]) (repeat 2 [here [12.0 12.0]])))]
+        (is (= 0.85 (get (alarms 15) "scope/f0") (get (alarms 20) "scope/f0")))
+        (is (> 0.6 (double (get (alarms 18) "scope/f0"))))))
+    (testing "it decays with every bin, whether the node is observed or not, and then is no alarm"
+      (doseq [now [[here [12.0 1.0]] [there [1.0 1.0]]]
+              :let [alarms (drop 15 (alarms-after config (concat calm (repeat 2 [here [12.0 1.0]]) (repeat 60 now))))
+                    left (fn [i] (Math/pow 0.85 (double (inc (long i)))))]]
+        (is (every? true? (map-indexed (fn [i alarms]
+                                         (if (< (double (left i)) 1.0e-3)
+                                           (= {} alarms)
+                                           (and (= #{"scope/c0" "scope/f0"} (set (keys alarms)))
+                                                (every? #(< (Math/abs (- (double (left i)) (double %))) 1.0e-12) (vals alarms)))))
+                                       alarms)))
+        (is (= {} (last alarms)))))))

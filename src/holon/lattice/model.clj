@@ -85,8 +85,9 @@
   learning is untouched) and :level-discount toward :cusum-level-discount
   (0.3); it decays by :cusum-decay (0.85) per active bin, drops to zero below
   1e-3, and skipped sparse bins decay lazily. regime-flag, regime-strength and
-  regime-active? expose the signal. :cusum-enabled false turns detection off,
-  leaving no regime arrays and unchanged learning."
+  regime-active? expose the signal, and a strength is told as of the model's
+  last bin even if the node was skipped. :cusum-enabled false turns detection
+  off, leaving no regime arrays and unchanged learning."
   (:require [augur.math :as m]
             [augur.calibrate :as ac]
             [holon.lattice.calibrate :as hcal]
@@ -1178,16 +1179,25 @@
       (doseq [[id arr] obs]
         (aset ys (long (index id)) arr)))))
 
+(defn- lapsed-strength
+  "What `bin` finds of a regime strength that was last updated in bin `last`:
+  it decays for every bin between them."
+  ^double [^double strength ^long last ^long bin ^double cusum-decay]
+  (if (and (>= last 0) (> bin (inc last)))
+    (* strength (Math/pow cusum-decay (double (- bin (inc last)))))
+    strength))
+
+(defn- noticeable
+  "A regime strength, or 0.0 if it is too small to matter."
+  ^double [^double strength]
+  (if (< strength 1.0e-3) 0.0 strength))
+
 (defn- decay-regime-node!
   [node ^long bin ^long C ^double cusum-decay]
   (let [^doubles rs (:regime-strength node)
         ^longs lasts (:regime-last node)]
     (dotimes [c C]
-      (let [last (aget lasts c)]
-        (when (and (>= last 0) (> bin (inc last)))
-          (aset rs c (* (aget rs c)
-                        (Math/pow cusum-decay
-                                  (double (- bin (inc last)))))))))))
+      (aset rs c (lapsed-strength (aget rs c) (aget lasts c) bin cusum-decay)))))
 
 (defn- observe-decay-regimes!
   ([model active-idxs bin]
@@ -1555,9 +1565,8 @@
         ^doubles rs (:regime-strength node)
         ^longs lasts (:regime-last node)]
     (dotimes [c C]
-      (let [v (* cusum-decay (aget rs c))]
-        (aset rs c (if (< v 1.0e-3) 0.0 v))
-        (aset lasts c bin)))))
+      (aset rs c (noticeable (* cusum-decay (aget rs c))))
+      (aset lasts c bin))))
 
 (defn- observe-refresh-all!
   ([model active-idxs opts]
@@ -2320,14 +2329,39 @@
       (aget ^longs flags c)
       -1)))
 
+(defn- strength-now
+  "Regime strength of channel `c` of `node` as the next bin of the model finds
+  it. The array has it as of the last bin the node was observed in."
+  ^double [model node ^long c]
+  (let [strength (aget ^doubles (:regime-strength node) c)]
+    (if (pos? strength)
+      (noticeable
+       (lapsed-strength strength
+                        (if-let [lasts (:regime-last node)] (aget ^longs lasts c) -1)
+                        (inc (long (:bin model -1)))
+                        (double (:cusum-decay (:config model) (:cusum-decay defaults)))))
+      0.0)))
+
 (defn regime-strength
   "Current decaying regime adaptation strength for node `id` channel `c`
   in [0,1], or 0.0 when disabled/not adapting."
   ^double [model id ^long c]
   (let [nd (get (:nodes model) ((:index model) id))]
-    (if-let [rs (:regime-strength nd)]
-      (aget ^doubles rs c)
+    (if (:regime-strength nd)
+      (strength-now model nd c)
       0.0)))
+
+(defn strongest-regime
+  "Current regime adaptation strength of `node` in the channel where it is
+  strongest, in [0,1], or 0.0 when disabled/not adapting."
+  ^double [model node]
+  (if-let [rs (:regime-strength node)]
+    (let [C (alength ^doubles rs)]
+      (loop [c 0 most 0.0]
+        (if (< c C)
+          (recur (inc c) (max most (strength-now model node c)))
+          most)))
+    0.0))
 
 (defn regime-active?
   "True when node `id` channel `c` has been observed in a regime window and

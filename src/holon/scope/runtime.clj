@@ -134,8 +134,10 @@
      (assoc rt :model model))))
 
 (defn regime-alarms
-  "Return active node regime flags of a runtime, or of a lattice model as such,
-  as {:id :strength} maps, sorted by strength."
+  "The nodes of a runtime, or of a lattice model as such, that adapt to a
+  change of regime in any channel, as {:id :strength} maps, strongest first.
+  The strength is that of the channel that changed most, as much as is left of
+  it after the last bin; a change that has decayed is no alarm."
   [runtime]
   (let [model (:model runtime runtime)
         nodes (if (map? (:nodes model))
@@ -144,15 +146,9 @@
     (vec
      (sort-by (fn [alarm] [(- (double (:strength alarm))) (str (:id alarm))])
               (keep (fn [node]
-                      (let [flag (if (seq (:regime-flag node))
-                                   (aget ^longs (:regime-flag node) 0)
-                                   0)
-                            strength (if (seq (:regime-strength node))
-                                       (aget ^doubles (:regime-strength node) 0)
-                                       0.0)]
-                        (when (or (pos? (long flag)) (pos? (double strength)))
-                          {:id (:id node)
-                           :strength (Math/abs (double strength))})))
+                      (let [strength (lat/strongest-regime model node)]
+                        (when (pos? strength)
+                          {:id (:id node) :strength strength})))
                     nodes)))))
 
 (defn observe!

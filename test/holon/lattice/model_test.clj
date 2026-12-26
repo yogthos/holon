@@ -714,14 +714,32 @@
                            (lat/observe! md t {"a" (cusum-obs 1.0)} {:active ["a"]}))
                          m-alarm
                          (range (inc t-alarm) (+ t-alarm 61)))
+          ;; read before b is observed again: both models share its arrays
+          skipped (double (lat/regime-strength m-skip "b" 0))
           m-back (lat/observe! m-skip (+ t-alarm 61)
                                {"a" (cusum-obs 1.0) "b" (cusum-obs 1.0)}
                                {:active ["a" "b"]})]
-      (is (= 0.0 (double (lat/regime-strength m-skip "b" 0)))
+      (is (= 0.0 skipped)
           "skipped bins decay b's regime strength, not hold it forever")
       (is (= 0.0 (double (lat/regime-strength m-back "b" 0)))
           "b reactivates with no stale adaptation strength")
       (is (not (lat/regime-active? m-back "b" 0))))))
+
+(deftest regime-strength-of-a-skipped-node-is-what-its-next-bin-starts-from
+  (let [seen (double-array [1.0 1.0])
+        m0 (lat/observe! (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]}
+                                     (cfg {:channels 2 :cusum-enabled true}))
+                         0 {"a" seen "b" seen})
+        ^doubles strength (:regime-strength (lat/node m0 "b"))
+        _ (do (aset strength 0 0.8) (aset strength 1 0.0012))
+        told (fn [m] (mapv #(lat/regime-strength m "b" %) [0 1]))]
+    (is (= [0.8 0.0012] (told m0)))
+    (let [m (reduce (fn [m t] (lat/observe! m t {"a" seen} {:active ["a"]})) m0 (range 1 4))
+          after-three (told m)]
+      (is (= [true false] (mapv #(lat/regime-active? m "b" %) [0 1])) "too little to matter is none")
+      (is (= [0.8 0.0012] (vec strength)) "reading it does not change the node")
+      (#'lat/observe-decay-regimes! m [((:index m) "b")] 4)
+      (is (= [(aget strength 0) 0.0] after-three)))))
 
 (deftest cusum-config-validation
   (doseq [bad [{:cusum-warmup -1} {:cusum-warmup 1.5}
