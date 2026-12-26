@@ -85,15 +85,16 @@
 
 (deftest a-pattern-finds-the-scope-that-was-made-for-it-again
   (testing "of any size, and rather than an older scope of the same pattern"
-    (doseq [alpha [0.05 0.1 0.2 0.3]]
+    (doseq [growth [nil {:growth-mode :scale-preserving}]
+            alpha [0.05 0.1 0.2 0.3]]
       (is (= [] (vec (for [size (range 65)
                            :let [bits (long-array (range size))
                                  [sc _] (scope/observe! (scope/make-scope {:n 64 :alpha alpha}) bits)
-                                 [sc made] (scope/force-observe! sc bits)
+                                 [sc made] (scope/force-observe! sc bits growth)
                                  paths (paths-of sc (repeat 6 bits))]
                            :when (not= (repeat 6 (:path made)) paths)]
                        [size paths])))
-          (str "smoothing " alpha))))
+          (str "smoothing " alpha " " growth))))
   (testing "when nothing is active, which is not the same as anything else"
     (let [nothing (long-array 0)
           something (long-array (range 20))]
@@ -102,6 +103,42 @@
   (testing "when some of its bits lie beyond the width of the scope"
     (is (= [[0 0] [0 0] [0 0]]
            (paths-of (scope/make-scope {:n 64}) (repeat 3 (long-array (range 56 76))))))))
+
+(deftest a-scale-preserving-scope-is-found-by-the-pattern-it-was-grown-for
+  (let [one (long-array (range 16))
+        other (long-array (concat (range 12) (range 16 20)))
+        merged (reduce (fn [sc bits] (first (scope/observe! sc bits)))
+                       (scope/make-scope {:n 64}) (take 40 (cycle [one other])))
+        [sc grown] (scope/force-observe! (scope/restore-scope merged) one
+                                         {:growth-mode :scale-preserving})
+        after (fn [patterns] (paths-of (scope/restore-scope sc) patterns))]
+    (is (= [1 1] [(scope/coarse-count merged) (scope/fine-count merged)])
+        "one scope held both patterns")
+    (is (= [1 1] (:path grown)))
+    (is (= (repeat 6 [1 1]) (after (repeat 6 one))))
+    (is (= (take 12 (cycle [[0 0] [1 1]])) (after (take 12 (cycle [other one]))))
+        "the pattern it was not grown for stays in the older scope")
+    (testing "its weights and mass are those of the older scope once that has seen the pattern"
+      (let [[seen _] (scope/observe! (scope/restore-scope merged) one)]
+        (doseq [level [:fine :coarse]
+                :let [centroid (fn [sc id]
+                                 [(vec ^doubles (nth (get-in sc [level :centroids]) id))
+                                  (aget ^doubles (get-in sc [level :mass]) id)])]]
+          (is (= (centroid seen 0) (centroid sc 1)) (str level))
+          (is (= (centroid merged 0) (centroid sc 0)) (str level " older scope")))))))
+
+(deftest a-pattern-that-no-scope-knows-gets-a-scope-of-itself
+  (let [known (long-array (range 20))]
+    (doseq [[what pattern] [["nothing in common" (range 30 50)]
+                            ["known to the coarse level only" (concat (range 12) (range 30 38))]]
+            :let [pattern (long-array pattern)
+                  [sc _] (scope/observe! (scope/make-scope {:n 64}) known)
+                  [sc grown] (scope/force-observe! sc pattern {:growth-mode :scale-preserving})]]
+      (testing what
+        (is (= [1 1] (:path grown)))
+        (is (= (mapv #(if (some #{%} pattern) 1.0 0.0) (range 64))
+               (vec ^doubles (nth (:centroids (:fine sc)) 1))))
+        (is (= [[1 1] [0 0] [1 1]] (paths-of sc [pattern known pattern])))))))
 
 (deftest duplicate-bits-match-deduped-input-and-stay-bounded
   (let [sc0 (scope/make-scope {:n 64 :fine-threshold 0.99 :coarse-threshold 0.99

@@ -242,31 +242,22 @@
        {:id id :similarity similarity :created? true}])))
 
 (defn- split-replace-centroid
-  "Overwrite freshly added centroid `id` with an alpha-scaled clone of
-  centroid `src` in both :centroids and :flat."
-  [level id src opts]
-  (let [^doubles source (nth (:centroids level) (long src))
-        ^doubles dst (nth (:centroids level) (long id))
-        ^doubles flat (:flat level)
-        cap (long (:cap level))
-        n (long (:n level))
-        alpha (growth/split-scale (double (or (:scale-base opts) 1.0))
-                                  (long (or (:k opts) 1))
-                                  (max 1 (dec (long (:count level)))))]
-    (dotimes [b n]
-      (let [v (* alpha (aget source b))]
-        (aset dst b v)
-        (aset flat (+ (* b cap) (long id)) v)))
-    (let [^doubles mass (:mass level)]
-      (aset mass (long id) (* alpha (aget mass (long src)))))
-    [level alpha]))
+  "Overwrite freshly added centroid `id` with a clone of centroid `src` that has
+  also seen `bits`. Its weights and mass stay at the scale of the patterns they
+  are matched with."
+  [level id src bits]
+  (let [^doubles mass (:mass level)]
+    (store-centroid-region (:flat level) (long (:cap level)) (long (:n level))
+                           (long id) (nth (:centroids level) (long src)))
+    (aset mass (long id) (aget mass (long src)))
+    (update-centroid! level (long id) bits)))
 
 (defn- force-level
   "Allocate a new centroid for `bits` regardless of threshold (unless at
   capacity, in which case fold into the nearest). Used on persistent surprise
-  growth. With opts :growth-mode :scale-preserving, replace the fresh centroid
-  with a scaled clone of the nearest existing centroid."
-  [{:keys [^long n :alpha :centroids :max] :as level} ^longs bits opts]
+  growth. With opts :growth-mode :scale-preserving, a level that knows the
+  pattern gets a clone of the centroid nearest to it instead of a fresh one."
+  [{:keys [^long n :threshold :alpha :centroids :max] :as level} ^longs bits opts]
   (let [nc (long (:count level))
         ^doubles flat (:flat level)
         cap (long (:cap level))
@@ -288,10 +279,12 @@
             info {:id nc :similarity (if (neg? best-sim) 0.0 best-sim)
                   :created? true :capped? false}]
         (if (and (= :scale-preserving (:growth-mode opts))
-                 (pos? nc) (>= best-id 0))
-          (let [[level'' alpha] (split-replace-centroid level' nc best-id opts)]
-            [level'' (assoc info :growth-mode :scale-preserving
-                            :split-alpha alpha :cloned-from best-id)])
+                 (>= best-id 0) (>= best-sim (double threshold)))
+          [(split-replace-centroid level' nc best-id bits)
+           (assoc info :growth-mode :scale-preserving :cloned-from best-id
+                  :split-alpha (growth/split-scale
+                                (double (or (:scale-base opts) 1.0))
+                                (long (or (:k opts) 1)) nc))]
           [level' info])))))
 
 (defn- finish-observe
@@ -310,9 +303,12 @@
 (defn force-observe!
   "Like observe!, but allocates fresh fine and coarse centroids on surprise
   growth even if the SDR is above the similarity threshold. Returns
-  [scope' result] with the same shape as observe!. Optional opts
-  :growth-mode :scale-preserving clones and rescales the nearest existing
-  centroid instead of initializing from bits."
+  [scope' result] with the same shape as observe!. With opts :growth-mode
+  :scale-preserving a level that knows the pattern starts the new centroid as a
+  clone of the nearest one, which then learns the pattern. The result has the
+  scale for what the clones put out (growth/split-scale) under :split-alpha
+  (fine) and :split-alphas; it is nil for a level that did not know the pattern
+  and took the bits as they are."
   ([scope bits] (force-observe! scope bits nil))
   ([{:keys [fine coarse] :as scope} bits opts]
    (let [^longs bits (normalize-bits bits)

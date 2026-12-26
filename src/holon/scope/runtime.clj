@@ -104,9 +104,9 @@
 
 (defn force-grow!
   "Force a fresh fine/coarse scope pair for `sdr` (surprise growth), creating
-  and linking its lattice nodes. Optional opts :growth-mode :fresh (default)
-  or :scale-preserving clones and rescales the nearest existing centroid via
-  holon.growth/split-scale. Returns [runtime' info]."
+  and linking its lattice nodes. Optional opts :growth-mode is :fresh (default)
+  or :scale-preserving, which clones the scopes that know `sdr` already (see
+  scope/force-observe!). Returns [runtime' info]."
   ([rt sdr] (force-grow! rt sdr nil))
   ([{:keys [scope] :as rt} sdr opts]
    (validate-growth-opts! opts)

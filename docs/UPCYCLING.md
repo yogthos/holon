@@ -34,10 +34,16 @@ deterministic behavior and validation failures.
 
 - `holon.scope.runtime/force-grow!` accepts `{:growth-mode :scale-preserving}`.
   On surprise growth `holon.scope.discover/force-observe!` clones the nearest
-  existing centroid at each level and rescales it by `split-scale` using the
-  pre-growth level count `N`, `S=1, k=1` (overridable with `:scale-base` and
-  `:k`). Existing centroids, prior scope paths and existing lattice node state
-  are unchanged.
+  existing centroid at each level that knows the pattern, which means it is as
+  similar as the threshold of the level asks for. A level that does not know the
+  pattern gets a fresh centroid from the input bits. The clone keeps the weights
+  and mass of its source, because matching compares them with the size of the
+  input, and then learns the pattern like any centroid that is assigned one. So
+  the next time the pattern goes to the clone and not to its source.
+  `split-scale` for the pre-growth level count `N`, `S=1, k=1` (overridable with
+  `:scale-base` and `:k`) is returned as `:split-alpha`; it is a scale for
+  outputs and nothing in the scope is multiplied by it. Existing centroids and
+  existing lattice node state are unchanged.
 - `holon.model.unified/make-unified` accepts `:growth-mode :fresh` (default,
   existing behavior) or `:scale-preserving`, passed through on controller
   growth events.
@@ -52,5 +58,6 @@ deterministic behavior and validation failures.
 - Runtime wiring is currently at scope/lattice surprise growth. Readout,
   habitual head and GLA expert copies use the pure helper semantics in tests;
   they have no existing runtime growth trigger to attach to yet.
-- Scope centroid splitting scales stored centroid mass; it preserves existing
-  cluster paths but does not create independent learned sub-experts.
+- Scope centroid splitting does not create independent learned sub-experts: the
+  lattice nodes of the clones start without the history of their source. Other
+  patterns of the source go to whichever of the two centroids is closer.
