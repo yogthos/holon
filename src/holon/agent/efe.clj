@@ -294,7 +294,7 @@
                 :parameter-novelty :outcome-novelty :transition-novelty
                 :outcome-novelty-weight :transition-novelty-weight :cost :efe :total-efe
                 :expected-duration :duration-discount :duration-cost
-                :top-down :state-prior-scalar :anti-dwell]))
+                :top-down :state-prior-scalar :anti-dwell :map-term]))
 
 (defn- trace-entry [st dur?]
   (cond-> {:action (:action st) :terms (:terms st)
