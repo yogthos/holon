@@ -599,14 +599,6 @@
         s (asking state) at (fn [id at p open] (let [nats (- (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (arrived guess look (arriving s guess [id at] look))))]
     (vec (cons (at [:new 0] o new open) (for [[id [ats p]] each to ats] (at id to p nil))))))
 
-(defn- doubted
-  "The state with how much doubt is due by now, among rooms and among things."
-  [{:keys [best rooms things] :as state}]
-  (let [tables (fn [level] (mapcat (comp vals :table) (vals (:frames level)))) of-rooms (fn [to rows] (for [[row outs] rows] [outs #(usually state to row %)]))
-        things (doubting things (for [rows (tables things) [row outs] rows] [outs #(anywhere state row %)]))
-        rooms (doubting rooms (concat (mapcat #(of-rooms (fn [_ [_ id]] (into-filed state rooms id)) (resolved rooms %)) (tables rooms)) (mapcat (fn [[place rows]] (of-rooms (fn [row out] (get-in best [:said [place row out]])) rows)) (:rows best))))]
-    (-> state (assoc :things things :rooms rooms) (update :before merge (select-keys things [:doubts :news])))))
-
 ;; ----------------------------------------------------------------------- steps
 
 (defn- of-things [state] {:cost (constantly (in-things state)) :entry {}})
@@ -638,12 +630,22 @@
                      [(put-in rooms [visit k] id shift piece) (assoc ids frame (if (= id :new) (:next rooms) id))]))
                  [rooms {}] (map-indexed vector pieces))))
 
+(defn- doubted
+  "The state with how much doubt is due by now, among rooms and among things. The
+  guesses are weighed again by that."
+  [{:keys [best rooms things] :as state}]
+  (let [tables (fn [level] (mapcat (comp vals :table) (vals (:frames level)))) of-rooms (fn [to rows] (for [[row outs] rows] [outs #(usually state to row %)]))
+        things (doubting things (for [rows (tables things) [row outs] rows] [outs #(anywhere state row %)]))
+        rooms (doubting rooms (concat (mapcat #(of-rooms (fn [_ [_ id]] (into-filed state rooms id)) (resolved rooms %)) (tables rooms)) (mapcat (fn [[place rows]] (of-rooms (fn [row out] (get-in best [:said [place row out]])) rows)) (:rows best))))
+        state (-> state (assoc :things things :rooms rooms) (update :before merge (select-keys things [:doubts :news])))]
+    (noted (assoc state :guesses (likeliest (weighed state (:guesses state)))))))
+
 (defn- ended
   "Files the visit that is over, and asks again about all others."
   [{:keys [visit] :as state}]
   (if-not (:best state)
     state
-    (let [state (doubted state) state (noted (assoc state :guesses (likeliest (weighed state (:guesses state))))) {:keys [pieces] :as best} (:best state) things (:things state) filed-as (kept (:rooms state) visit best) where (:where filed-as)
+    (let [state (doubted state) {:keys [pieces] :as best} (:best state) things (:things state) filed-as (kept (:rooms state) visit best) where (:where filed-as)
           ;; what each place was filed as, which is no proof for the visit it comes from
           key-of (fn [[v k] at] (if (= v visit) (let [[frame _ shift] (pieces k)] [frame (on at shift)]) (let [[id shift] (where [v k])] [id (on at shift)])))
           nats (memoize (fn [key rows] (standing-cost state things key rows)))
@@ -670,7 +672,7 @@
         state (-> state (update :surprise + (- (evidence now) (if on? (evidence (:guesses state)) 0.0))) (assoc :guesses (likeliest now)) (update :steps #(if on? (inc (long %)) 0)) (cond-> (not on?) (assoc :again 1)) noted)]
     ;; twice as much is known as when that was asked last
     (if (< (long (:steps state)) (long (:again state))) state
-        (noted (assoc (doubted state) :again (* 2 (max 1 (long (:steps state)))) :guesses (likeliest (weighed state (:guesses state))))))))
+        (doubted (assoc state :again (* 2 (max 1 (long (:steps state)))))))))
 
 (defn- lived
   "All that was sensed gone through again, had the signals moved like this from
