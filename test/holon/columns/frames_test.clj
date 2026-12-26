@@ -166,7 +166,7 @@
   "A guess at a place of a room, that got there by a way from `from`."
   [from cost]
   (let [here [[:new 0] [0.0 0.0]] row [7 :e] out [:to [:new 0] [0.0 0.0]]]
-    {:frame [:new 0] :at [0.0 0.0] :last {here 7} :sizes {[:new 0] 2} :places {[:new 0] #{[0.0 0.0] from}} :cost cost :prior 1.0 :nats {}
+    {:frame [:new 0] :at [0.0 0.0] :last {here 7} :sizes {[:new 0] 2} :places {[:new 0] #{[0.0 0.0] from}} :cost cost :prior 1.0
      :rows {[[:new 0] from] {row {out 1}}} :pieces [[[:new 0] {from {row {[:to 1 [0.0 0.0]] 1}}} nil] [[:new 0] {} nil]] :said {[[[:new 0] from] row out] 0.5}}))
 
 (def ^:private likeliest @#'models/likeliest)
