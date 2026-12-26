@@ -17,10 +17,10 @@
   Each rule makes the simpler one of its words out of the other. Where two can be
   used on a word, what comes of that is a rule as well if it is not the same (Knuth
   and Bendix). That may never end, so each question has a `budget`: each signal that
-  is read takes one of it, and what it does not reach is `:unknown`. Where all signals
-  can be undone, in any order, there is no need for that. There a word leads as far as
-  the sum of its signals does, and that is the grid of the frame (`grid`). No other
-  coordinates are known.
+  is read takes one of it, also those on the way to where something has to be shown, and
+  what it does not reach is `:unknown`. Where all signals can be undone, in any order,
+  there is no need for that. There a word leads as far as the sum of its signals does,
+  and that is the grid of the frame (`grid`). No other coordinates are known.
 
   A ruleset is a value. A change makes the next `:version` and looks only at what it
   touches. All that follows knows by `:from` which rules it rests on, by what they
@@ -119,41 +119,45 @@
 (defn- holds?
   "Whether a rule holds at a place, as far as `shows` tells what is shown there and
   on the way, {word looks it may be}. nil if that does not tell. `here` makes the
-  place out of a way from there."
+  place out of a way from there. That is only asked if something is shown: finding a
+  place asks for rules as well, and those would ask for it again without end."
   [where shows here]
-  (reduce (fn [so-far [way guard]]
-            (let [seen (get shows (here way))]
-              (cond (nil? seen) nil (every? guard seen) so-far (not-any? guard seen) (reduced false) :else nil)))
-          true where))
+  (if (empty? shows) (when (empty? where) true)
+      (reduce (fn [so-far [way guard]]
+                (let [seen (get shows (here way))]
+                  (cond (nil? seen) nil (every? guard seen) so-far (not-any? guard seen) (reduced false) :else nil)))
+              true where)))
 
 (declare worked-on)
 
 (defn- usable
-  "The shortest rule that can be used at the end of a word, and whether there may be
-  one of which that is not known: [rewrite open?]."
-  [{:keys [index shows] :as known} out]
-  (loop [node index i (count out) open? false]
-    (let [here (fn [way] (:out (worked-on (dissoc known :shows) (into (subvec out 0 i) way) 100)))
+  "The shortest rule that can be used at the end of a word, whether there may be one
+  of which that is not known, and what is `left` of the budget: [rewrite open? left].
+  To find the place where something has to be shown takes as much as to go there."
+  [{:keys [index shows] :as known} out left]
+  (loop [node index i (count out) open? false left left]
+    (let [left' (volatile! left)
+          here (fn [way] (if (empty? way) (subvec out 0 i) (let [{:keys [out left]} (worked-on (dissoc known :shows) (into (subvec out 0 i) way) @left')] (vreset! left' left) out)))
           [hit open?] (reduce (fn [[_ open?] {:keys [where] :as rewrite}] (let [holds? (holds? where shows here)] (if holds? (reduced [rewrite open?]) [nil (or open? (nil? holds?))]))) [nil open?] (:rewrites node))
           node (when (and (nil? hit) (pos? i)) (get-in node [:next (nth out (dec i))]))]
-      (if node (recur node (dec i) open?) [hit open?]))))
+      (if node (recur node (dec i) open? @left') [hit open? @left']))))
 
 (defn- worked-on
   "A word as simple as the rules make it, `:out`, by which `:steps`, which rules that
   rests on, `:from`, and what is `:left` of the budget. It is `:open?` if the budget
-  did not do, or if it is not known whether a rule may be used."
+  did not do, `:short?`, or if it is not known whether a rule may be used."
   [{:keys [parts normal shows] :as known} word budget]
   (or (some-> (get normal [shows word]) (assoc :left budget :open? false))
       (loop [out [] in (seq word) from #{} steps [] open? false left (long budget)]
         (cond (nil? in) {:out out :from from :steps steps :open? open? :left left}
-              (<= left 0) {:out (into out in) :from from :steps steps :open? true :left 0}
+              (<= left 0) {:out (into out in) :from from :steps steps :open? true :short? true :left 0}
               :else
               (let [signal (first in) left (dec left) {:keys [grid signals] :as part} (when-not (run? signal) (get parts signal))]
                 (if grid
                   (let [before (when (run? (peek out)) (peek out)) more? (= signals (second before)) at (if more? (peek before) (origin grid)) at (or (step grid at signal) at)
                         word (conj (if more? (:word (meta before)) []) signal) out (if more? (pop out) out)]
                     (recur (if (every? zero? at) out (conj out (with-meta [::run signals at] {:word word}))) (next in) (into from (:from part)) steps open? left))
-                  (let [out (conj out signal) [{gone :left made :right by :from :as rewrite} may-be?] (usable known out) open? (or open? may-be?)]
+                  (let [out (conj out signal) [{gone :left made :right by :from :as rewrite} may-be? left] (usable known out left) open? (or open? may-be?)]
                     (if (nil? rewrite) (recur out (next in) from steps open? left)
                         (let [at (- (count out) (count gone))] (recur (subvec out 0 at) (seq (concat made (next in))) (into from by) (conj steps {:at at :left gone :right made :from by}) open? left))))))))))
 
@@ -168,12 +172,15 @@
 (defn- begins-in "Where a word has another one in it." [word part] (filter #(= part (subvec word % (+ (long %) (count part)))) (range (inc (- (count word) (count part))))))
 
 (defn- overlaps
-  "The words where one rule can be used and another one that begins further on in it
-  as well: [[made by the first, by the second, what has to be shown where] ..]."
-  [{left :left right :right where :where} {left' :left right' :right where' :where}]
+  "The words where one rule can be used and another one that begins in it as well:
+  [[made by the first, by the second, what has to be shown where] ..]. The other one
+  may go on after it, or be all within it. That is so if it does not hold in all the
+  places where the first one does, else it would have made that one simpler."
+  [{left :left right :right where :where :as rule} {left' :left right' :right where' :where :as other}]
   (let [n (count left) n' (count left')]
-    (for [i (range 1 n) :let [k (- n i)] :when (and (< k n') (= (subvec left i) (subvec left' 0 k)))]
-      [(into right (subvec left' k)) (into (subvec left 0 i) right') (merge-with set/intersection where (update-keys where' #(into (subvec left 0 i) %)))])))
+    (for [i (range n) :let [k (min n' (- n i)) before (subvec left 0 i)]
+          :when (and (= (subvec left i (+ i k)) (subvec left' 0 k)) (or (pos? i) (and (= k n') (not (identical? rule other)))))]
+      [(into right (subvec left' k)) (-> before (into right') (into (subvec left (+ i k)))) (merge-with set/intersection where (update-keys where' #(into before %)))])))
 
 (defn- indexed "Rewrites by their left sides, read from the end." [index {:keys [left] :as rewrite}] (update-in index (concat (mapcat #(vector :next %) (rseq left)) [:rewrites]) (fnil conj []) rewrite))
 
@@ -202,7 +209,7 @@
   did it, `:by`. nil in place of the ruleset if the budget does not do."
   [known {:keys [left right where from] :as rule} budget]
   (let [seen (assoc known :shows where) u (worked-on seen left budget) v (worked-on seen right (:left u)) by (into (:from u) (:from v)) less (:left v)]
-    (if (zero? (long less)) [nil 0]
+    (if (or (:short? u) (:short? v)) [nil 0]
         (let [more (rewrite (:out u) (:out v) where (into from by)) known (if (= [left right] [(:out u) (:out v)]) known (update known :covered conj (assoc rule :by by)))]
           [(if more (added known more) known) less]))))
 
@@ -221,7 +228,7 @@
             (let [both (into (:from (rewrites a)) (:from (rewrites b)))
                   [more from less] (reduce (fn [[known from left] [u v where]]
                                              (let [known (update known :asked inc) seen (assoc known :shows where) u (worked-on seen u (dec (long left))) v (worked-on seen v (:left u)) from (into from (concat (:from u) (:from v)))]
-                                               (if (zero? (long (:left v))) (reduced [nil from 0])
+                                               (if (or (:short? u) (:short? v)) (reduced [nil from 0])
                                                    [(if-let [more (rewrite (:out u) (:out v) where (into both from))] (update known :waiting conj more) known) from (:left v)])))
                                            [known both left] (overlaps (rewrites a) (rewrites b)))]
               (if more (recur (-> more (update :pending disj pair) (assoc-in [:joined pair] from)) (dec (long less))) known))))))

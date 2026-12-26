@@ -2,7 +2,8 @@
   "What follows from the rules of a frame, whatever its signals are and whatever it
   stands for. Which rules hold is not asked here."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frame-rules :as rules]))
+            [holon.columns.frame-rules :as rules]
+            [holon.rng :as rng]))
 
 (def ^:private plenty 3000)
 (defn- rule "Two words that lead to the same place, called by themselves." [left right & [guard]] {:guard (or guard :all) :left left :right right :provenance #{[left right]}})
@@ -137,6 +138,56 @@
   (let [known (rules/ruleset :here [(rule [:a :b] [:c] #{1}) (rule [:b :d] [:f] #{2})] plenty) ask (fn [shown] (same? (rules/seen-from known shown) [:c :d] [:a :f]))]
     (is (= [true false false :unknown :unknown] (map ask [{[] #{1} [:a] #{2}} {[] #{1} [:a] #{3}} {[] #{2} [:a] #{2}} {[] #{1}} {}])))))
 
+;; Two rules may both be used on one word though they do not hold in all the same places. What follows holds where both do
+
+(deftest what-follows-from-a-rule-within-another-is-known-where-both-hold
+  ;; which side is the simpler one goes by the names, so the first is asked with others as well. The second rule is used `at` a way from where the first one is
+  (doseq [[what broad narrow at u v] [["at its beginning" [[:x :b] []] [[:x] [:a]] [] [:a :b] []] ["at its beginning, by other names" [[:a :b] []] [[:a] [:x]] [] [:x :b] []]
+                                      ["in the middle" [[:b :x :c] []] [[:x] [:a]] [:b] [:b :a :c] []] ["at its end" [[:b :x] [:c]] [[:x] [:a]] [:b] [:b :a] [:c]] ["all of it" [[:x :b] [:c]] [[:x :b] [:d]] [] [:d] [:c]]]
+          rules (let [[a b :as both] [(rule (first broad) (second broad) #{1 2}) (rule (first narrow) (second narrow) #{1 3})]] [both [b a]])
+          :let [with (fn [budget] (reduce #(rules/with-rule %1 %2 budget) (rules/ruleset :here) rules)) seen (fn [known here there] (rules/seen-from known (if (= [] at) {[] (if (= here there) #{here} #{})} {[] #{here} at #{there}}))) told #(select-keys (rules/normalize % u plenty) [:word :complete?])]]
+    (testing (str what ", " (:left (first rules)) " first")
+      (is (true? (same? (seen (with plenty) 1 1) u v)) "both hold")
+      (is (= {:word v :complete? true} (told (seen (with plenty) 1 1))))
+      (is (false? (:complete? (told (seen (with 0) 1 1)))) "that was not looked at yet")
+      (is (false? (same? (if (= [] at) (seen (with plenty) 2 2) (seen (with plenty) 1 2)) u v)) "only the first one holds"))))
+
+(deftest a-condition-on-where-the-rule-itself-leads-is-no-circle
+  ;; What holds at a place depends on what is shown there, and which place that is on what holds. b leads back from where 1 is shown, and a undoes b where
+  ;; 2 is shown. So if b leads from the one to the other, a does so too: to know that a and b lead to one place one has to know what is shown there
+  (doseq [[what all] {"on itself" [(rule [:b :b] [] #{1}) (rule [:b :a] [] #{2})] "on each other" [(rule [:b :b] [] #{1}) (rule [:b :a] [] #{2}) (rule [:a :a] [] #{1}) (rule [:a :b] [] #{2})]}]
+    (testing what
+      (let [ask (fn [shown budget] (rules/equivalent? (rules/seen-from (rules/ruleset :here all budget) shown) [:a] [:b] budget))]
+        (is (true? (ask {[] #{1} [:b] #{2}} plenty)))
+        (is (not (true? (ask {[] #{1} [:b] #{1}} plenty))) "nothing says so if 1 is shown there")
+        (is (= [:unknown :unknown :unknown] (map #(ask % plenty) [{} {[] #{1}} {[] #{1} [:b] #{1 2}}])) "what is shown is not known")
+        (let [told (map (partial ask {[] #{1} [:b] #{2}}) (range 0 400 3))] (is (= [:unknown true] (distinct told)) "the more there is to spend the more is known, and it is never denied")))
+      (is (false? (:complete? (rules/normalize (rules/ruleset :here all plenty) [:b :b :a] plenty))) "and it does not say that this is all"))))
+
+(defn- one-place
+  "Which words lead to the same place, the slow way: {word simplest one} for all these
+  words, by going on until nothing more is said. nil if a place would show two things."
+  [rules shown all]
+  (let [simpler @#'rules/simpler signals (distinct (keep peek all)) root (fn [of w] (let [to (of w)] (if (= to w) w (recur of to)))) join (fn [of u v] (if (and (of u) (of v)) (let [[a b] (sort simpler [(root of u) (root of v)])] (assoc of b a)) of))]
+    (loop [of (zipmap all all)]
+      (let [looks (reduce (fn [looks [way look]] (update looks (root of way) (fnil conj #{}) look)) {} shown)
+            more (reduce (fn [of w] (let [at (root of w) here (looks at) of (reduce (fn [of signal] (join of (conj w signal) (conj at signal))) of signals)]
+                                      (reduce (fn [of {:keys [guard left right]}] (if (or (= :all guard) (and here (every? guard here))) (join of (into w left) (into w right)) of)) of rules))) of all)]
+        (cond (some #(< 1 (count %)) (vals looks)) nil (= more of) (into {} (map (fn [w] [w (root of w)])) all) :else (recur more))))))
+
+(deftest what-is-so-is-never-denied
+  ;; two or three rules by chance, each only where some looks are shown, and what is shown at the first places. Asked with much to spend and with little
+  (let [asked (for [seed (range 120)
+                    :let [r (rng/make-rng seed) pick (fn [some] (nth some (rng/next-int! r (count some)))) by-chance (fn [least more] (vec (repeatedly (+ least (rng/next-int! r more)) #(pick [:a :b :c]))))
+                          all (vec (for [_ (range (+ 2 (rng/next-int! r 2))) :let [u (by-chance 1 3) v (by-chance 0 3) guard (pick [:all #{1} #{1 2} #{2} #{1 3}])] :when (not= u v)] (rule u v guard)))
+                          shown (into {} (map (fn [way] [way (pick [1 2 3])])) [[] [:a] [:b] [:c]]) so (one-place all shown (words [:a :b :c] 5))]
+                    :when so :let [seen (fn [budget] (rules/seen-from (rules/ruleset :here all budget) (update-vals shown hash-set))) much (seen plenty) little (rng/next-int! r 40) less (seen little)]
+                    u (words [:a :b :c] 2) v (words [:a :b :c] 2) :when (and (not= u v) (= (so u) (so v)))]
+                [(rules/equivalent? much u v 300) (rules/equivalent? less u v little) seed u v])]
+    (println "  asked of" (count asked) "that are the same:" (frequencies (map first asked)) "and with little to spend" (frequencies (map second asked)))
+    (is (= [] (filter (fn [[much less]] (or (false? much) (false? less))) asked)))
+    (is (< (* 0.85 (count asked)) (count (filter (comp true? first) asked))) "and most of it is known")))
+
 ;; -------------------------------------------- what is not known is not denied
 
 (deftest what-could-not-be-looked-at-is-unknown
@@ -156,6 +207,21 @@
     (let [known (of [[[:a :b :a] [:b :a :b]]] 200)]
       (is (true? (rules/equivalent? known [:a :b :a :a] [:b :b :a :b] 200)))
       (is (= :unknown (rules/equivalent? known [:a] [:b] 200))))))
+
+(deftest a-budget-that-just-does-is-enough
+  (testing "for a rule of four signals"
+    (let [with (fn [budget] (rules/ruleset :here [(rule [:c :b :c] [:b])] budget))]
+      (is (= [1 1 1 1 0 0] (map (comp count :waiting with) (range 6))))
+      (is (= [[:c :b :c] [:b]] (map #(word (with %) [:c :b :c]) [3 4])))))
+  (testing "for a rule that may hold there or not: that is not known, but it was read to the end"
+    (let [with (fn [budget] (rules/ruleset :here [(rule [:e :e] [] #{1}) (rule [:e :e :b] [:c])] budget))]
+      (is (= [1 0] (map (comp count :waiting with) [5 6])))
+      (is (= :unknown (rules/equivalent? (with 6) [:c] [:b] 100)))))
+  (testing "for what follows from two rules"
+    ;; that no rule meets itself is seen first and takes 1, then c d = a f takes 1 and its 4 signals, and once more 1 and 4 to be taken in
+    (let [known (rules/ruleset :here [(rule [:a :b] [:c]) (rule [:b :d] [:f])] 6)]
+      (is (= [[4 0] [3 0] [3 0] [2 1] [2 1] [2 0]] (map #(let [{:keys [pending waiting]} (rules/completed known %)] [(count (filter (fn [[_ a b]] (and (< a 2) (< b 2))) pending)) (count waiting)]) [0 1 5 6 10 11])))
+      (is (= [:unknown true] (map #(rules/equivalent? known [:c :d] [:a :f] %) [10 11]))))))
 
 (deftest what-follows-is-the-same-in-whatever-order-the-rules-came
   (let [pairs [[[:a :a] []] [[:b :b] []] [[:a :b :a :b :a :b] []] [[:c :a] [:a :c]]] all (words [:a :b :c] 4) told (fn [known] (mapv #(select-keys (rules/normalize known % plenty) [:word :complete?]) all))]
