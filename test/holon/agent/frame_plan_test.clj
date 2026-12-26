@@ -148,13 +148,18 @@
                         [i (get-in (fp/outlook outcomes (assoc-in c [:places 0 :next :north] 1) model opts {:north 0})
                                    [:actions 0 :step :terms :total-efe])]))
         ;; every path of eight actions; what comes later is at most 0.5^8 of it
-        best (fn best [k depth]
+        best (fn best [price k depth]
                (if (zero? depth) 0.0
-                   (reduce min (for [to (vals (get-in places [k :next]))]
-                                 (+ (cost to) (* 0.5 (best to (dec depth))))))))
+                   (reduce min (for [[a to] (get-in places [k :next])]
+                                 (+ (price a 0.0) (cost to) (* 0.5 (best price to (dec depth))))))))
         largest (reduce max (map #(Math/abs (double %)) (vals cost)))]
     (is (= 4 (count actions)))
-    (is (<= (Math/abs (- here (best 0 8))) (* largest 2.0 (Math/pow 0.5 8))))))
+    (is (<= (Math/abs (- here (best {} 0 8))) (* largest 2.0 (Math/pow 0.5 8))))
+    (testing "also if actions have a price"
+      (let [opts (assoc opts :costs {0 1.0 2 0.3} :intrinsic-bonus [0.0 0.2 0.0 0.0])
+            {:keys [here]} (fp/outlook outcomes {:here {0 1.0} :places places} model opts (zipmap names (range)))]
+        (is (<= (Math/abs (- here (best {:north 1.0 :south -0.2 :east 0.3} 0 8)))
+                (* (+ 1.0 largest) 2.0 (Math/pow 0.5 8))))))))
 
 (deftest a-need-sends-an-agent-that-turns-too
   ;; food looks like nothing else, from any side
@@ -337,9 +342,48 @@
     {:method method :efes (mapv efes [0 1]) :chosen ([:left :right] chosen)
      :ahead (mapv #(get-in outlook [:actions % :ahead]) [0 1])}))
 
+(def fork
+  "To the left all that is left to do is to go right again and again, and the
+  other way round."
+  {0 {:sensed [0] :next {:left 1 :right 2}}
+   1 {:sensed [1] :next {:right 1}}
+   2 {:sensed [2] :next {:left 2}}})
+
 (def open-fork
   "Anything can be done anywhere."
   (update-vals {0 [1 2] 1 [1 1] 2 [2 2]} (fn [[left right]] {:sensed [0] :next {:left left :right right}})))
+
+(defn- twice
+  "The same map two times over, and an agent that can not tell which it is on."
+  [places opts]
+  (weigh (into {} (for [twin [:a :b] [k entry] places]
+                    [[twin k] (update entry :next update-vals #(vector twin %))]))
+         (assoc opts :here {[:a 0] 0.5 [:b 0] 0.5})))
+
+(deftest an-action-costs-the-same-whenever-it-is-taken
+  (testing "one dear step now is better than one after the other later"
+    ;; for ever at 1: (2 + 1.0986122887) / (1 - 0.6) = 7.7465307217, at 2: 1.0986122887 / 0.4 = 2.7465307217
+    ;; left  1.0986122887 + 0.6 * 7.7465307217, right 2 + 1.0986122887 + 0.6 * 2.7465307217
+    (doseq [opts [{:costs {1 2.0}} {:costs [0.0 4.0] :cost-weight 0.5}]
+            :let [{:keys [efes chosen]} (weigh fork opts)]]
+      (is (every? true? (map close? [5.7465307217 4.7465307217] efes)) efes)
+      (is (= :right chosen))))
+  (testing "and what is worth something by itself is so on every step"
+    ;; for ever at 1: (1.0986122887 - 0.5) / 0.4 = 1.4965307217
+    ;; left  1.0986122887 + 0.6 * 1.4965307217, right 1.0986122887 - 0.5 + 0.6 * 2.7465307217
+    (doseq [opts [{:intrinsic-bonus {1 0.5}} {:intrinsic-bonus [0.0 0.25] :intrinsic-weight 2.0}]
+            :let [{:keys [efes chosen]} (weigh fork opts)]]
+      (is (every? true? (map close? [1.9965307217 2.2465307217] efes)) efes)
+      (is (= :left chosen))))
+  (testing "also for an agent that does not know where it is"
+    ;; the cheaper one is taken from then on: (1 + 1.0986122887) / 0.4 = 5.2465307217
+    ;; left 1 + 1.0986122887 + 0.6 * 5.2465307217, right one more
+    (doseq [on [weigh twice] :let [{:keys [efes]} (on open-fork {:costs {0 1.0 1 2.0}})]]
+      (is (every? true? (map close? [5.2465307217 6.2465307217] efes)) efes)))
+  (testing "and off the map"
+    ;; 1 + 1.0986122887 on every step, wherever that is
+    (let [{:keys [efes]} (weigh (assoc-in open-fork [0 :next :left] :unmapped) {:costs 1.0})]
+      (is (every? true? (map close? [5.2465307217 5.2465307217] efes)) efes))))
 
 (deftest without-a-future-only-the-step-itself-counts
   (let [{:keys [efes ahead chosen]} (weigh open-fork {:gamma 0.0 :costs {1 2.0}})]
