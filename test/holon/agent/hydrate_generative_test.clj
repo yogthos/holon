@@ -763,10 +763,10 @@
   (doseq [[name {:keys [lift floors use] :as world}] worlds kind [:memory :sqlite]]
     (testing (str name " " kind)
       (let [state (begun world lift)
-            here (place world lift)
+            [here there] (map (partial place world) [lift (first floors)])
             {:keys [moment]} (:payload (first (rows world (led lift (first floors)))))
             option {:tick 1000 :level 1 :kind :option-terminated :option use :duration 4
-                    :to-micro here}]
+                    :state-id here :to-micro there}]
         (doseq [event [option (assoc option :payload {:moment moment})]
                 :let [[{:keys [ep-id state-id action-or-option]} :as entries]
                       (stored kind [event] here)
