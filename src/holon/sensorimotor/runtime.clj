@@ -1508,14 +1508,14 @@
 (defn- write-primitive-events!
   "Keep the steps just completed as episodes, if they are worth it: what was
   sensed where, what the agent did, and what came of it. `events` are
-  {:transition :sensed :result}: the transition with the names of its states,
-  what was known when the agent acted, and what came of it."
+  {:tick :transition :sensed :result}: when it was, the transition with the names
+  of its states, what was known when the agent acted, and what came of it."
   [ecfg ctx events]
   (when-let [episodic-store (and (learning? ecfg) (:episodic-store ecfg))]
     (let [registry (get-in ctx [:grounding :registry])
           live #(when (some? %) (if registry (grounding/canonical-id registry %) %))
           model (get-in ctx [:beliefs :action-model])]
-      (doseq [{:keys [transition sensed result]} events
+      (doseq [{:keys [tick transition sensed result]} events
               :let [{:keys [state action state-id next-state-id outcome]} transition
                     from (live state-id) to (live next-state-id)]
               :when (some? from)]
@@ -1524,7 +1524,7 @@
          (merge
           sensed
           (select-keys result [:reward :damage :failure? :need-deltas :shock? :surprise])
-          {:level 0 :state-id from :action action :action-or-option action
+          {:level 0 :tick tick :state-id from :action action :action-or-option action
            :outcome outcome
            ;; not yet counted: the models learn from this step afterwards
            :first-attempt? (zero? (double (transition-hot-count model state action)))
@@ -2248,8 +2248,7 @@
                      (and grounding' (learning? ecfg))
                      (update :outcome-sizes grounding/observe-outcome-sizes
                              (:outcome-schema grounding') deltas))
-        sensed {:tick memory-tick :start-tick memory-tick
-                :active-columns (vec (or (get-in ctx4b [:observation-packet :emission-bits])
+        sensed {:active-columns (vec (or (get-in ctx4b [:observation-packet :emission-bits])
                                          (:features ctx4b) []))
                 :frame (:spacetime-frame ctx4b)}
         pending-grounding' (when defer-active?
@@ -2333,12 +2332,14 @@
         _ (write-primitive-events!
            ecfg ctx5
            (cond-> []
-             close (conj {:transition (:transition close)
+             close (conj {:tick (dec memory-tick)
+                          :transition (:transition close)
                           :sensed (:sensed closed-pending)
                           :result (assoc closed-pending
                                          :need-deltas (:deltas closed-pending)
                                          :surprise activation-burst)})
-             current-tr (conj {:transition (merge (:last-grounded grounding') current-tr)
+             current-tr (conj {:tick memory-tick
+                               :transition (merge (:last-grounded grounding') current-tr)
                                :sensed sensed
                                :result {:reward reward :need-deltas deltas
                                         :damage (double (or (:damage env-result) 0.0))

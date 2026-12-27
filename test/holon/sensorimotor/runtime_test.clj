@@ -2628,6 +2628,20 @@
       (is (= [12 15 18] (drop-while #(< % 10) kept))
           "whether it came with the result, with the look, or in a region"))))
 
+(deftest a-step-is-dated-by-the-clock-of-the-store-it-is-kept-in
+  (doseq [deferred? [false true]]
+    (let [store (episodic/memory-episodic-store)
+          opts (-> (hierarchy-runtime-opts)
+                   (update-in [:env :step]
+                              (fn [act] (fn [env action] (assoc (act env action) :damage 0.5))))
+                   (cond-> deferred? (update :env update :step drop-next-state-id)))
+          r (rt/advance (rt/make-runtime opts) 5)]
+      (episodic/append-event! store {:level 0 :state-id 0 :action 0 :damage 0.5 :tick 500})
+      (rt/advance (rt/attach-episodic-store r store) 3)
+      (is (= (if deferred? [500 500 501 502] [500 501 502 503])
+             (sort (map :end-tick (store/query-episodes store {:level 0}))))
+          "also the step that waited for the next look when the store was attached"))))
+
 (deftest another-run-is-recalled-by-looks-not-by-name
   (let [recall (var-get #'rt/recognized-entries)
         entry (fn [id name by cue act]
