@@ -138,8 +138,9 @@ What stays and has to be moved to the new core:
 - `sensorimotor.runtime` and its tests, step by step as in
   `docs/superpowers/specs/2026-12-27-runtime-on-places-map.md` (Task 10).
 - `test/holon/sensorimotor/cutover_transitions.clj`, `cutover_folding.clj`,
-  `cutover_goals.clj` and `test/holon/agent/cutover_planning.clj`: the cases
-  stay, their paths through the old model go (PG-2, Task 10).
+  `cutover_goals.clj`, `cutover_places.clj` and
+  `test/holon/agent/cutover_planning.clj`: the cases stay, their paths through
+  the old model go (PG-2, Task 10).
 - `bench.learning` with its option `:frames?` (Task 10), `bench.objects` with
   its only engine, `"models"` (Task 11).
 - `frames_test` and `chances_test`, which take their worlds from `links_test`
