@@ -41,8 +41,8 @@
 ;;   depends on that. In algebra the old one is further off.
 ;; 6 the new one takes two to five times as long to learn from a moment and ten times as long to decide.
 ;;
-;; WHAT CAME OF IT with the seeds 31 to 35 and the engine at 038e6ed, 200 tours, with 128 moments if not told otherwise (seed 31
-;; comes out the same at 7d80cd6):
+;; WHAT CAME OF IT with the seeds 31 to 35 and the engine at ad3c1c1, 200 tours, with 128 moments if not told otherwise. With the
+;; engine at 038e6ed all tours were the same, and so were all but two of the 1050 choices. Only the times were others:
 ;; 1 the new one arrived on all 200, the old one on 192. Without slips the ways of the new one are longer than the shortest ones
 ;;   by 2 in a hundred in rooms and by 3 in algebra, and those of the old one by 6 and by 23. With 96 moments the new one arrived
 ;;   on 199 and the old one on 174. There the ways of the new one are longer by 22 and by 25, those of the old one by 11 and 52.
@@ -50,10 +50,11 @@
 ;; 3 so it is. Of what was said to come with 0.98 on average, 0.80 came by the old one in algebra and 0.95 by the new one. In
 ;;   rooms it was 0.88 and 0.97.
 ;; 4 so it is.
-;; 5 not for the new one where each place has a look of its own, there its scores are off by 0.1 to 0.2. Else they are by 0.7 to
+;; 5 not for the new one where each place has a look of its own, there its scores are off by 0.1 to 0.2. Else they are by 0.8 to
 ;;   5.8, and those of the old one by 1.8 to 9.4.
-;; 6 two to eight times as long to learn, and four to twenty times to decide. The longest moment takes 8 to 33 seconds. That is
-;;   when it goes through all again.
+;; 6 two to ten times as long to learn, and three to fifteen times to decide, 0.12 s for 0.02. The longest moment takes 8 to 57
+;;   seconds. That is when it goes through all again.
+;; Left out was 0.0 to 0.2 on `ring`, `slip-ring` and `residues`, and 0.5 to 0.8 on the others.
 ;; Where one of them does badly:
 ;; - `why tiles 31 96 0`: four looks for eleven places. The new one has held 2 or 3 places for the 12 since it went through all
 ;;   again at 64, and expects the goal next to [0 1] with 0.78. It takes 14 steps for 4. At 128 it holds all 12. A wrong map stays

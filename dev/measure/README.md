@@ -5,6 +5,7 @@ Tools for the work on #146 and #164, not part of the engine.
 ```sh
 dev/measure/run.sh x 72                                  # one check
 xargs -P3 -L1 dev/measure/run.sh < dev/measure/all.jobs   # all, about 1.5 hours on 4 cores
+xargs -P2 -L1 dev/measure/run.sh < dev/measure/cutover.jobs   # the two planners in 80 runs, under an hour
 ```
 
 Not more than 3 at a time on 4 cores, or checks run into their time limit.
@@ -19,7 +20,7 @@ Not more than 3 at a time on 4 cores, or checks run into their time limit.
 | `o CASE SEED` | objects benchmark |
 | `b SEED` | signs in turn: what is believed when an episode begins |
 | `r SEED` | recognition over 200 tries: steps and how often right |
-| `c WORLD SEED` | the old planner against the new one, a line in `target/measure/frame_cutover-COMMIT.edn`. `c check` checks the measures |
+| `c WORLD SEED [MOMENTS]` | the old planner against the new one, a line in `target/measure/frame_cutover-COMMIT.edn`. `c check` checks the measures |
 
 To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the top):
 
