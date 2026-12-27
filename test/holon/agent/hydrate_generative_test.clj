@@ -730,13 +730,15 @@
             likelier (fn [place]
                        (mapv #(cond-> % (= place (:place %)) (update :weight * 1.1)) belief))
             kept (rows world any?)
-            share (quot 32 (count (distinct (keep :place belief))))
-            of (fn [rows] (update-vals (select-keys (group-by :state-id rows) places) count))
+            may-be (set (keep :place belief))
+            of (fn [rows] (frequencies (filter may-be (map :state-id rows))))
+            share (quot 32 (count may-be))
             [entries again] (map #(peek (asked kind kept [(likelier %)])) places)
             {:keys [place-priors feature-overlay]} (recalled state entries)]
         (is (= places (map (comp :place best likelier) places)))
-        (is (= (update-vals (of kept) #(min share %)) (of entries))
-            "either has as much of it as there is, up to its share")
+        (is (every? (fn [[place n]] (<= (min share n) (get (of entries) place 0))) (of kept))
+            "each has as much of it as there is, up to its share")
+        (is (= (min 32 (reduce + (vals (of kept)))) (count entries)) "and no room is left")
         (is (= (set (map :ep-id entries)) (set (map :ep-id again)))
             "whichever is thought to be likelier")
         (is (every? pos? (map #(get place-priors % 0.0) places)))
@@ -756,7 +758,12 @@
             [certain unsure sure] (map from (asked kind kept [(take 1 split) split one]))]
         (is (= {one 32} certain sure))
         (is (= {one 16 other 16} unsure)
-            "also if the working context was full of the other before")))))
+            "also if the working context was full of the other before")
+        (testing "and what one place leaves is for the others"
+          (is (= {one 29 other 3}
+                 (from (peek (asked kind (concat (at other 3 0) (at one 40 1000)) [split])))))
+          (is (= {one 3 other 29}
+                 (from (peek (asked kind (concat (at one 3 0) (at other 40 1000)) [split]))))))))))
 
 (deftest what-more-than-one-step-did-is-not-taken-for-what-a-signal-did
   ;; an option may be called like a signal, also like the one that was given last in it

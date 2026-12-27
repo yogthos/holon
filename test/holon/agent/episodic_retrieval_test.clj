@@ -184,11 +184,13 @@
   (doseq [[domain place] {"rooms" (fn [i] [(quot i 8) (mod i 8)]) "algebra" (fn [i] [i])}]
     (testing domain
       (is (= (zipmap (map place (range 8 40)) (repeat 1))
-             (recalled-of (for [i (range 40)]
+             (recalled-of (for [i (range 40) act (range 20)]
                             ;; the likelier it is, the longer ago the agent was there
-                            (assoc (episode (str i) cell-far (- 40 i) 1 [0]) :state-id (place i)))
+                            (assoc (episode (str i " " act) cell-far (- 40 i) 1 [0])
+                                   :state-id (place i) :action-or-option act))
                           (for [i (range 40)]
-                            {:place (place i) :weight (/ (inc i) 820.0)})))))))
+                            {:place (place i) :weight (/ (inc i) 820.0)})))
+          "each of them, however much there is of the others"))))
 
 (deftest where-the-agent-may-be-comes-before-what-is-only-near
   (doseq [[domain [one other near]] {"rooms" [[0 0] [2 1] [1 0]] "algebra" [[2] [4] [3]]}]

@@ -17,16 +17,12 @@
     (select-keys frame [:cell-id :cell-p1 :cell-p2 :layout-epoch :regime-epoch])))
 
 (defn- places-asked
-  "How many episodes of each place are asked for where the agent may be by the :belief of a
-  request, {place share}. Each has as many as any other, however likely it is, or what is
-  recalled would speak for the place that was asked for most. If there are too many places
-  the likeliest are asked for. Nil without a belief."
+  "Where the agent may be by the :belief of a request, the likeliest places first and no more
+  than there is room for. Nil without a belief."
   [{:keys [belief]}]
   (let [likely (update-vals (dissoc (group-by :place belief) nil)
-                            #(reduce + 0.0 (map :weight %)))
-        places (take max-loaded (map key (sort-by (juxt (comp - val) (comp str key)) likely)))]
-    (when (seq places)
-      (zipmap places (repeat (quot max-loaded (count places)))))))
+                            #(reduce + 0.0 (map :weight %)))]
+    (seq (take max-loaded (map key (sort-by (juxt (comp - val) (comp str key)) likely))))))
 
 (defn- request-signature [request]
   (let [places (places-asked request)]
@@ -35,7 +31,7 @@
              :active-basin (:active-basin request)
              :active-option (:active-option request)
              :regime-epoch (:regime-epoch request)}
-      places (assoc :places (set (keys places))))))
+      places (assoc :places (set places)))))
 
 (defn- frames-for-query [request]
   (vec (distinct (keep #(when % (merge (frame-signature %)
@@ -93,8 +89,10 @@
   (let [common {:until-tick (long (:tick request 0)) :limit max-loaded}]
     (concat
      (if-let [places (places-asked request)]
-       (for [[place share] places]
-         (assoc common :state-id place :limit share))
+       ;; not so many of one that nothing can be asked for the others
+       (let [limit (min max-loaded (quot max-scanned (count places)))]
+         (for [place places]
+           (assoc common :state-id place :limit limit)))
        (when (some? (:state-id request))
          (for [id (cons (:state-id request) (:folded-ids request))]
            (assoc common :state-id id))))
@@ -230,15 +228,17 @@
                      {} rows)]
     (into [] (keep (fn [[k d row]] (when (= d (best k)) row))) rows)))
 
-(defn- by-share
-  "The rows in their order, but first those of the places that were asked for, and
-  of each no more than its share."
+(defn- by-turns
+  "The rows in their order, but first those of the places that were asked for. If there is
+  not room for all, one of each is taken in turn. So none has more than another that has any
+  left, however likely it is, or what is recalled would speak for the place that was asked
+  for most."
   [request rows]
   (if-let [places (places-asked request)]
-    (let [{asked true others false} (group-by #(contains? places (:state-id %)) rows)
-          kept (into #{} (mapcat (fn [[place rows]] (take (places place) rows)))
-                     (group-by :state-id asked))]
-      (concat (filter kept asked) others))
+    (let [of (group-by :state-id rows)
+          turns (for [place places turn (map-indexed vector (of place))] turn)
+          kept (into #{} (comp (take max-loaded) (map (comp :ep-id peek))) (sort-by first turns))]
+      (concat (filter (comp kept :ep-id) rows) (remove (comp (set places) :state-id) rows)))
     rows))
 
 (defn- trigger-type [state entries request]
@@ -305,7 +305,7 @@
                                                        (or (contains? candidate-by-id (:ep-id row))
                                                            (contains? pinned-set (:ep-id row))))
                                                      (:entries state))))))
-        entries (vec (take max-loaded (by-share request (closest-evidence
+        entries (vec (take max-loaded (by-turns request (closest-evidence
                                                          request (concat pinned remaining)))))
         entries (vec (remove #(expired? request pinned-ids %) entries))
         tick (long (:tick request 0))
