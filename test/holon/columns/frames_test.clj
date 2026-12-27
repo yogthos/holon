@@ -148,7 +148,7 @@
   by the rules of the four signals of `walk`."
   [walked]
   (let [looks (zipmap (distinct (map second walked)) (range))]
-    (@#'models/lived (assoc models/nothing :looks {:looks (update-vals (zipmap (range (count looks)) (range)) vector)} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal at (looks at)]) walked)) [(ruled/by-moves walk)] true)))
+    (@#'models/lived (assoc models/nothing :senses {:look {:looks (update-vals (zipmap (range (count looks)) (range)) vector)}} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal {:look at} {:look (looks at)}]) walked)) [(ruled/by-moves walk)] true)))
 
 (deftest a-way-may-lead-to-a-place-not-seen-yet
   ;; into another room by one way, and back by a second one to a place of the

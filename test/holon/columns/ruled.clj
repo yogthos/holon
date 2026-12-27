@@ -4,7 +4,6 @@
   (:require [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
             [holon.columns.grid-compiler :as compiler]
-            [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]))
 
 (def links-only (topology/by-rules nil))
