@@ -1,0 +1,186 @@
+(ns holon.columns.generative-test
+  "What the agent foretells is what it learns by: a look is as likely as the engine
+  takes it to be once it comes. And a place is called by the moment when the agent was
+  there first, whatever was found out about its frame since."
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
+            [holon.columns.frames :as frames]
+            [holon.columns.frame-topology :as topology]
+            [holon.columns.looks :as looks]
+            [holon.columns.ruled :as ruled]
+            [holon.columns.walks :as walks]
+            [holon.rng :as rng]))
+
+;; ---------------------------------------------------------------- two domains
+
+;; In each some places look the same, one signal leads from one frame into another, and
+;; at one place the same signal only changes what is seen there, and changes it back.
+
+(def ^:private house
+  "Two rooms with stairs from [1 1] to [0 2], and a lamp at [0 1] of the first. Two of its places are bare."
+  (let [rooms [(set (for [x (range 3) y (range 2)] [x y])) (set (for [x (range 2) y (range 3)] [x y]))] moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}]
+    {:from {:in 0 :at [0 0] :on 0} :signals [:a :b :c :d :e]
+     :see (fn [{:keys [in at on]}] (case [in at] [0 [0 1]] [:lamp on] ([0 [0 0]] [0 [2 1]]) :bare [in at]))
+     :leads (fn [{:keys [in at] :as w} signal]
+              (if (= :e signal)
+                (case [in at] [0 [0 1]] (update w :on #(- 1 %)) [0 [1 1]] (assoc w :in 1 :at [0 2]) [1 [0 2]] (assoc w :in 0 :at [1 1]) w)
+                (let [to (mapv + at (moves signal))] (if ((rooms in) to) (assoc w :at to) w))))}))
+
+(def ^:private numbers
+  "Numbers from 0 to 4, of which only the square modulo 6 is seen, so that 2 looks like
+  4. 3 may be written in two ways. From 1 it goes to the powers of 2, by their exponents:
+  there the same signals do something else to what is seen."
+  {:from {:in :numbers :at 0 :on 0} :signals [:next :before :other]
+   :see (fn [{:keys [in at on]}] (cond (= in :powers) [:power at] (= 3 at) [:three on] :else [:square (mod (* at at) 6)]))
+   :leads (fn [{:keys [in at] :as w} signal]
+            (case signal
+              :next (assoc w :at (min (inc at) (if (= in :powers) 2 4)))
+              :before (assoc w :at (max (dec at) 0))
+              :other (case [in at] [:numbers 3] (update w :on #(- 1 %)) [:numbers 1] (assoc w :in :powers :at 0) [:powers 0] (assoc w :in :numbers :at 1) w)))})
+
+(def ^:private worlds {"rooms" house "algebra" numbers})
+
+(defn- sensed [{:keys [see]} w] (walks/pattern (see w)))
+(defn- at "A place of a world, whatever it shows now." [w] (dissoc w :on))
+(defn- lived "The states along a walk, one for each moment." [world state walk]
+  (vec (rest (reductions (fn [state [signal w]] (frames/observe state signal (sensed world w))) state walk))))
+(defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-6))
+
+;; ------------------------------------------------------- one mechanic for both
+
+(defn- likely
+  "How likely a look is by some hypotheses, and how much is left open: [named open].
+  Looks that a hypothesis does not name share what it has for `:other`."
+  [hypotheses all look]
+  (reduce (fn [[named open] {:keys [place weight features]}]
+            (let [shown (:look features {}) by-it (or (get shown look) (/ (get shown :other 0.0) (inc (count (remove shown all)))))]
+              (if place [(+ named (* weight by-it)) open] [named (+ open weight)])))
+          [0.0 0.0] hypotheses))
+
+(deftest what-is-foretold-is-what-it-costs-when-it-comes
+  (doseq [[name {:keys [signals] :as world}] worlds]
+    (testing name
+      (let [walk (walks/wandered world 2 90) states (mapv #(assoc % :next-fit 1000000 :again 1000000) (lived world frames/nothing walk)) ; only what the step itself costs is asked
+            asked (for [moment (range 5 91 17) signal signals :let [state (states moment) all (keys (:looks (:looks state)))]]
+                    (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
+                      [hypotheses (for [look (conj (vec all) :never-met) ; that is asked before it is a look, once it is one there is one more
+                                        :let [comes (Math/exp (if (= :never-met look) (- (peek (peek (:log (@#'frames/logged state signal {} {:look look})))))
+                                                                  (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (:looks state) look)}} {})))) [named open] (likely hypotheses all look)]]
+                                    [moment signal look named comes open])]))]
+        (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
+        (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal look foretold costs left-open]")
+        (is (< (reduce max (map (comp peek first second) (take-last (count signals) asked))) 0.05) "in the end next to nothing is left open")))))
+
+(deftest all-that-may-come-adds-up-to-one-in-thought-too
+  ;; also where something is shown that was never met
+  (doseq [[name {:keys [signals] :as world}] worlds]
+    (let [state (peek (lived world frames/nothing (walks/wandered world 2 40))) ahead (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {})))
+          new-there (keep (fn [{:keys [place features] :as h}] (when (and place (get-in features [:look :other])) (assoc h :weight 1.0 :features {:look {:other 1.0}}))) (mapcat #(ahead (frames/place-belief state) %) signals))]
+      (is (seq new-there))
+      (is (= [] (take 3 (for [h new-there signal signals :let [all (reduce + (map :weight (ahead [h] signal)))] :when (not (close? 1.0 all))] [(:place h) signal all]))) name))))
+
+(deftest what-came-last-is-what-it-foretold
+  ;; the same over the whole walk, one after the other: all that was sensed is as likely as all that was foretold
+  (doseq [[name world] worlds]
+    (testing name
+      (let [walk (walks/wandered world 3 60)
+            [state sum] (reduce (fn [[state sum] [signal w]] (let [{:keys [state log-likelihood]} (frames/observe-transition state {:signal signal :shows {:look (sensed world w)}} {})] [state (+ sum log-likelihood)]))
+                                [(assoc frames/nothing :next-fit 1000000) 0.0] walk)]
+        (is (close? (- sum) (:surprise state)))
+        (is (= (dissoc (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) :looks) (dissoc state :looks)) "to observe is to observe a transition")))))
+
+(deftest what-is-not-learned-from-yet-is-not-left-out-silently
+  (doseq [[name {:keys [from] :as world}] worlds more [{:shows {:look (sensed world from)} :outcome {:reward 1}} {:shows {:look (sensed world from)} :agent {:look [1]}} {:shows {}} {:signal :a}]]
+    (is (thrown? Exception (frames/observe-transition frames/nothing more {})) (str name " " (pr-str more)))))
+
+(deftest a-budget-of-guesses-holds-for-that-step
+  (doseq [[name {:keys [from signals leads] :as world}] worlds of [[:look] [:look :sign]]]
+    (testing (str name " " of)
+      (let [r (rng/make-rng 5) tell (fn [signal w] {:signal signal :shows (cond-> {:look (sensed world w)} (next of) (assoc :sign (sensed world from)))})
+            [state w] (reduce (fn [[state w] _] (let [signal (nth signals (rng/next-int! r (count signals))) w (leads w signal)] [(:state (frames/observe-transition state (tell signal w) {})) w])) [(:state (frames/observe-transition frames/nothing (tell nil from) {})) from] (range 12))
+            signal (first signals) step (fn [state budget] (:state (frames/observe-transition state (tell signal (leads w signal)) budget))) all (fn [state] (map (comp count :guesses) (cons state (:others state))))]
+        (is (< 2 (apply max (all (step state {})))) "there is something to leave out")
+        (is (every? #(<= % 2) (all (step state {:guesses 2}))))
+        (is (= (:most state) (:most (step state {:guesses 2}))) "and is given up again after it")))))
+
+;; --------------------------------------------------------- what a place is called
+
+(deftest a-place-is-called-by-when-the-agent-was-there-first
+  ;; walks after which the map is complete, so that it can be compared with the world
+  (doseq [[name world] worlds seed ({"rooms" [1 3] "algebra" [1 2]} name)]
+    (testing (str name " " seed)
+      (let [walk (walks/wandered world seed 220) states (lived world frames/nothing walk) state (peek states) places (mapv (comp at second) walk) n (count walk)
+            first-at (reduce-kv (fn [m moment place] (if (m place) m (assoc m place moment))) {} places) first-in (reduce-kv (fn [m moment {:keys [in]}] (if (m in) m (assoc m in moment))) {} places)
+            called (mapv (fn [{:keys [in] :as place}] [(first-in in) (first-at place)]) places) names (fn [state] (mapv #(frames/place-ref state %) (range n)))]
+        (is (= called (names state)) "in the end each place has one name, and it is that of the first moment there")
+        (testing "whatever was called something once the frames were known"
+          (doseq [then (range 150 n 23) :let [moments (range (inc then))]]
+            (is (= (map called moments) (map #(frames/place-ref state (frames/place-ref (states then) %)) moments)) then)))
+        (testing "nothing but what was sensed goes into a name"
+          (is (= called (names (edn/read-string (pr-str state)))) "a state that was written down and read again")
+          (is (= called (names (@#'frames/ended state))) "a visit that is over")
+          (is (= called (names (peek (lived world (assoc state :visit 0 :moments [] :log [] :guesses [] :best nil :trail [] :memory (:memory frames/nothing) :before (:before frames/nothing)) walk)))) "all of it gone through again, with the rules known"))))))
+
+(def ^:private with-rules
+  "Frames whose rules are known, and of which a part was seen: rooms by their grid, and
+  letters that are written one after the other and taken off again, last one first, so
+  that no coordinates tell where a signal leads."
+  {"rooms" {:rules (ruled/by-moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}) :from [0 0] :leads (fn [at signal] (mapv + at ({:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]} signal)))
+            :seen (take 24 (cycle [:a :c :b :d])) :ways [[:c :c] [:a :c :c :b] [:c :a :c :b]] :there [2 0]}
+   "algebra" {:rules (topology/by-rules nil [{:left [:x :off] :right []} {:left [:y :off] :right []}] 1000) :from [] :leads (fn [at signal] (if (= :off signal) (pop at) (conj at signal)))
+              :seen (take 24 (cycle [:x :y :off :off :y :off])) :ways [[:x :x] [:x :y :off :x] [:y :off :x :x]] :there [:x :x]}})
+
+(deftest a-place-where-it-never-was-is-called-by-the-way-there
+  (doseq [[name {:keys [rules from leads seen ways there]}] with-rules]
+    (testing name
+      (let [walk (fn [[state at] signals] (reduce (fn [[state at] signal] (let [to (leads at signal)] [(frames/observe state signal (walks/pattern to)) to])) [state at] signals))
+            used-to (assoc (ruled/known-to rules) :usual (zipmap (distinct (apply concat ways)) (repeat {:step 100 :same 1}))) ; that signals lead on
+            [state at :as now] (walk [(frames/observe used-to nil (walks/pattern from)) from] seen)
+            likeliest (fn [state signals] (:place (apply max-key :weight (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {}))) (frames/place-belief state) signals)))) names (map (partial likeliest state) ways)]
+        (is (every? #(= there (reduce leads at %)) ways))
+        (is (= 1 (count (distinct names))) "one name, whichever way it is reached")
+        (is (vector? (peek (first names))) "that is a way, as nothing was sensed there yet")
+        (doseq [way ways :let [[there] (walk now way) moment (dec (count (:log there)))]]
+          (is (= (frames/place-ref there moment) (frames/place-ref there (first names))) "once the agent is there it is that place")
+          (is (= [0 moment] (frames/place-ref there moment)) "and is called by that moment"))))))
+
+;; -------------------------------------------------------------- further ahead
+
+(deftest a-way-is-gone-in-thought-as-it-would-be-in-the-world
+  ;; many signals ahead, and nothing is sensed on the way. What was changed at a place is still changed when the agent
+  ;; comes back there. Only what was done at a place before can be known, so only that is asked
+  (doseq [[name {:keys [leads signals] :as world}] worlds]
+    (testing name
+      (let [walk (walks/wandered world 1 220) state (@#'frames/asking (peek (lived world frames/nothing walk))) r (rng/make-rng 5) places (mapv (comp at second) walk) called (memoize (fn [place] (frames/place-ref state (.indexOf places place))))
+            tried (reduce (fn [m [[_ w] [signal]]] (update m (at w) (fnil conj #{}) signal)) {} (partition 2 1 walk)) all (keys (:looks (:looks state))) look (fn [w] (second (looks/learn (:looks state) (sensed world w))))
+            asked (apply concat (for [_ (range 16)]
+                                  (loop [n 0 w (second (peek walk)) belief (frames/place-belief state) right []]
+                                    (if (= n 6) right
+                                        (let [can (vec (sort (tried (at w)))) signal (nth can (rng/next-int! r (count can))) w (leads w signal) {:keys [hypotheses]} (frames/generative-step state belief signal {:hypotheses 30})
+                                              there (reduce + 0.0 (map :weight (filter #(= (called (at w)) (:place %)) hypotheses))) [seen] (likely hypotheses all (look w))]
+                                          (recur (inc n) w hypotheses (conj right {:n n :signal signal :to w :there (< 0.5 there) :shown (< 0.5 seen) :how [there seen]})))))))]
+        (is (= [] (take 3 (remove #(and (:there %) (:shown %)) asked))))
+        (is (some #(not= (:on (:to %)) (:on (second (peek walk)))) asked) "also while something was changed on the way")))))
+
+(deftest what-is-changed-stays-changed-in-that-branch-only
+  (doseq [[name world here change away back] [["rooms" house {:in 0 :at [0 1]} :e :b :a] ["algebra" numbers {:in :numbers :at 3} :other :before :next]]]
+    (testing name
+      (let [walk (walks/wandered world 1 220) moment (last (keep-indexed (fn [i [_ w]] (when (= here (at w)) i)) walk)) states (lived world frames/nothing (take (inc moment) walk)) state (peek states) w (second (nth walk moment)) look (fn [w] (second (looks/learn (:looks state) (sensed world w))))
+            ahead (fn [signals] (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {:hypotheses 30}))) (frames/place-belief state) signals)) shown (fn [signals w] (first (likely (ahead signals) (keys (:looks (:looks state))) (look w))))
+            go (fn [w signals] (reduce (:leads world) w signals)) round (if (vector? away) away [away back]) changed (go w [change])]
+        (is (= (at w) (at (go w round)) (at changed)) "the way goes round, and the change does not lead away")
+        (is (< 0.5 (shown [change] changed)))
+        (is (< 0.5 (shown (into [change] round) changed)) "it is as it was left")
+        (is (< 0.5 (shown round w)) "where nothing was changed it is as before")
+        (is (< 0.5 (shown (into [change change] round) w)) "and so it is if it was changed back")))))
+
+(deftest what-is-left-out-is-told
+  (doseq [[name {:keys [signals] :as world}] worlds]
+    (testing name
+      (let [state (peek (lived world frames/nothing (walks/wandered world 2 12))) belief (frames/place-belief state)]
+        (doseq [signal signals :let [all (frames/generative-step state belief signal {}) some-of (frames/generative-step state belief signal {:hypotheses 1})]]
+          (is (true? (:complete? all)))
+          (is (false? (:complete? some-of)))
+          (is (= 1 (count (filter :place (:hypotheses some-of)))))
+          (is (close? 1.0 (reduce + (map :weight (:hypotheses some-of)))) "and it is what is left open")
+          (is (= (:place (apply max-key :weight (filter :place (:hypotheses all)))) (:place (first (:hypotheses some-of))))))))))

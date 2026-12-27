@@ -177,12 +177,19 @@
       (dotimes [_ 3] (lat/forecast m (assoc opts :workers 2)))
       (is (<= (parallel/worker-thread-count) 2)
           "reused pool does not accumulate threads across calls"))
-    (let [_ (lat/forecast m (assoc opts :workers 8))
-          threads8 (parallel/worker-thread-count)]
-      (is (<= threads8 parallel/max-pool-size))
-      (dotimes [_ 2] (lat/forecast m opts))
-      (is (= threads8 (parallel/worker-thread-count))
-          "default workers reuse the bounded pool"))
+    (lat/forecast m (assoc opts :workers 8))
+    (is (<= (parallel/worker-thread-count) parallel/max-pool-size))
+    (testing "default workers reuse the bounded pool"
+      ;; A thread is made only while no other waits for work, so a quick forecast
+      ;; may leave fewer. With all at work at once there are as many as can be.
+      (let [n parallel/max-pool-size
+            at-work (java.util.concurrent.CountDownLatch. n)]
+        (parallel/run-chunks n n (fn [_]
+                                   (.countDown at-work)
+                                   (.await at-work 30 java.util.concurrent.TimeUnit/SECONDS)))
+        (is (= n (parallel/worker-thread-count)))
+        (dotimes [_ 2] (lat/forecast m opts))
+        (is (= n (parallel/worker-thread-count)))))
     (testing "nested forecast inside a worker runs inline and finishes"
       (parallel/shutdown-pool!)
       (let [done (atom 0)

@@ -4,6 +4,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as models]
             [holon.columns.links-test :as links-test]
+            [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
 
 (def ^:private walk {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]})
@@ -144,10 +145,10 @@
 
 (defn- gone-through
   "The state after a walk through places that each show something of their own,
-  with the four signals of `walk` for a grid."
+  by the rules of the four signals of `walk`."
   [walked]
-  (let [moves (into {} (map (fn [[a [x y]]] [a [(double x) (double y)]])) walk) looks (zipmap (distinct (map second walked)) (range))]
-    (@#'models/lived (assoc models/nothing :looks {:looks (update-vals (zipmap (range (count looks)) (range)) vector)} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal at (looks at)]) walked)) moves true)))
+  (let [looks (zipmap (distinct (map second walked)) (range))]
+    (@#'models/lived (assoc models/nothing :senses {:look {:looks (update-vals (zipmap (range (count looks)) (range)) vector)}} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal {:look at} {:look (looks at)}]) walked)) [(ruled/by-moves walk)] true)))
 
 (deftest a-way-may-lead-to-a-place-not-seen-yet
   ;; into another room by one way, and back by a second one to a place of the
@@ -155,12 +156,12 @@
   (let [out [[nil [:out 0 0]] [:c [:out 1 0]] [:c [:out 2 0]] [:a [:out 2 1]] [:d [:out 1 1]] [:d [:out 0 1]] [:b [:out 0 0]]]
         in [[:e [:in 0 0]] [:c [:in 1 0]] [:a [:in 1 1]] [:b [:in 1 0]] [:a [:in 1 1]]]
         back [[:e [:out 1 2]] [:b [:out 1 1]] [:c [:out 2 1]] [:b [:out 2 0]] [:d [:out 1 0]]]
-        {:keys [rows pieces frame at]} (first (:guesses (gone-through (concat out in back)))) first-room (ffirst pieces)
+        {:keys [rows pieces frame at]} (first (:guesses (gone-through (concat out in back)))) first-room (ffirst pieces) at-of (ruled/places walk 6)
         ways (for [[from rows] rows [[_ signal] outs] rows out (keys outs) :when (vector? out)] [from signal (subvec out 1)])]
     (is (= {first-room 7 (first (second pieces)) 3} (frequencies (map first (keys rows)))) "two rooms, and the first has the place now")
-    (is (= [first-room [1.0 0.0]] [frame at]))
+    (is (= [first-room (at-of [1 0])] [frame at]))
     (is (= 3 (count pieces)) "what came after the way back is a piece still")
-    (is (= #{[[first-room [0.0 0.0]] :e [(first (second pieces)) [0.0 0.0]]] [[(first (second pieces)) [1.0 1.0]] :e [first-room [1.0 2.0]]]} (set ways)) "both ways lead where they do")))
+    (is (= #{[[first-room (at-of [0 0])] :e [(first (second pieces)) (at-of [0 0])]] [[(first (second pieces)) (at-of [1 1])] :e [first-room (at-of [1 2])]]} (set ways)) "both ways lead where they do")))
 
 (defn- guessed
   "A guess at a place of a room, that got there by a way from `from`."
@@ -209,7 +210,7 @@
   (doseq [what [:dial :slide] :let [{:keys [state right names]} (wander (partial fifth what) 2 200)]]
     (println "  a room with a" what right (models/outline state))
     (testing what
-      (is (= (set (map names [:a :b :c :d])) (set (keys (:moves state)))) "but the others are")
+      (is (= (set (map names [:a :b :c :d])) (into #{} (mapcat keys) (vals (models/grids state)))) "but the others are")
       (is (sure? (select-keys right [what])) "and what it does is known")
       (is (= (case what :dial [3 12] :slide [12]) (models/outline state)) "it is one room, and the dial is a frame with three places"))))
 
@@ -253,7 +254,7 @@
 
 (deftest something-new-is-likely-once-it-came-often
   ;; statements that rules lead to, or rooms behind doors: how often one is new shows on the way, not only when all is filed
-  (let [state (@#'models/asking models/nothing) new-after (fn [frames] (:new (@#'models/choices state {:pieces (vec frames) :sizes (update-keys (frequencies frames) (fn [k] [:new k])) :places {}})))]
+  (let [state (@#'models/asking models/nothing) new-after (fn [frames] (reduce + (map :likely (:new (@#'models/choices state {:pieces (vec frames) :sizes (update-keys (frequencies frames) (fn [k] [:new k 0])) :places {}})))))]
     (is (< 0.5 (new-after (range 8))) "all eight were new")
     (is (< (new-after (repeat 8 0)) 0.02) "only the first was")
     (is (< (new-after (repeat 8 0)) (new-after [0 1 0 1 0 1 2 0]) (new-after (range 8))) "and some were")))

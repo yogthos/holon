@@ -1,0 +1,164 @@
+(ns holon.columns.grid-compiler
+  "Coordinates for the places of a frame, as far as its rules allow for them.
+
+  Where the order of signals never matters, and all that is said of them besides is
+  said of such as can be undone, a word leads as far as the sum of its signals does.
+  The places are points of a grid then, and a cycle is where that begins again. Where a
+  word leads takes a few sums, and no rule has to be used. No other coordinates are
+  known, and no distance but how often a signal is gone.
+
+  That is a quicker way to what the rules say and says nothing of its own. It is made
+  out of the rules of a frame by `compile-grid`, and nothing is kept here: the topology
+  of the frame has it (`frame-topology`), and has it made again once the rules change."
+  (:require [holon.columns.frame-rules :as rules]))
+
+;; ----------------------------------------------------------- whole-number grids
+
+(defn- times-in "How often a number is in another one, so that what is left is not less than 0." [n many] (quot (- (long n) (long (mod (long n) (long many)))) (long many)))
+(defn- less [row times other] (mapv #(- (long %1) (* (long times) (long %2))) row other))
+
+(defn- solved
+  "Whole-number rows in the one form that says the same as they do: {column row}.
+  A row is called by the last column where it has something, that is more than 0
+  there, and all others have less than that there and not less than 0."
+  [rows n]
+  (loop [col (dec (long n)) rows rows own {}]
+    (if (neg? col) own
+      (let [there #(long (nth % col)) {with false without true} (group-by (comp zero? there) rows)]
+        (if (empty? with) (recur (dec col) without own)
+          (let [[least & others] (sort-by #(abs (there %)) with)]
+            (if (seq others)
+              (recur col (concat [least] (map #(less % (quot (there %) (there least)) least) others) without) own) ; as Euclid does
+              (let [least (if (neg? (there least)) (mapv - least) least)] (recur (dec col) without (assoc (update-vals own #(less % (times-in (there %) (there least)) least)) col least))))))))))
+
+(defn- laid-out
+  "How far each signal leads, if what these rows count of them leads back:
+  `:moves` {signal coordinates}, and `:modulo` where that begins again, [[axis after
+  how many row] ..]. The first signals are the axes. One that leads nowhere is left
+  out."
+  [signals rows]
+  (let [n (count signals) own (solved rows n) tied? #(= 1 (get-in own [% %])) axes (vec (remove tied? (range n))) on-axes (fn [row] (mapv row axes))
+        moves (into {} (keep (fn [i] (let [move (if (tied? i) (mapv - (on-axes (own i))) (mapv #(if (= i %) 1 0) axes))] (when-not (every? zero? move) [(nth signals i) move])))) (range n))]
+    (if (empty? moves) {} {:moves moves :modulo (vec (for [k (range (dec (count axes)) -1 -1) :let [i (axes k) row (own i)] :when row] [k (row i) (on-axes row)]))})))
+
+(defn within "Coordinates as a place has them, where a cycle leads back." [{:keys [modulo]} at] (reduce (fn [at [k many row]] (let [times (long (times-in (nth at k) many))] (if (zero? times) at (less at times row)))) at modulo))
+
+(defn origin "The place where a grid begins." [{:keys [moves]}] (mapv (constantly 0) (some-> (first moves) val)))
+(defn step "Where a signal leads from a place on a grid, nil if it is not on it." [{:keys [moves] :as grid} at signal] (when-let [move (get moves signal)] (within grid (mapv + at move))))
+
+;; ------------------------------------------------------- which rules allow for one
+
+(defn- unguarded? [rule] (= :all (:guard rule)))
+(defn- pairs-of "The two words of each rule." [rules] (map (juxt :left :right) rules))
+
+(defn- commuting
+  "Which of some signals lead to the same place in either order, #{#{a b} ..}, and
+  which can be undone. If one does so with all others of a rule, then with the one
+  that is left as well, as the others can be undone."
+  [signals pairs]
+  (let [loops (into #{} (keep (fn [[u v]] (cond (empty? v) u (empty? u) v))) pairs)
+        sides (concat pairs (map (fn [[u v]] [v u]) pairs)) both? (fn [known a b] (contains? known (hash-set a b)))
+        units (fn [known] (into #{} (mapcat (fn [word] (when (or (every? loops (map #(rules/turned word %) (range (count word)))) (every? (fn [a] (every? #(both? known a %) word)) word)) word))) loops))]
+    (loop [known (into #{} (concat (map hash-set signals) (keep (fn [[u v]] (when (and (= 2 (count u) (count v)) (= v (rules/turned u 1))) (set u))) pairs)))]
+      (let [undone (units known)
+            more (into known (for [[u v] sides i (range (count u)) :let [beside (concat (subvec u 0 i) (subvec u (inc i)))] :when (and (every? undone beside) (or (seq v) (undone (nth u i))))
+                                   signal signals :when (every? #(both? known signal %) (concat beside v))] (hash-set signal (nth u i))))]
+        (if (= more known) {:known known :undone undone} (recur more))))))
+
+(defn- counted "How much more often each signal is in the first of two words." [signals [u v]] (let [here (frequencies u) there (frequencies v)] (mapv #(- (long (here % 0)) (long (there % 0))) signals)))
+
+(defn- with-grid
+  "A part of the rules, signals that they tie to each other. If the order of these
+  never matters, and more than that is said only of those that can be undone, they
+  make up a `:grid`: then no two ways become one that the sum of their signals tells
+  apart."
+  [{:keys [signals rules] :as part}]
+  (let [pairs (pairs-of rules) {:keys [known undone]} (when (every? unguarded? rules) (commuting signals pairs)) n (count signals)]
+    (cond-> part
+      (and known (= (count known) (quot (* n (inc n)) 2)) (every? undone (mapcat (partial apply concat) (remove (fn [[u v]] (= (frequencies u) (frequencies v))) pairs)))) (assoc :grid (laid-out signals (map (partial counted signals) pairs))))))
+
+(defn compile-grid
+  "What the rules of a frame make of it, as far as the budget goes: the `:modules`,
+  {signal {:signals :rules :from :grid}}, each with a grid if its signals have
+  coordinates, which ones are `:settled` by that, and for all others the `:normal-forms`,
+  the rules with what follows from them. That is `:complete?` if nothing more follows.
+  It is of this `:version` of the rules, and rests on those that its `:proof` tells.
+  Modules of `before` whose rules are the same still are taken as they are."
+  [{:keys [parts version] :as rules} budget & [before]]
+  (let [known (into {} (map (juxt :rules identity)) (vals (:modules before))) made (into {} (map (fn [{:keys [rules] :as part}] [rules (or (known rules) (with-grid part))])) (distinct (vals parts)))
+        modules (update-vals parts (comp made :rules)) settled (into #{} (keep (fn [[signal {:keys [grid]}]] (when grid signal))) modules) followed (rules/completed rules budget {:settled settled})]
+    {:version version :modules modules :settled settled :normal-forms followed :complete? (rules/decided? followed (keys parts) {:settled settled}) :proof {:from (into #{} (mapcat :provenance) (:rules rules))}}))
+
+;; ------------------------------------------------------------ words on a grid
+
+;; A word that is worked on has the signals that are on a grid as runs, [::run signals how far] each. Two runs are the same if they lead as far
+
+(defn run "Signals on a grid that lead so far, whichever and in whatever order." [signals at] [::run signals at])
+(defn run? [x] (and (vector? x) (= ::run (first x))))
+
+(defn jump
+  "The word one comes to from a simple one, `out`, by a signal or run that is on a
+  grid, and which rules that rests on: [word from]. nil if it is on none."
+  [modules out x]
+  (let [{:keys [grid signals from]} (get modules (if (run? x) (first (second x)) x))]
+    (when grid
+      (let [more? (and (run? (peek out)) (= signals (second (peek out)))) at (if more? (peek (peek out)) (origin grid)) at (if (run? x) (within grid (mapv + at (peek x))) (or (step grid at x) at)) out (if more? (pop out) out)]
+        [(if (every? zero? at) out (conj out (run signals at))) from]))))
+
+(defn way-to
+  "The simplest word that leads as far as a run, nil if that takes more than the budget."
+  [{:keys [grid signals]} at budget]
+  (loop [[[here word] & more] [[(origin grid) []]] next [] seen #{(origin grid)} left (long budget)]
+    (cond (nil? here) (when (seq next) (recur next [] seen left))
+          (= at here) word
+          (neg? left) nil
+          :else (let [on (reduce (fn [on signal] (let [to (step grid here signal)] (if (or (nil? to) (seen to) (some #(= to (first %)) on)) on (conj on [to (conj word signal)])))) [] signals)] (recur more (into next on) (into seen (map first) on) (dec left))))))
+
+(defn straight
+  "A word that leads as far on a grid as some coordinates, along one axis after the
+  other, nil if there is none: some signals can not be undone."
+  [undone {:keys [moves]} at]
+  (let [along (fn [k] (let [unit (mapv #(if (= k %) 1 0) (range (count at)))] (first (sort rules/by-name (keep (fn [[signal move]] (when (= unit move) signal)) moves)))))]
+    (reduce (fn [word [k far]] (let [signal (along k) one (if (neg? (long far)) (undone signal) [signal])] (cond (zero? (long far)) word one (into word cat (repeat (abs (long far)) one)) :else (reduced nil)))) [] (map-indexed vector at))))
+
+;; ----------------------------------------------------- the rules that make up a grid
+
+(defn- orders
+  "The pairs whose order has to be said if some words lead back and no order is to
+  matter: those that do not follow from what was said before."
+  [signals words]
+  (let [loops (for [word words i (range (count word))] [(rules/turned word i) []])]
+    (loop [said []]
+      (let [{:keys [known]} (commuting signals (into loops (map (fn [[a b]] [[a b] [b a]])) said)) next (first (for [[a & more] (take-while seq (iterate rest signals)) b more :when (not (contains? known (hash-set a b)))] [a b]))]
+        (if next (recur (conj said next)) said)))))
+
+(defn- signals-of [words] (vec (sort rules/by-name (distinct (apply concat words)))))
+(defn in-any-order "The rules of a frame where these words lead back and no order matters." [words]
+  (into (vec (mapcat rules/back words)) (map (partial apply rules/either)) (orders (signals-of words) (mapv vec words))))
+
+(defn- some-of "All ways to take so many of some, each as often as one likes." [signals many]
+  (if (zero? (long many)) [[]] (for [[signal :as left] (take-while seq (iterate rest signals)) others (some-of left (dec (long many)))] (into [signal] others))))
+
+(defn- shortest
+  "What leads back on a grid in as few and as short words as can be: each word that
+  does, unless that follows from those before. Which rules led to the grid does not
+  matter then, it always takes as much to say."
+  [signals rows grid]
+  (let [n (count signals) all (solved rows n) back? (fn [word] (every? zero? (reduce #(or (step grid %1 %2) %1) (origin grid) word)))]
+    (loop [[word & more] (when (seq all) (mapcat #(some-of signals %) (rest (range)))) said [] rows [] so-far {}]
+      (cond (= all so-far) said
+            (not (back? word)) (recur more said rows so-far)
+            :else (let [with (conj rows (counted signals [word []])) now (solved with n)] (if (= now so-far) (recur more said rows so-far) (recur more (conj said word) with now)))))))
+
+(defn- in-short [signals rows grid] (let [axes (count (origin grid)) pairs (quot (* axes (dec axes)) 2)] {:back (shortest signals rows grid) :either [pairs pairs]}))
+
+(defn said
+  "What has to be said of a module with a grid, as short as can be: the words that
+  lead back, `:back`, and of how many pairs of signals whose order might matter it does
+  not, `:either` [such-pairs of-so-many]. That is one for each two axes, the others
+  follow."
+  [{:keys [signals rules grid]}]
+  (in-short signals (map (partial counted signals) (pairs-of rules)) grid))
+
+(defn grid-of "How far each signal leads if these words lead back and no order matters." [words] (let [signals (signals-of words)] (laid-out signals (map #(counted signals [% []]) words))))
+(defn said-of "What has to be said if these words lead back and no order matters." [words] (let [signals (signals-of words)] (in-short signals (map #(counted signals [% []]) words) (grid-of words))))
