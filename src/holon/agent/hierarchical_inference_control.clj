@@ -76,12 +76,11 @@
         episodic (get-in (wc/trusted-overlays context) [:portals [source target]])]
     (when episodic
       (let [trust (wc/trust context)
-            param (sm/portal-probs model source target)
-            hot (reduce + 0.0 (vals param))
+            {:keys [probs total]} (sm/portal-distribution model source target)
             pooled (wc/hydrate-distribution
-                    {:param-probs param :ep-probs episodic :n-hot hot
+                    {:param-probs probs :ep-probs episodic :n-hot total
                      :weight-scale trust})]
-        (if (seq param) pooled (update-vals pooled #(* trust (double %))))))))
+        (if (seq probs) pooled (update-vals pooled #(* trust (double %))))))))
 
 (defn- subgoal-potential [ctx inf cfg active model]
   (let [k (long (:level active))
@@ -225,16 +224,14 @@
     (+ (/ (double (:failures risk 0.0)) observations)
        (/ (double (:damage risk 0.0)) observations))))
 
-(defn- context-hot-evidence [ctx state]
+(defn- context-hot-evidence [ctx state action]
   (let [model (hmodel/action-model-of ctx)
         registry (get-in ctx [:grounding :registry])]
     (if-not model
       0.0
       (let [state-ids (mapv (fn [i] (grounding/slot-name registry i))
                             (range (long (:states model))))]
-        (reduce + 0.0
-                (for [action (range (long (:actions model)))]
-                  (:n-hot (transition-evidence model state-ids state action))))))))
+        (:n-hot (transition-evidence model state-ids state action))))))
 
 (defn context-efe-options
   "Duration and risk terms for one external state/action row, as far as what
@@ -245,7 +242,7 @@
         duration (get-in overlays [:durations [state action]])
         risk (get-in overlays [:risks [state action]])
         w (* (wc/trust context)
-             (wc/context-weight (context-hot-evidence ctx state) 1.0))]
+             (wc/context-weight (context-hot-evidence ctx state action) 1.0))]
     (cond-> {}
       duration (assoc :action-durations
                       {action {:mean (+ 1.0 (* w (- (double (:mean duration)) 1.0)))}})

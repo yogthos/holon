@@ -962,21 +962,27 @@
 (defn- on-the-way-out
   "What is inferred in :d after :c with this working context. The agent is in
   the basin :far, of :c and :d, and wants to get to :near, of :a and :b. It has
-  seen itself that :c leads to :d, three times."
-  [context]
+  seen itself that :c leads to :d, three times. It may also have made other
+  `steps`, how often by action and from where to where, and have gone out to
+  :near itself, how often by the state that it left in `exits`."
+  [context & {:keys [steps exits]}]
   (let [ids [:a :b :c :d]
+        index (zipmap ids (range))
         registry (reduce #(first (grounding/ensure-state %1 %2))
                          (grounding/make-state-registry {:max-active 4}) ids)
         hierarchy {:levels [{} {:basin-map {:micro->basin {:a :near :b :near :c :far :d :far}
                                             :basin->micros {:near [:a :b] :far [:c :d]}}
-                                :semimarkov (-> (semimarkov/make-model {:outcomes 2 :states [:near :far]})
-                                                (semimarkov/set-local-options :near [:far])
-                                                (semimarkov/set-local-options :far [:near]))
+                                :semimarkov (cond-> (-> (semimarkov/make-model {:outcomes 2 :states [:near :far]})
+                                                        (semimarkov/set-local-options :near [:far])
+                                                        (semimarkov/set-local-options :far [:near]))
+                                              exits (assoc-in [:portals [:far :near]] exits))
                                 :current {:basin :far :option (semimarkov/reach-option-id :far :near)}
                                 :confidence {:alternatives 1 :planning-uncertainty 0.0}}]
                    :active {:top-level 1}}
-        known (assoc-in (belief/make-action-model {:actions 2 :states 4 :outcomes 2})
-                        [:transition-counts (+ (* 2 4) 3)] 3.0)
+        known (assoc (belief/make-action-model {:actions 2 :states 4 :outcomes 2})
+                     :transition-counts
+                     (into {} (for [[[action from to] times] (assoc steps [0 :c :d] 3.0)]
+                                [(+ (* 4 (+ (* 4 action) (index from))) (index to)) times])))
         infer (fn [inf id context]
                 (let [model (wc/contextual-action-model known ids context)]
                   (hinf/step inf (-> (inference-ctx model {} registry)
@@ -1021,6 +1027,25 @@
             "each of :a and :b is half of :near, the way out counts half, and :d leads to :b")
         (is (= {0 {:mean 4.0}} action-durations))
         (is (= {1 1.0} costs))))))
+
+(deftest what-was-recalled-gives-way-to-what-was-seen-of-the-same
+  (let [decision (fn [& seen]
+                   (:decision (apply on-the-way-out
+                                     {:overlays {:portals {[:far :near] {:d 1.0}}
+                                                 :durations {[:d 1] {:mean 5.0}}
+                                                 :risks {[:d 1] {:observations 1.0 :failures 1.0}}}}
+                                     seen)))
+        of-the-action (juxt #(get-in % [:action-durations 1 :mean]) #(get-in % [:costs 1]))]
+    (is (= [[0.25 0.25] [0.375 0.125] [0.45 0.05]]
+           (for [times [1.0 3.0 9.0]]
+             (mapv (:goal-potential (decision :exits {:c times})) [2 3])))
+        "the more often it went out at :c, the less it looks for a way out at :d")
+    (is (= [[5.0 1.0] [3.0 0.5] [2.0 0.25]]
+           (for [times [0.0 1.0 3.0]]
+             (of-the-action (decision :steps {[1 :d :d] times}))))
+        "the more often it tried the action here, the less it goes by what it recalls")
+    (is (= [5.0 1.0] (of-the-action (decision :steps {[0 :d :d] 9.0})))
+        "what came of another action says nothing of this one")))
 
 (deftest attach-inference-does-not-rerun-identical-context
   (let [ctx0 (two-state-context)
