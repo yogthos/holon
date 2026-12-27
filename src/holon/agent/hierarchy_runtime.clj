@@ -496,18 +496,6 @@
                        (:seed config) 42)))
       combine-cfg)))
 
-(defn- add-action-costs [base extra]
-  (cond
-    (empty? extra) base
-    (nil? base) extra
-    (number? base)
-    (reduce-kv (fn [m a c] (assoc m a (+ (double base) (double c)))) {} extra)
-    (map? base) (merge-with + base extra)
-    (sequential? base)
-    (reduce-kv (fn [m a c] (update m a (fnil + 0.0) (double c)))
-               (into {} (map-indexed vector base)) extra)
-    :else base))
-
 (defn decision-efe-opts [config ctx base-opts]
   (let [d (:inference-decision ctx)
         sp (:state-prior d)
@@ -518,7 +506,7 @@
              :state-prior-precision
              (double (or (:state-prior-precision d) 0.0)))
       (seq (:costs d))
-      (assoc :costs (add-action-costs (:costs base-opts) (:costs d)))
+      (assoc :root-costs (:costs d))
       (seq (:action-durations d))
       (assoc :root-action-durations (:action-durations d))
       (seq (:intrinsic-bonus d))

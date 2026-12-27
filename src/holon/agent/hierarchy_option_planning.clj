@@ -537,29 +537,45 @@
                 :plans plans :horizon horizon})]
       {:basin b :mass (double q) :result res})))
 
-(defn- belief-outcome-info [contribs mass]
-  (let [rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
-    (if (and (seq rows)
-             (every? sequential? rows)
-             (apply = (map count rows)))
-      (let [weights (mapv #(/ (double (:mass %)) mass) contribs)
-            mix (apply mapv (fn [& ps]
-                              (reduce + 0.0 (map * weights ps)))
-                       rows)
-            conditional (reduce + 0.0 (map #(* (double %1)
-                                               (fe/entropy %2))
-                                           weights rows))]
-        (max 0.0 (- (fe/entropy mix) conditional)))
-      0.0)))
+(defn- told-by
+  "What one outcome is expected to tell, in nats, of which of the `rows` it is
+  from."
+  [weights rows]
+  (if (and (seq rows)
+           (every? sequential? rows)
+           (apply = (map count rows)))
+    (let [mix (apply mapv (fn [& ps]
+                            (reduce + 0.0 (map * weights ps)))
+                     rows)
+          conditional (reduce + 0.0 (map #(* (double %1)
+                                             (fe/entropy %2))
+                                         weights rows))]
+      (max 0.0 (- (fe/entropy mix) conditional)))
+    0.0))
 
-(defn- root-summary [contribs mass idx info-weight]
+(defn- belief-outcome-info
+  "What the outcome of the root step is expected to tell about the basin, as
+  [total by-modality]. Modalities add up by their weights, as everywhere in the
+  expected free energy. A flat model has none."
+  [rctx contribs mass]
+  (let [weights (mapv #(/ (double (:mass %)) mass) contribs)
+        rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
+    (if (= :factored (:mode (:pm rctx)))
+      (let [by-modality (into {}
+                              (map (fn [[id w]]
+                                     [id (* (double w) (double (told-by weights (mapv #(get % id) rows))))]))
+                              (efe-math/modality-weights (:pm rctx) (:common rctx)))]
+        [(reduce + 0.0 (vals by-modality)) by-modality])
+      [(told-by weights rows) nil])))
+
+(defn- root-summary [rctx contribs mass idx]
   (let [expected (/ (reduce + 0.0
                             (map #(* (double (:mass %))
                                      (double (get-in % [:result :efe])))
                                  contribs))
                     mass)
-        info (belief-outcome-info contribs mass)
-        adjustment (* (double info-weight) info)
+        [info by-modality] (belief-outcome-info rctx contribs mass)
+        adjustment (* (double (get-in rctx [:common :info-gain-weight] 1.0)) info)
         total (- expected adjustment)
         rep (:result
              (first (sort-by (fn [c] [(- (double (:mass c)))
@@ -573,10 +589,13 @@
                                       [(:basin c) (/ (double (:mass c)) mass)])))
         (update :terms
                 (fn [terms]
-                  (assoc terms
-                         :info-gain info
-                         :efe (- (double (:efe terms)) adjustment)
-                         :total-efe (- (double (:total-efe terms)) adjustment)))))))
+                  (reduce-kv (fn [terms id told]
+                               (assoc-in terms [:modality-terms id :info-gain] told))
+                             (assoc terms
+                                    :info-gain info
+                                    :efe (- (double (:efe terms)) adjustment)
+                                    :total-efe (- (double (:total-efe terms)) adjustment))
+                             by-modality))))))
 
 (defn- belief-root-candidate [rctx belief {:keys [idx oid plans horizon]}]
   (let [ctl {:idx idx :oid oid :plans plans :horizon horizon}
@@ -586,8 +605,7 @@
                             belief))
         mass (reduce + 0.0 (map :mass contribs))]
     (when (pos? mass)
-      (root-summary contribs mass idx
-                    (get-in rctx [:common :info-gain-weight] 1.0)))))
+      (root-summary rctx contribs mass idx))))
 
 (defn- plan-candidates-belief [rctx oids plans horizon]
   (let [belief (:belief-map rctx)]

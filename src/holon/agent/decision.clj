@@ -324,10 +324,20 @@
                       {:error :invalid-decision})))
     (habitual/arbiter-proposal arbiter arbiter-features)))
 
+(defn- relative-arbiter
+  "An arbiter proposal with its precisions relative to its prior, which one that
+  is :normalized? has already."
+  [proposal]
+  (if (or (nil? proposal) (:normalized? proposal))
+    proposal
+    (let [scores (proposal-score-map :arbiter proposal)]
+      {:scores scores
+       :precisions (fusion/relative-precisions proposal (keys scores) (:prior-var proposal))})))
+
 (defn- combine-decide-opts
   [{:keys [opts sel proposals hab-state]}]
   (let [base {:habitual (:habitual proposals)
-              :arbiter (:arbiter proposals)
+              :arbiter (relative-arbiter (:arbiter proposals))
               :skill (:skill proposals)
               :habitual-step (long (or (:step hab-state) 0))
               :planning-uncertainty (:uncertainty sel)
@@ -361,11 +371,13 @@
   over `:arbiter-features`, and optional generic `:extra-proposals` slots,
   then combines real scored candidates through the log-linear policy
   posterior (`:combine` merged with EFE :uncertainty; habitual-step is
-  forwarded for warmup). A precomputed normalized :arbiter-proposal is used
-  directly and :arbiter-state is forwarded without reselection. Returns
-  {:head head' :efe selection :habitual proposal-or-nil :arbiter arb'
-  :arbiter-proposal proposal-or-nil :selection combined :action chosen};
-  the updated decision head stores the EFE rollout and updated option values."
+  forwarded for warmup). The arbiter counts by how much surer it is than its
+  prior, as in `inference-policy/policy-posterior`. A precomputed normalized
+  :arbiter-proposal is used directly and :arbiter-state is forwarded without
+  reselection. Returns {:head head' :efe selection :habitual proposal-or-nil
+  :arbiter arb' :arbiter-proposal proposal-or-nil :selection combined
+  :action chosen}; the updated decision head stores the EFE rollout and updated
+  option values."
   [{:keys [head action-model efe-opts habitual phi arbiter
            arbiter-state arbiter-proposal skill skill-proposal combine t] :as opts}]
   (when-not (map? opts)

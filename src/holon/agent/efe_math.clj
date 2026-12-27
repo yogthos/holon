@@ -268,6 +268,28 @@
      :dp dp
      :term (if dp (double (:duration-cost dp)) cost)}))
 
+(defn root-options
+  "`opts` for taking `action` now, the only step that `:root-costs` and
+  `:root-action-durations` are for. A root cost comes on top of `:costs`. A root
+  duration goes before `:action-durations`, which hold for an action it does not
+  name. Each has the same form as the general one."
+  [opts action]
+  (let [costs (:root-costs opts) durations (:root-action-durations opts)]
+    (cond-> (dissoc opts :root-costs :root-action-durations)
+      (some? costs)
+      (assoc :costs {action (+ (double (cost-of-action (:costs opts) action))
+                               (double (cost-of-action costs action)))})
+      (if (map? durations) (contains? durations action) (some? durations))
+      (assoc :action-durations durations))))
+
+(defn action-price
+  "What `action` adds to the total of a step wherever it is taken: its cost,
+  less what it is worth by itself."
+  ^double [opts action]
+  (let [{:keys [cw intw]} (term-weights opts)]
+    (- (* (double cw) (double (:term (step-cost-duration opts action))))
+       (* (double intw) (double (action-intrinsic opts action))))))
+
 (defn- step-total [{:keys [latent w cost-term pn tn intrinsic td risk ad]}]
   (let [base (+ latent (* (double (:cw w)) (double cost-term))
                 (- (* (double (:pw w)) pn))

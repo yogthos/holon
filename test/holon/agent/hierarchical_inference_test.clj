@@ -835,8 +835,9 @@
       (is (= 4.0 (get-in opts [:action-durations 0 :mean])))
       (is (= 1.0 (get-in opts [:costs 0])))
       (is (not (contains? opts :intrinsic-bonus)))
-      (is (= 1.25 (get-in forwarded [:costs 0])))
-      (is (= 0.5 (get-in forwarded [:costs 1])))
+      (is (= [0.25 0.5] (:costs forwarded))
+          "what was remembered of one state is no cost of the action elsewhere")
+      (is (= {0 1.0} (:root-costs forwarded)))
       (is (= (:action-durations opts) (:root-action-durations forwarded)))
       (is (not (contains? forwarded :action-durations))))))
 

@@ -7,7 +7,8 @@
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-stage :as stage]
             [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.region.belief :as belief]))
 
 (defn- approx= [a b]
   (< (Math/abs (- (double a) (double b))) 1.0e-7))
@@ -138,6 +139,58 @@
         "stay is aligned by policy role across basins")
     (is (> (double (get-in candidate [:terms :info-gain])) 0.0)
         "different basin outcome rows produce relational state information gain")))
+
+;; Staying at A and at C was seen eight times each, always with the same outcome.
+;; With a prior of 1 the need is [9 1 1]/11 at A and [1 9 1]/11 at C, and the
+;; event [9 1]/10 and [1 9]/10. An agent that is at either with the same
+;; probability learns from an outcome what is left of the entropy of both
+;; together after that of each:
+;;   need   0.9347698979 - 0.6001660732 = 0.3346038247
+;;   event  0.6931471806 - 0.3250829734 = 0.3680642072
+
+(defn- staying [schema at-a at-c belief]
+  (let [cfg (base-cfg {:level-horizon 2})
+        level (-> (levels/make-relational-level 1 (three-basin-partition) {:config cfg :outcome-schema schema})
+                  (assoc :config cfg)
+                  (assoc-in [:current :basin] A)
+                  (seed #(-> % (obs-n A (sm/stay-option-id A) A at-a 8 1)
+                             (obs-n C (sm/stay-option-id C) C at-c 8 1))))
+        idx (.indexOf (vec (planner/available-option-ids level A)) (sm/stay-option-id A))]
+    (get-in (planner/select-option level (ctx nil {:inferred-belief belief}) cfg)
+            [:efe :candidate-scores (long idx)])))
+
+(def hunger
+  [{:id :energy :setpoint 1.0 :range [0.5 1.0] :weight 1.0 :exponent 1.0 :floor 0.1}])
+
+(deftest every-modality-tells-an-agent-where-it-may-be
+  (let [schema (grounding/make-outcome-schema hunger [:hit] {:factored? true :modality-weights {:event/hit 0.5}})
+        at-a {:need/energy 0 :event/hit 0}
+        at-c {:need/energy 1 :event/hit 1}
+        at (partial staying schema at-a at-c)
+        info #(get-in % [:terms :info-gain])
+        both (at {A 0.5 C 0.5})]
+    (testing "each by its weight"
+      (is (approx= 0.5186359283 (info both)) "0.3346038247 + 0.5 * 0.3680642072")
+      (is (approx= 0.3346038247 (get-in both [:terms :modality-terms :need/energy :info-gain])))
+      (is (approx= 0.1840321036 (get-in both [:terms :modality-terms :event/hit :info-gain]))))
+    (testing "and that counts in the score"
+      (is (approx= (- (/ (+ (:efe (at {A 1.0})) (:efe (at {C 1.0}))) 2.0) 0.5186359283)
+                   (:efe both))))
+    (testing "nothing is left to tell once the place is known"
+      (is (zero? (info (at {A 1.0})))))
+    (testing "as much as with a table of states"
+      (let [learn (fn [m s o] (nth (iterate #(belief/action-model-update % 0 s s o) m) 8))
+            table (-> (belief/make-action-model {:actions 1 :states 2 :outcome-schema schema :prior 1.0 :forget 1.0})
+                      (learn 0 at-a) (learn 1 at-c))
+            step (efe/rollout table {:state-belief [0.5 0.5] :horizon 2 :open-loop? true
+                                     :preferences {:need/energy [0.0 0.0 0.0] :event/hit [0.0 0.0]}})]
+        (is (approx= (info both) (get-in step [:candidate-scores 0 :terms :info-gain])))))
+    (testing "and as much as in a flat model, if there is one modality"
+      (let [belief {A 0.5 C 0.5}]
+        (is (approx= 0.3346038247 (info (staying (outcome-schema) 0 1 belief))))
+        (is (approx= 0.3346038247
+                     (info (staying (grounding/make-outcome-schema hunger [] {:factored? true})
+                                    {:need/energy 0} {:need/energy 1} belief))))))))
 
 (deftest planner-multihop-planning-uses-actual-continuation-options
   (let [level (seed-multihop (make-level {:level-horizon 3}))
