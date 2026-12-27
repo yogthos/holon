@@ -5,7 +5,11 @@
   it along wherever it goes: what it holds, or the mode it is in. Nobody says which. So each
   way to take it is a hypothesis for all there is to know, a view: which senses are the
   agent's, `:its-own`. What a place shows is told by all others. If they are several, their looks
-  together are numbered, and are a look like any other to those who ask."
+  together are numbered, and are a look like any other to those who ask.
+
+  There are so many ways to take several senses that not all can be asked at once. What was not is
+  not known to be wrong, so how likely that is stays open (`never-asked`), and each is asked at
+  last (`views`)."
   (:require [holon.columns.looks :as looks]
             [holon.free-energy :as fe]))
 
@@ -28,17 +32,74 @@
 
 ;; --------------------------------------------------------- whose what is sensed is
 
+(defn ways-to-take "In how many ways so many senses may be taken for the agent's own. One has to tell the places apart." [n] (dec (long (reduce *' (repeat n 2)))))
+
+(defn believed
+  "What it takes to say that those senses are the agent's `own`, to who has sensed nothing yet.
+  `hints` has how likely each sense tells of the agent."
+  ^double [hints own]
+  (reduce-kv (fn [nats sense p] (- (double nats) (Math/log (if (own sense) (double p) (- 1.0 (double p)))))) (Math/log (- 1.0 (double (reduce * 1.0 (vals hints))))) hints))
+
+(defn- explained "How much dearer than by the best way what was sensed is by some that were `asked`, {own nats}, but for what it takes to say each." [hints asked]
+  (into {} (map (fn [[own [nats]]] [own (- (double nats) (believed hints own))])) asked))
+
+(defn never-asked
+  "How likely it is that the agent's own senses are none of those that were `asked`, {own [nats
+  moment]}: how much dearer that is than what the best one is told by, and how likely each sense
+  tells of the agent then, [nats {sense p}]. nil if all were asked.
+
+  Nobody knows how well one that never was explains what was sensed. It is taken to do that as well
+  as the best one, and the more were asked the more as those do on average."
+  [hints asked]
+  (when (< (count asked) (long (ways-to-take (count hints))))
+    (let [none (double (reduce * 1.0 (vals hints))) shares (map (fn [own] [own (Math/exp (- (believed hints own)))]) (keys asked))
+          without (fn [p shares] (- (double p) (double (reduce + 0.0 (map second shares))))) left (double (without 1.0 shares)) known (explained hints asked) best (double (reduce min ##Inf (vals known)))
+          as-well (/ (+ 1.0 (double (reduce + 0.0 (map #(Math/exp (- best (double %))) (vals known))))) (+ 1.0 (count known)))]
+      (when (pos? left)
+        [(- (if (seq known) best 0.0) (Math/log (* left as-well)))
+         (into {} (map (fn [[sense p]] [sense (max 0.0 (min 1.0 (/ (double (without (/ (- (double p) none) (- 1.0 none)) (filter #((first %) sense) shares))) left)))])) hints)]))))
+
+(defn- cheapest
+  "All sets that can be made of what costs so much each, {what nats}, and what each costs, the
+  cheapest first, one at a time: [[nats set] ..]. Each comes from one other: that with the next one
+  as well, or with the next one instead of its last."
+  [costs]
+  (let [all (vec (sort-by (juxt val (comp str key)) costs)) cost (fn [i] (double (val (all i))))
+        after (fn [[nats picked]] (let [i (long (peek picked)) j (inc i)] (when (< j (count all)) [[(+ (double nats) (double (cost j))) (conj picked j)] [(+ (- (double nats) (double (cost i))) (double (cost j))) (conj (pop picked) j)]])))
+        more (fn more [open] (lazy-seq (when-let [[nats picked :as now] (first open)] (cons [nats (into #{} (map (comp key all)) picked)] (more (into (disj open now) (after now)))))))]
+    (cons [0.0 #{}] (more (into (sorted-set) (when (seq all) [[(cost 0) [0]]]))))))
+
+(defn- turned "The agent's `own` senses with one of all taken in the other way." [own sense] (if (own sense) (disj own sense) (conj own sense)))
+
+(defn- to-turn
+  "What it takes to take each sense in the other way than the `best` one of those that were `asked`
+  does, {sense nats}: to say so, and how much dearer that made what was sensed at least, whenever two
+  were asked that only differ in that."
+  [hints asked best]
+  (let [by (explained hints asked)]
+    (into {} (map (fn [[sense p]]
+                    (let [p (double (if (best sense) p (- 1.0 (double p)))) dearer (for [[own nats] by :let [other (by (turned own sense))] :when (and other (= (contains? own sense) (contains? best sense)))] (- (double other) (double nats)))]
+                      [sense (max 0.0 (+ (Math/log (/ p (- 1.0 p))) (if (seq dearer) (max 0.0 (double (reduce min dearer))) 0.0)))])))
+          hints)))
+
 (defn views
-  "The ways to take what the senses tell for the agent's own, and what it takes to say each:
-  [[nats own] ..], the likeliest first. `hints` has how likely each sense tells of the agent, to
-  who has sensed nothing yet. One has to tell the places apart. So many are asked at `most`,
-  and none that differs from what is held now by more than two senses."
-  [hints held most]
-  (let [senses (in-order (keys hints)) turned (fn [own sense] (if (own sense) (disj own sense) (conj own sense)))
-        all (distinct (cons held (concat (map #(turned held %) senses) (for [a senses b senses :when (not= a b)] (turned (turned held a) b)))))
-        some (for [own all :when (< (count own) (count senses))] [(- (double (reduce + 0.0 (map (fn [sense] (let [p (double (hints sense))] (Math/log (if (own sense) p (- 1.0 p))))) senses)))) own])
-        all (double (fe/log-sum-exp (map (comp - first) some)))]
-    (vec (take most (sort-by (juxt first (comp str vec in-order second)) (map (fn [[nats own]] [(+ (double nats) all) own]) some))))))
+  "The ways to take what the senses tell for the agent's own that are to be asked now, and what it
+  takes to say each: [[nats own] ..], the best so far first. Those are all that are `followed`,
+  #{own ..}, and so many `more`, or `:all`.
+
+  Of those that were `asked` it is known how much dearer each was than the best one, and at which
+  moment: {own [nats moment]}. One that never was is taken to explain all as well as the best one,
+  but for what it takes to say it, and for what it cost at least, whenever that was asked, to take
+  one of the senses in another way. The least dear by that are asked. But a quarter are those that
+  were asked the longest ago, if ever, as much may have shown since. So each is asked again and
+  again, however dear it seems."
+  [hints asked followed more]
+  (let [senses (in-order (keys hints)) n (long (ways-to-take (count senses))) more (long (if (= :all more) n more)) by-name (comp str vec in-order) valid? #(< (count %) (count senses)) hinted (into #{} (filter #(< 0.5 (double (hints %)))) senses)
+        known (sort-by pop (for [[own [nats moment]] asked] [nats moment (by-name own) own])) best (cond (seq known) (peek (first known)) (valid? hinted) hinted :else (disj hinted (apply min-key hints senses)))
+        first-ones (conj followed best) never (when (< (count asked) n) (take (inc more) (for [[nats turns] (cheapest (to-turn hints asked best)) :let [own (reduce turned best turns)] :when (and (valid? own) (not (contains? asked own)))] [nats -1 (by-name own) own])))
+        others (sort-by pop (remove (comp first-ones peek) (concat never known))) late (quot (+ more 3) 4)
+        near (into #{} (map peek) (take (- more late) others)) late (take late (map peek (sort-by (juxt second first) (remove (comp near peek) others))))]
+    (mapv (juxt (partial believed hints) identity) (sort-by (juxt #(not= best %) (partial believed hints) by-name) (concat first-ones near late)))))
 
 ;; ----------------------------------------------------------- what places show then
 

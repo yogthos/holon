@@ -119,7 +119,7 @@
        ["not told of the memory" key])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
      (for [[kind given there :as tie] ties :when (not (and (vector? tie) (= 3 (count tie)) (#{:does :asks} kind) (moment? given) (moment? there)))] ["ties no places" tie])
-     (when-not (and (= #{:rules :ties :readings} (set (keys asked))) (every? #(or (= :all %) (nat-int? %)) (cons ways (vals asked))) (every? (fn [[what n]] (and (#{:rules :ties :readings} what) (nat-int? n))) left-out)) [["no numbers" asked ways left-out]])
+     (when-not (and (= #{:rules :ties :readings :views} (set (keys asked))) (every? #(or (= :all %) (nat-int? %)) (cons ways (vals asked))) (every? (fn [[what n]] (and (#{:rules :ties :readings :views} what) (nat-int? n))) left-out)) [["no numbers" asked ways left-out]])
      ;; a visit that is over may have been at other places. Each reading of it tells where the agent was at each moment, by a frame and a place there, both named by a moment when it was at them, and all of them are as likely together as one
      (let [spans (frequencies (map first (keys moments))) reading? (fn [visit reading] (and (vector? reading) (= (spans visit) (count reading)) (every? (fn [[frame at :as place]] (and (= 2 (count place)) (moment? frame) (moment? at) (<= frame at (dec (count log))))) reading)))]
        (concat
