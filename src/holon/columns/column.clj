@@ -83,7 +83,7 @@
   [known {:keys [place signal above]} code {:keys [cells]} learn?]
   (let [now (memory/compute-pair-action known {:active-columns code :basal-input place :action-sdr [signal] :apical-input above :apical-growth [] :learn? learn?})
         foretold (into #{} (map #(quot (long %) cells)) (memory/get-predicted-cells now))]
-    [(if learn? (memory/reset now) known) (if (seq foretold) :surprised :new) (into [] (remove foretold) code) (if learn? (memory/get-winner-cells now) (memory/context-cells now))]))
+    [(if learn? now known) (if (seq foretold) :surprised :new) (into [] (remove foretold) code) (if learn? (memory/get-winner-cells now) (memory/context-cells now))]))
 
 (defn encode
   "Makes codes of what is `sensed`, {sense [input ..]}: [column told]. A sense that is

@@ -108,6 +108,7 @@
 (defn- times "How often each was there before." [xs] (second (reduce (fn [[n out] x] [(update n x (fnil inc 0)) (conj out (n x 0))]) [{} []] xs)))
 (def ^:private as-it-was "Of both senses something was foretold, and it came." {:eye [] :ear []})
 (defn- as-learned? "Whether two columns learned the same. That is megabytes of text, so nothing is to print it." [one other] (= (:memories (column/snapshot one)) (:memories (column/snapshot other))))
+(defn- refused "What is told of an error that was foreseen, nil if there is none or it is of another kind." [f] (try (f) nil (catch Exception e (ex-data e))))
 (defn- unforetold "What came that nothing had foretold, whether anything else was or not." [told] (select-keys told [:new :surprised]))
 
 (defn- went
@@ -136,11 +137,11 @@
         (is (= (ways world place) (set (map :pair other))))
         (is (every? (fn [{{:keys [new surprised]} :told}] (and (nil? new) (< 30 (count (:eye surprised))) (= [] (:ear surprised)))) other) "only what is seen is another, also if that is nothing")))))
 
-(deftest what-does-not-come-ten-times-is-forgotten
-  (doseq [[name {:keys [signals] :as world}] worlds [misses foretold?] [[9 true] [10 false]]]
-    (testing (str name ", " misses " times")
+(deftest what-does-not-come-so-many-times-is-forgotten
+  (doseq [[name {:keys [signals] :as world}] worlds lasts [1 2 3 7 10] [misses foretold?] [[(dec lasts) true] [lasts false]]]
+    (testing (str name ", " misses " of " lasts " times")
       (let [here (look 5) other (look 6) again (fn [column look] (column/encode (column/expect (first (column/encode (column/begin column) here)) (first signals) (known-to-be 5)) look))
-            column (nth (iterate #(first (again % other)) (first (again (made world) here))) misses) {:keys [surprised new]} (second (again column here))]
+            column (nth (iterate #(first (again % other)) (first (again (made world {:lasts lasts}) here))) misses) {:keys [surprised new]} (second (again column here))]
         (is (nil? new))
         (is (= foretold? (= as-it-was surprised)))))))
 
@@ -217,7 +218,7 @@
         (is (nil? (:from (second (at column nil (look 4))))) "nothing was foretold from nowhere")
         (doseq [[what missing] {"how likely it is" {:reading 0} "which reading it is from" {:weight 1.0}
                                 "a weight that is none" {:weight 0.0 :reading 0} "a weight above all" {:weight 2.0 :reading 0} "a weight that is no number" {:weight ##NaN :reading 0}}]
-          (testing what (is (thrown? Exception (column/expect column signal (assoc missing :place (:place (known-to-be 3))))))))))))
+          (testing what (is (= [:weight :reading] (keys (refused #(column/expect column signal (assoc missing :place (:place (known-to-be 3))))))))))))))
 
 (defn- goes
   "Goes on with a walk, and the map tells the column where it is: the column and the `:state` of the map then. Of
@@ -311,7 +312,7 @@
             now (-> (:column on) (column/expect (first signals) (update (column/likeliest (frames/place-belief state)) :place topology/cell->sdr)) (column/encode here) second)]
         (is (some (comp seq :context :now) (:moments on)))
         (is (= by-codes state) "a map is the same whatever was foretold")
-        (is (thrown? Exception (frames/observe-transition state (assoc now :signal (first signals)) {})) "and takes nothing of it")))))
+        (is (:transition (refused #(frames/observe-transition state (assoc now :signal (first signals)) {}))) "and takes nothing of it")))))
 
 ;; ------------------------------------------------------- seeds that nothing was chosen by
 
@@ -349,7 +350,7 @@
         (doseq [[what f] {"begin" column/begin "expect" #(column/expect % signal from) "snapshot" column/snapshot
                           "encode" #(column/encode % here) "encode what is covered" #(column/encode % {}) "encode and learn nothing" #(column/encode % here {:learn? false})}]
           (testing what
-            (is (thrown? Exception (f old)))
+            (is (= {:stale true} (refused #(f old))))
             (is (some? (f column)))))))))
 
 (deftest copies-go-on-alike-and-each-by-itself
@@ -390,5 +391,5 @@
                         "a sense that is neither covered nor finds nothing" #(column/encode column (assoc here :ear nil))
                         "another signal" #(column/expect column :jump (known-to-be 3)) "a place that is no code" #(column/expect column signal (assoc (known-to-be 3) :place [3 5000]))
                         "a goal that is none" #(column/expect column signal (assoc (known-to-be 3) :goals [-1])) "something else from above" #(column/expect column signal (assoc (known-to-be 3) :wish [1 2]))}]
-        (testing what (is (thrown? Exception (f)))))
+        (testing what (is (seq (refused f)))))
       (is (some? (:surprised (peek (second (went column (seen world 3 20)))))) "and nothing was learned by half"))))
