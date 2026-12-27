@@ -7,6 +7,9 @@
 ;; moment of the walk: what comes of the signal that is given next. At each place of a shortest way to the goal, on which
 ;; they are led: which signal to give. After that each goes its own way from where the tour begins.
 ;;
+;; `frames` goes through all again whenever it has twice as much, at 16, 32, 64 and 128 moments. There are 128 if not told
+;; otherwise, so both are asked right after that. With 96 it was done at 64 for the last time.
+;;
 ;; arrived     tours that end at the goal, within four times the shortest way and four steps
 ;; steps       taken on those, to what the shortest ways take
 ;; right       choices that lead nearer to the goal, of those that were asked for. `lost`: what a choice costs more than the
@@ -181,14 +184,19 @@
         told (frequencies (for [place (distinct (map :from steps)) rules [frames/feature-rules frames/guarded-links] {:keys [readings]} (rules known place) moment (:provenance (readings reading))] moment))]
     {:kept (dec (count (:log known))) :counted (count steps) :changes (count told) :twice (count (filter #(< 1 (val %)) told))}))
 
+(defn- wanted-look
+  "The look by which the engine goes for what was sensed where it is good to be. It is asked each time, as the engine numbers
+  the looks anew when it goes through all again."
+  [{:keys [known wanted]}]
+  (when wanted (looks/recognize (get-in known [:senses :look]) wanted)))
+
 (defn new-path "`frames` learns and foretells, and `place_plan` looks ahead on that." [{:keys [signals]}]
   {:nothing {:known frames/nothing}
    :observe (fn [state {:keys [signal sensed outcome]}]
-              (let [known (:state (frames/observe-transition (:known state) {:signal signal :shows {:look sensed}} {}))]
-                (cond-> (assoc state :known known) (= 1 outcome) (assoc :wanted (key (first (get-in (first (frames/place-belief known)) [:features :look])))))))
+              (cond-> (assoc state :known (:state (frames/observe-transition (:known state) {:signal signal :shows {:look sensed}} {}))) (= 1 outcome) (assoc :wanted sensed)))
    :foretell (fn [{:keys [known]} signal] (by-looks (:hypotheses (frames/generative-step known (frames/place-belief known) signal {})) #(looks/pattern (get-in known [:senses :look]) %)))
-   :decide (fn [{:keys [known wanted]}]
-             (let [{:keys [chosen efes candidate-scores]} (place-plan/rollout known (frames/place-belief known) signals (assoc options :step (with-outcomes wanted frames/generative-step)))]
+   :decide (fn [{:keys [known] :as state}]
+             (let [{:keys [chosen efes candidate-scores]} (place-plan/rollout known (frames/place-belief known) signals (assoc options :step (with-outcomes (wanted-look state) frames/generative-step)))]
                {:chosen chosen :efes efes :terms (update-vals candidate-scores :terms)}))
    :counted (fn [{:keys [known]}] (filed known))})
 
@@ -208,13 +216,14 @@
   (let [on (fn [what f] (fn [& more] (let [began (worked) result (apply f more)] (swap! clock update what (fnil conj []) (- (worked) began)) result)))]
     (-> path (update :observe #(on :step %)) (update :decide #(on :decision %)))))
 
+(defn told-of "What a path is told once it is somewhere." [world goal [signal at]] {:signal signal :sensed (sensed world at) :outcome (if (= goal at) 1 0)})
+
 (defn- answers
   "All that a path says and does: what it `:foretold` on the walk, what it would do at each place of the shortest ways,
   `:asked`, and how it went on its own `:tours`."
   [{:keys [nothing observe foretell decide counted]} {:keys [leads] :as world} {:keys [walk goal tours]}]
-  (let [looks (count (distinct (map #(sensed world %) (places world)))) moment (fn [signal at] {:signal signal :sensed (sensed world at) :outcome (if (= goal at) 1 0)})
-        led (fn [state way] (reduce (fn [state [signal at]] (observe state (moment signal at))) state way))
-        [state foretold] (reduce (fn [[state foretold] [signal at]] [(observe state (moment signal at)) (cond-> foretold signal (conj (noted (foretell state signal) (sensed world at) looks)))]) [nothing []] walk)
+  (let [looks (count (distinct (map #(sensed world %) (places world)))) moment (partial told-of world goal) led (fn [state way] (reduce observe state (map moment way)))
+        [state foretold] (reduce (fn [[state foretold] [signal at :as came]] [(observe state (moment came)) (cond-> foretold signal (conj (noted (foretell state signal) (sensed world at) looks)))]) [nothing []] walk)
         begun (mapv #(led state (:approach %)) tours)]
     {:foretold foretold :counted (counted state)
      :asked (vec (mapcat (fn [state {:keys [from]}]
@@ -318,6 +327,7 @@
   "The table in words: a block for each kind, with both paths in rooms and in algebra, and then how often what was said to
   come with some probability came."
   [lines]
+  (println (count lines) "runs, seeds" (str/join " " (sort (distinct (map :seed lines)))) "with" (str/join ", " (sort (distinct (map :moments lines)))) "moments, version" (str/join ", " (distinct (map :version lines))))
   (let [by-kind (table lines) row (fn [title cells] (println (str (format "%-34s" title) (str/join (map #(format "%13s" (shown %)) cells)))))
         kinds (distinct (map :kind lines)) domains ["rooms" "algebra"]]
     (doseq [kind kinds :let [parts (map #(get-in by-kind [kind %]) domains) each (fn [f] (for [part parts path [:old :new]] (some-> (path part) f))) both (fn [f] (mapcat (fn [part] ["" (some-> part f)]) parts))]]
@@ -528,6 +538,28 @@
       (is (= line (edn/read-string (pr-str line))) "a line can be read again")
       (is (not (str/includes? (pr-str line) "\n"))))))
 
+(deftest what-is-wanted-is-known-when-looks-go-by-other-numbers
+  (doseq [name ["hall" "divisors"]
+          :let [world (worlds name)
+                asked (for [seed [1 2 3] :let [{:keys [walk goal]} (given world seed 34) {:keys [nothing observe]} (new-path world)]
+                            {:keys [known] :as state} (rest (reductions observe nothing (map (partial told-of world goal) walk))) :let [look (wanted-look state)] :when look]
+                        [seed look (= (sensed world goal) (looks/pattern (get-in known [:senses :look]) look))])]]
+    (testing name
+      (is (some #(< 1 (count %)) (vals (update-vals (group-by first asked) (comp distinct (partial map second))))) "the engine numbers them anew when it goes through all again")
+      (is (every? peek asked) "and it is still the goal that is wanted"))))
+
+(deftest both-go-to-what-is-wanted
+  ;; it was at the goal at moment 22 for the last time, and is next to it after 34
+  (doseq [[domain {:keys [row signals] :as world}] small
+          :let [[on back] signals [a b c d] row {:keys [walk goal]} (by-hand world)
+                walk (reduce into walk [[[back c] [on d] [on d] [back c] [back b] [on c] [on d]] [[back c] [on d] [on d] [back c] [back b] [on c] [on d]]
+                                        [[back c] [back b] [back a] [back a] [on b] [on c] [back b] [back a] [on b] [on c] [back b] [on c]]])]
+          [path {:keys [nothing observe decide]}] {"old" (old-path world) "new" (new-path world)}
+          :let [{:keys [chosen terms]} (decide (reduce observe nothing (map (partial told-of world goal) walk)))]]
+    (testing [domain path]
+      (is (= on chosen))
+      (is (< 1.0 (- (get-in terms [back :total-efe]) (get-in terms [on :total-efe]))) "the goal costs 1.5 less than any other place"))))
+
 (deftest a-run-is-told-in-a-line
   (doseq [[name domain] {"ring" "rooms" "residues" "algebra"} :let [{:keys [old new version] :as line} (run name 1 24)]]
     (testing name
@@ -540,7 +572,7 @@
   (let [bins (fn [n] (assoc (vec (repeat 10 [0 0.0 0])) 6 [n (* n 0.62) n] 1 [n (* n 0.13) 0] 2 [n (* n 0.25) 0]))
         path (fn [more] (merge {:answered 5 :right 3 :lost 0.5 :off 1.0 :evidence [-8.0 -4.0 -2.0 -2.0] :ruled-out 1 :silent 4 :calibration (bins 4) :counted {:kept 8 :counted 6}
                                 :terms {:risk 1.0} :ms {:step 10.0 :longest-step 50.0 :decision 100.0 :longest-decision 200.0}} more))
-        line {:world "ring" :kind "own looks" :domain "rooms" :moments 8 :questions {:asked 5 :both 5 :same-choice 3}}]
+        line {:world "ring" :kind "own looks" :domain "rooms" :moments 8 :version "abc1234" :questions {:asked 5 :both 5 :same-choice 3}}]
     [(merge line {:seed 1 :same-twice? true :tours [{:shortest 3 :old 4 :new 3 :old-blind 1 :new-blind 0} {:shortest 2 :old nil :new 2 :old-blind 12 :new-blind 0}] :old (path {}) :new (path {:right 5 :lost 0.0})})
      (merge line {:seed 2 :same-twice? false :tours [{:shortest 1 :old 2 :new 1 :old-blind 0 :new-blind 0} {:shortest 4 :old 4 :new 4 :old-blind 0 :new-blind 0}]
                   :old (path {:lost 1.0 :terms {:risk 2.0} :evidence [-2.0 -2.0 -2.0 -2.0] :silent 0 :calibration (bins 8)}) :new (path {:right 4 :lost 0.0 :ms {:step 30.0 :longest-step 60.0 :decision 300.0 :longest-decision 900.0}})})]))
@@ -567,7 +599,8 @@
 
 (deftest a-summary-tells-each-in-its-column
   (let [cut (fn [line] (split-at (min 34 (count line)) line)) words (fn [cs] (vec (re-seq #"\S+" (apply str cs))))
-        rows (into {} (map (fn [line] (let [[title cells] (cut line)] [(str/trim (apply str title)) (words cells)]))) (str/split-lines (with-out-str (summary two-lines))))]
+        [runs & lines] (str/split-lines (with-out-str (summary two-lines))) rows (into {} (map (fn [line] (let [[title cells] (cut line)] [(str/trim (apply str title)) (words cells)]))) lines)]
+    (is (= "2 runs, seeds 1 2 with 8 moments, version abc1234" runs))
     (is (= ["rooms" "old" "new" "algebra" "old" "new"] (rows "own looks, ring")))
     (is (= [["3/4" "4/4" "-" "-"] ["1.25" "1.00" "-" "-"] ["13" "0" "-" "-"]] (map rows ["arrived" "steps to the shortest" "steps taken blindly"])))
     (is (= [["0.60" "0.90" "-" "-"] ["-1.50" "-2.00" "-" "-"] ["1.50" "1.00" "-" "-"]] (map rows ["right choices" "log evidence, nats a moment" "risk"])) "new: 32 / 16 nats a moment")
@@ -590,7 +623,7 @@
   who knows all make of it."
   [name seed moments tour]
   (let [{:keys [leads signals see] :or {see identity} :as world} (worlds name) {:keys [walk goal tours]} (given world seed moments) {:keys [from approach]} (nth tours tour) true-ones (truth world goal) to-go (far world goal)
-        alike (update-vals (group-by #(sensed world %) (places world)) vec) moment (fn [[signal at]] {:signal signal :sensed (sensed world at) :outcome (if (= goal at) 1 0)})]
+        alike (update-vals (group-by #(sensed world %) (places world)) vec) moment (partial told-of world goal)]
     (println name seed "goal" goal "from" from "the way" (shortest world from goal))
     (doseq [[path {:keys [nothing observe foretell decide]}] [["old" (old-path world)] ["new" (new-path world)]]]
       (loop [state (reduce observe nothing (map moment (into walk approach))) at from way (along world from (shortest world from goal))]
