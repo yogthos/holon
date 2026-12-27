@@ -6,6 +6,7 @@
             [holon.agent.efe :as efe]
             [holon.agent.habitual :as habitual]
             [holon.numeric :as numeric]
+            [holon.region.decision :as region-decision]
             [holon.rng :as rng]
             [holon.sensorimotor :as sm]))
 
@@ -28,16 +29,6 @@
   {:head head
    :selection (efe/select-action action-model opts)})
 
-(defn- selection-confidence [selection visits]
-  (let [scores (vals (:scores selection))
-        ordered (vec (sort > (map double scores)))
-        best (double (or (first ordered) 0.0))
-        second (double (or (second ordered) best))
-        margin (Math/abs (- best second))
-        m (/ margin (+ 1.0 margin))
-        v (long visits)]
-    (* m (/ (double v) (+ 1.0 (double v))))))
-
 (defn apply-efe
   "Update a decision head with an EFE selection: stores the full rollout under
   :efe (scored candidates, traces, selected action), advances visits and
@@ -57,7 +48,7 @@
           nv (if (= (count ov) action-count)
                target-values
                ov)
-          conf (selection-confidence selection visits)
+          conf (region-decision/head-confidence (vals scores) visits)
           base (if (= 8 (count head))
                  {:schema-version (:schema-version head)
                   :schema (:schema head)

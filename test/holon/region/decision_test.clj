@@ -47,6 +47,23 @@
         (is (every? #(not (contains? hn %))
                     [:proposals :efe :evc :policy :proposal-values :efe-terms]))))))
 
+(deftest confidence-is-the-lead-over-the-second-best-wherever-it-is-worked-out
+  ;; The best is 1.0 and the second best 0.9. A lead of 0.1 after one visit makes
+  ;; 0.1 / 1.1 * 1 / 2 = 1 / 22. How far behind the last one is does not matter.
+  (doseq [values [[0.9 0.0 1.0] [0.9 -7.0 1.0]]
+          :let [head (d/make-head {:option-values values})
+                fresh (d/make-head {:option-values [0.0 0.0 0.0]})]]
+    (is (approx= (/ 1.0 22.0) (:confidence (d/make-head {:option-values values :visits 1}))))
+    (is (approx= (/ 1.0 22.0) (:confidence (d/inert-advance head 1))))
+    (is (approx= (/ 1.0 22.0) (:confidence (d/observe-values fresh values 1 1.0))))
+    (is (approx= (/ 1.0 22.0) (:confidence (d/observe-option-value head 2 1.0 1))))
+    (is (approx= (/ 1.0 22.0)
+                 (:confidence (dec/apply-efe fresh {:scores (zipmap (range) values)} 1)))))
+  (testing "two that are equally good leave none"
+    (is (zero? (:confidence (d/make-head {:option-values [2.0 2.0 0.0] :visits 9}))))
+    (is (zero? (:confidence (dec/apply-efe (d/make-head {:option-values [0.0 0.0 0.0]})
+                                           {:scores {0 2.0 1 2.0 2 0.0}} 1))))))
+
 (deftest combine-heads-transfer-formulas-and-schema-guards
   (let [a (d/make-head {:option-values [1.0 0.0] :visits 10})
         b (d/make-head {:option-values [0.0 1.0] :visits 30})
