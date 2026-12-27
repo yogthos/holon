@@ -211,7 +211,7 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`8c96a3760a22d149dbbeaf5acf63654e2156cc50e0994c4034c26f285c4762d0`), written by
+`3cc19371edeab51584908bb53257e29552e11940254efa1e8589e85365bb6587`), written by
 the command above. All numbers of this section are read from it. Mean reward /
 success rate:
 
@@ -232,10 +232,10 @@ On wide_multiroom frozen inference (`+0.552 [0.544, 0.560]`) and
 ablations get the same reward as it from every seed, `shuffled-goal` and
 `zero-Pi` too: the top-down goal does no harm in these scenarios, and no good
 either. All capacity-cap checks (`coupling-entries`, `emission-bits`,
-`outer-sweeps`) are true. Hierarchical mean step latency is 3.06-8.12 ms across
-scenarios, within the 25 ms budget, and 3.73-6.19 ms with frozen inference. The
-highest is that of basic, which runs first and includes the warm-up of the
-process.
+`outer-sweeps`) are true. Hierarchical mean step latency is 2.97-13.31 ms across
+scenarios, within the 25 ms budget, and 3.62-9.70 ms with frozen inference, on a
+machine that was busy with other work. The highest is that of basic, which runs
+first and includes the warm-up of the process.
 
 ### Limitations
 
