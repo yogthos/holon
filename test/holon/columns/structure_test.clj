@@ -113,7 +113,7 @@
        ["not told of the memory" key])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
      (for [[kind given there :as tie] ties :when (not (and (vector? tie) (= 3 (count tie)) (#{:does :asks} kind) (moment? given) (moment? there)))] ["ties no places" tie])
-     (when-not (and (pos-int? asked) (every? (fn [[what n]] (and (#{:rules :ties} what) (nat-int? n))) left-out)) [["no numbers" asked left-out]])
+     (when-not (and (= #{:rules :ties} (set (keys asked))) (every? nat-int? (vals asked)) (every? (fn [[what n]] (and (#{:rules :ties} what) (nat-int? n))) left-out)) [["no numbers" asked left-out]])
      (for [{:keys [frames with where size] :as memory} [memory before] 
            :let [places (by-now frames) leads? (leads? memory) place? (fn [id at] (place? (get-in frames [id :rules]) at))]
            it (concat (for [key (keys memory) :when (not (#{:frames :with :where :next :size :alike :doubts :guarded :news} key))] ["not a part of a memory" key])
