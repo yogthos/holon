@@ -81,8 +81,8 @@
    :guesses [] :visit 0
    :most 64 ; as many guesses are kept, if as many are likely enough
    :enough 4 ; and as many do to ask roughly, as that was found out the last time (`roughly`)
-   :asked {:rules 3 :ties 3 :readings 1} ; as many rules are asked for at a time that may hold as well, as many ties, and as many other readings of visits. If none are, what is held is left as it is
-   :left-out {} ; how many of either were not when all was gone through again, as they seemed to save less
+   :asked {:rules 3 :ties 3 :readings 1 :views 7} ; as many rules are asked for at a time that may hold as well, as many ties, as many other readings of visits, and as many other ways to take what the senses tell for the agent's own. If none are, what is held is left as it is
+   :left-out {} ; how many of each were not when all was gone through again, as they seemed to save less
    :trail [] ; what was sensed in this visit, [[signal look had] ..]
    :surprise 0.0 ; of all steps, one after the other
    :hindsight 0.0 ; how much less it would have been with what was only found out later
@@ -1083,6 +1083,10 @@
 (defn- says "What a state says of all that was sensed, and has not from that." [state] (select-keys state [:ties :filed :against :gone]))
 (defn- all-of "What was gone through if that is all that was sensed (`lived`), else nil." [{:keys [log]} now] (when (= (count (:log now)) (count log)) now))
 
+(defn- at-this-rate
+  "How surprising all was if the rest is as what was gone through, `now`, until that was too dear." ^double [{:keys [log]} {gone :log :as now}]
+  (let [all (count log) through (count gone)] (if (= all through) (in-hindsight now) (* (double (:cost (:before now))) (/ (double all) (max 1.0 (double through)))))))
+
 (defn- like "What a state says of the senses and of the places that have to do with each other." [{:keys [its-own ties]}] [its-own ties])
 (defn- way "How a state explains what was sensed: [its-own ties filed]." [{:keys [its-own ties filed]}] [its-own ties filed])
 (defn- taken "What a state takes the visits for that are over." [{:keys [shares]}] (mapv first shares))
@@ -1141,10 +1145,10 @@
 
 (defn- relived
   "Goes through all once more with what is known of how signals lead on and what they do
-  elsewhere, and by the `rivals` that say something else of that, [[says as] ..]. All that is not dearer than `most`."
+  elsewhere, and by the `rivals` that say something else of that, [[says as] ..]. Those dearer than `most` tell how `:dear` they are."
   [{:keys [held rulesets told] :as state} most rivals]
   (let [price (to-say state held)]
-    (keep (fn [[said]] (some-> (all-of state (lived (merge state said) rulesets true (when most (- (double most) price)))) (as-> now (assoc now :held held :told (+ (double told) price (tie-price now)))))) (cons [(says state)] rivals))))
+    (map (fn [[said]] (let [now (assoc (lived (merge state said) rulesets true (when most (- (double most) price))) :held held)] (if (all-of state now) (assoc now :told (+ (double told) price (tie-price now))) (assoc now :dear (+ price (at-this-rate state now)))))) (cons [(says state)] rivals))))
 
 (defn- as-read
   "What the best guess makes of each moment, as `proposals/tied` asks for it. A signal that
@@ -1157,8 +1161,8 @@
               (cond-> (zipmap [:signal :at :shows :had] (list* signal place (rest (senses/as-view state seen)))) (and signal (known to) (not= place was) (not= place to)) (assoc :due to))))
           (range) log at)))
 
-(defn- so-many-guesses "How many guesses a way to explain it gets that is so many nats dearer than the best one: as many as it is likely, and at least those that are `enough`." [most enough behind]
-  (let [most (double most)] (long (max (min most (double enough)) (Math/ceil (* most (min 1.0 (Math/exp (- (double behind))))))))))
+(defn- so-many-guesses "How many guesses a way to explain it gets that is so many nats dearer than the best one: as many as it is likely, and at least those that are `:enough`. If all `:ways` are followed each gets all." [{:keys [most enough ways]} behind]
+  (let [most (double most)] (long (if (= :all ways) most (max (min most (double enough)) (Math/ceil (* most (min 1.0 (Math/exp (- (double behind)))))))))))
 
 (defn- by-saying
   "All gone through again with the same rules, by so many `guesses`, if this is `said` of it (`says`).
@@ -1178,7 +1182,7 @@
 
 (defn- at-most "The first of some, all if that is `:all`, and the others." [n some] (if (= :all n) [some []] (split-at n some)))
 
-(defn- sight "How much dearer than the best one another way to take the visits may be, if so many are followed." ^double [ways] (if (= :all ways) ##Inf (double far)))
+(defn- sight "How much dearer than the best one another way to explain it may be, if so many are followed." ^double [ways] (if (= :all ways) ##Inf (double far)))
 
 (defn- next-to
   "What is asked for next to a way to explain it, [[says as] ..], but what was `asked?`, and how many
@@ -1199,30 +1203,32 @@
   better one, and how many were not asked for is told. Each is asked `roughly` to begin with, and then
   by as many guesses as it is likely. All begin with what was known in the `memory` that the state
   itself began with, so none is cheaper only for what was learned since."
-  [{:keys [most log] :as state} memory rivals]
+  [{:keys [log ways] :as state} memory rivals]
   (let [[more others] (next-to state #{(as state)})]
     (if (and (empty? rivals) (empty? more)) [(update state :left-out merge others)]
-        (let [{:keys [enough] :as rough} (roughly state memory)
-              try-out (fn [[[best :as ways] asked dead :as found] [said is]]
-                        (if (contains? asked is) found
-                            (if-let [now (by-saying state memory said enough (+ (in-hindsight best) (tie-price best) (double far)))] [(each-once (cons now ways)) (conj asked is (as now)) dead] [ways (conj asked is) (conj dead is)])))
-              [[best :as ways] dead others] (loop [[[best] :as found] (reduce try-out [[rough] #{(as rough)} []] rivals) more more others others]
-                                              (let [[[now :as ways] asked dead :as found] (reduce try-out found more)]
-                                                (if (= (as best) (as now)) [ways dead others] (let [[more others] (next-to now asked)] (recur found more others)))))
+        (let [{:keys [enough] :as rough} (roughly state memory) behind (sight ways)
+              try-out (fn [[[best :as found] asked dead :as all] [said is]]
+                        (if (contains? asked is) all
+                            (if-let [now (by-saying state memory said enough (+ (in-hindsight best) (tie-price best) behind))] [(each-once (cons now found)) (conj asked is (as now)) dead] [found (conj asked is) (conj dead is)])))
+              [[best :as found] dead others] (loop [[[best] :as all] (reduce try-out [[rough] #{(as rough)} []] rivals) more more others others]
+                                               (let [[[now :as found] asked dead :as all] (reduce try-out all more)]
+                                                 (if (= (as best) (as now)) [found dead others] (let [[more others] (next-to now asked)] (recur all more others)))))
               ;; roughly asked they are compared with each other
-              for-good (fn [rough] (let [guesses (long (so-many-guesses most enough (- (in-all rough) (in-all best))))] (cond (= (as rough) (as state)) state (<= guesses (long enough)) rough :else (by-saying state memory (says rough) guesses))))
+              for-good (fn [rough] (let [guesses (long (so-many-guesses (assoc state :enough enough) (- (in-all rough) (in-all best))))] (cond (= (as rough) (as state)) state (<= guesses (long enough)) rough :else (by-saying state memory (says rough) guesses))))
               ;; two whose ties turn out to say the same are one, unless they read a visit in another way
-              once (mapcat (fn [same] (let [{:keys [ties]} (first (sort-by in-all same))] (filter #(= ties (:ties %)) same))) (vals (group-by #(proposals/named (as-read %) (:ties %)) (map for-good ways))))]
+              once (mapcat (fn [same] (let [{:keys [ties]} (first (sort-by in-all same))] (filter #(= ties (:ties %)) same))) (vals (group-by #(proposals/named (as-read %) (:ties %)) (map for-good found))))]
           (map #(-> % (assoc :enough enough) (update :left-out merge others)) (spoken-against (each-once once) dead (dec (count log))))))))
 
 (defn- with-rules
   "What is held so far, [nats state], or all gone through with `some` rules if that costs less.
   What it takes to say one that is `new` is paid by all that was sensed. Those that no frame has
-  are not paid for, so all is gone through without them, unless that is what is held."
-  [{:keys [log told] :as state} [most {was :held} :as best] some new]
-  (let [now (lived state (into [links-only] some) true (when most (- (double most) (to-say state (if new [new] []))))) some-have (filterv (comp (in-use now) :shape) some) shapes (partial map :shape)]
-    (cond (< (count (:log now)) (count log)) best
-          (= (shapes some) (shapes some-have)) (let [say (+ (double (to-say state some-have)) (tie-price now)) nats (+ (in-hindsight now) say)] (if (or (nil? most) (< nats (- (double most) 1.0e-9))) [nats (assoc now :held some-have :told (+ (double told) say))] best))
+  are not paid for, so all is gone through without them, unless that is what is held. As long as
+  all is too dear, [nats nil gone], it is the least dear of that, and how `:dear`."
+  [{:keys [log told] :as state} [most {was :held :as found} gone :as best] some new]
+  (let [now (lived state (into [links-only] some) true (when most (- (double most) (to-say state (if new [new] []))))) some-have (filterv (comp (in-use now) :shape) some) shapes (partial map :shape)
+        too-dear (fn [nats] (if (or found (<= (double (:dear gone ##Inf)) (double nats))) best [most nil (assoc now :held some :dear nats)]))]
+    (cond (< (count (:log now)) (count log)) (too-dear (+ (to-say state some) (at-this-rate state now)))
+          (= (shapes some) (shapes some-have)) (let [say (+ (double (to-say state some-have)) (tie-price now)) nats (+ (in-hindsight now) say)] (if (or (nil? most) (< nats (- (double most) 1.0e-9))) [nats (assoc now :held some-have :told (+ (double told) say))] (too-dear nats)))
           (and was (= (shapes was) (shapes some-have))) best
           :else (recur state best some-have nil))))
 
@@ -1231,19 +1237,23 @@
   frame has them or not. What they take to say is paid once, so all that was sensed has
   to make up for it. One set comes after the other, as long as that helps, and what does not
   pay any more is dropped. With these it is asked which places have to do with each other, by
-  the `rivals` as well (`tied`). None if all that is dearer than `most`."
+  the `rivals` as well (`tied`). What is dearer than `most` by the rules that were known may have
+  others, as what those were known by is another way to explain it. If all that is too dear
+  the least of it is told, and how `:dear`."
   [{:keys [log held asked] :as state} most rivals]
-  (let [n (count (distinct (keep first log))) better (partial with-rules state)
+  (let [all (count log) n (count (distinct (keep first log))) better (partial with-rules state)
         ;; a frame has them as well if they save less there than was paid for them
         as-held? (zero? (long (:rules asked)))
-        needed (fn [best] (reduce (fn [[_ {:keys [held]} :as best] {:keys [shape]}] (better best (filterv #(not= shape (:shape %)) held) nil)) best (when-not as-held? (:held (peek best)))))
+        needed (fn [best] (reduce (fn [[_ {:keys [held]} :as best] {:keys [shape]}] (better best (filterv #(not= shape (:shape %)) held) nil)) best (when-not as-held? (:held (second best)))))
         [_ now :as start] (better (when most [most]) held nil)]
-    (loop [[_ {:keys [held log] :as now} :as best] (needed (if (or now as-held? (empty? held)) start (better start [] nil)))]
-      (when now
-        (let [[found others] (split-at (:rules asked) (proposals/proposed (mapv (fn [[signal _ _ nats] [_ look]] [signal look nats]) log (map #(senses/as-view now (nth % 2)) log)) n held))
-              ;; they may be the rules of one more frame, or what a frame has and more
-              next (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new (map :rules found) others (distinct [(filterv #(not (topology/adds-to? new %)) held) held])] [others new]))]
-          (if (identical? next best) (tied (assoc-in now [:left-out :rules] (count others)) (:memory state) rivals) (recur (needed next))))))))
+    (loop [[_ now gone :as best] (needed (if (or now as-held? (empty? held)) start (better start [] nil)))]
+      (let [{:keys [held log dear] :as seen} (or now gone) enough? (fn [{:keys [gain]}] (or now (< (- (double dear) (* (double gain) (/ (double all) (count log)))) (double most))))
+            [found others] (split-at (:rules asked) (when (seq log) (proposals/proposed (mapv (fn [[signal _ _ nats] [_ look]] [signal look nats]) log (map #(senses/as-view seen (nth % 2)) log)) n held)))
+            ;; they may be the rules of one more frame, or what a frame has and more
+            [_ better-one least :as next] (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new (map :rules (filter enough? found)) others (distinct [(filterv #(not (topology/adds-to? new %)) held) held])] [others new]))]
+        (cond (nil? better-one) [least]
+              (identical? next best) (tied (assoc-in now [:left-out :rules] (count others)) (:memory state) rivals)
+              :else (recur (needed next)))))))
 
 ;; ------------------------------------------------------ the ways to explain it all
 
@@ -1258,11 +1268,12 @@
   "The likeliest of some states that explain what was sensed in other ways. The `:others` that are
   not far less likely are kept: the best one of each kind, and those many more `:ways` to take the
   visits that are over. What is known of the rest is what they were `:given-up` for, and what a visit
-  was not, `:gone`. The share of what there is no room for has the likeliest one that parted from it."
-  [states]
+  was not, `:gone`. So it is of what was `broken-off`, [[like taken] ..]. The share of what there is no
+  room for has the likeliest one that parted from it."
+  [states & [broken-off]]
   (let [[{:keys [given-up log ways] :as best} :as states] (each-once states) moment (dec (count log)) behind (fn [state] (- (in-all state) (in-all best)))
         [near dead] (split-with #(< (double (behind %)) (sight ways)) states) best-of (fn [states] (update-vals (group-by like states) first)) firsts (best-of near) first? #(= (as %) (as (firsts (like %)))) more (into #{} (map as) (first (at-most ways (remove first? near))))
-        kept (filter #(or (first? %) (contains? more (as %))) near) [best & others] (sort-by in-all (told-apart (spoken-against kept (map as dead) moment)))]
+        kept (filter #(or (first? %) (contains? more (as %))) near) [best & others] (sort-by in-all (told-apart (spoken-against kept (concat (map as dead) broken-off) moment)))]
     (in-each (assoc best :others (mapv #(assoc % :others []) others)) {:given-up (into (reduce dissoc given-up (keys firsts)) (map (fn [[like state]] [like [(behind state) moment]])) (reduce dissoc (best-of dead) (keys firsts)))})))
 
 (defn- ways-asked
@@ -1272,7 +1283,11 @@
   [{:keys [given-up log] :as state}]
   (let [ways (by-each state) nats (map in-all ways) least (double (reduce min nats)) moment (dec (count log))] (into given-up (map (fn [state nats] [(way state) [(- (double nats) least) moment]]) ways nats))))
 
-(def ^:private so-many "In how many ways what is sensed is taken for the agent's own." 8)
+(defn- views-asked
+  "What is known of each way to take the senses for the agent's own, by all ways to explain what was
+  sensed that were `asked` (`ways-asked`) and take them so: {own [nats moment]}."
+  [asked]
+  (update-vals (group-by ffirst asked) (fn [all] (let [all (map val all)] [(- (double (fe/log-sum-exp (map (comp - first) all)))) (reduce max (map second all))]))))
 
 (defn- as-own
   "The state to who takes the senses of a view for the agent's own (`senses/views`): what each
@@ -1281,13 +1296,15 @@
   (reduce (fn [state [_ _ seen]] (first (senses/as-view state seen))) (assoc state :its-own own :told told :looks nil) log))
 
 (defn- by-ways
-  "Goes through all once more by each way to explain what was sensed, also by those that take
-  something else for the agent's own and were given up. `through` does that for a state and its
-  `rivals`, that only differ in which places have to do with each other, and gives those that are not
-  dearer than so much. What is taken for the agent's own by now is gone through for good. All else is
-  asked `roughly` to begin with, and then by as many guesses as it is likely."
-  [{:keys [its-own hints memory most] :as state} through]
-  (let [[view & others] (sort-by #(not= its-own (second %)) (senses/views hints its-own so-many)) best-of (fn [states] (first (sort-by in-all states)))
+  "Goes through all once more by each way to explain what was sensed, also by some that take
+  something else for the agent's own and were given up, or were never asked for (`senses/views`).
+  `through` does that for a state and its `rivals`, that only differ in which places have to do with
+  each other, and gives those that are not dearer than so much, or how `:dear` they are. Of a view that
+  has none that is not, only that is known from then on. What is taken for the agent's own
+  by now is gone through for good. All else is asked `roughly` to begin with, and then by as many
+  guesses as it is likely. How many views were not asked is told."
+  [{:keys [its-own hints memory ways asked log] :as state} through]
+  (let [views (senses/views hints (views-asked (ways-asked state)) (into #{} (map :its-own) (by-each state)) (:views asked)) [view & others] (sort-by #(not= its-own (second %)) views) best-of (fn [states] (first (sort-by in-all states)))
         ;; what is followed, told by the first moments that are known now
         followed (group-by first (for [{:keys [its-own ties most] :as state} (sort-by in-all (by-each state)) :let [ties (proposals/named (as-read state) ties)]] [its-own [(assoc (says state) :ties ties) [[its-own ties] (taken state)]] (select-keys state [:held :rulesets]) most]))
         by (fn [state [_ own :as view] some limit]
@@ -1295,18 +1312,23 @@
                    all (or (seq (distinct (concat some (map second now)))) [[(says state) (as state)]]) best-ones (set (map first (vals (group-by (comp first peek) all))))
                    limit (when limit (- (double limit) (double told) (double (:cost looks 0.0))))
                    on (fn [state [[said is] & rivals] limit] (through (merge state (known is) said) limit rivals))
-                   found (on state (filter best-ones all) limit) best (when (seq found) (reduce min (map in-all found)))]
-               ;; those that read a visit in another way look for rules of their own, by as many guesses as they are likely by now
-               (into (vec found) (mapcat (fn [[_ is :as one]] (on (assoc state :most (min (long most) (long (as-likely is enough))) :asked (assoc asked :ties 0 :readings 0)) [one] (or limit (when best (- (+ (double best) (double far)) (double told) (double (:cost looks 0.0)))))))) (remove best-ones all))))
-        found (by state view nil nil)]
-    (among (if (empty? others) found
-               (let [{:keys [enough] :as rough} (roughly (best-of found) memory)
-                     [best tried] (reduce (fn [[{:keys [held] :as best} tried] view]
-                                            (let [states (by (merge state (says best) {:most enough :enough enough :held held}) view nil (+ (in-all best) (double far)))] [(best-of (cons best states)) (conj tried [view states])]))
-                                          [rough []] others)]
-                 (into found (mapcat (fn [[view states]]
-                                       (let [{:keys [held] :as likely} (best-of states) guesses (when likely (so-many-guesses most enough (- (in-all likely) (in-all best))))]
-                                         (if (< (long enough) (long (or guesses 0))) (by (assoc state :most guesses :held held) view (map (juxt says as) (sort-by in-all states)) nil) states)))) tried))))))
+                   found (on state (filter best-ones all) limit) best (when-let [found (seq (remove :dear found))] (reduce min (map in-all found)))
+                   ;; those that read a visit in another way look for rules of their own, by as many guesses as they are likely by now
+                   found (into (vec found) (mapcat (fn [[_ is :as one]] (on (assoc state :most (min (long most) (long (as-likely is enough))) :asked (assoc asked :ties 0 :readings 0)) [one] (or limit (when best (- (+ (double best) (sight ways)) (double told) (double (:cost looks 0.0)))))))) (remove best-ones all)) {states false dear true} (group-by (comp some? :dear) found)]
+               [states (when (empty? states) (into {} (map (fn [state] [(like state) [(+ (sight ways) (max 0.0 (- (double (:dear state)) (double limit)))) (dec (count log))]])) dear)) (map as dear)]))
+        [found _ off] (by state view nil nil)
+        [found given-up off] (if (empty? others) [found {} off]
+                                 (let [{:keys [enough] :as rough} (roughly (best-of found) memory)
+                                       [best tried given-up off] (reduce (fn [[{:keys [held] :as best} tried given-up off] view]
+                                                                           (let [[states dear more] (by (merge state (says best) {:most enough :enough enough :held held}) view nil (+ (in-all best) (sight ways)))]
+                                                                             [(best-of (cons best states)) (conj tried [view states]) (into given-up dear) (into off more)]))
+                                                                         [rough [] {} (vec off)] others)
+                                       for-good (map (fn [[view states]]
+                                                       (let [{:keys [held] :as likely} (best-of states) guesses (when likely (so-many-guesses (assoc state :enough enough) (- (in-all likely) (in-all best))))]
+                                                         (if (< (long enough) (long (or guesses 0))) (by (assoc state :most guesses :held held) view (map (juxt says as) (sort-by in-all states)) nil) [states]))) tried)]
+                                   [(into found (mapcat first) for-good) given-up (into off (mapcat #(nth % 2 nil)) for-good)]))
+        now (among found off) told #(assoc-in % [:left-out :views] (- (long (senses/ways-to-take (count hints))) (count views)))]
+    (-> now (in-each {:given-up (into (:given-up now) given-up)}) told (update :others (partial mapv told)))))
 
 (defn- again
   "Goes through all once more when there is twice as much: what was taken for one look may be
@@ -1320,23 +1342,28 @@
   likely to tell of the place, and those of the `agent` of it, but that is only what is
   believed to begin with. Nothing came by them until now, and by that all is gone through once
   more. It is no reason to look for other rules."
-  [{:keys [hints log] :as state} shows agent]
+  [{:keys [hints log asked] :as state} shows agent]
   (let [new (remove hints (concat (keys shows) (keys agent))) hints (into hints (map (fn [sense] [sense (if (contains? agent sense) 0.9 0.1)])) new)]
     (cond (empty? new) state
-          (empty? log) (let [[mine & others] (map (fn [[told own]] (assoc state :hints hints :its-own own :told told)) (senses/views hints (set (keep (fn [[sense p]] (when (< 0.5 (double p)) sense)) hints)) so-many))] (assoc mine :others (vec others)))
+          (empty? log) (let [views (senses/views hints {} #{} (:views asked)) left-out {:views (- (long (senses/ways-to-take (count hints))) (count views))} [mine & others] (map (fn [[told own]] (assoc state :hints hints :its-own own :told told :left-out left-out)) views)] (assoc mine :others (vec others)))
           :else (let [none (zipmap new (repeat [])) [senses seen] (reduce (fn [[senses seen] _] (let [[senses look] (senses/learn (merge (zipmap new (repeat looks/nothing)) senses) none)] [senses (conj seen look)])) [{} []] log)]
                   (by-ways (-> state (assoc :hints hints) (update :senses merge senses) (update :log (fn [log] (mapv (fn [moment more] (update moment 2 merge more)) log seen)))) relived)))))
 
 (defn- how-likely
-  "How likely each way to explain what was sensed is, {way p}, of all that were asked. One that is
-  not followed any more is as likely as it was when it was asked last."
-  [state]
-  (let [asked (ways-asked state)] (zipmap (keys asked) (fe/belief (map (comp - first) (vals asked))))))
+  "How likely each way to explain what was sensed is, {way p}. One that is not followed any more is
+  as likely as it was when it was asked last. If some ways to take the senses for the agent's own
+  never were (`senses/never-asked`) nil has how likely it is any of them."
+  [{:keys [hints] :as state}]
+  (let [asked (ways-asked state) [open] (senses/never-asked hints (views-asked asked)) nats (cond-> (update-vals asked first) open (assoc nil open))] (zipmap (keys nats) (fe/belief (map - (vals nats))))))
+
+(defn- if-never-asked "How likely each sense tells of the agent itself, if that is in a way that was never asked for, {sense p}." [{:keys [hints] :as state}] (second (senses/never-asked hints (views-asked (ways-asked state)))))
 
 (defn carried
-  "How likely each of the senses tells of the agent itself and not of the place where it is."
+  "How likely each of the senses tells of the agent itself and not of the place where it is. That
+  also has what was never asked for (`explanations`)."
   [{:keys [senses] :as state}]
-  (let [likely (how-likely state)] (into {} (map (fn [sense] [sense (reduce-kv (fn [sum [own] p] (if (own sense) (+ (double sum) (double p)) sum)) 0.0 likely)])) (keys senses))))
+  (let [likely (how-likely state) else (if-never-asked state)]
+    (into {} (map (fn [sense] [sense (reduce-kv (fn [sum [own :as way] p] (+ (double sum) (* (double p) (double (cond (nil? way) (else sense) (own sense) 1.0 :else 0.0))))) 0.0 likely)])) (keys senses))))
 
 (defn- as-may-have-been
   "Each of some ways to explain it once the visit is over, filed, and as many more as are followed by
@@ -1360,19 +1387,20 @@
   A `budget` may say how many `:guesses` are kept, and by how many more `:ways` than the best one of
   each kind it is followed what the visits were that are over. How many are `:asked` for at a time whenever
   all is gone through again is said for each: of the `:rules` that may hold, of the `:ties` between places that
-  may have to do with each other, and of other `:readings` of visits that are over. `:all` is no limit. How many of each were `:left-out` is told, and if
+  may have to do with each other, of other `:readings` of visits that are over, and of the `:views`, which
+  senses are the agent's own. `:all` is no limit, and if all `:ways` are followed none is ever given up. How many of each were `:left-out` is told, and if
   there were none all were asked, `:all-asked?`. That only tells of what seemed to save something. It
   does not say that nothing else can explain what was sensed."
   [{:keys [most asked ways] :as state} {:keys [signal shows agent] :as transition} budget]
   (when (or (empty? (merge shows agent)) (some (set (keys shows)) (keys agent)) (some seq (vals (dissoc transition :signal :shows :agent))))
     (throw (ex-info "Only {:signal s :shows {sense sensed} :agent {sense sensed}} can be learned from so far" {:transition transition})))
-  (let [sensed (merge shows agent) state (with-senses (dissoc state :thought) shows agent) [senses seen] (senses/learn (:senses state) sensed)
+  (let [sensed (merge shows agent) state (with-senses (in-each (dissoc state :thought) {:asked (merge asked (:asked budget)) :ways (:ways budget ways)}) shows agent) [senses seen] (senses/learn (:senses state) sensed)
         ;; a way to explain it has as many guesses as it is likely
-        before (let [best (in-all state)] (mapv (fn [{:keys [enough] :as state}] (assoc state :most (so-many-guesses (:guesses budget most) enough (- (in-all state) best)) :ways (:ways budget ways))) (by-each state)))
+        before (let [best (in-all state)] (mapv (fn [state] (assoc state :most (so-many-guesses (assoc state :most (:guesses budget most)) (- (in-all state) best)))) (by-each state)))
         on (if (or signal (nil? (:best state))) (mapv #(vector % %) before) (as-may-have-been before))
         after (told-apart (mapv (fn [[_ state]] (logged (senses/just-learned state senses) signal sensed seen)) on))
         nats (mapv (fn [[was] {:keys [log looks apart]}] (+ (double (peek (peek log))) (- (double (:cost looks 0.0)) (double (:cost (:looks was) 0.0))) (- (double apart) (double (:apart was))))) on after)
-        now (among (if (< (count (:log (first after))) (long (:next-fit state))) (map reconsidered after) (by-each (again (assoc (among after) :most (:guesses budget most) :asked (merge asked (:asked budget)))))))
+        now (among (if (< (count (:log (first after))) (long (:next-fit state))) (map reconsidered after) (by-each (again (assoc (among after) :most (:guesses budget most))))))
         left-out (assoc (:left-out now) :readings (reduce + (map :unread (by-each now)))) now (in-each now {:most most :asked asked :ways ways}) of (fn [some] (not-empty (select-keys seen (keys some))))]
     {:state now :left-out left-out :all-asked? (every? zero? (vals left-out))
      :log-likelihood (if (next nats) (let [likely (zipmap (map way before) (fe/belief (map (comp - in-all) before)))] (double (fe/log-sum-exp (map (fn [[was] nats] (- (Math/log (max 1.0e-300 (double (likely (way was))))) (double nats))) on nats)))) (- (double (first nats))))
@@ -1453,17 +1481,21 @@
   senses tell of the agent itself, its `:own`, and which places have to do with each other, `:ties`
   #{[kind signal place there] ..}. The signal at the one place `:does` something at the other, or it
   `:asks` for what is there. How likely each is adds up to one. One that is not followed any more is
-  as likely as it was at the moment when it was `:asked` last."
+  as likely as it was at the moment when it was `:asked` last. If some ways to take the senses for the
+  agent's own never were, one without `:own` tells how likely it is any of them, and by `:hints` how
+  likely each sense tells of the agent then. Nobody knows how well those explain what was sensed."
   [{:keys [log] :as state}]
-  (let [states (into {} (map (juxt like identity)) (reverse (sort-by in-all (by-each state)))) asked (ways-asked state) kind (fn [[own ties]] [own ties])]
-    (vec (sort-by (comp - :weight) (for [[[own ties :as is] all] (group-by (comp kind key) (how-likely state)) :let [called (partial place-ref (get states is state))]]
-                                     {:own own :ties (into #{} (map (fn [[kind given there]] [kind (first (log (inc (long given)))) (called given) (called there)])) ties) :weight (reduce + (map val all)) :asked (reduce max (map (comp second asked key) all))})))))
+  (let [states (into {} (map (juxt like identity)) (reverse (sort-by in-all (by-each state)))) asked (ways-asked state) kind (fn [[own ties]] [own ties]) {open nil :as likely} (how-likely state)]
+    (vec (sort-by (comp - :weight) (concat (when open [{:own nil :weight open :hints (if-never-asked state)}])
+                                           (for [[[own ties :as is] all] (group-by (comp kind key) (dissoc likely nil)) :let [called (partial place-ref (get states is state))]]
+                                             {:own own :ties (into #{} (map (fn [[kind given there]] [kind (first (log (inc (long given)))) (called given) (called there)])) ties) :weight (reduce + (map val all)) :asked (reduce max (map (comp second asked key) all))}))))))
 
 (defn- readings
   "All that may be the case as long as nothing is learned: each guess by each way to explain what
   was sensed, [{:reading :weight :state :guess :called} ..], the weights adding up to one. `:called`
   tells what a place is called by it. Nothing is known of what has no `:guess`: that is what was too
-  unlikely to be asked (`up-to-now`), and the ways to explain it that are not followed any more."
+  unlikely to be asked (`up-to-now`), and the ways to explain it that are not followed any more or
+  were never asked for."
   [{:keys [log guesses] :as state}]
   (if (empty? guesses) [{:weight 1.0}]
       (let [likely (how-likely state) states (as-asked state) open (reduce + 0.0 (vals (reduce dissoc likely (keys states))))
