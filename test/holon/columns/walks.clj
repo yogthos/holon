@@ -24,3 +24,12 @@
                                :else (let [on (for [[signal y] (sort-by (comp str key) (ways at)) :when (not (seen y))] [y (conj path [signal y])])] (recur (into (vec more) on) (into seen (map first on)))))))]
     (for [at (sort-by str known) signal signals :let [to (leads at signal)] :when (and (not (get-in ways [at signal])) (not= at to) (known to) (route at))]
       (let [said (frames/expected (lived (assoc state :next-fit 1000000) (route at)) signal)] [at signal (cond (= said (pattern to)) :right (nil? said) :unsure (= said (pattern at)) :stays :else :wrong)]))))
+
+(defn likely
+  "How likely a look is by some hypotheses, and how much is left open: [named open].
+  Looks that a hypothesis does not name share what it has for `:other`."
+  [hypotheses all look]
+  (reduce (fn [[named open] {:keys [place weight features]}]
+            (let [shown (:look features {}) by-it (or (get shown look) (/ (get shown :other 0.0) (inc (count (remove shown all)))))]
+              (if place [(+ named (* weight by-it)) open] [named (+ open weight)])))
+          [0.0 0.0] hypotheses))

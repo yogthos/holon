@@ -157,13 +157,17 @@
                  (assoc :env env)
                  (assoc-in [:config :grounding] gcfg)
                  (assoc-in [:config :hierarchy] (test-hierarchy-config))
-                 (update :initial
-                         (fn [init]
-                           (assoc-in init [:regions :channel-calibration :c]
-                                     {:regime :shock}))))
-        r1 (rt/step (rt/make-runtime opts))]
-    (is (true? (get-in r1 [:grounding-pending :shock?]))
-        "deferred pending shock reads region calibration shock")))
+                 (assoc-in [:config :regions-event-fn] (constantly {})))
+        learn (:regions (::rt/collaborators (rt/make-runtime opts)))
+        opts (assoc opts :collaborators
+                    {:regions (fn [state ctx]
+                                (cond-> (learn state ctx)
+                                  (= 1 (:step ctx))
+                                  (assoc-in [:channel-calibration :c] {:regime :shock})))})
+        runs (take 5 (iterate rt/step (rt/make-runtime opts)))]
+    (is (= [false true false false]
+           (map #(get-in % [:grounding-pending :shock?]) (rest runs)))
+        "a region's shock is told of the step that brings it, and once")))
 
 (deftest runtime-pending-hierarchy-ignores-current-step-region-shock
   (let [base (synthetic-opts)

@@ -514,18 +514,6 @@
   {:n 0 :mean-ell (- (Math/log 4.0)) :var-ell 1.0
    :cusum-pos 0.0 :cusum-neg 0.0 :last-z 0.0 :regime :stable})
 
-(defn- benchmark-cusum [st z]
-  (let [cp (max 0.0 (+ (double (get st :cusum-pos 0.0)) (- (double z) 0.5)))
-        cn (max 0.0 (+ (double (get st :cusum-neg 0.0)) (- (- (double z)) 0.5)))
-        [cp cn regime]
-        (cond
-          (>= cp 5.0) [0.0 cn :shock]
-          (>= cn 5.0) [cp 0.0 :shock]
-          (> cp 1.0) [cp cn :rising]
-          (> cn 1.0) [cp cn :falling]
-          :else [cp cn :stable])]
-    [cp cn regime]))
-
 (defn benchmark-cat-ell-step
   "Categorical calibration update from precomputed outcome log-probability."
   [{:keys [mean-ell var-ell] :as st} ell]
@@ -556,24 +544,3 @@
   "Dirichlet predictive q before outcome; cat calibration update per C0 pre-reg."
   [st q outcome]
   (benchmark-cat-ell-step st (Math/log (max (double (nth q outcome)) 1e-300))))
-
-(defn benchmark-count-step
-  "Gamma-Poisson predictive mean/variance before outcome; z residual update."
-  [{:keys [cusum-pos cusum-neg] :as st} mu variance outcome]
-  (let [sd (Math/sqrt (max (double variance) 1e-9))
-        z (/ (- (double outcome) (double mu)) (max sd 1e-9))
-        cp0 (max 0.0 (+ (double (get st :cusum-pos 0.0)) (- z 0.5)))
-        cn0 (max 0.0 (+ (double (get st :cusum-neg 0.0)) (- (- z) 0.5)))
-        [cp cn regime]
-        (cond
-          (>= cp0 5.0) [0.0 cn0 :shock]
-          (>= cn0 5.0) [cp0 0.0 :shock]
-          (> cp0 1.0) [cp0 cn0 :rising]
-          (> cn0 1.0) [cp0 cn0 :falling]
-          :else [cp0 cn0 :stable])
-        n (inc (long (:n st 0)))]
-    (if (= 7 (count st))
-      {:n n :mean-ell (:mean-ell st) :var-ell (:var-ell st)
-       :cusum-pos cp :cusum-neg cn :last-z z :regime regime}
-      (assoc st :n n :last-z z
-             :cusum-pos cp :cusum-neg cn :regime regime))))

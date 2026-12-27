@@ -146,12 +146,13 @@
       (is (not (str/includes? md "Hierarchy diagnostics"))))))
 
 (deftest diagnosis-r2-variants-cover-tuning-knobs
-  (is (= [:noskill :flip :sharp :noarb :soft :events :calm]
+  (is (= [:noskill :flip :sharp :noarb :events :calm]
          sc/diagnosis2-variant-order))
+  (is (apply distinct? (map #(:model (sc/eval-opts % :flat)) sc/all-variant-order))
+      "no arm is another one under a new name")
   (let [flip (sc/eval-opts :flip :flat)
         sharp (sc/eval-opts :sharp :flat)
         noarb (sc/eval-opts :noarb :flat)
-        soft (sc/eval-opts :soft :flat)
         events (sc/eval-opts :events :flat)
         calm (sc/eval-opts :calm :flat)]
     (is (== 0.25 (double (get-in flip [:model :combine
@@ -163,8 +164,6 @@
     (is (== 0.5 (double (get-in sharp [:model :combine
                                        :proposal-temperature :arbiter]))))
     (is (= 0.0 (get-in noarb [:model :combine :log-arbiter-precision])))
-    (is (= :soft (get-in soft [:model :habitual-trace-cut])))
-    (is (== 0.5 (double (get-in soft [:model :habitual-trace-cut-decay]))))
     (is (= 5.0 (get-in events [:model :preferences
                                :event-utilities :kill])))
     (is (= 0.25 (get-in events [:model :preferences :need-shaping])))

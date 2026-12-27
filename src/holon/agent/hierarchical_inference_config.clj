@@ -33,10 +33,6 @@
             :learn-coupling? true :tree-bp? true
             :shuffle-coupling? false :free-energy-growth? true}})
 
-(def ^:private model-opt-keys
-  [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
-   :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune])
-
 (defn invalid! [msg data]
   (throw (ex-info msg (merge {:error :invalid-hierarchical-inference} data))))
 

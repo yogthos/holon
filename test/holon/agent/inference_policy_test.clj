@@ -7,6 +7,7 @@
             [holon.agent.hierarchy-runtime]
             [holon.agent.inference-policy :as policy]
             [holon.columns.temporal-memory :as tm]
+            [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]))
 
 (defn- approx? [a b tol]
@@ -256,6 +257,47 @@
                 :feature-counts {0 2 1 1}} 0.04)]
         (is (approx? 1.0 (get-in p [:precisions 0]) 1e-9))
         (is (approx? 1.0 (get-in p [:precisions 1]) 1e-9))))))
+
+(deftest an-arbiter-counts-the-same-in-both-ways-to-decide
+  ;; Action 0 has two features and was rewarded once, with 1. Of that each
+  ;; feature takes 0.04 / (2 * 0.04 + 0.02) = 0.4, so the mean is 0.8, and the
+  ;; variance goes from 2 * 0.04 to 0.08 * (1 - 0.4) = 0.048. The arbiter is
+  ;; 0.08 / 0.048 = 5/3 times as sure as before, and 5/3 * 0.8 = 4/3. Action 1 is
+  ;; at 0, which leaves 1 / (1 + exp (-4/3)) = 0.7913914727 for action 0.
+  ;; With a quarter of both the prior variance and the noise all is the same.
+  (let [features {0 [0 1] 1 [2 3]}
+        rewarded (fn [prior-var sigma2]
+                   (-> (reduce arbiter/add-candidate
+                               (arbiter/make-arbiter {:feature-width 4 :prior-var prior-var :sigma2 sigma2
+                                                      :forget 1.0 :explore :greedy})
+                               [0 1])
+                       (arbiter/observe 0 [0 1] 1.0)))
+        combine {:log-habitual-weight 0.0 :log-efe-precision 0.0 :selection-mode :argmax}
+        decide #(decision/decide
+                 (merge {:action-model (belief/make-action-model {:actions 2 :states 1 :outcomes 1})
+                         :efe-opts {:state 0 :preferences [0.0] :horizon 2}
+                         :combine combine}
+                        %))
+        chances #(get-in (decide %) [:selection :scores])]
+    (doseq [[prior-var sigma2] [[0.04 0.02] [0.01 0.005]]
+            :let [arb (rewarded prior-var sigma2)
+                  proposal (second (habitual/arbiter-proposal arb features))
+                  direct (chances {:arbiter arb :arbiter-features features})]]
+      (testing (str "prior variance " prior-var)
+        (is (approx? 0.7913914727 (get direct 0) 1e-9))
+        (is (= direct (:scores (policy/policy-posterior
+                                {:efe {:scores {0 0.0 1 0.0}} :arbiter proposal :combine combine})))
+            "the policy posterior says the same")
+        (is (= direct (chances {:arbiter-proposal proposal}))
+            "and so does a proposal made beforehand")
+        (is (= direct (chances {:arbiter-proposal (dissoc proposal :precisions)}))
+            "also if it only has variances")
+        (is (= direct (chances {:arbiter-proposal (policy/arbiter-term-proposal proposal)}))
+            "what is relative already is taken as it is")))
+    (testing "without a word on how sure it is, scores count as they are"
+      ;; 1 / (1 + exp (-1))
+      (doseq [proposal [{0 1.0 1 0.0} [1.0 0.0] {:scores {0 1.0 1 0.0}}]]
+        (is (approx? 0.7310585786 (get (chances {:arbiter-proposal proposal}) 0) 1e-9))))))
 
 (deftest policy-posterior-carries-action-space-and-tm-extra-weights
   (let [aspace (sm/action-space [{:id :act :actions 2}])

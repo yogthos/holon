@@ -448,10 +448,6 @@
   (cond-> cfg
     (:efe-opts model) (update :efe-opts merge (:efe-opts model))
     (:combine model) (update :combine merge (:combine model))
-    (:habitual-trace-cut model)
-    (assoc :habitual-trace-cut (:habitual-trace-cut model))
-    (:habitual-trace-cut-decay model)
-    (assoc :habitual-trace-cut-decay (:habitual-trace-cut-decay model))
     (:preferences model)
     (assoc :preferences-fn (utility-preferences-fn (:preferences model)))))
 

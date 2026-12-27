@@ -41,7 +41,21 @@
   (let [rows {[nil ::place/first] {:q 1} [:q :a] {:step 1} [nil ::place/left] {:q 1}}]
     (is (= :q (place/left rows)))
     (is (= {[:p nil] {:q 1} [:q :a] {:step 1}} (place/after rows :p)) "it was there before in the visit")
-    (is (= {[nil ::place/first] {:q 1} [:q :a] {:step 1}} (place/after rows nil)) "it comes for the first time")))
+    (is (= {[nil ::place/first] {:q 1} [:q :a] {:step 1}} (place/after rows nil)) "it comes for the first time")
+    (testing "signals that were given elsewhere did something there since"
+      (let [once (place/reached :p [::place/from 3]) twice (place/reached once [::place/from 7]) after #(dissoc (place/after rows %) [:q :a])]
+        (is (= [nil [[::place/from 3]] [[::place/from 3] [::place/from 7]]] (map place/since [:p once twice])))
+        (is (= {[:p [::place/from 3]] {:q 1}} (after once)) "one of them did it")
+        (is (= {[:p [::place/from 3 7]] {:q 1}} (after twice)) "or they did it together, and nobody saw which of them")
+        (is (= {[nil ::place/first] {:q 1}} (after (place/reached nil [::place/from 3]))) "if it was not there before, it comes for the first time")
+        (is (= [false false true false] (map place/several? [[:p nil] [:p [::place/from 3]] [:p [::place/from 3 7]] [:p [:a :b :c]]])))))))
+
+(deftest what-several-signals-did-together-is-not-what-any-of-them-did
+  ;; so it says nothing of how likely it is what one of them does, and is no news of what stands there
+  (let [rows {[:p [::place/from 3]] {:q 1} [:p nil] {:p 1}} more (assoc rows [:p [::place/from 3 7]] {:p 2}) tied {:ties [[:does 2 0] [:does 6 0]]}]
+    (is (= rows (place/plain more) (place/plain rows)))
+    (is (= rows (place/together tied more) (place/together tied rows)))
+    (is (= #{:p :q} (place/shown more)))))
 
 ;; ------------------------------------------------ what depends on what the agent had
 

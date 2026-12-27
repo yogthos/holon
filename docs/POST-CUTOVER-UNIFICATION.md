@@ -73,7 +73,8 @@ emission/action-model factors.
 - **Curiosity:** retained. The unified inference engine now owns state
   emission novelty, `:novelty-mass`, and precision/attention maps, while
   curiosity remains a distinct decayed/progress-gated exploration reward that
-  feeds credit and EFE intrinsic bonuses; no dead duplicate option exists.
+  feeds credit. It is no input of EFE: the runtime plans without a bonus, and
+  what makes it explore there is parameter novelty and information gain.
   A Doom-scale retirement protocol is required before removing it.
 - **Credit composition:** retained as the single scalar reward-composition
   channel over env reward, feedback, drive reduction, curiosity and

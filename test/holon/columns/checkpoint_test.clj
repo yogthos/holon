@@ -66,7 +66,7 @@
   (check-round-trip (store/memory-store)))
 
 (deftest round-trip-file-store
-  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-tm-checkpoint.bin")]
+  (let [path (str (java.io.File/createTempFile "holon-tm-checkpoint" ".bin"))]
     (io/delete-file path true)
     (try
       (check-round-trip (store/file-store path))

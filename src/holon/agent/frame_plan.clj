@@ -104,7 +104,7 @@
 
 (defn- step-options [opts]
   (select-keys opts [:beta :risk-weight :info-gain-weight :parameter-novelty-weight
-                     :transition-novelty-weight :modality-weights :cost-weight :costs
+                     :transition-novelty-weight :modality-weights :cost-weight :costs :root-costs
                      :intrinsic-weight :intrinsic-bonus :gamma :horizon :min-observations]))
 
 (defn- predictor
@@ -139,13 +139,14 @@
 
 (defn- sweep
   "Expected free energy still to come at every place, acting as well as
-  possible. `cost` is that of arriving, `:unmapped` included.
+  possible. `cost` is that of arriving, `:unmapped` included, and `price` that
+  of each action, wherever it is taken.
 
   Without `firm`, every wall is taken for one. With it, the result of that, a
   plan may try one wall that is in doubt, and all others are walls. What there
   is to learn from trying is learned once: a plan that could try again and
   again would expect to learn it each time."
-  [places cost ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
+  [places cost price ^double elsewhere ^double gamma firm {:keys [sweeps tolerance]}]
   (loop [i 0 value (assoc (update-vals places (constantly elsewhere)) :unmapped elsewhere)]
     (let [worth (fn ^double [value to] (+ (double (cost to)) (* gamma (double (value to)))))
           ;; a step never taken may lead off the map, see also `split`
@@ -159,11 +160,13 @@
                       acc
                       (assoc acc k (reduce-kv (fn [best a to]
                                                 (let [[other p] (when firm (get perhaps a))]
-                                                  (min (double best) (double (untried-worth value to (get untried a)))
-                                                       (if other
-                                                         (+ (* (- 1.0 (double p)) (double (worth firm to)))
-                                                            (* (double p) (double (worth firm other))))
-                                                         Double/POSITIVE_INFINITY))))
+                                                  (min (double best)
+                                                       (+ (double (price a))
+                                                          (min (double (untried-worth value to (get untried a)))
+                                                               (if other
+                                                                 (+ (* (- 1.0 (double p)) (double (worth firm to)))
+                                                                    (* (double p) (double (worth firm other))))
+                                                                 Double/POSITIVE_INFINITY))))))
                                               Double/POSITIVE_INFINITY next))))
                   value places)
           change (reduce-kv (fn [m k v] (max (double m) (Math/abs (- (double v) (double (value k))))))
@@ -200,39 +203,46 @@
 
 (declare still-to-come)
 
+(defn- summed
+  "A step and what follows it, given as `acting` does."
+  ^double [{:keys [gamma]} [step later]]
+  (+ (double step) (* (double gamma) (double later))))
+
 (defn- acting
-  "Expected free energy of `action` and all that follows, for an agent that is
-  at one of the places of `belief`. What it senses tells some of them apart,
-  and later steps can depend on what was told by then. So knowing where it is
-  counts for as much as it changes what the agent does. While it learns, it is
-  worth something by itself: what is sensed can only go on the map once the
-  place is known. An agent that does not learn would only go to look at what
-  makes no difference."
-  ^double [{:keys [places firm cost gamma info-weight] :as plan} belief now action ^long steps]
+  "Expected free energy of `action`, but for its own price, and of all that
+  follows, not discounted yet, as [step later], for an agent that is at one of
+  the places of `belief`. What it senses tells some of them apart, and later
+  steps can depend on what was told by then. So knowing where it is counts for
+  as much as it changes what the agent does. While it learns, it is worth
+  something by itself: what is sensed can only go on the map once the place is
+  known. An agent that does not learn would only go to look at what makes no
+  difference."
+  [{:keys [places firm cost info-weight] :as plan} belief now action ^long steps]
   (let [total (mass belief)
         by (fn [plan doubted?]
              (let [groups (split plan belief now action doubted?) told (- total (mass (::untried groups)))]
-               (reduce (fn [acc [look group]]
+               (reduce (fn [[step later] [look group]]
                          (let [p (/ (mass group) total)]
-                           (+ (double acc)
-                              (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
-                              (if (= ::untried look) 0.0 (* (double info-weight) p (Math/log (/ (mass group) told))))
-                              (* (double gamma) p (double (still-to-come plan group look (dec steps)))))))
-                       0.0 groups)))
-        walls (double (by plan false))]
+                           [(+ (double step)
+                               (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (cost to))))) 0.0 group)) total)
+                               (if (= ::untried look) 0.0 (* (double info-weight) p (Math/log (/ (mass group) told)))))
+                            (+ (double later) (* p (double (still-to-come plan group look (dec steps)))))]))
+                       [0.0 0.0] groups)))
+        walls (by plan false)]
     ;; one wall in doubt may be tried in a plan, and does not have to be, as in
     ;; `sweep`
     (if (and firm (some #(get-in places [% :perhaps action]) (keys belief)))
-      (min walls (double (by (assoc plan :value firm :firm nil) true)))
+      (min-key (partial summed plan) (by (assoc plan :value firm :firm nil) true) walls)
       walls)))
 
 (defn- still-to-come
-  "The same for the best action. After `steps` more, or once it is settled
-  where the agent is, every place counts by what the map says of it."
-  ^double [{:keys [value actions] :as plan} belief now ^long steps]
+  "What the best action comes to, its price included. After `steps` more, or
+  once it is settled where the agent is, every place counts by what the map
+  says of it."
+  ^double [{:keys [value price actions] :as plan} belief now ^long steps]
   (if (or (< steps 1) (= 1 (count belief)))
     (/ (double (reduce-kv (fn [a k p] (+ (double a) (* (double p) (double (value k))))) 0.0 belief)) (mass belief))
-    (double (reduce min (map #(acting plan belief now % steps) actions)))))
+    (double (reduce min (map #(+ (double (price %)) (summed plan (acting plan belief now % steps))) actions)))))
 
 (defn outlook
   "For every action of `chart` (see `frame-tracker/chart`) what it leads to,
@@ -240,8 +250,10 @@
   `:here` the value of staying. `action-index` turns an action into its number
   in `model`. nil without a chart, or if preferences change on the way.
 
-  If the agent may be at several places, `:step` is that of the likeliest, and
-  `:ahead` makes the sum right for all of them together (see `acting`)."
+  `:ahead` is not discounted yet. If the agent may be at several places,
+  `:step` is that of the likeliest. What makes it right for all of them
+  together, and what is learned about the map on the way, is its `:map-term`
+  (see `acting`)."
   [state {:keys [here places] :as chart} model opts action-index]
   (let [likeliest (when chart (key (apply max-key val here)))]
     (when (and chart (seq (:next (places likeliest)))
@@ -250,6 +262,8 @@
             opts (step-options opts)
             ;; what an action itself costs belongs to the action, not the place
             plain (dissoc opts :costs :intrinsic-bonus)
+            price (into {} (map (juxt identity #(efe-math/action-price opts (action-index %))))
+                        (into #{} (mapcat (comp keys :next)) (vals places)))
             predict (predictor state model prefs)
             counts-of (memoize (fn [sensed] (get-in state [:looks (look-of state sensed) :counts])))
             arriving (memoize (fn [counts] (total (predict counts plain))))
@@ -265,14 +279,15 @@
                        :unmapped (arriving nil))
             cost (update met :unmapped #(- (double %) unseen))
             gamma (double (or (:gamma opts) efe-math/default-gamma))
-            ;; once nothing is left to learn, off the map is as anywhere
+            ;; once nothing is left to learn, off the map is as anywhere, and
+            ;; one has to act there too
             average (total (predict nil (merge plain efe-math/no-parameter-learning)))
-            elsewhere (/ average (- 1.0 (min gamma 0.999)))
-            firm (sweep places cost elsewhere gamma nil (:config state))
-            value (sweep places cost elsewhere gamma firm (:config state))
+            elsewhere (/ (+ average (double (reduce min (vals price)))) (- 1.0 (min gamma 0.999)))
+            firm (sweep places cost price elsewhere gamma nil (:config state))
+            value (sweep places cost price elsewhere gamma firm (:config state))
             here (into {} (filter (comp pos? val)) here)
             actions (keys (:next (places likeliest)))
-            plan {:places places :cost cost :value value :firm firm :gamma gamma :actions actions
+            plan {:places places :cost cost :price price :value value :firm firm :gamma gamma :actions actions
                   :look-at look-at
                   :info-weight (if (zero? (double (or (:parameter-novelty-weight opts) 1.0)))
                                  0.0
@@ -283,8 +298,12 @@
          :actions
          (into {}
                (map (fn [[action to]]
-                      (let [a (action-index action)]
-                        [a {:step (predict (when-not (= :unmapped to) (counts-of (:sensed (places to))))
-                                           (assoc opts :action a))
-                            :ahead (/ (- (acting plan here now action steps) (double (met to))) gamma)}])))
+                      (let [a (action-index action)
+                            [step later] (acting plan here now action steps)
+                            on-the-map (- (double step) (double (met to)))]
+                        [a {:step (-> (predict (when-not (= :unmapped to) (counts-of (:sensed (places to))))
+                                               (efe-math/root-options (assoc opts :action a) a))
+                                      (assoc-in [:terms :map-term] on-the-map)
+                                      (update-in [:terms :total-efe] + on-the-map))
+                            :ahead later}])))
                (:next (places likeliest)))}))))

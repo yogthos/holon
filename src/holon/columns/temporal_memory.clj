@@ -234,9 +234,6 @@
                 (java.util.Arrays/copyOf out (int k))))))))
     (sorted-unique-longs xs)))
 
-(defn- col-of [tm cell]
-  (quot (long cell) (long (get-in tm [:params :cells-per-column]))))
-
 (defn- param
   ([tm k] (get-in tm [:params k]))
   ([tm k default] (get-in tm [:params k] default)))

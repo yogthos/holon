@@ -57,8 +57,7 @@
         (is (= 2 (store/read-part s :b/x)))
         (is (= 3 (store/read-part s :x))))
       (testing "namespaced keys survive reopening the database"
-        (let [path (str (System/getProperty "java.io.tmpdir") "/holon-sqlite-ns-test.db")]
-          (doseq [suffix ["" "-wal" "-shm"]] (io/delete-file (str path suffix) true))
+        (let [path (str (java.io.File/createTempFile "holon-sqlite-ns-test" ".db"))]
           (try
             (let [db2 (sqlite/open path)]
               (try
@@ -76,10 +75,7 @@
       (finally (sqlite/close db)))))
 
 (deftest sqlite-persists-across-opens
-  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-sqlite-test.db")]
-    (io/delete-file path true)
-    (io/delete-file (str path "-wal") true)
-    (io/delete-file (str path "-shm") true)
+  (let [path (str (java.io.File/createTempFile "holon-sqlite-test" ".db"))]
     (let [db (sqlite/open path)]
       (store/write! (sqlite/sqlite-store db) {:header {:format store/format-version}} [(node "n1" 2)] [])
       (sqlite/close db))

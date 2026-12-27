@@ -2,19 +2,26 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.hierarchical-inference-control :as hcontrol]
+            [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.efe-math :as efe-math]
+            [holon.agent.episodic :as episodic]
             [holon.agent.hierarchy-consolidation :as cons]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-interrupts :as interrupts]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-option-planning :as option-planning]
             [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.hierarchy-sync :as hsync]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.region.belief :as belief]
+            [holon.store :as store]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1.0e-8))
 
@@ -638,6 +645,33 @@
                  :surprise 0.0 :gate 1.0}
    :updated-tick 3})
 
+(deftest what-an-interrupted-option-gathered-counts-for-the-level-above-too
+  (let [A [:basin :a] near [:basin :near] far [:basin :far]
+        arrived (-> (h/attach-partition
+                     (fork-coord nil)
+                     (partition-from {near [A] far [[:basin :b] [:basin :c]]}
+                                     {near #{far} far #{near}})
+                     {:current-micro A})
+                    (h/step (step-data :a :a 0.0 {} [])))
+        ;; every step from there does some good and some harm
+        ended (fn [& steps]
+                (->> (reduce (fn [c facts]
+                               (h/step c (merge (step-data :a :a 1.0 {:health 0.25} [])
+                                                {:damage 0.5} facts)))
+                             arrived steps)
+                     :events
+                     (filter #(#{:option-terminated :option-interrupted} (:kind %)))
+                     (map (juxt :tick :level :cause :reward :damage
+                                (comp :health :need-deltas)))))]
+    (testing "a shock breaks off the options of both"
+      (is (= [[4 1 :shock 3.0 1.5 0.75] [4 2 :shock 3.0 1.5 0.75]]
+             (ended {} {} {:shock? true}))))
+    (testing "only the lower one takes too long, and the upper one goes on"
+      (is (= [[6 1 :timeout 5.0 2.5 1.25]
+              [8 1 :boundary-crossing 2.0 1.0 0.5]
+              [8 2 :boundary-crossing 7.0 3.5 1.75]]
+             (ended {} {} {} {} {} {} {:next-state-id :b}))))))
+
 (deftest hierarchy-level1-split-resyncs-level2-and-clears-caches
   (let [AB [:basin :ab] C [:basin :c] D [:basin :d]
         A [:basin :a] B [:basin :b]
@@ -850,6 +884,336 @@
     (is (= 1.5 (get-in m2 [:failure-counts [SA reach]])))
     (is (approx= 2.25 (get-in m2 [:damage-totals [SA reach]])))
     (is (h/validate-coordinator c3))))
+
+;; What was inferred is about the basins there were. The same step may show the
+;; hierarchy that its states belong together in another way.
+
+(defn- registry-of [ids]
+  (reduce (fn [r id] (first (grounding/ensure-state r id)))
+          (grounding/make-state-registry {:max-active 8}) ids))
+
+(defn- six-states []
+  (registry-of [:a :b :c :d :e :f]))
+
+(defn- six-state-model []
+  (belief/make-action-model
+   {:actions 2 :states 6 :outcomes 2 :prior 1.0 :forget 1.0}))
+
+(defn- divided
+  "A hierarchy with these partitions, the basins of each being the states of the
+  next, and the agent in :a."
+  [& partitions]
+  (reduce (fn [[coord at] partition]
+            [(h/attach-partition coord partition {:current-micro at})
+             (get-in partition [:micro->basin at])])
+          [(h/make-coordinator {:config (sync-cfg) :actions 2
+                                :outcome-schema (outcome-schema)
+                                :registry (six-states)})
+           :a]
+          partitions))
+
+(defn- having-inferred
+  "An inference with this hierarchy that came to `beliefs`, by level and ID."
+  [coord registry beliefs]
+  (let [inference (hinf/make-state
+                   {:runtime-config {} :width 8 :hierarchy coord
+                    :registry registry :action-model (six-state-model)})]
+    (assoc-in inference [:learner :last-result :marginals]
+              (mapv (fn [ids belief] (mapv #(get belief % 0.0) ids))
+                    (:level-ids inference) beliefs))))
+
+(defn- rounded [x]
+  (/ (Math/round (* 1.0e6 (double x))) 1.0e6))
+
+(defn- taken-for-belief
+  "What the planners of the levels take for the belief when the agent goes from
+  :a to :f, and level 1 turns out to be divided as `now` says. `beliefs` is what
+  was inferred with the hierarchy as it was, by level and ID."
+  [[coord] now beliefs & [grounding]]
+  (try
+    (let [after (hr/step-coordinator
+                 (assoc-in coord [:consolidation :partitioner :partition] now)
+                 {:prev-state-id :a :next-state-id :f
+                  :drive-features (zero-df) :grounding grounding
+                  :inference (having-inferred coord (six-states) beliefs)})]
+      (vec (for [level (rest (:levels after))]
+             (zipmap (planner/basin-ids level)
+                     (map rounded (get-in level [:cache :efe :state-belief]))))))
+    (catch Exception e [(ex-message e)])))
+
+(def ^:private in-states {:a 0.1 :b 0.1 :c 0.1 :d 0.2 :e 0.3 :f 0.2})
+
+(deftest belief-in-a-basin-goes-where-its-states-went
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        after (fn [old now beliefs]
+                (first (taken-for-belief (divided (partition-from old {}))
+                                         (partition-from now {}) beliefs)))]
+    (testing "nothing changed"
+      (is (= {A 0.6 D 0.4}
+             (after {A [:a :b :c] D [:d :e :f]} {A [:a :b :c] D [:d :e :f]}
+                    [in-states {A 0.6 D 0.4}]))))
+    (testing "one was merged into another"
+      (is (= {A 0.8 E 0.2}
+             (after {A [:a :b] C [:c :d] E [:e :f]} {A [:a :b :c :d] E [:e :f]}
+                    [in-states {A 0.5 C 0.3 E 0.2}]))))
+    (testing "one was split: :c and :d hold 3 of the 8 parts that are in it"
+      (is (= {A 0.6 C 0.15 E 0.25}
+             (after {A [:a :b] C [:c :d :e :f]}
+                    {A [:a :b] C [:c :d] E [:e :f]}
+                    [in-states {A 0.6 C 0.4}]))))
+    (testing "as many as before, but :c changed sides and gave its name to the other"
+      (is (= {A 0.4 C 0.6}
+             (after {A [:a :b :c] D [:d :e :f]} {A [:a :b] C [:c :d :e :f]}
+                    [in-states {A 0.6 D 0.4}]))))
+    (testing "the same names as before, but :e changed sides, with 3 of 5 parts"
+      (is (= {A 0.2 C 0.8}
+             (after {A [:a :b :e] C [:c :d :f]} {A [:a :b] C [:c :d :e :f]}
+                    [in-states {A 0.5 C 0.5}]))))
+    (testing "one was split, and nothing is believed of any state in it"
+      (is (= {A 0.4 C 0.2 D 0.4}
+             (after {A [:a :b] C [:c :d :f]} {A [:a :b] C [:c] D [:d :f]}
+                    [{:a 0.5 :b 0.5} {A 0.4 C 0.6}]))))))
+
+(deftest belief-at-higher-levels-follows-the-states-too
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SC [:basin :super-c] SE [:basin :super-e]]
+    ;; :c joins :a and :b, which makes one basin of the two above them
+    (is (= [{A 0.6 D 0.2 E 0.2} {SA 0.7 SE 0.3}]
+           (taken-for-belief
+            (divided (partition-from {A [:a :b] C [:c :d] E [:e :f]} {})
+                     (partition-from {SA [A] SC [C] SE [E]} {}))
+            (partition-from {A [:a :b :c] D [:d] E [:e :f]} {})
+            [in-states {A 0.5 C 0.3 E 0.2} {SA 0.4 SC 0.3 SE 0.3}])))))
+
+(deftest belief-in-states-that-have-gone
+  (let [A [:basin :a] C [:basin :c] E [:basin :e] F [:basin :f]
+        now (partition-from {A [:a :b] F [:d :f]} {})
+        old (divided (partition-from {A [:a :b] C [:c] F [:d :f]} {}))
+        [_ folded] (grounding/merge-states (six-state-model) (six-states) :d :c)]
+    (is (= [{A 0.5 F 0.5}]
+           (taken-for-belief old now [in-states {A 0.5 C 0.3 F 0.2}]
+                             {:registry folded}))
+        "one that was folded into another is where that one is")
+    (is (= [{A 0.75 F 0.25}]
+           (taken-for-belief old now [in-states {A 0.6 C 0.2 F 0.2}]))
+        "of one without a place nothing is known, so the others are left")
+    (is (= [{A 0.0 F 1.0}]
+           (taken-for-belief old now [in-states {C 1.0}]))
+        "and with none left the agent plans from where it is")))
+
+(deftest the-next-inference-starts-from-what-was-believed
+  (let [A [:basin :a] C [:basin :c] D [:basin :d]
+        halves (partition-from {A [:a :b :c] D [:d :e :f]} {})
+        starts-from (fn [registry [was] beliefs registry' [now]]
+                      (let [inference (hmodel/sync-state
+                                       (having-inferred was registry beliefs)
+                                       {:hierarchy now :grounding {:registry registry'}
+                                        :regions {:action-model (six-state-model)}})]
+                        (mapv #(update-vals (hmodel/prev-q-map inference %) rounded)
+                              (range (count (:level-ids inference))))))]
+    (is (= [in-states {A 0.4 C 0.6}]
+           (starts-from (six-states) (divided halves) [in-states {A 0.6 D 0.4}]
+                        (six-states)
+                        (divided (partition-from {A [:a :b] C [:c :d :e :f]} {}))))
+        "the states are the same, and :c is on the other side")
+    (is (= [in-states {A 0.5 D 0.5}]
+           (starts-from (six-states) (divided) [in-states]
+                        (six-states) (divided halves)))
+        "a level that is new has no belief yet")
+    (is (= [{:a 0.2 :b 0.2 :c 0.2 :d 0.2 :e 0.2 :f 0.0}]
+           (starts-from (registry-of [:a :b :c :d :e]) (divided)
+                        [{:a 0.2 :b 0.2 :c 0.2 :d 0.2 :e 0.2}]
+                        (six-states) (divided)))
+        "a place was found")
+    (let [[_ folded] (grounding/merge-states (six-state-model) (six-states) :d :c)]
+      (is (= [{:a 0.1 :b 0.1 2 0.0 :d 0.3 :e 0.3 :f 0.2}]
+             (starts-from (six-states) (divided) [in-states] folded (divided)))
+          "one was folded into another, and its slot is free"))))
+
+;; A goal counts as much as it is better than the next best. An option that was
+;; compared with nothing is not better than anything.
+
+(defn- went
+  "The hierarchy after the agent went from one state to another, or stayed."
+  [coord from to]
+  (h/step coord (step-data from to 0.0 {} [])))
+
+(defn- put-at
+  "The hierarchy when an episode begins with the agent in state `id`."
+  [coord id]
+  (-> (h/step coord (assoc (step-data :a :a 0.0 {} []) :terminal? true))
+      (h/prepare-episode (step-data id id 0.0 {} []))))
+
+(defn- redivided
+  "The hierarchy after its level 1 turned out to be divided as `partition` says,
+  the agent staying in state `id`."
+  [coord partition id]
+  (went (assoc-in coord [:consolidation :partitioner :partition] partition) id id))
+
+(defn- inferred-in
+  "What an inference with this hierarchy comes to when the agent is in state
+  `id`: what the planner is told, what is attended to, how much is learned."
+  [coord id]
+  (let [out (hinf/step (hinf/make-state
+                        {:runtime-config {} :width 8 :hierarchy coord
+                         :registry (six-states) :action-model (six-state-model)})
+                       {:hierarchy coord :grounding {:registry (six-states)}
+                        :regions {:action-model (six-state-model)}
+                        :env-observation {:state-id id} :features [1 3]
+                        :sensory-observation {:block-order [:eye]}
+                        :descriptor {:blocks {:eye {:id :eye :offset 0 :width 8}}}
+                        :drive-features (zero-df)})]
+    (assoc (dissoc out :state) :gain (hinf/gain-factor (:state out)))))
+
+(defn- without-a-goal [coord id]
+  (with-redefs [hcontrol/active-option (constantly nil)] (inferred-in coord id)))
+
+(defn- goal
+  "The level that gives the goal, the states that it is made of, and what it
+  counts, when the agent is in state `id`."
+  [coord id]
+  (let [{:keys [active-option state-prior state-prior-precision]}
+        (:decision (inferred-in coord id))]
+    [(:level active-option)
+     (into #{} (map #(nth [:a :b :c :d :e :f] %)) (keys state-prior))
+     state-prior-precision]))
+
+(defn- certainty [coord level]
+  (- 1.0 (double (get-in coord [:levels level :confidence :planning-uncertainty]))))
+
+(deftest only-the-best-of-several-options-is-a-goal
+  (let [A [:basin :a] D [:basin :d] SA [:basin :super-a]
+        halves {A [:a :b :c] D [:d :e :f]}
+        apart (partition-from halves {})
+        joined (partition-from halves {A #{D} D #{A}})]
+    (testing "the only one there is"
+      (let [coord (went (first (divided apart)) :a :f)]
+        (is (= [:stay D] ((juxt :kind :target) (get-in coord [:levels 1 :current]))))
+        (is (zero? (certainty coord 1)))
+        (is (= [nil #{} 0.0] (goal coord :f)))
+        (is (= (without-a-goal coord :f) (inferred-in coord :f))
+            "all goes on as if there were none")))
+    (testing "the better of two"
+      (let [coord (went (first (divided joined)) :a :f)]
+        (is (< 0.0 (certainty coord 1) 1.0))
+        (is (= [1 #{:a :b :c} (certainty coord 1)] (goal coord :f)))))
+    (testing "the only one at the top, and the better of two below it"
+      (let [coord (put-at (first (divided joined (partition-from {SA [A D]} {}))) :f)]
+        (is (= [:stay SA] ((juxt :kind :target) (get-in coord [:levels 2 :current]))))
+        (is (= [1 #{:a :b :c} (certainty coord 1)] (goal coord :f)))))))
+
+(deftest a-level-that-was-divided-anew-has-chosen-nothing-yet
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SD [:basin :super-d]
+        ways {A #{D} D #{A}}
+        concern #(select-keys (hr/agenda-concern {:drive-features (zero-df)
+                                                  :runtime {:hierarchy %}})
+                              [:option :drive :margin])]
+    (testing "the basin with the option in it is no more"
+      (let [before (went (first (divided (partition-from {A [:a :b :c] D [:d :e :f]} ways)))
+                         :a :f)
+            after (redivided before
+                             (partition-from {A [:a :b :c] D [:d] E [:e :f]}
+                                             {A #{D} D #{A E} E #{D}})
+                             :f)]
+        (is (= [:reach A] ((juxt :kind :target) (get-in before [:levels 1 :current]))))
+        (is (= [:stay E] ((juxt :kind :target) (get-in after [:levels 1 :current]))))
+        (is (zero? (certainty after 1)))
+        (is (= (without-a-goal after :f) (inferred-in after :f)))
+        (is (= {:option (sm/stay-option-id E) :drive 0.0 :margin 0.0} (concern after))
+            "nor is it a concern")
+        (is (= 1 (get-in after [:levels 1 :confidence :visits])))))
+    (testing "the level above goes on with what it has chosen"
+      (let [before (put-at (first (divided (partition-from {A [:a] C [:b :c] D [:d :e :f]}
+                                                           {A #{C} C #{A D} D #{C}})
+                                           (partition-from {SA [A C] SD [D]}
+                                                           {SA #{SD} SD #{SA}})))
+                           :f)
+            after (redivided before (partition-from {A [:a :b :c] D [:d :e :f]} ways) :f)]
+        (is (= [2 #{:a :b :c} (certainty before 2)] (goal before :f)))
+        (is (= (goal before :f) (goal after :f)))
+        (is (= (concern before) (concern after)))))))
+
+(defn- endings
+  "How the options that were begun in one of `basins` ended, and what was counted
+  of them."
+  [coord basins]
+  (for [event (:events coord)
+        :when (and (#{:option-terminated :option-interrupted} (:kind event))
+                   (contains? basins (:from-basin event)))]
+    ((juxt :level :kind :option :duration :reward) event)))
+
+(deftest a-visit-goes-on-when-its-level-is-divided-anew
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SD [:basin :super-d]
+        ways {A #{C} C #{A D} D #{C}}
+        stay (fn [coord ticks]
+               (nth (iterate #(h/step % (step-data :f :f 1.0 {} [])) coord) ticks))
+        leave (fn [coord] (h/step coord (step-data :f :c 1.0 {} [])))
+        anew (fn [coord basins ways]
+               (assoc-in coord [:consolidation :partitioner :partition]
+                         (partition-from basins ways)))
+        arrived (put-at (first (divided (partition-from {A [:a :b] C [:c] D [:d :e :f]} ways)
+                                        (partition-from {SA [A C] SD [D]}
+                                                        {SA #{SD} SD #{SA}})))
+                        :f)
+        above [2 :option-terminated (sm/reach-option-id SD SA) 6 6.0]]
+    (is (= [[1 :option-terminated (sm/reach-option-id D C) 6 6.0] above]
+           (endings (leave (stay arrived 5)) #{D SD})
+           (endings (-> (stay arrived 3) (anew {A [:a] C [:b :c] D [:d :e :f]} ways)
+                        (stay 2) leave)
+                    #{D SD}))
+        "nothing changes where the agent is or wants to go")
+    (is (= [[1 :option-terminated (sm/stay-option-id E) 6 6.0] above]
+           (endings (-> (stay arrived 3)
+                        (anew {A [:a :b] C [:c] D [:d] E [:e :f]}
+                              {A #{C} C #{A D E} D #{C E} E #{C D}})
+                        (stay 2) leave)
+                    #{D E SD}))
+        "where it is has another name now, and its option was of the old one")))
+
+(deftest a-visit-that-goes-on-is-remembered-from-where-it-began
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SD [:basin :super-d]
+        ways {A #{C} C #{A D} D #{C}}
+        kept (fn [basins ways]
+               (let [store (episodic/memory-episodic-store)
+                     goes (fn [coord [from to look]]
+                            (h/step coord (assoc (step-data from to 1.0 {} [])
+                                                 :episodic-store store :active-columns [look])))
+                     arrived (put-at (first (divided (partition-from {A [:a :b] C [:c] D [:d :e :f]}
+                                                                     {A #{C} C #{A D} D #{C}})
+                                                     (partition-from {SA [A C] SD [D]}
+                                                                     {SA #{SD} SD #{SA}})))
+                                     :d)
+                     begun (reduce goes arrived [[:d :e 1] [:e :f 2]])]
+                 (reduce goes (assoc-in begun [:consolidation :partitioner :partition]
+                                        (partition-from basins ways))
+                         [[:f :f 3] [:f :c 4]])
+                 (for [{:keys [level start-tick state-id cue-sdr end-tick duration payload]}
+                       (sort-by :level (store/query-episodes store {}))]
+                   [level start-tick state-id cue-sdr end-tick (:to-micro payload) duration])))]
+    (is (= [[1 2 :d [1] 5 :c 4.0] [2 2 :d [1] 5 :c 4.0]]
+           (kept {A [:a :b] C [:c] D [:d :e :f]} ways)
+           (kept {A [:a] C [:b :c] D [:d :e :f]} ways)
+           (kept {A [:a :b] C [:c] D [:d] E [:e :f]}
+                 {A #{C} C #{A D E} D #{C E} E #{C D}})))))
+
+(deftest a-visit-has-begun-when-a-level-is-made-in-the-middle-of-it
+  ;; four ticks in :a, and then :b from the fifth on
+  (let [goes (fn [coord from to]
+               (h/step coord (assoc (step-data from to 0.0 {} []) :drive-residual 1.0)))
+        coord (-> (spawn-ready-coord) (goes :a :b) (goes :b :b) (goes :b :b))
+        begun #(mapv (comp :sojourn-start-tick :current) (rest (:levels %)))
+        first-step #(mapv (comp :start-tick :began :current) (rest (:levels %)))
+        attached (h/attach-partition
+                  coord (partition-from {[:basin :l] [[:basin :a] [:basin :b]]
+                                         [:basin :r] [[:basin :c] [:basin :d]]} {})
+                  {:current-micro [:basin :b]})]
+    (is (= [[5 5] [6 6]] ((juxt begun first-step) (h/consolidate coord)))
+        "the agent is in the new basin at least since it came to the one below")
+    (is (= [[5 7] [6 nil]] ((juxt begun first-step) attached))
+        "what is attached knows only that the agent is there now")))
 
 (deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once
   (let [A [:basin :a] B [:basin :b] A2 [:basin :a2]
