@@ -10,6 +10,7 @@
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
             [holon.columns.turned-test :as turned]
+            [holon.columns.visits-test :as visits]
             [holon.columns.walks :as walks]
             [holon.rng :as rng]
             [holon.store.sqlite :as sqlite]))
@@ -151,36 +152,72 @@
 
 ;; ---- in thought, by what is recalled ----
 
-(defn- recalled "What some rows tell in a state, trusted so much." [state rows & [trust]]
+(defn- context "A working context of some rows that is trusted so much." [rows trust]
   (let [trust (double (or trust 1.0))
         weights (map #(if (zero? %) -1000.0 (Math/log %)) [(- 1.0 trust) trust])]
-    (wc/hydrate-generative state (wc/rebuild-overlay rows {:blend-log-weights weights}))))
+    (wc/rebuild-overlay rows {:blend-log-weights weights})))
+
+(defn- recalled "What some rows tell in a state by the likeliest reading." [state rows & [trust]]
+  (wc/hydrate-generative state (context rows trust)))
+
+(defn- by-reading "What some rows tell in a state by a reading, as a function of that."
+  [state rows & [trust]]
+  (let [context (context rows trust)] #(wc/hydrate-generative state % context)))
 
 (defn- believed
-  "Where the agent may be, with what is recalled if that is given."
-  [state & [told]]
-  (wc/hydrate-belief (frames/place-belief state) told))
+  "Where the agent may be, with what is recalled by each reading if that is given."
+  [state & [hydrate]]
+  (cond-> (frames/place-belief state) hydrate (wc/hydrate-belief hydrate)))
 
 (defn- ahead
   "What is believed after some more signals, none of them given."
   [state belief signals]
-  (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {})))
-          belief signals))
+  (let [state (frames/in-thought state)]
+    (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {})))
+            belief signals)))
 
 (defn- weight [belief] (reduce + 0.0 (map :weight belief)))
 
 (defn- best "The likeliest hypothesis, as if it was certain." [belief]
   (assoc (apply max-key :weight belief) :weight 1.0))
 
-(defn- at "How likely the agent is at a place." [belief place]
-  (weight (filter #(= place (:place %)) belief)))
+(defn- there
+  "The hypotheses that have the agent at a place. Each calls that as its reading does. Without
+  a place those that have it nowhere."
+  [state belief place]
+  (let [state (frames/in-thought state)
+        called (memoize #(frames/place-ref state % place))]
+    (filter #(if (and place (:place %))
+               (= (:place %) (called (:reading %)))
+               (= place (:place %)))
+            belief)))
 
-(defn- shown "How likely a place shows a look while the agent is there." [belief place look]
-  (/ (reduce + 0.0 (for [{:keys [weight features] :as h} belief :when (= place (:place h))]
+(defn- at "How likely the agent is at a place." [state belief place]
+  (weight (there state belief place)))
+
+(defn- shown "How likely a place shows a look while the agent is there." [state belief place look]
+  (/ (reduce + 0.0 (for [{:keys [weight features]} (there state belief place)]
                      (* weight (get-in features [:look look] 0.0))))
-     (at belief place)))
+     (at state belief place)))
 
 (defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-9))
+
+(defn- as-it-was
+  "Those hypotheses, most of what is believed, by whose reading the agent was at one place at
+  some moments, {moment at}, if and only if it really was. By some it was elsewhere, and what
+  is recalled tells something else then."
+  [state belief at]
+  (let [state (frames/in-thought state)
+        as? (fn [{:keys [reading]}]
+              (let [called #(frames/place-ref state reading %)]
+                (apply = (map #(count (distinct (map % (keys at)))) [at called (juxt at called)]))))
+        kept (filter #(and (:place %) (as? %)) belief)]
+    (is (< 0.5 (weight kept)))
+    kept))
+
+(defn- during "At which moments a row tells that the agent was at one place and then at another."
+  [{{:keys [moment]} :payload} from to]
+  {(dec moment) from moment to})
 
 ;; ---- nothing is counted ----
 
@@ -195,7 +232,7 @@
                           [{:keys [signal sensed row] :as step} & steps] more]
                      (if-not step
                        [state said told?]
-                       (let [told (when recall? (recalled state (take-last 32 kept) 0.5))
+                       (let [told (when recall? (by-reading state (take-last 32 kept) 0.5))
                              {:keys [hypotheses]}
                              (frames/generative-step state (believed state told) signal {})
                              {:keys [state] :as learned}
@@ -234,13 +271,13 @@
     (testing name
       (let [state (begun world (first alike))
             belief (frames/place-belief state)
-            told (recalled state (rows world any?) 0.0)
-            {:keys [trust place-priors feature-overlay link-priors]} told]
+            kept (rows world any?)
+            {:keys [trust place-priors feature-overlay link-priors]} (recalled state kept 0.0)]
         (is (= 0.0 trust))
         (is (every? seq [place-priors (:places feature-overlay) link-priors])
             "something was recalled")
-        (is (identical? belief (wc/hydrate-belief belief told)))
-        (is (identical? belief (wc/hydrate-belief belief (recalled state [])))
+        (is (identical? belief (wc/hydrate-belief belief (by-reading state kept 0.0))))
+        (is (identical? belief (wc/hydrate-belief belief (by-reading state [])))
             "nor is it if nothing is recalled")))))
 
 (deftest what-is-trusted-is-a-part-of-it
@@ -249,8 +286,8 @@
       (let [state (begun world (first alike))
             open {:place nil :weight 0.2 :features {} :overlay {}}
             somewhere (mapv #(update % :weight * 0.8) (frames/place-belief state))
-            told (recalled state (rows world any?) trust)
-            with (wc/hydrate-belief (conj somewhere open) told)
+            with (wc/hydrate-belief (conj somewhere open)
+                                    (by-reading state (rows world any?) trust))
             {recalled true rest false} (group-by (comp some? :recalled) (filter :place with))]
         (is (close? 1.0 (weight with)))
         (is (= [open] (remove :place with))
@@ -268,12 +305,12 @@
     (testing name
       (let [state (begun world (first alike))
             [one other] (map (partial place world) alike)
-            of (fn [there] (recalled state (rows world #(= there (:at (:from %))) 3)))
+            of (fn [there] (by-reading state (rows world #(= there (:at (:from %))) 3)))
             by (fn [there] (believed state (of there)))]
-        (is (< 0.9 (/ (at (believed state) one) (at (believed state) other)) 1.1)
+        (is (< 0.9 (/ (at state (believed state) one) (at state (believed state) other)) 1.1)
             "either is as likely by what is seen")
-        (is (< 0.7 (at (by (first alike)) one)))
-        (is (< 0.7 (at (by (second alike)) other)))))))
+        (is (< 0.7 (at state (by (first alike)) one)))
+        (is (< 0.7 (at state (by (second alike)) other)))))))
 
 ;; ---- what a place shows ----
 
@@ -284,30 +321,31 @@
     (testing (str name ", open: " open)
       (let [[found other] (for [open [open (not open)]]
                             (:look (looks world {:at gate :open open})))
-            [seen] (gone world (first (known world))
-                         {:at gate :open open :floor (first floors)} [])
+            [seen [{:keys [moment]}]] (gone world (first (known world))
+                                            {:at gate :open open :floor (first floors)} [])
             go (fn [signals]
                  (first (gone world seen {:at lift :open (not open) :floor (first floors)}
                               signals)))
             row (peek (rows world (came world (not open))))
             state (go [])
             here (frames/place-ref state (get-in row [:payload :moment]))
-            told (recalled state [row])
-            in-thought (fn [signals] (ahead state (believed state told) signals))]
-        (is (= {:look found} (get-in told [:feature-overlay :places here])))
-        (is (< 0.3 (shown (ahead state (believed state) to-gate) here found) 0.7)
+            belief (as-it-was state (believed state (by-reading state [row]))
+                              {moment gate (get-in row [:payload :moment]) gate})
+            in-thought (fn [signals] (ahead state belief signals))]
+        (is (= {:look found} (get-in (recalled state [row]) [:feature-overlay :places here])))
+        (is (< 0.3 (shown state (ahead state (believed state) to-gate) here found) 0.7)
             "nothing else tells how it is")
-        (is (< 0.95 (shown (in-thought to-gate) here found)))
-        (is ((if open < >) 0.3 (at (in-thought (conj to-gate (first past-gate)))
+        (is (< 0.95 (shown state (in-thought to-gate) here found)))
+        (is ((if open < >) 0.3 (at state (in-thought (conj to-gate (first past-gate)))
                                    (place world (second past-gate))))
             "so a plan may count on it")
         (testing "what is changed in thought is so from then on"
-          (is (< 0.9 (shown (in-thought (into (conj to-gate use) round)) here other))))
+          (is (< 0.9 (shown state (in-thought (into (conj to-gate use) round)) here other))))
         (testing "what is seen in this visit counts instead"
           (doseq [[state signals] [[(go to-gate) round]
                                    [(go (conj to-gate (first round))) (rest round)]]
-                  :let [belief (believed state (recalled state [row]))]]
-            (is (< 0.95 (shown (ahead state belief signals) here other)))))))))
+                  :let [belief (believed state (by-reading state [row]))]]
+            (is (< 0.95 (shown state (ahead state belief signals) here other)))))))))
 
 (deftest a-place-shows-what-was-really-seen-there-last
   ;; whichever episode tells of the place. Not each step is kept, and those that are recalled
@@ -344,21 +382,24 @@
             n (reduce + (map :repeat-count used))
             from {:at lift :open true :floor other-floor}
             state (visit world from)
-            told (recalled state used)
             plain (ahead state (believed state) [use])
-            belief (ahead state (believed state told) [use])]
-        (is (= {[here (looks world from) use one] (/ n (+ 1.0 n))} (:link-priors told))
+            belief (ahead state (believed state (by-reading state used)) [use])]
+        (is (= {[here (looks world from) use one] (/ n (+ 1.0 n))}
+               (:link-priors (recalled state used)))
             "one more time is left open")
-        (is (< 0.25 (/ (at plain one) (at plain other)) 4.0)
+        (is (< 0.25 (/ (at state plain one) (at state plain other)) 4.0)
             "it is known that it leads to both")
-        (is (< 5.0 (/ (at belief one) (at belief other))))
+        (is (< 5.0 (/ (at state belief one) (at state belief other))))
         (is (close? 1.0 (weight belief)))
         (testing "until it did so in this visit"
           (let [back ({[1 1] [:b] [3 0] [:d :d]
                        [3] [:before :before :before] [5] (repeat 5 :before)} other-floor)
                 state (apply visit world from use back)
-                [with without] (for [told [(recalled state used) nil]]
-                                 (at (ahead state (believed state told) [use]) one))]
+                was (assoc (during (first used) lift floor) (count (:moments state)) lift)
+                [with without]
+                (for [hydrate [(by-reading state used) nil]
+                      :let [belief (as-it-was state (believed state hydrate) was)]]
+                  (at state (ahead state belief [use]) one))]
             (is (= here (:place (best (believed state)))))
             (is (< (abs (- with without)) 0.05))))))))
 
@@ -376,10 +417,16 @@
                       :let [links {[(:place from) now signal to] 0.75}
                             belief (ahead state [(assoc from :recalled {:links links})] [signal])]
                       x (cons nil names)
-                      :let [p (+ (if (= x to) 0.75 0.0) (* 0.25 (at plain x)))]
-                      :when (not (close? p (at belief x)))]
-                  [signal to x p (at belief x)])]
+                      :let [p (+ (if (= x to) 0.75 0.0) (* 0.25 (at state plain x)))]
+                      :when (not (close? p (at state belief x)))]
+                  [signal to x p (at state belief x)])]
       (is (= [] (take 3 wrong)) (str name " " here)))))
+
+(defn- links-by-reading "Only where the signals led, and not where the agent may be." [state rows]
+  (comp #(dissoc % :place-priors) (by-reading state rows)))
+
+(defn- as-if-it-was "What is told, as if all senses had told those looks when it was." [looks]
+  (fn [told] (update told :link-priors update-keys #(assoc % 1 looks))))
 
 (deftest what-is-recalled-of-a-signal-counts-only-as-it-was-then
   (testing "it did not lead through the gate while that was shut"
@@ -388,35 +435,37 @@
         (let [[on beyond] past-gate
               bumped (rows world #(and ((led gate gate) %) (= on (:signal %))) 3)
               state (visit world {:at gate :open true :floor (first floors)})
-              told (dissoc (recalled state (take 1 bumped)) :place-priors)
-              [[from _ signal to] p] (first (:link-priors told))
-              if-open {[from (looks world {:at gate :open true}) signal to] p}
-              through (fn [told]
-                        (at (ahead state (believed state told) [on]) (place world beyond)))]
-          (is (= 0.75 p))
+              links (links-by-reading state (take 1 bumped))
+              open (looks world {:at gate :open true})
+              was (assoc (during (first bumped) gate gate) (count (:moments state)) gate)
+              through (fn [hydrate]
+                        (at state (ahead state (as-it-was state (believed state hydrate) was) [on])
+                            (place world beyond)))]
+          (is (= [0.75] (vals (:link-priors (recalled state (take 1 bumped))))))
           (is (< 0.6 (through nil)) "it is open now")
-          (is (close? (through nil) (through told)))
-          (is (< (through (assoc told :link-priors if-open)) 0.25)
+          (is (close? (through nil) (through links)))
+          (is (< (through (comp (as-if-it-was open) links)) 0.25)
               "that is what it would be if it had been open")))))
   (testing "it led through the door with what was in hand"
     (doseq [[name {:keys [hook door past-door to-door] :as world}] errands]
       (testing name
         (let [[on beyond] past-door
               state (visit world {:at door :has false})
-              told (dissoc (recalled state (take 1 (rows world (led door beyond) 3)))
-                           :place-priors)
-              [[from _ signal to] p] (first (:link-priors told))
-              if-empty {[from (looks world {:at door :has false}) signal to] p}
-              through (fn [state signals told]
-                        (at (ahead state (believed state told) signals) (place world beyond)))]
-          (is (= 0.75 p))
+              passed (take 1 (rows world (led door beyond) 3))
+              links (links-by-reading state passed)
+              with-none (looks world {:at door :has false})
+              through (fn [state signals hydrate]
+                        (at state (ahead state (believed state hydrate) signals)
+                            (place world beyond)))]
+          (is (= [0.75] (vals (:link-priors (recalled state passed)))))
           (is (< (through state [on] nil) 0.05) "there is nothing in it now")
-          (is (close? (through state [on] nil) (through state [on] told)))
-          (is (< 0.5 (through state [on] (assoc told :link-priors if-empty)))
+          (is (close? (through state [on] nil) (through state [on] links)))
+          (is (< 0.5 (through state [on] (comp (as-if-it-was with-none) links)))
               "that is what it would be if there had been nothing in it then")
           (testing "and does so again once that is taken in thought"
             (let [state (visit world {:at hook :has false}) way (conj to-door on)]
-              (is (< 0.5 (through state way nil) (through state way told))))))))))
+              (is (< 0.5 (through state way nil)
+                     (through state way (links-by-reading state passed)))))))))))
 
 ;; ---- what the agent does ----
 
@@ -427,16 +476,19 @@
       (let [[on beyond] past-door
             state (visit world {:at door :has false})
             passed (rows world (led door beyond))
-            {:keys [feature-overlay provenance] :as told} (recalled state passed)
+            {:keys [feature-overlay provenance]} (recalled state passed)
             had (select-keys (looks world {:at door :has true}) [:hand])
-            belief (believed state told)
-            through (fn [belief] (at (ahead state belief [on]) (place world beyond)))]
+            belief (believed state (by-reading state passed))
+            was (assoc (during (peek passed) door beyond) (count (:moments state)) door)
+            through (fn [belief]
+                      (at state (ahead state (as-it-was state belief was) [on])
+                          (place world beyond)))]
         (is (= had (:agent feature-overlay)))
         (is (= #{(:ep-id (peek passed))} (:agent (:feature-overlay provenance))))
         (is (every? #(= [:look] (keys %)) (vals (:places feature-overlay)))
             "and it is not what a place shows")
         (is (every? empty? (map :overlay belief)))
-        (is (every? #(= #{:places :links} (set (keys (:recalled %)))) belief))
+        (is (every? #(= #{:places :links} (set (keys (:recalled %)))) (filter :place belief)))
         (is (< (through belief) 0.05))
         (is (< 0.5 (through (mapv #(assoc-in % [:overlay :agent] had) belief)))
             "that is what it would be")))))
@@ -459,13 +511,16 @@
         (testing "a step that the state does not have, or that has no moment"
           (doseq [change [#(update-in % [:payload :moment] + 5000)
                           #(update % :payload dissoc :moment)]
-                  :let [others (also change) with (recalled state (concat kept others))]]
+                  :let [others (also change)
+                        rows (concat kept others)
+                        with (recalled state rows)]]
             (is (= (repeat 3 (ids others)) (unknown with)))
             (is (= (map keys (map told [:place-priors :link-priors]))
                    (map keys (map with [:place-priors :link-priors]))))
             (is (= (:places (:feature-overlay told)) (:places (:feature-overlay with))))
             (is (close? (/ 15.0 29.0) (open with)) "what they had is left open")
-            (is (close? 1.0 (weight (ahead state (believed state with) [use]))))))
+            (is (close? 1.0 (weight (ahead state (believed state (by-reading state rows))
+                                           [use]))))))
         (testing "what came at a moment of which the raw entry is gone"
           (let [cut (update state :log #(into (vec (repeat (- (count %) 1) nil)) (take-last 1 %)))
                 {:keys [place-priors link-priors feature-overlay]} (recalled cut kept)]
@@ -481,7 +536,8 @@
             (is (= [{} {:places {} :agent {}} {}]
                    (map told [:place-priors :feature-overlay :link-priors])))
             (is (= (repeat 3 (ids kept)) (unknown told)))
-            (is (identical? belief (wc/hydrate-belief belief told)))))))))
+            (is (identical? belief (wc/hydrate-belief belief
+                                                      (by-reading frames/nothing kept))))))))))
 
 (deftest each-item-tells-which-episodes-it-is-from
   (doseq [[name {:keys [lift floors use] :as world}] worlds]
@@ -522,7 +578,8 @@
                       other (recalled state in-another)]]
           (is (not= kept in-another))
           (is (= told other))
-          (is (= (believed state told) (believed state other))))))))
+          (is (= (believed state (by-reading state kept))
+                 (believed state (by-reading state in-another)))))))))
 
 ;; ---- what a signal is called ----
 
@@ -610,8 +667,9 @@
             signals (conj (vec (keys moves)) use)
             steps (filter :row (second (known world)))
             last-led (vals (into {} (map (juxt (comp :at :w) :row)) steps))
-            from (best (believed state))
-            told (:recalled (first (believed state (recalled state last-led))))
+            {:keys [reading] :as from} (best (believed state))
+            told (some #(when (= reading (:reading %)) (:recalled %))
+                       (believed state (by-reading state last-led)))
             after (fn [h]
                     (mapcat #(:hypotheses (frames/generative-step state [(assoc h :weight 1.0)] %
                                                                   {:hypotheses 2}))
@@ -681,7 +739,7 @@
             of-this-visit (fn [state rows] (:this-visit (:provenance (recalled state rows))))]
         (is (= 3 (count ids)))
         (is (= ids (of-this-visit state own)))
-        (is (identical? belief (wc/hydrate-belief belief (recalled state own))))
+        (is (identical? belief (wc/hydrate-belief belief (by-reading state own))))
         (is (= (recalled state earlier)
                (assoc-in (recalled state (concat own earlier)) [:provenance :this-visit] #{})))
         (is (= #{} (of-this-visit (begun world lift) earlier)))
@@ -689,6 +747,131 @@
           (let [[state] (gone world state start [])]
             (is (= #{} (of-this-visit state own)))
             (is (seq (:place-priors (recalled state own))))))))))
+
+;; ---- by each way to explain what was lived ----
+
+(defn- by-way "The hypotheses that have a place, by the way to explain what was lived." [belief]
+  (group-by #(nth (:reading %) 2) (filter :place belief)))
+
+(defn- in-either
+  "An agent that knows two frames, which are the same in one part. Three times it was in that
+  part of one of them and went on to what it had not found before, and nothing tells in which
+  one (`visits-test/story`). Now it is on that way again. `:kept` are the steps of the first
+  of these visits, that went on at its `:moments`, and `:on` leads on to what it found."
+  [name]
+  (let [{:keys [known after]} (@#'visits/story name 0 {})
+        {:keys [same on] :as world} (@#'visits/twins name)
+        visit (@#'visits/visit world 0 same on)
+        [state] (@#'visits/on after {} [(take 2 visit)])
+        began (count (:log known))
+        shown (fn [look] {:shows {:look look}})]
+    {:state state
+     :on (rest on)
+     :moments (range began (+ began (count visit)))
+     :kept (map (fn [moment [_ before] [signal look]]
+                  {:ep-id (str "e" moment) :end-tick moment :action-or-option signal
+                   :payload (assoc (shown look) :moment moment :before (shown before))})
+                (iterate inc (inc began)) visit (rest visit))}))
+
+(defn- without-raw-entries "The state with all but the last look gone from what was sensed."
+  [state]
+  (let [cut #(update % :log (fn [log] (conj (vec (repeat (dec (count log)) nil)) (peek log))))]
+    (update (cut state) :others (partial mapv cut))))
+
+(deftest each-way-recalls-an-episode-where-it-has-it
+  ;; by some it was in the one frame and by some in the other, and each place has another name
+  (doseq [name (keys @#'visits/twins)]
+    (testing name
+      (let [{:keys [state moments kept]} (in-either name)
+            belief (frames/place-belief state)
+            places (fn [reading] (map #(frames/place-ref state reading %) moments))
+            frame (memoize (fn [{:keys [reading]}] (first (first (places reading)))))
+            hydrate (by-reading state kept)
+            hydrate-cut (by-reading (without-raw-entries state) kept)]
+        (is (= [true true] (map #(< 0.4 (weight %)) (vals (group-by frame belief))))
+            "either frame is as likely")
+        (doseq [[{:keys [reading]} :as way] (vals (by-way belief))
+                :let [places (places reading)
+                      {:keys [place-priors feature-overlay link-priors] :as told} (hydrate reading)
+                      cut (hydrate-cut reading)]]
+          (is (every? #(= told (hydrate (:reading %))) way) "all its readings tell the same")
+          (is (= (zipmap (butlast places) (repeat 0.25)) place-priors (:place-priors cut)))
+          (is (= (set places) (set (keys (:places feature-overlay)))))
+          (is (= (set (map vector places (rest places)))
+                 (set (map (juxt first last) (keys link-priors))))))
+        (is (= (hydrate (:reading (best belief))) (recalled state kept))
+            "if it is not said by which it is told by the likeliest")))))
+
+(deftest by-each-way-a-place-shows-what-it-did-when-the-agent-was-there-last
+  ;; the gate and the hook are not always the same, and by some ways a look was elsewhere
+  (doseq [[name {:keys [lift] :as world}] both]
+    (testing name
+      (let [state (frames/in-thought (begun world lift))
+            sensed (into {} (map (juxt :moment #(looks world (:w %) state))) (second (known world)))
+            kept (take-last 32 (rows world any?))
+            hydrate (by-reading state kept)
+            each (for [[{:keys [reading]}] (vals (by-way (frames/place-belief state)))
+                       :let [called #(frames/place-ref state reading %)]]
+                   [reading (select-keys
+                             (into {} (map (juxt called identity)) (sort (keys sensed)))
+                             (map called (mapcat #(keys (during % nil nil)) kept)))])]
+        (is (< 1 (count (distinct (map second each)))) "not all have the same")
+        (doseq [[reading last-there] each
+                :let [{:keys [feature-overlay provenance]} (hydrate reading)
+                      own (frames/own-senses state reading)]]
+          (is (= last-there (:places (:feature-overlay provenance))))
+          (is (= (update-vals last-there #(reduce dissoc (sensed %) own))
+                 (:places feature-overlay))))))))
+
+(deftest by-each-way-the-agent-is-where-that-has-it
+  ;; it is on the same way as then, so by each it is likelier to be in the frame where that was
+  (doseq [name (keys @#'visits/twins)]
+    (testing name
+      (let [{:keys [state moments kept on]} (in-either name)
+            likelier (fn [hydrate signals]
+                       (let [there (nth moments (inc (count signals)))
+                             [with without]
+                             (for [hydrate [hydrate nil]]
+                               (for [way (vals (by-way (ahead state (believed state hydrate)
+                                                              signals)))]
+                                 (/ (at state way there) (weight way))))]
+                         (map - with without)))]
+        (doseq [signals [[] (take 1 on)]]
+          (is (every? #(< 0.1 %) (likelier (by-reading state kept) signals)) (vec signals)))
+        (is (= #{true false} (set (map pos? (likelier (constantly (recalled state kept)) []))))
+            "what is told by one way is not so by another")))))
+
+(deftest each-way-is-asked-once-and-stays-as-likely
+  ;; what is recalled does not tell which way is right, as all of them have lived it
+  (doseq [name (keys @#'visits/twins) trust [0.0 0.5 1.0]]
+    (testing (str name " " trust)
+      (let [{:keys [state kept]} (in-either name)
+            belief (frames/place-belief state)
+            ways (by-way belief)
+            hydrate (by-reading state kept trust)
+            asked (atom [])
+            with (wc/hydrate-belief belief (fn [reading] (swap! asked conj reading)
+                                             (hydrate reading)))]
+        (is (< 1 (count ways) (count belief)))
+        (is (= (count ways) (count (distinct (map #(nth % 2) @asked))) (count @asked)))
+        (is (= (keys ways) (keys (by-way with))))
+        (is (every? true? (map close? (map weight (vals ways)) (map weight (vals (by-way with))))))
+        (is (= (zero? trust) (identical? belief with)))))))
+
+(deftest what-is-the-agents-own-is-told-by-each-way
+  ;; by one way what is in the hand is told by the place, and what the others take for the look
+  ;; of a place tells of the agent
+  (doseq [[name {:keys [lift] :as world}] errands]
+    (testing name
+      (let [state (begun world lift)
+            hydrate (by-reading state (rows world any?))
+            readings (map (comp :reading first) (vals (by-way (frames/place-belief state))))
+            own #(frames/own-senses state %)]
+        (is (= #{#{:hand} #{:look}} (set (map own readings))))
+        (doseq [reading readings
+                :let [{{:keys [places agent]} :feature-overlay} (hydrate reading)]]
+          (is (= (own reading) (set (keys agent))))
+          (is (= #{(remove (own reading) [:look :hand])} (set (map keys (vals places))))))))))
 
 ;; ---- from the store ----
 

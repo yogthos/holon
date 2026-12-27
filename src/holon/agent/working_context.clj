@@ -357,41 +357,45 @@
     (when (and (= (count found) (count senses)) (not-any? #{:new} (vals found)))
       found)))
 
-(defn- steps-of
-  "What `state` knows now of the steps at some moments (`frames/steps`), by the likeliest
-  reading of all that the agent has lived, as a function of the moments."
+(defn- likeliest "The likeliest reading of what the agent has lived, nil if that is nothing."
   [state]
-  (if-let [readings (seq (filter :reading (frames/place-belief state)))]
-    (partial frames/steps state (:reading (apply max-key :weight readings)))
-    (constantly nil)))
+  (when-let [readings (seq (filter :reading (frames/place-belief state)))]
+    (:reading (apply max-key :weight readings))))
+
+(defn- steps-of
+  "What `state` knows now of the steps at some moments by a reading (`frames/steps`), as a
+  function of the moments. Without a reading nothing was lived."
+  [state reading]
+  (if reading (partial frames/steps state reading) (constantly nil)))
 
 (defn- as-kept
   "What the :payload of a row tells of the step at a moment whose raw entry is gone, in the
   form of `frames/steps`. Nothing tells what the signal is called."
-  [state moment {:keys [before] :as payload}]
+  [state reading moment {:keys [before] :as payload}]
   (let [sensed-at (fn [moment sensed]
-                    (when-let [place (frames/place-ref state moment)]
+                    (when-let [place (and reading (frames/place-ref state reading moment))]
                       [place (as-looks state sensed)]))
         [from shown] (sensed-at (dec (long moment)) before)
         [to shows] (sensed-at moment payload)]
     {:from from :shown shown :to to :shows shows}))
 
 (defn- as-known
-  "What each of some episodes tells, by what `state` knows now: that a `:signal` led `:from` a
-  place `:to` one, and which looks were sensed `:before` and `:after` it. What a place or a
-  signal was called then went by what was believed then, so the :moment of the step tells what
-  they are now (`steps-of`), or what was sensed if its raw entry is gone (`as-kept`). What is
-  not known is `:unknown`. Nothing else reads what was stored."
-  [{:keys [moments] :as state} steps entries]
+  "What each of some episodes tells, by what `state` knows now by a reading: that a `:signal`
+  led `:from` a place `:to` one, and which looks were sensed `:before` and `:after` it. What a
+  place or a signal was called then went by what was believed then, so the :moment of the step
+  tells what they are now (`steps-of`), or what was sensed if its raw entry is gone
+  (`as-kept`). What is not known is `:unknown`. Nothing else reads what was stored."
+  [{:keys [moments] :as state} reading entries]
   (let [moment-of (fn [{:keys [level payload]}]
                     ;; what took more than one step is not told by one
                     (when (zero? (long (or level 0))) (:moment payload)))
-        steps (into {} (map (juxt :moment identity)) (steps (keep moment-of entries)))]
+        steps (into {} (map (juxt :moment identity))
+                    ((steps-of state reading) (keep moment-of entries)))]
     (for [{:keys [ep-id action-or-option payload] :as entry} entries
           :let [moment (moment-of entry)
                 step (steps moment)
                 told (cond (nil? moment) nil
-                           (nil? step) (as-kept state moment payload)
+                           (nil? step) (as-kept state reading moment payload)
                            ;; else the row is not of that step, or that is not known
                            (and (:from step) (= (:given step) action-or-option)) step)
                 [signal from to before after] (map #(or (get told %) :unknown)
@@ -418,7 +422,10 @@
 
 (defn hydrate-generative
   "What the episodes of a working context tell for the steps ahead in thought, by the
-  names (`frames/place-ref`) and looks that a `state` of `holon.columns.frames` has now:
+  names (`frames/place-ref`) and looks that a `state` of `holon.columns.frames` has now.
+  There may be several ways to explain what was lived, and by each the agent may have been
+  elsewhere then. So it is told by a `:reading` of the `frames/place-belief`, the likeliest
+  if none is given, and is the same by all readings of one way:
 
   :place-priors     {place p}, how likely the agent is at the places they are of, which
                     for a step is where it began
@@ -441,61 +448,77 @@
   {:moment m :before {:shows {sense sensed} :agent {sense sensed}} :shows .. :agent ..}. It
   has to be of the agent whose state it is, as another one's moments are some here as well.
   That agent has learned from it when it was lived, so nothing is learned here."
-  [{:keys [its-own moments] :as state} {:keys [entries blend-log-weights]}]
-  (let [steps (steps-of state)
-        all (as-known state steps (sort-by (juxt :end-tick (comp str :ep-id)) entries))
-        told (remove :this-visit? all)
-        ids (fn [rows] (into #{} (map :ep-id) rows))
-        unknown (fn [& ks] (ids (remove #(every? known? (map % ks)) told)))
-        total (fn [rows] (double (reduce + 0.0 (map :weight rows))))
-        share (fn [rows of] (* (total rows) (double (context-weight (total of) 1.0))))
-        by (fn [f rows] (dissoc (group-by f rows) :unknown))
-        places (by :from told)
-        given (by (fn [{:keys [from before signal]}]
-                    (if (every? known? [from before signal]) [from before signal] :unknown))
-                  told)
-        links (into {} (for [[link rows] given [to led] (by :to rows)]
-                         [(conj link to) [led rows]]))
-        there (into #{} (comp (mapcat (juxt :from :to)) (filter known?)) told)
-        shown (seen-last steps there (count moments))
-        {had :after :keys [ep-id]} (last told)
-        had (if (known? had) (select-keys had its-own) {})]
-    {:place-priors (update-vals places #(share % told))
-     :feature-overlay {:places (update-vals shown #(reduce dissoc (:looks %) its-own))
-                       :agent had}
-     :link-priors (update-vals links (partial apply share))
-     :trust (context-share blend-log-weights)
-     :provenance {:place-priors (update-vals places ids)
-                  :feature-overlay {:places (update-vals shown :moment)
-                                    :agent (if (seq had) #{ep-id} #{})}
-                  :link-priors (update-vals links (comp ids first))
-                  :unknown-places (unknown :from :to)
-                  :unknown-looks (unknown :before :after)
-                  :unknown-signals (unknown :signal)
-                  :this-visit (ids (filter :this-visit? all))}}))
+  ([state context]
+   (let [state (frames/in-thought state)]
+     (hydrate-generative state (likeliest state) context)))
+  ([{:keys [moments] :as state} reading {:keys [entries blend-log-weights]}]
+   (let [state (frames/in-thought state)
+         own (when reading (frames/own-senses state reading))
+         all (as-known state reading (sort-by (juxt :end-tick (comp str :ep-id)) entries))
+         told (remove :this-visit? all)
+         ids (fn [rows] (into #{} (map :ep-id) rows))
+         unknown (fn [& ks] (ids (remove #(every? known? (map % ks)) told)))
+         total (fn [rows] (double (reduce + 0.0 (map :weight rows))))
+         share (fn [rows of] (* (total rows) (double (context-weight (total of) 1.0))))
+         by (fn [f rows] (dissoc (group-by f rows) :unknown))
+         places (by :from told)
+         given (by (fn [{:keys [from before signal]}]
+                     (if (every? known? [from before signal]) [from before signal] :unknown))
+                   told)
+         links (into {} (for [[link rows] given [to led] (by :to rows)]
+                          [(conj link to) [led rows]]))
+         there (into #{} (comp (mapcat (juxt :from :to)) (filter known?)) told)
+         shown (seen-last (steps-of state reading) there (count moments))
+         {had :after :keys [ep-id]} (last told)
+         had (if (known? had) (select-keys had own) {})]
+     {:place-priors (update-vals places #(share % told))
+      :feature-overlay {:places (update-vals shown #(reduce dissoc (:looks %) own))
+                        :agent had}
+      :link-priors (update-vals links (partial apply share))
+      :trust (context-share blend-log-weights)
+      :provenance {:place-priors (update-vals places ids)
+                   :feature-overlay {:places (update-vals shown :moment)
+                                     :agent (if (seq had) #{ep-id} #{})}
+                   :link-priors (update-vals links (comp ids first))
+                   :unknown-places (unknown :from :to)
+                   :unknown-looks (unknown :before :after)
+                   :unknown-signals (unknown :signal)
+                   :this-visit (ids (filter :this-visit? all))}})))
 
-(defn hydrate-belief
-  "The `belief` where the agent is (`frames/place-belief`) with what `hydrate-generative`
-  gave, for `frames/generative-step` to go on from. So much of it as is trusted goes by the
-  places and links that are `:recalled`, and there a hypothesis is the likelier the more
-  often what is recalled began at its place. The rest is as it was, and so is what has no
-  place. What the agent did then is not taken over, as it senses that itself. This is for
-  the belief that a plan starts from, not for one that has been through it already."
-  [belief {:keys [trust place-priors feature-overlay link-priors]}]
+(defn- as-recalled
+  "The hypotheses of one way with what is recalled by it, together as likely as they were."
+  [hypotheses {:keys [trust place-priors feature-overlay link-priors]}]
   (let [trust (double (or trust 0.0)) places (:places feature-overlay)
         sum (fn [ps] (double (reduce + 0.0 ps)))
         open (- 1.0 (sum (vals place-priors)))
         recalled (when (some seq [places link-priors])
                    {:recalled {:places places :links link-priors}})
-        {somewhere true nowhere false} (group-by (comp some? :place) belief)
-        likely (for [{:keys [place] :as hypothesis} somewhere]
+        likely (for [{:keys [place] :as hypothesis} hypotheses]
                  (-> (merge hypothesis recalled)
                      (update :weight * (+ open (double (get place-priors place 0.0))))))
-        [was now] (map #(sum (map :weight %)) [somewhere likely])
+        [was now] (map #(sum (map :weight %)) [hypotheses likely])
         weighed (fn [scale hypotheses]
                   (filter (comp pos? :weight) (map #(update % :weight * scale) hypotheses)))]
     (if (or (zero? trust) (zero? now) (and (empty? place-priors) (nil? recalled)))
+      hypotheses
+      (concat (weighed (- 1.0 trust) hypotheses) (weighed (/ (* trust was) now) likely)))))
+
+(defn hydrate-belief
+  "The `belief` where the agent is (`frames/place-belief`) with what is recalled, for
+  `frames/generative-step` to go on from. `hydrate` tells by a `:reading` what that is, as
+  #(hydrate-generative state % context) does, with a state that is `frames/in-thought`. It is
+  asked once for each way to explain what was lived, so each recalls by its own names. And
+  each stays as likely as it was, as what is recalled is no proof of any.
+
+  So much of it as is trusted goes by the places and links that are `:recalled`, and there a
+  hypothesis is the likelier the more often what is recalled began at its place. The rest is
+  as it was, and so is what has no place. What the agent did then is not taken over, as it
+  senses that itself. This is for the belief that a plan starts from, not for one that has
+  been through it already."
+  [belief hydrate]
+  (let [{somewhere true nowhere false} (group-by (comp some? :place) belief)
+        ways (vals (group-by #(nth (:reading %) 2) somewhere))
+        with (mapv #(as-recalled % (hydrate (:reading (first %)))) ways)]
+    (if (every? true? (map identical? ways with))
       belief
-      (vec (concat (weighed (- 1.0 trust) somewhere)
-                   (weighed (/ (* trust was) now) likely)
-                   nowhere)))))
+      (-> [] (into cat with) (into nowhere)))))
