@@ -10,7 +10,9 @@
             [holon.agent.efe-math :as efe-math]
             [holon.agent.place-plan :as plan]
             [holon.agent.table-world :as table]
+            [holon.columns.elsewhere-test :as elsewhere]
             [holon.columns.frames :as frames]
+            [holon.columns.looks :as looks]
             [holon.columns.walks :as walks]
             [holon.region.belief :as belief]
             [holon.rng :as rng]))
@@ -797,23 +799,54 @@
               :starts [1 0 8 4] :far [3 3 2 2]
               :leads (fn [x signal] (mod (case signal :next (inc x) :double (* 2 x) :before (dec x)) 9))}})
 
+(defn- wanting
+  "A step that also tells what comes of it: what is wanted comes with what is
+  `sensed` at the goal. Which look that is has to be asked in each `state`, as they
+  go by other numbers when all was gone through again."
+  [state sensed]
+  (let [look (looks/recognize (get-in state [:senses :look]) sensed)]
+    (fn [state belief signal budget]
+      (update (frames/generative-step state belief signal budget) :hypotheses
+              (partial mapv (fn [{:keys [place features] :as h}]
+                              (let [p (get-in features [:look look] 0.0)]
+                                (cond-> h place (assoc :outcome-dist {:outcome {0 (- 1.0 p) 1 p}})))))))))
+
 (defn- learned
-  "What is known of a world after some time there, where the walk ended, and a step
-  for which what is wanted comes with the look of the goal."
+  "What is known of a world after some time there, and where the walk ended."
   [{:keys [goal moments] :as world}]
-  (let [walk (walks/wandered world 5 moments)
-        [state look] (reduce (fn [[state look] [signal at]]
-                               (let [state (frames/observe state signal (walks/pattern at))]
-                                 [state (if (= goal at) (key (first (get-in (first (frames/place-belief state)) [:features :look]))) look)]))
-                             [frames/nothing nil] walk)]
-    {:state state :at (second (peek walk))
-     :step (fn [state belief signal budget]
-             (update (frames/generative-step state belief signal budget) :hypotheses
-                     (partial mapv (fn [{:keys [place features] :as h}]
-                                     (let [p (get-in features [:look look] 0.0)]
-                                       (cond-> h place (assoc :outcome-dist {:outcome {0 (- 1.0 p) 1 p}})))))))}))
+  (let [walk (walks/wandered world 5 moments) state (reduce (fn [state [signal at]] (frames/observe state signal (walks/pattern at))) frames/nothing walk)]
+    {:state state :at (second (peek walk)) :step (wanting state (walks/pattern goal))}))
 
 (def ^:private known-worlds (delay (update-vals learned-worlds #(merge % (learned %)))))
+
+;; A button opens a gate in another room, and at 3 it is changed whether 4 can be doubled once
+;; more. That shows where the way leads on, or only where the signal is given, or at a third place
+
+(defn- going [{:keys [world state w] :as one} signals] (let [[state w] (@#'elsewhere/went world state w signals)] (assoc one :state state :w w)))
+(defn- way-to [{:keys [world w]} place] (@#'elsewhere/route world w #(= place (:at %))))
+
+(def ^:private opened-elsewhere
+  "By what it is and where that shows, one that knows it and is where the signal is given. It has
+  been where the way leads that has to be opened, which is where it wants to be, and has found
+  that one can stay there. It has seen what is so."
+  (delay (into {} (for [[seen worlds] {"where it leads on" @#'elsewhere/worlds "where it is given" @#'elsewhere/levers "at a third place" @#'elsewhere/chains}
+                        [name {[here given] :gives [there way goal] :opens :as world}] worlds :let [[state w] (@#'elsewhere/ready name 1 0 worlds)]]
+                    [[name seen]
+                     (reduce (fn [one signals] (going one (signals one)))
+                             {:world world :signals (:signals world) :given given :there there :goal goal :state state :w w :step #(wanting % (@#'elsewhere/sensed world {:at goal}))}
+                             [#(way-to % goal) (constantly [way way way]) #(way-to % there) #(way-to % here)])]))))
+
+(def ^:private changed-in-thought
+  "What such a one would believe if it gave the signal, went a step on its way to what that
+  changes, and saw what it expects: the likeliest three of all those hypotheses."
+  (delay (update-vals @opened-elsewhere
+                      (fn [{:keys [state given there step] :as one}]
+                        (let [thought (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {}))) (frames/place-belief state) [given (first (way-to one there))])
+                              few (take 3 (sort-by (comp - :weight) (filter :place thought))) all (reduce + (map :weight few))
+                              seen (fn [looks] {(key (apply max-key val looks)) 1.0})]
+                          (assoc one :step (step state) :belief (mapv #(-> % (update :weight / all) (update :features update-vals seen)) few)))))))
+
+(defn- believed [{:keys [state belief]}] (or belief (frames/place-belief state)))
 
 (deftest what-is-foretold-of-a-belief-is-what-is-foretold-of-its-parts
   ;; The table asks for each situation by itself, so this has to hold for any step
@@ -825,8 +858,8 @@
               (let [whole (apply merge-with + (parts (step state belief signal {}) 1.0))
                     each (apply merge-with + (for [[p h] (sharp belief) part (parts (step state [h] signal {}) p)] part))]
                 (reduce max (for [k (into (set (keys whole)) (keys each))] (abs (- (get whole k 0.0) (get each k 0.0)))))))]
-    (doseq [[name {:keys [signals state step]}] @known-worlds signal signals next-one signals
-            :let [now (frames/place-belief state)]]
+    (doseq [[name {:keys [signals state step] :as one}] (merge @known-worlds @changed-in-thought) signal signals next-one signals
+            :let [now (believed one)]]
       (testing [name signal next-one]
         (is (> 1.0e-9 (off step state now signal)))
         (is (> 1.0e-9 (off step state (:hypotheses (step state now signal {})) next-one)))))
@@ -835,8 +868,8 @@
         (is (> 1.0e-9 (off table/step world (:hypotheses (table/step world begin (first signals) {})) signal)))))))
 
 (deftest on-a-learned-map-it-is-the-same-as-going-through-all-that-may-come
-  (doseq [[name {:keys [signals state step]}] @known-worlds learns? [0.0 1.0]
-          :let [belief (frames/place-belief state)
+  (doseq [[name {:keys [signals state step] :as one}] (merge @known-worlds @changed-in-thought) learns? [0.0 1.0]
+          :let [belief (believed one)
                 opts {:gamma 0.9 :preferences {:outcome [0.0 1.5]} :costs {(first signals) 0.4} :step step
                       :parameter-novelty-weight learns? :transition-novelty-weight 0.0}
                 expected (as-defined state belief signals opts 2)]
@@ -855,11 +888,11 @@
                             [next-one (conj way signal)]))))))
 
 (deftest on-a-learned-map-it-goes-the-shortest-way-to-what-is-wanted
-  (doseq [[name {:keys [signals leads goal starts state step at] :as world}] @known-worlds]
+  (doseq [[name {:keys [signals leads goal starts state at] :as world}] @known-worlds]
     (testing name
       (let [went (fn [[state at] signal] (let [to (leads at signal)] [(frames/observe state signal (walks/pattern to)) to]))
             asked (atom [])
-            chosen (fn [state] (let [{:keys [chosen evaluated-steps]} (plan/rollout state (frames/place-belief state) signals (merge wanted {:step step :budget {:nodes 40}}))]
+            chosen (fn [state] (let [{:keys [chosen evaluated-steps]} (plan/rollout state (frames/place-belief state) signals (merge wanted {:step (wanting state (walks/pattern goal)) :budget {:nodes 40}}))]
                                  (swap! asked conj evaluated-steps)
                                  chosen))
             [_ tours] (reduce (fn [[[_ at :as now] tours] start]
@@ -871,3 +904,22 @@
         (is (every? (fn [[n far]] (= n far)) tours) [tours "steps taken, and at least needed"])
         (is (= (:far world) (mapv second tours)))
         (is (<= (reduce max @asked) (* (count signals) 41)))))))
+
+(deftest what-opens-the-way-is-done-first-on-a-learned-map
+  ;; From where the signal is given it is 3 steps to the way that it opens, and 1 more to what is
+  ;; wanted. So it takes 5 with the signal, and 4 if it is open. Who stands before it has to go back
+  ;; first, which is 8. If what follows counts 0.95 that comes with the n-th step to
+  ;;   1.6094379124 * (1 - 0.95^(n-1)) / 0.05 + 0.95^(n-1) * 0.2231435513 / 0.05
+  ;; Nothing is certain on a learned map, but that is worth less than one step more
+  (let [in-steps {4 8.4172756914 5 9.6058498192 6 10.7349952407 8 12.8267371340 9 13.7948381897}]
+    (doseq [[[_ seen :as name] {:keys [given there goal signals step] :as one}] @opened-elsewhere :when (not= "at a third place" seen)
+            [begin open? back? n] [["it is closed" 0 false 5] ["it is open" 1 false 4] ["it is closed, and it stands there" 0 true 8]]]
+      (testing [name begin]
+        (let [one (cond-> one (not= open? (:on (:w one))) (going [given])) one (cond-> one back? (going (way-to one there)))
+              asked (fn [{:keys [state]}] (plan/rollout state (frames/place-belief state) signals (merge wanted {:gamma 0.95 :step (step state) :budget {:nodes 32}})))
+              {:keys [efes chosen]} (asked one)
+              path (loop [one one path []] (if (or (= goal (:at (:w one))) (< (+ 3 n) (count path))) path (let [{:keys [chosen]} (asked one)] (recur (going one [chosen]) (conj path chosen)))))]
+          (is (= n (count (way-to one goal))))
+          (is (= (= 5 n) (= given chosen)) efes)
+          (is (< (in-steps n) (efes chosen) (in-steps (inc n))) efes)
+          (is (= [n (if (= 4 n) 0 1)] [(count path) (count (filter #{given} path))]) path))))))
