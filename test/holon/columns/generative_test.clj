@@ -141,7 +141,7 @@
     (testing name
       (let [walk (walks/wandered world 2 90) states (lived world frames/nothing walk) state (peek states) belief (frames/place-belief state) {:keys [reading]} (first (sort-by (comp - :weight) belief))
             look (fn [moment] {:look (second (looks/learn (get-in state [:senses :look]) (sensed world (second (walk moment)))))}) moments (range 1 91)]
-        (is (= (for [moment moments :let [[from to] (map #(frames/place-ref state %) [(dec moment) moment])]] {:moment moment :from from :shown (look (dec moment)) :signal (first (walk moment)) :to to :shows (look moment)})
+        (is (= (for [moment moments :let [[from to] (map #(frames/place-ref state %) [(dec moment) moment])]] {:moment moment :from from :shown (look (dec moment)) :given (first (walk moment)) :signal (first (walk moment)) :to to :shows (look moment)})
                (frames/steps state reading moments)))
         (is (= [90 3] (map :moment (frames/steps state reading [90 91 0 3 1000]))) "nothing led to the first, and of others nothing is filed")
         (is (every? #(= [90] (map :moment (frames/steps state (:reading %) [90]))) (filter :reading belief)) "by each reading")
