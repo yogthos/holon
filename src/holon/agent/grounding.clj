@@ -281,8 +281,11 @@
 (defn merge-and-recycle
   "Atomically fold retired evidence into survivor across action, emission,
   coupling, and alias state, then expose the retired slot for deterministic
-  reuse. Models that are not there, or nil, are left out. Returns one complete
-  value with cache invalidation metadata."
+  reuse. Emission, inference and alias models that are not there, or nil, are
+  left out. The action model is what the slots belong to, so two states with a
+  slot each cannot be folded without it: that throws. If one of them has no
+  slot, or both have the same, nothing is folded and no model is needed.
+  Returns one complete value with cache invalidation metadata."
   [{:keys [action-model registry emission inference-model state-discovery
            survivor-id retired-id]
     :as current}]
