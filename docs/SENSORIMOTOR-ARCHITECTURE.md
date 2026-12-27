@@ -1136,12 +1136,14 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   planner's persisted top-down potential/refresh for the hierarchy stage's own
   option planning; opt-in `:tm-motor-proposal?`, `:inference-gain?`,
   `:anti-dwell-*`, `:settle-weight`, `:habitual-distill-*` and nested
-  `:hierarchical-inference :ablate` switches. The `holon-qdz.10` retirement
-  ablation (`bench/results/retirement-ablation/summary.edn`) found the habit
-  prior, arbiter and skill proposals each outperform their removal and that
-  full TD habitual stays marginally ahead of opt-in posterior distillation;
-  those loops are explicitly retained and runtime distillation now targets the
-  unified policy posterior. See
+  `:hierarchical-inference :ablate` switches. In the `holon-qdz.10` retirement
+  ablation (`bench/results/retirement-ablation/summary.edn`) the agent got more
+  reward without the arbiter, and more if the habit learned distilled choices
+  beside rewards. Without the habit prior there was no clear difference, and the
+  skill proposal helped in one of two multi-room scenarios and harmed in the
+  other. A habit that learns from distilled choices alone was not measured. The
+  loops are retained for now, and runtime distillation targets the unified
+  policy posterior. See
   [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 - **Snapshots/telemetry/tests:** `:inference` is a required-by-runtime
   validated state block carried through snapshot/restore/reset and EDN;

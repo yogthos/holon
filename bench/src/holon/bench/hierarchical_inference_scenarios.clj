@@ -586,6 +586,19 @@
       (assoc-in h1 [:hierarchical-inference :ablate] (:ablate config))
       h1)))
 
+(defn- loop-config
+  "The config of those `loops` that a runtime has only if it is told to."
+  [{:keys [action-space descriptor feature-space] :as opts} seed loops]
+  (let [width (get-in (engine/call :effective-layout opts descriptor feature-space)
+                      [:descriptor :n])
+        actions (long (engine/call :joint-action-count action-space))]
+    (select-keys {:arbiter {:actions actions :feature-width width :prior-var 0.04
+                            :sigma2 0.02 :forget 0.99 :explore :greedy :tau 1.0
+                            :seed (+ 1000 (long seed))}
+                  :skill {:width width :actions actions :mode :event :horizon 1}
+                  :consolidation {:enabled? true}}
+                 loops)))
+
 (defn- random-decision [as seed]
   (fn [ctx]
     (let [A (long (engine/call :joint-action-count as))
@@ -621,6 +634,8 @@
               :factored? factored?}
         opts (merge base (inference-overrides config))
         opts (cond-> opts
+               (:loops config)
+               (update :config merge (loop-config opts seed (:loops config)))
                (:runtime-config config)
                (update :config merge (:runtime-config config))
                (:hinf config)

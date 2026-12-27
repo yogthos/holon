@@ -1,9 +1,11 @@
 (ns holon.bench.retirement-ablation
   "Post-cutover empirical retirement ablations for competing model-free
   proposal/loop surfaces alongside the unified hierarchical active-inference
-  runtime. Runs paired held-out seeds on deterministic offline Doom-shaped and
-  multi-room stand-ins, records per-scenario and aggregate paired contrasts,
-  and writes canonical `bench/results/retirement-ablation/summary.edn`.
+  runtime. The base has all of these loops. Each arm but the frozen and the
+  random control is without one, or has one more. Runs paired held-out seeds on
+  deterministic offline Doom-shaped and multi-room stand-ins, records
+  per-scenario and aggregate paired contrasts, and writes canonical
+  `bench/results/retirement-ablation/summary.edn`.
 
   Runner: jolt -A:bench -m holon.bench.retirement-ablation [out-dir]."
   (:require [holon.bench.hierarchical-inference :as hi]
@@ -12,28 +14,28 @@
 (set! *unchecked-math* true)
 
 (def seeds [31 32 33 34 35])
-(def episodes 2)
+(def episodes 20)
 (def scenarios [:basic :health_gathering :defend_the_center
                 :wide_multiroom :multi_room_sparse])
 (def default-out-dir "bench/results/retirement-ablation")
 
 (def arms
-  [{:arm :hierarchical}
-   {:arm :frozen-hierarchical :freeze? true}
-   {:arm :random-exploration :random? true}
-   {:arm :no-habit-prior
-    :hinf {:combine {:log-habitual-weight 0.0 :log-habitual-warmup 0.0}}}
-   {:arm :no-arbiter
-    :hinf {:combine {:log-arbiter-precision 0.0}}}
-   {:arm :no-skill-influence
-    :hinf {:combine {:log-skill-weight 0.0}}}
-   {:arm :no-skill-loop :runtime-config {:skill nil}}
-   {:arm :posterior-distill
-    :runtime-config {:habitual-distill-rate 0.5
-                     :habitual-distill-min-confidence 0.3
-                     :habitual-distill-min-margin 0.0
-                     :habitual-distill-max-uncertainty 1.0
-                     :habitual-distill-max-delta 0.05}}])
+  (mapv #(merge {:loops [:arbiter :skill :consolidation]} %)
+        [{:arm :hierarchical}
+         {:arm :frozen-hierarchical :freeze? true}
+         {:arm :random-exploration :random? true}
+         {:arm :no-habit-prior
+          :hinf {:combine {:log-habitual-weight 0.0 :log-habitual-warmup 0.0}}}
+         {:arm :no-arbiter :loops [:skill :consolidation]}
+         {:arm :no-skill-influence
+          :hinf {:combine {:log-skill-weight 0.0}}}
+         {:arm :no-skill-loop :loops [:arbiter :consolidation]}
+         {:arm :posterior-distill
+          :runtime-config {:habitual-distill-rate 0.5
+                           :habitual-distill-min-confidence 0.3
+                           :habitual-distill-min-margin 0.0
+                           :habitual-distill-max-uncertainty 1.0
+                           :habitual-distill-max-delta 0.05}}]))
 
 (defn- matrix-opts [opts]
   (merge {:seeds seeds :episodes episodes

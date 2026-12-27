@@ -35,6 +35,7 @@
    :make-state 'holon.region.state/make-state
    :make-scope-runtime 'holon.scope.runtime/make-runtime
    :make-head 'holon.region.decision/make-head
+   :effective-layout 'holon.agent.hierarchy-runtime/effective-layout
    :make-runtime 'holon.sensorimotor.runtime/make-runtime
    :step 'holon.sensorimotor.runtime/step
    :run-sweep 'holon.sweep/run-sweep
