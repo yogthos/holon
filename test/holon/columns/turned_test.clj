@@ -76,6 +76,16 @@
             straight (walks/lived as-known (take before again))]
         (is (every? (fn [[a b]] (< (abs (- a b)) 0.1)) (map vector (drop 10 (told with walk)) (drop 10 (told straight (drop before again))))) "once it is sure, each step costs the same")))))
 
+(deftest a-step-tells-what-the-agent-did-and-what-that-is-called-there
+  ;; whoever learns from it what to do has to find the same again where it is called otherwise
+  (doseq [[what [moves names]] domains]
+    (testing what
+      (let [{:keys [with walk]} (met-again moves names) [state] (went-on with walk) now (count (:log with)) {:keys [reading]} (apply max-key :weight (frames/place-belief state))
+            [before since] (map (fn [moments] (into {} (map (juxt :given :signal)) (frames/steps state reading moments))) [(range 1 91) (range now (count (:log state)))])]
+        (is (= (set (keys moves)) (set (keys before)) (set (vals before))) "as it was met first it is known")
+        (is (every? (fn [[given signal]] (= given signal)) before))
+        (is (= names since) "and then the agent did the same by other names")))))
+
 (deftest it-takes-nothing-that-frames-do-not-have
   (doseq [[what [moves names]] domains]
     (testing what

@@ -177,3 +177,79 @@
     (->> (mapcat more (concat (map vector (take 6 words)) (map :back held-says))) (filter #(< (- near) (double (second %)))) (sort-by (comp - second))
          (reduce (fn [[all seen] [words nats]] (let [grid (made (set words))] (if (contains? seen grid) [all seen] [(conj all [words nats]) (conj seen grid)]))) [[] (into #{} (map :shape) held)]) first
          (map (fn [[words nats]] {:rules (topology/by-rules nil (compiler/in-any-order (:back (compiler/said-of words))) 1000) :gain nats})))))
+
+;; ------------------------------------------------ which places have to do with each other
+
+(defn price-of-ties
+  "What it takes to say that so many signals have to do with another place, if there are `signals`
+  and `places` to choose from. One is as rare to begin with as it takes to say which signal, given
+  where, which other place, and if it does something there or asks for what is there. How often
+  that is so by now, of all that might have been, makes one more as much cheaper."
+  ^double [ties signals places]
+  (let [ties (double ties) places (double places) all (max ties (* 2.0 (double signals) places (max 1.0 (dec places)))) rare (/ 1.0 (inc (* 8.0 all)))]
+    (if (zero? ties) 0.0
+        (- (Math/log (double (count tries)))
+           (fe/log-sum-exp (mapv (fn [weight] (let [weight (* (double weight) all)] (fe/log-evidence-of ties all (* weight rare) (* weight (- 1.0 rare))))) tries))))))
+
+(defn- returns
+  "Each time the agent came back to a place, {place [[left found done] ..]}: what that showed when
+  it left and when it came back, and what it did in between, {[place signal] times}. If a step
+  leads to a place that is known, `:due`, and the agent is taken to be elsewhere, it may as well
+  have come there and found it changed."
+  [reading]
+  (peek (reduce (fn [[was last done out] {:keys [signal at due shows]}]
+                  (if (nil? signal) [[at] {at shows} {} out] ; nothing is known to have been before
+                      (let [given [(first was) signal] done (reduce (fn [done place] (update-in done [place given] (fnil inc 0))) done (keys (apply dissoc last was))) now (cond-> [at] due (conj due))]
+                        [now (merge last (zipmap now (repeat shows))) (apply dissoc done now)
+                         (reduce (fn [out place] (if (and (contains? last place) (not-any? #{place} was)) (update out place (fnil conj []) [(last place) shows (get done place {})]) out)) out now)])))
+                [[] {} {} {}] reading)))
+
+(defn- led-to
+  "What came of each signal by where it was given, what that showed and what the agent had,
+  {[place signal look had] [[came shown] ..]}: where the agent was then, with what that shows if it
+  is the same place, and what all others `shown` last, {place look}."
+  [reading]
+  (peek (reduce (fn [[last out] [{:keys [at shows had]} {:keys [signal] :as now}]]
+                  (if (nil? signal) [{} out]
+                      (let [last (assoc last at shows)] [last (update out [at signal shows had] (fnil conj []) [[(:at now) (when (= at (:at now)) (:shows now))] last])])))
+                [{} {}] (partition 2 1 reading))))
+
+(defn- surprising
+  "How surprising what was found is by what was left, [[left found] ..], if it is one of `n`. That
+  it stays is as likely to begin with as all else."
+  ^double [ways n]
+  (let [other (/ 0.5 (max 1.0 (dec (double n))))]
+    (reduce + 0.0 (for [[left some] (group-by first ways) :let [came (frequencies (map second some))]]
+                    (- (double (fe/rising 1.0 (count some))) (double (reduce + 0.0 (map (fn [[found times]] (fe/rising (if (= left found) 0.5 other) times)) came))))))))
+
+(defn- doing
+  "Which signals may do something at another place, [[saves [place signal] there] ..]. A place that
+  shows something else when the agent comes back may have been changed by any signal it gave since.
+  Those that tell when it did and when not are worth to be asked. How often such a signal came is
+  asked up to once: what several did one after the other nobody saw."
+  [reading]
+  (for [[there came] (returns reading) :let [n (count (distinct (mapcat (partial take 2) came)))] :when (some (fn [[left found]] (not= left found)) came)
+        done (distinct (mapcat (comp keys peek) came)) :let [some (filter #(< (long (get (peek %) done 0)) 2) came) [with without] ((juxt filter remove) #(contains? (peek %) done) some)]]
+    [(- (surprising some n) (surprising with n) (surprising without n)) done there]))
+
+(defn- asking
+  "Which signals may ask for what another place shows, [[saves [place signal] there] ..]: if not the
+  same comes of it each time, while all that is told there is the same, and it goes with that."
+  [reading]
+  (for [[[place signal] came] (led-to reading) :let [n (inc (count (distinct (map first came))))] :when (< 2 n)
+        there (distinct (mapcat (comp keys second) came)) :when (and (not= there place) (next (distinct (map #(get (second %) there) came))))]
+    [(- (surprising (map (fn [[out]] [nil out]) came) n) (surprising (map (fn [[out shown]] [(get shown there) out]) came) n)) [place signal] there]))
+
+(defn tied
+  "Which places may have to do with each other, [[kind given there] ..], told by moments as the
+  `:ties` of the frames are: the signal that came after a moment `:does` something where the agent
+  was at another one, or it `:asks` for what is there. The one that saves most comes first. The
+  `reading` has for each moment the :signal that led there, where that was, :at, or should have
+  been, :due (`returns`), what it :shows and what the agent :had."
+  [reading held]
+  (let [firsts (fn [keyed] (reduce (fn [m [i key]] (if (or (nil? key) (contains? m key)) m (assoc m key i))) {} (map-indexed vector keyed))) first-at (firsts (map :at reading))
+        first-given (firsts (map (fn [[{:keys [at]} {:keys [signal]}]] (when signal [at signal])) (partition 2 1 reading)))
+        held (into #{} (map (fn [[kind given there]] [kind [(:at (reading given)) (:signal (reading (inc (long given))))] (:at (reading there))])) held)]
+    (map peek (sort-by (juxt (comp - first) peek)
+                       (for [[kind all] [[:does (doing reading)] [:asks (asking reading)]] [saves given there] all :when (and (pos? (double saves)) (not (held [kind given there])))]
+                         [saves [kind (first-given given) (first-at there)]])))))
