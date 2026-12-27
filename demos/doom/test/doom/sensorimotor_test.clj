@@ -119,9 +119,7 @@
                  :cells-per-column 2 :sp-activation-level 0.4
                  :efe-opts {:horizon 3 :beam-width 6
                             :planning-temperature 0.8}
-                 :habitual-opts {:alpha 0.1 :epsilon 0.1}
-                 :habitual-trace-cut :keep
-                 :habitual-trace-cut-decay 0.25}
+                 :habitual-opts {:alpha 0.1 :epsilon 0.1}}
         default-space (sm/space)
         small-space (sm/space profile)
         large-space (sm/space {:grid [4 4]})
@@ -153,10 +151,7 @@
     (is (nil? (get-in ro [:initial :habitual :epsilon])))
     (is (= 3 (get-in ro [:config :efe-opts :horizon])))
     (is (= 6 (get-in ro [:config :efe-opts :beam-width])))
-    (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))
-    (is (= :keep (get-in ro [:config :habitual-trace-cut])))
-    (is (== 0.25 (double (get-in ro [:config :habitual-trace-cut-decay]))))
-    (is (nil? (get-in default-ro [:config :habitual-trace-cut])))))
+    (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))))
 
 (deftest an-episode-reports-how-many-columns-it-used
   (let [scenario (sc/load-scenario :basic)
