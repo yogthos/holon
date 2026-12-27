@@ -1024,3 +1024,16 @@
         (is (= [1 0] [once never]))
         (is (same-scores? (:efes with-a-step) by-itself) "and it comes to the same")
         (is (= (map with-a-step [:chosen :evaluated-steps]) (map by-itself [:chosen :evaluated-steps])))))))
+
+(deftest what-is-done-twice-out-of-sight-counts-as-not-looked-at
+  ;; The signal does something at another place, which is known. Given again before anybody saw
+  ;; that, both together may do something else, so then all that comes of it is open
+  (doseq [[name {:keys [given there signals w] :as one}] @opened-elsewhere :when (= "where it leads on" (second name))
+          :let [left (fn [{:keys [state]} steps] (update-vals (:candidate-scores (plan/rollout state (frames/place-belief state) signals (merge wanted {:budget {:steps steps}}))) :left-out))
+                once (going one [given]) seen (reduce (fn [one place] (going one (way-to one place))) once [there (:at w)])]]
+    (testing name
+      (doseq [[what one steps least most] [["nothing was done" one 1 0.0 0.1] ["it may be given twice from here on" one 2 0.81 1.0] ["it was given and nobody saw that" once 1 0.9 1.0] ["it was given and seen" seen 1 0.0 0.1]]]
+        (testing what
+          (let [left (left one steps)]
+            (is (<= least (left given) most) left)
+            (is (every? #(< (left %) 0.1) (remove #{given} signals)) left)))))))
