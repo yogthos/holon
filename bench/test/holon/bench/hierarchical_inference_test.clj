@@ -64,6 +64,12 @@
           (is (contains? sweep :configs))
           (is (contains? sweep :comparisons)))))))
 
+(deftest every-arm-gets-through-a-scenario-whose-basins-change
+  (let [s (bench/run-all {:seeds [11] :scenarios [:wide_multiroom]})
+        arms (get-in s [:scenarios :wide_multiroom :arms])]
+    (is (= (set (map :arm bench/arms)) (set (keys arms))))
+    (is (every? #(number? (:mean-reward %)) (vals arms)))))
+
 (deftest single-path-recorded-artifact-roundtrip
   (let [path "bench/results/hierarchical-inference-single-path/summary.edn"
         text (slurp path)

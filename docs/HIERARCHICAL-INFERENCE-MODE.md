@@ -177,9 +177,11 @@ jolt -A:bench -m holon.bench.hierarchical-inference
 ```
 
 The current runner writes canonical
-`bench/results/hierarchical-inference-single-path/summary.edn` (latency fields
-are host-specific; deterministic fields are verified by
-`bench/test/holon/bench/hierarchical_inference_test.clj`). Default protocol:
+`bench/results/hierarchical-inference-single-path/summary.edn`. Latency fields
+are host-specific. All others repeat from run to run, which
+`bench/test/holon/bench/hierarchical_inference_test.clj` verifies on a smaller
+sweep. No test compares the recorded values with what the code gives now: record
+them again after a change of behavior. Default protocol:
 held-out seeds `[11 12 13 14 15]`, two episodes/seed, deterministic pure-Jolt
 scenarios `:basic`, `:health_gathering`, `:defend_the_center`,
 `:wide_multiroom` and `:multi_room_sparse`. **These are offline Doom-shaped
@@ -193,34 +195,45 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`de809ba0c28ede869f2cf635e0d6e6122817acb539c3425090b9297f45df368d`;
-latency fields are host-specific). Mean reward / success rate:
+`61c37ed31421e2f1b701b8d46a1340db162a78e90523d7f2f5e20adf115ab39b`), written by
+the command above. All numbers of this section are read from it. Mean reward /
+success rate:
 
 | Scenario | hierarchical | frozen | random | no-habit-prior | shuffled-goal |
 |---|---:|---:|---:|---:|---:|
-| basic | 0.044 / 0.60 | 0.044 / 0.60 | -0.050 / 0.50 | 0.044 / 0.60 | 0.044 / 0.60 |
-| health_gathering | 2.350 / 0.50 | 2.350 / 0.50 | 1.840 / 1.00 | -0.200 / 0.00 | 2.350 / 0.50 |
-| defend_the_center | 0.599 / 0.20 | 0.599 / 0.20 | -0.610 / 0.30 | -0.812 / 0.10 | 0.599 / 0.20 |
-| wide_multiroom | 0.898 / 1.00 | 0.898 / 1.00 | 0.228 / 0.40 | 0.542 / 0.70 | 0.906 / 1.00 |
-| multi_room_sparse | 0.464 / 0.60 | 0.464 / 0.60 | -0.028 / 0.20 | 0.464 / 0.60 | 0.464 / 0.60 |
+| basic | 0.965 / 1.00 | 0.965 / 1.00 | 0.466 / 0.60 | 0.965 / 1.00 | 0.965 / 1.00 |
+| health_gathering | 0.990 / 1.00 | 0.990 / 1.00 | 0.964 / 1.00 | 0.990 / 1.00 | 0.990 / 1.00 |
+| defend_the_center | 0.946 / 1.00 | 0.939 / 1.00 | -0.065 / 0.60 | 0.946 / 1.00 | 0.946 / 1.00 |
+| wide_multiroom | 0.586 / 0.70 | 0.142 / 0.30 | 0.252 / 0.40 | 0.586 / 0.70 | 0.904 / 1.00 |
+| multi_room_sparse | 0.480 / 0.60 | 0.480 / 0.60 | 0.002 / 0.20 | 0.480 / 0.60 | 0.480 / 0.60 |
 
 Paired-seed hierarchical minus random-exploration contrasts: basic
-`+0.094 [-0.144, 0.332]`, health_gathering `+0.510 [0.510, 0.510]`,
-defend_the_center `+1.209 [-0.303, 3.930]`, wide_multiroom
-`+0.670 [0.196, 1.144]`, multi_room_sparse `+0.492 [-0.008, 0.992]`.
-The `no-habit-prior` ablation is the largest consistent driver (health
-`+2.550`, defend `+1.411`, wide `+0.356`); most other short-horizon ablations
-tie the full arm, and `zero-Pi`/`shuffled-goal` differ only on wide_multiroom
-(`-0.008 [-0.016, 0.000]`). All capacity-cap checks (`coupling-entries`,
-`emission-bits`, `outer-sweeps`) are true; hierarchical mean step latency is
-2.80-6.33 ms across scenarios, within the 25 ms budget and within ~1.2x of
-the frozen-inference baseline.
+`+0.499 [0.122, 0.884]`, health_gathering `+0.026 [0.022, 0.030]`,
+defend_the_center `+1.011 [0.140, 2.040]`, wide_multiroom
+`+0.334 [-0.226, 0.786]`, multi_room_sparse `+0.478 [-0.004, 0.960]`.
+Most ablations tie the full arm. Frozen inference is behind it on
+defend_the_center (`+0.007 [0.000, 0.017]`) and wide_multiroom
+(`+0.444 [0.000, 0.888]`), `no-emission` on wide_multiroom
+(`+0.228 [0.000, 0.456]`). On wide_multiroom `shuffled-goal`
+(`-0.318 [-0.530, -0.106]`) and `zero-Pi` (`-0.330 [-0.550, -0.110]`) are ahead
+of the full arm: with three of the seeds the second episode starts in a basin
+for which the hierarchy knows no option but to stay, and the top-down goal holds
+the agent there. All capacity-cap checks (`coupling-entries`, `emission-bits`,
+`outer-sweeps`) are true. Hierarchical mean step latency is 3.21-7.58 ms across
+scenarios, within the 25 ms budget, and 3.51-5.06 ms with frozen inference. The
+highest is that of basic, which runs first and includes the warm-up of the
+process.
 
 ### Limitations
 
 - All benchmark scenarios are deterministic offline pure-Jolt stand-ins shaped
   like Doom/multi-room tasks; no ViZDoom simulator runs or external sidecar
   validation are claimed here.
+- The five seeds are not five independent runs. All arms but
+  `:random-exploration` get only two different rewards from them on basic,
+  wide_multiroom and multi_room_sparse, and one on health_gathering, as the seed
+  does little more there than set the start of an episode. The intervals count
+  each seed as a run of its own and are narrower than that warrants.
 - Short horizons make several mechanism ablations tie the full arm; the
   multi-level chain and F-growth routing are exercised by focused unit tests
   rather than long-horizon benchmark separation.
@@ -251,7 +264,8 @@ the legacy modes. See
 protocol, gate decision `:promote`, contrasts and limitations.
 
 Pre-cutover Stage 4 recorded mean reward / success rate
-(`bench/results/hierarchical-inference/summary.edn`, historical):
+(`bench/results/hierarchical-inference/summary.edn`, historical; the scenarios
+have been rebuilt since, so do not compare it with the table above):
 
 | Scenario | hierarchical | legacy-hierarchy | legacy-noskill | frozen-hierarchical | random-control |
 |---|---:|---:|---:|---:|---:|
