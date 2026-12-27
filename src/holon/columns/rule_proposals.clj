@@ -19,6 +19,25 @@
   ^double [word n]
   (let [often (vals (frequencies word))] (/ (double (reduce * 1.0 (map #(max 0.0 (- (double n) (double %))) (range (count often))))) (double (reduce * 1.0 (mapcat #(range 1 (inc (long %))) (vals (frequencies often))))))))
 
+(defn- so-many-alike
+  "How many rules there are with `n` signals like one that is told by some words, whatever the signals
+  are called, and what they have in common: [kind so-many]. `ways` are all ways to say this one."
+  [ways n]
+  (let [numbered (fn [words] (let [numbers (zipmap (distinct (apply concat words)) (range))] (mapv #(mapv numbers %) words))) alike (map numbered ways) kind (first (sort-by pr-str alike)) signals (count (distinct (apply concat (first ways))))]
+    [kind (/ (double (reduce * 1.0 (map #(max 0.0 (- (double n) (double %))) (range signals)))) (double (count (filter #(= kind %) alike))))]))
+
+(defn- so-many-looks "In how many ways a rule may hold where `some` of so many looks are shown." ^double [looks some] (reduce * 1.0 (map (fn [i] (/ (- (double looks) (double i)) (inc (double i)))) (range some))))
+
+(defn- in-an-order
+  "Those rules that have to be said with their signals in an order: that a word leads back if one begins
+  anywhere in it, but in no other order, and that two words lead to the same place, everywhere or with
+  some of so many looks. Each as [kind size so-many-there-are and-so-many-times-rarer], for the looks."
+  [{:keys [round same guarded]} n looks]
+  (concat (for [word round :let [[kind many] (so-many-alike (map vector (rules/ways-round word)) n)]] [[:round kind] (count word) many 1.0])
+          (for [[u v some] (concat same guarded) :let [[kind many] (so-many-alike (distinct [[u v] [v u]]) n) size (+ (count u) (count v))]]
+            (if (nil? some) [[:same kind] size many 1.0]
+                (let [ways (so-many-looks looks (count some))] [[:guarded kind (count some)] size (* (double many) ways) (* (inc (double looks)) ways)])))))
+
 (def ^:private tries "After how many tries what came of them counts as much as what it takes to say a rule." [0.1 1.0 10.0 100.0])
 
 (defn price
@@ -26,14 +45,17 @@
   that have it. Of the rules of a form that there are with so many signals, `n`,
   some hold in a frame and all others do not. How often one of that form does, nobody
   knows to begin with. Then it is as rare as it is long: that there is one more rule,
-  how long it is, and which signals are in it. The more of them held where they were
-  tried, the less one more costs, and the more did not, the dearer it is."
-  ^double [sets n]
-  (let [n (double n) as-rare (fn [size] (/ 1.0 (inc (* (Math/pow 2.0 (+ 3.0 (double size))) (Math/pow n (double size)))))) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
-        words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word))]) words))]
+  how long both of its words are, and which signals are in them. If it holds with some looks only it
+  is as much rarer as it takes to say which of all `looks` these are, any number of them being as likely
+  as any other. The more of them held where they were tried, the less one more costs, and the more did
+  not, the dearer it is."
+  ^double [sets n & [looks]]
+  (let [n (double n) as-rare (fn [size & [rarer]] (/ 1.0 (inc (* (double (or rarer 1.0)) (Math/pow 2.0 (+ 3.0 (double size))) (Math/pow n (double size)))))) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
+        words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word))]) words))
+        others (map (fn [[_ [[_ size many rarer] :as some]]] [(count some) (* (count sets) (double many)) (as-rare size rarer)]) (group-by first (mapcat #(in-an-order % n looks) sets)))]
     (if (empty? sets) 0.0
         (- (Math/log (double (count tries)))
-           (fe/log-sum-exp (mapv (fn [weight] (reduce + 0.0 (map (fn [[held of rare]] (fe/log-evidence-of held of (* (double weight) (double rare)) (* (double weight) (- 1.0 (double rare))))) of-each))) tries))))))
+           (fe/log-sum-exp (mapv (fn [weight] (reduce + 0.0 (map (fn [[held of rare]] (fe/log-evidence-of held of (* (double weight) (double rare)) (* (double weight) (- 1.0 (double rare))))) (concat of-each others)))) tries))))))
 
 ;; ------------------------------------------------------------- what led back
 
