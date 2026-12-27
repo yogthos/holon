@@ -674,7 +674,7 @@
 
 (defn- asked
   "What the store gives back of some events, from memory or from a file, if it is asked for
-  one belief after the other, or a place if that is certain: [entries ..]."
+  one belief after the other, or a place if that is certain, or more: [entries ..]."
   [kind events beliefs]
   (let [db (when (= :sqlite kind) (sqlite/open ":memory:"))
         store (if db (episodic/sqlite-episodic-store db) (episodic/memory-episodic-store))]
@@ -685,9 +685,9 @@
       (loop [context nil answers [] [now & beliefs] beliefs]
         (if-not now
           answers
-          (let [request (if (:place (first now))
-                          {:state-id (:place (best now)) :belief now}
-                          {:state-id now})
+          (let [request (cond (map? now) now
+                              (:place (first now)) {:state-id (:place (best now)) :belief now}
+                              :else {:state-id now})
                 {:keys [state entries]}
                 (retrieval/retrieve-context store context
                                             (assoc request :tick 2000 :regime-epoch 0))]
@@ -718,6 +718,26 @@
             "it was opened last")
         (is (= (dissoc (recalled state kept) :provenance)
                (dissoc told :provenance)))))))
+
+(deftest what-another-run-found-is-no-step-of-this-one
+  ;; its moments are some here as well, and the same was done then
+  (doseq [[name {:keys [lift] :as world}] worlds kind [:memory :sqlite]]
+    (testing (str name " " kind)
+      (let [state (begun world lift)
+            here (place world lift)
+            found (for [row (rows world #(= lift (:at (:from %))))]
+                    (assoc row :state-id here :cue-sdr [1]))
+            asked-by (fn [named-by]
+                       (let [request {:state-id here :named-by named-by :cue-bits [1] :features [1]}
+                             entries (stored kind found request)]
+                         [(into #{} (map :ep-id) entries) (recalled state entries)]))
+            [own steps] (asked-by 0)
+            [ids {:keys [provenance] :as told}] (asked-by 1000)]
+        (is (seq (:link-priors steps)) "if it was this one they are")
+        (is (= own ids) "it is recalled, as it looked the same there")
+        (is (= [{} {:places {} :agent {}} {}]
+               (map told [:place-priors :feature-overlay :link-priors])))
+        (is (= [ids ids] (map provenance [:unknown-places :unknown-signals])))))))
 
 (deftest each-place-where-the-agent-may-be-is-recalled
   ;; Two places look the same, and nothing tells yet at which the agent is. If only one was

@@ -267,8 +267,8 @@
 
 (defn- told-of-here
   "What other runs tell of the present place, as if this one had found it. Their
-  names, cells and regimes mean nothing here, so the rows in `alike` are about
-  this place if all that they kept of a look is seen now. But if any run, be it
+  names, cells, moments and regimes mean nothing here, so the rows in `alike` are
+  about this place if all that they kept of a look is seen now. But if any run, be it
   this one, had several names for that look, it does not tell which of those
   places this is. Of what a run found about an act only its latest regime holds,
   and what this run found about it itself, in its `own` rows, counts instead."
@@ -292,7 +292,7 @@
       (for [row others :when (= (:regime-epoch row) (latest (about row)))]
         (-> (merge row (frame-signature (:frame request))
                    {:state-id here :regime-epoch (:regime-epoch request)})
-            (update :payload dissoc :to-micro :next-state-id :to-basin :portal-exit))))))
+            (update :payload dissoc :moment :to-micro :next-state-id :to-basin :portal-exit))))))
 
 (defn- trigger-type [state entries request]
   (let [tick (long (:tick request 0))
