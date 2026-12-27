@@ -250,11 +250,12 @@
       (testing "what is not fit for the query is counted"
         (is (= [["1-6" "1-4"] 3] (answer s {:cell-id 1 :min-salience 1.0 :limit 2}))
             "tick 5 is not salient")
-        (is (= [["1-4"] 3] (answer s {:cell-id 1 :until-tick 4 :limit 1}))
-            "ticks 6 and 5 are too late")
         (is (= [["1-6" "1-5"] 3] (answer s {:cell-id 1 :since-tick 5}))
             "tick 4 is too early, and so are all after it")
         (is (= [["1-6"] 2] (answer s {:cell-id 1 :min-salience 1.0 :scan-limit 2}))))
+      (testing "what happened later is no candidate"
+        (is (= [["1-4"] 1] (answer s {:cell-id 1 :until-tick 4 :limit 1})))
+        (is (= [["1-4" "1-3" "1-2" "1-1"] 4] (answer s {:cell-id 1 :until-tick 4 :scan-limit 4}))))
       (testing "what lacks a field or a cue bit is no candidate"
         (is (= [["2-6" "2-5"] 2] (answer s {:cue-bits [2 9] :limit 2})))
         (is (= [["2-6"] 1] (answer s {:level 1 :cell-id 2 :cue-bits [2] :scan-limit 1})))
@@ -269,6 +270,15 @@
           (is (= [[] 12] (answer s query)))
           (is (= [[] 8] (answer s (assoc query :scan-limit 8))))
           (is (= [[] 6] (answer s (assoc query :scan-limit 6)))))))))
+
+(deftest however-much-happened-since-the-past-is-found
+  (with-each-store
+    (fn [s]
+      (store/append-episodes! s (for [tick (range 300)]
+                                  (sample {:ep-id (str tick) :start-tick tick :end-tick tick :time-bucket tick
+                                           :cell-id 3 :state-id :here :cue-sdr [7]})))
+      (doseq [query [{:state-id :here} {:level 1 :cell-id 3} {:cue-bits [7]} {}]]
+        (is (= [["2" "1" "0"] 3] (answer s (assoc query :until-tick 2 :scan-limit 256))))))))
 
 (deftest a-look-is-found-however-many-features-it-has
   (with-each-store

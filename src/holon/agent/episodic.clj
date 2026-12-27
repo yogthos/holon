@@ -214,10 +214,12 @@
     (contains? query :action-or-option) (conj :action-or-option)))
 
 (defn- query-candidates
-  "The rows with the fields and cue bits of `query`, newest first."
+  "The rows with the fields and cue bits of `query` that are no later than its
+  :until-tick, newest first."
   [state query]
   (let [fields (query-index-fields query)
         bits (canonical-cue (:cue-bits query))
+        until-tick (:until-tick query)
         order (if (seq fields)
                 (->> fields
                      (map #(get-in state [:indexes % (get query %)] (sorted-map)))
@@ -226,17 +228,19 @@
         candidate? (fn [row]
                      (and (every? #(= (get query %) (get row %)) fields)
                           (every? (fn [bit] (some #(= bit %) (:cue-sdr row))) bits)))]
-    (filter candidate? (keep (:rows state) (vals order)))))
+    (filter candidate? (keep (:rows state)
+                             (if until-tick
+                               (map val (subseq order >= [(- (long until-tick)) ""]))
+                               (vals order))))))
 
 (defn- query-rows
   "Looks at `candidates`, newest first, until there are :limit rows, the
   :scan-limit is reached or they are older than :since-tick. Returns the :rows
-  that are also no later than :until-tick and have :min-salience, and as :scanned
-  how many were looked at."
+  that also have :min-salience, and as :scanned how many were looked at."
   [candidates query]
   (let [limit (query-limit query)
         scan-limit (scan-limit query)
-        {:keys [since-tick until-tick min-salience]} query]
+        {:keys [since-tick min-salience]} query]
     (loop [candidates candidates rows [] scanned 0]
       (if (or (= limit (count rows))
               (and scan-limit (= scan-limit scanned))
@@ -246,9 +250,8 @@
               tick (long (:end-tick row))]
           (if (and since-tick (< tick (long since-tick)))
             {:rows rows :scanned (inc scanned)}
-            (let [fits? (and (or (nil? until-tick) (<= tick (long until-tick)))
-                             (or (nil? min-salience)
-                                 (>= (double (:salience row)) (double min-salience))))]
+            (let [fits? (or (nil? min-salience)
+                            (>= (double (:salience row)) (double min-salience)))]
               (recur (rest candidates) (if fits? (conj rows row) rows)
                      (inc scanned)))))))))
 
@@ -575,11 +578,14 @@
     (vec (vals (into {} (map (juxt :ep-id identity) (concat by-id by-fold)))))))
 
 (defn- sql-filter
-  "Where clauses for the fields and cue bits of `query`, and their parameters."
+  "Where clauses for the fields, the :until-tick and the cue bits of `query`,
+  and their parameters."
   [query]
   (let [fields (query-index-fields query)
-        bits (canonical-cue (:cue-bits query))]
+        bits (canonical-cue (:cue-bits query))
+        until-tick (:until-tick query)]
     {:clauses (concat (map #(str (str/replace (name %) "-" "_") " is ?") fields)
+                      (when until-tick ["end_tick <= ?"])
                       (repeat (count bits)
                               (str "exists (select 1 from episodic_cue_bits cb "
                                    "where cb.ep_id = episodes.ep_id and "
@@ -587,6 +593,7 @@
      :params (concat (map #(cond-> (get query %)
                              (#{:state-id :action-or-option} %) value->text)
                           fields)
+                     (when until-tick [(long until-tick)])
                      (map long bits))}))
 
 (defn- sql-candidates
