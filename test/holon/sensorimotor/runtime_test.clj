@@ -2707,9 +2707,11 @@
   "The walk of `hierarchy-runtime-opts` through rooms that look different and are
   called what `room-name` says. If `ending` is :terminal? or :truncated?, episodes
   of `length` steps end with a reward. Only with `named?` does the environment say
-  where a step led. There is a slot for each room and for the end, unless there
+  where a step led, and without `look-named?` it doesn't say in which room the
+  agent looks around. There is a slot for each room and for the end, unless there
   are fewer `slots`."
-  [{:keys [room-name ending length named? store slots] :or {length 9 slots 5}}]
+  [{:keys [room-name ending length named? look-named? store slots]
+    :or {length 9 slots 5 look-named? true}}]
   (-> (hierarchy-runtime-opts)
       (assoc :spatial-layout (online/make-map {:n-max 8 :L 2}))
       (assoc-in [:config :episodic-store] store)
@@ -2721,8 +2723,9 @@
       (update-in [:env :observe]
                  (fn [observe]
                    (fn [{:keys [micro] :as env}]
-                     (assoc (observe env) :state-id (room-name micro) :decision-state (room-name micro)
-                            :inputs {:cam (room-look micro)}))))
+                     (let [id (when look-named? (room-name micro))]
+                       (assoc (observe env) :state-id id :decision-state id
+                              :inputs {:cam (room-look micro)})))))
       (update-in [:env :step]
                  (fn [act]
                    (fn [{:keys [micro] :as env} action]
@@ -2781,6 +2784,9 @@
     (is (= [2 [1 1 1]] ((juxt levels inferred) grown)) "the inference follows in the next step")
     (is (= (repeat 3 [2 [2 2 2]]) (map (juxt levels inferred) frozen)))))
 
+(defn- options-kept [store]
+  (store/query-episodes store {:level 1 :limit 256}))
+
 (defn- walk-rooms
   "Runs `steps` steps and tells of each in which room it began, what was sensed
   there and what was recalled there: the episodes and the tables made of them.
@@ -2803,24 +2809,28 @@
     (mapv #(assoc %1 :recalled %2) @seen @recalled)))
 
 (deftest an-option-is-kept-under-the-place-where-it-began
-  (doseq [ending [nil :terminal? :truncated?] named? [true false]]
-    (testing (str "ending " ending " named " named?)
+  (doseq [ending [nil :terminal? :truncated?]
+          [look-named? named?] [[true true] [true false] [false true]]]
+    (testing (str "ending " ending " look named " look-named? " next named " named?)
       (let [store (episodic/memory-episodic-store)
-            steps (walk-rooms (rooms-opts {:room-name identity :ending ending :named? named? :store store}) 40)
+            steps (walk-rooms (rooms-opts {:room-name identity :ending ending :look-named? look-named?
+                                           :named? named? :store store})
+                              40)
             room #(get-in steps [% :room])
             led-to (fn [tick]
                      (if (and ending (not named?) (= 8 (mod tick 9)))
                        ;; nobody saw where a time limit left the agent
                        (when (= :terminal? ending) grounding/terminal-state-id)
                        (room (inc tick))))
-            options (remove #(zero? (:level %)) (store/query-episodes store {}))
+            options (options-kept store)
             to #(get-in % [:payload :to-micro])]
         (is (< 8 (count options)))
         (is (= (if ending #{:boundary-crossing :shock :terminal-episode-end} #{:boundary-crossing :shock})
                (set (map #(get-in % [:payload :cause]) options))))
-        (doseq [{:keys [start-tick end-tick duration repeat-count state-id cue-sdr] :as option} options]
+        (doseq [{:keys [start-tick end-tick duration reward repeat-count state-id cue-sdr] :as option} options]
           (when (= 1 repeat-count)
-            (is (= (inc (- end-tick start-tick)) (long duration)) "both steps count"))
+            (is (= (inc (- end-tick start-tick)) (long duration)) "both steps count")
+            (is (= (if (and ending (= 8 (mod end-tick 9))) 1.0 0.0) reward)))
           (is (= (room start-tick) state-id))
           (is (= (get-in steps [start-tick :look]) cue-sdr))
           (is (= (led-to end-tick) (to option))))
@@ -2844,9 +2854,8 @@
                                       (assoc :shock? true :need-deltas {:health -0.5})))))]
     (walk-rooms opts 12)
     (is (= [[9 9 1.0 :shock {:health -0.5}]]
-           (for [{:keys [level start-tick end-tick duration need-deltas payload]}
-                 (store/query-episodes store {})
-                 :when (and (pos? level) (= 9 start-tick))]
+           (for [{:keys [start-tick end-tick duration need-deltas payload]} (options-kept store)
+                 :when (= 9 start-tick)]
              [start-tick end-tick duration (:cause payload) need-deltas])))))
 
 (deftest an-option-is-recalled-under-the-names-that-its-ends-have-now
@@ -2857,7 +2866,7 @@
                                   steps (walk-rooms (rooms-opts {:room-name [:a :b :c :d] :ending :terminal?
                                                                  :length length :store store :slots 4})
                                                     40)
-                                  kept (into {} (map (juxt :ep-id ends)) (store/query-episodes store {}))]
+                                  kept (into {} (map (juxt :ep-id ends)) (options-kept store))]
                             [{:keys [retired]} {:keys [recalled]}] (partition 2 1 steps)
                             {:keys [ep-id action-or-option] :as entry} recalled :when (vector? action-or-option)]
                         {:retired retired :before (kept ep-id) :now (ends entry)}))]
@@ -2872,8 +2881,7 @@
       (let [store (episodic/memory-episodic-store)
             opts {:ending ending :named? named? :store store}
             _ (walk-rooms (rooms-opts (assoc opts :room-name identity)) 40)
-            before (into {} (comp (remove #(zero? (:level %))) (map (juxt :ep-id identity)))
-                         (store/query-episodes store {}))
+            before (into {} (map (juxt :ep-id identity)) (options-kept store))
             about (juxt :state-id :action-or-option)
             ;; it walks the same way, but there all rooms have other names
             steps (walk-rooms (rooms-opts (assoc opts :room-name [:a :b :c :d])) 20)
