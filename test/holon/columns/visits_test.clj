@@ -109,7 +109,7 @@
 ;; ------------------------------------------------------------ it is as likely as it is
 
 (def ^:private small "Two short visits and one more, in each domain." {"rooms" [@#'generative-test/house [[:c :c] [:d :a] [:c :c]]] "algebra" [@#'generative-test/numbers [[:next :next] [:before :before] [:before :before]]]})
-(def ^:private told-later "The same, and something is found out in them that would have made less of what came before." {"rooms" [@#'generative-test/house [[:c :a] [:d :c] [:a :c]]] "algebra" [@#'generative-test/numbers [[:next :other] [:next :before] [:other :next]]]})
+(def ^:private told-later "The same, and something is found out in them that would have made less of what came before." {"rooms" [@#'generative-test/house [[:c :c] [:b :b] [:b :c]]] "algebra" [@#'generative-test/numbers [[:other :other] [:next :next] [:other :before]]]})
 
 (defn- visits "Short visits to a world, each from where the last one ended." [[{:keys [from leads see]} walks]]
   (first (reduce (fn [[visits at] signals] (let [walk (reductions (fn [[_ at] signal] [signal (leads at signal)]) [nil at] signals)] [(conj visits (mapv (fn [[signal at]] [signal (walks/pattern (see at))]) walk)) (second (last walk))])) [[] from] walks)))

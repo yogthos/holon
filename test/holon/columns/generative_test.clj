@@ -8,6 +8,7 @@
             [holon.columns.frame-topology :as topology]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
+            [holon.columns.senses :as senses]
             [holon.columns.walks :as walks]
             [holon.rng :as rng]))
 
@@ -54,13 +55,25 @@
       (let [walk (walks/wandered world 2 90) states (mapv #(assoc % :next-fit 1000000 :again 1000000) (lived world frames/nothing walk)) ; only what the step itself costs is asked
             asked (for [moment (range 5 91 17) signal signals :let [state (states moment) all (keys (:looks (:looks state)))]]
                     (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
-                      [hypotheses (for [look (conj (vec all) :never-met) ; that is asked before it is a look, once it is one there is one more
-                                        :let [comes (Math/exp (if (= :never-met look) (- (peek (peek (:log (@#'frames/logged state signal {} {:look look})))))
-                                                                  (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (:looks state) look)}} {})))) [named open] (walks/likely hypotheses all look)]]
+                      [hypotheses (for [look (conj (vec all) :never-met)
+                                        :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (if (= :never-met look) (walks/pattern :never-met) (looks/pattern (:looks state) look))}} {}))) [named open] (walks/likely hypotheses all look)]]
                                     [moment signal look named comes open])]))]
         (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
         (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal look foretold costs left-open]")
+        (is (every? (fn [[_ looks]] (let [open (peek (first looks)) all (reduce + (map #(nth % 4) looks))] (<= (- 1.0 open 1.0e-6) all (+ 1.0 1.0e-6)))) asked) "and so may all that comes")
         (is (< (reduce max (map (comp peek first second) (take-last (count signals) asked))) 0.05) "in the end next to nothing is left open")))))
+
+(deftest what-the-agent-finds-first-adds-up-to-one
+  ;; also when it finds itself somewhere, and by each sense: any look that it knows, or one that it never met.
+  ;; Each way to explain what was sensed has guesses enough, so that hardly anything is missing as it was left out
+  (doseq [[name {:keys [from signals leads] :as world}] worlds of [[:look] [:look :sign] [:look :hand]]]
+    (testing (str name " " of)
+      (let [tell (fn [signal look sign] (let [[_ more] of] {:signal signal :shows (cond-> {:look look} (= :sign more) (assoc :sign sign)) :agent (if (= :hand more) {:hand sign} {})})) signs (map walks/pattern [:one :other])
+            state (reduce (fn [state [[signal w] sign]] (:state (frames/observe-transition state (tell signal (sensed world w) sign) {:asked {:rules 0 :ties 0 :readings 0}}))) (assoc frames/nothing :next-fit 1000000 :enough 64) (map vector (walks/wandered world 2 24) (cycle signs)))
+            known (fn [sense] (let [looks (get-in state [:senses sense])] (map #(looks/pattern looks %) (keys (:looks looks)))))]
+        (doseq [signal (cons nil signals)]
+          (let [all (reduce + (for [look (conj (known :look) (walks/pattern :never-met)) sign (if (next of) (conj (known (peek of)) (walks/pattern :nor-this)) [nil])] (Math/exp (:log-likelihood (frames/observe-transition state (tell signal look sign) {})))))]
+            (is (< 0.999 all 1.000001) signal)))))))
 
 (deftest all-that-may-come-adds-up-to-one-in-thought-too
   ;; also where something is shown that was never met
@@ -69,6 +82,15 @@
           new-there (keep (fn [{:keys [place features] :as h}] (when (and place (get-in features [:look :other])) (assoc h :weight 1.0 :features {:look {:other 1.0}}))) (mapcat #(ahead (frames/place-belief state) %) signals))]
       (is (seq new-there))
       (is (= [] (take 3 (for [h new-there signal signals :let [all (reduce + (map :weight (ahead [h] signal)))] :when (not (close? 1.0 all))] [(:place h) signal all]))) name))))
+
+(deftest all-looks-are-known-when-all-is-gone-through-again
+  ;; so whatever is asked then, each way to explain it is asked by the same
+  (doseq [[name world] worlds]
+    (testing name
+      (let [walk (walks/wandered world 2 40) state (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) step @#'frames/step
+            asked (fn [f] (let [found (atom [])] (with-redefs [frames/step (fn [state signal look own] (swap! found conj (senses/how-many state)) (step state signal look own))] (f)) @found)) n (count (get-in state [:looks :looks]))]
+        (is (= (repeat (count walk) n) (asked #(@#'frames/lived state (:rulesets state) false))))
+        (is (= (map #(count (distinct (map (comp (:see world) second) (take % walk)))) (range (count walk))) (asked #(lived world (assoc frames/nothing :next-fit 1000000) walk))) "and on the way those that came before")))))
 
 (deftest what-came-last-is-what-it-foretold
   ;; the same over the whole walk, one after the other: all that was sensed is as likely as all that was foretold
