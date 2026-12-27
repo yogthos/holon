@@ -1063,6 +1063,17 @@
         (for [[{:keys [guesses its-own first-at] :as state} p] (map vector (map asking states) (fe/belief (map (comp - in-all) states))) [k share guess] (map vector (range) (fe/belief (map (comp - :cost) guesses)) guesses)]
           {:reading [(dec (count log)) k its-own] :weight (* (double p) (double share)) :state state :guess guess :called #(name-of state guess (first-at k) % nil)}))))
 
+(defn steps
+  "What came at some moments, as that is known now by a `:reading` of the `place-belief`, [{:moment
+  :from :shown :signal :to :shows} ..]: from which place the signal led to which, what the place
+  and the agent showed when it came, {sense look}, and what they showed then. It is called as it
+  is in the frame where it came. Those moments of which nothing is filed are left out."
+  [{:keys [log] :as state} reading moments]
+  (let [{:keys [state guess called]} (or (first (filter #(= reading (:reading %)) (readings state))) (throw (ex-info "This reading is of another moment" {:reading reading :now (dec (count log))})))
+        at (memoize #(some-> (at-moment state guess %) called)) entry #(get log %)]
+    (vec (for [moment moments :let [[signal _ shows] (entry moment) [_ _ shown] (entry (dec (long moment)))] :when (and shown shows)]
+           {:moment moment :from (at (dec (long moment))) :shown shown :signal (topology/called (peek (piece-at state guess (dec (long moment)))) signal) :to (at moment) :shows shows}))))
+
 (defn- rules-there
   "What signals do at a place by a guess, or one of them if it is named, as rules
   (`place/place-rules`). What is known by what came there tells of no other place, and that is
