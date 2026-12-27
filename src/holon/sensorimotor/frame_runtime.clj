@@ -67,9 +67,10 @@
                   step for {:agreed {column [hypothesis ..]} :links l}, the weights adding up to one, by
                   {:heard {column {:belief :sensed?}} :links :attention :learn?}. What it learned
                   is in the `:links`, and it gets those that it gave the last time
-    :outcomes     (outcomes needs answer) tells what a step brought, {what number}, by the needs before
-                  and what the world answered
-    :preferences  {what [nats ..]}, or a function of the needs that tells that
+    :outcomes     (outcomes needs answer) tells what a step brought, {what n}, by the needs before and
+                  what the world answered. The maps learn that, and besides whether the episode was
+                  `:over` by it. So nothing else can be called that
+    :preferences  {what [nats ..]}, how good each n is, or a function of the needs that tells that
     :budget       for the maps, see `frames/observe-transition`
     :plan         more options for `place-plan/rollout`
     :policy       for `inference-policy/policy-posterior`, what it calls `:combine`
@@ -161,15 +162,17 @@
   to know of it once it was done: where it was then by itself, and by all of them."
   [{:keys [env signals outcomes htm learn?]} {:keys [decision needs agreed] :as state}]
   (let [{:keys [signal]} decision {:keys [expect cell->sdr]} htm
-        answer ((:step env) (:env state) {:action (.indexOf signals signal) :action-vector signal})
+        answer ((:step env) (:env state) {:action (.indexOf signals signal) :action-vector signal}) brought (outcomes needs answer)
         expecting (fn [[id {known :map :as column}]]
                     (let [code #(some->> (likeliest %) (cell->sdr known))]
                       [id (update column :htm expect signal {:place (code (frames/place-belief known)) :agreed (code (agreed id))} {:learn? learn?})]))]
     (when-not (contains? answer :env)
       (sensory/fail! "The step of the :env has to tell the :env after it" {:answer answer}))
+    (when (contains? brought :over)
+      (sensory/fail! "Whether the episode is :over is told by the world, so no other outcome can be called that" {:outcome brought}))
     (-> state
         (assoc :env (:env answer) :needs (or (:need-values answer) needs)
-               :now {:signal signal :outcome (outcomes needs answer) :ends (first (filter answer [:terminal? :truncated?])) :look (:final-observation answer)})
+               :now {:signal signal :outcome (assoc brought :over (true? (:terminal? answer))) :ends (first (filter answer [:terminal? :truncated?])) :look (:final-observation answer)})
         (update :columns #(into {} (map expecting) %)))))
 
 (defn- sensed
@@ -208,12 +211,13 @@
           state columns))
 
 (defn- observe-local
-  "Tells each map what was done and the codes of what its column sensed then. Without a signal an
-  episode begins."
+  "Tells each map what was done, what that brought, and the codes of what its column sensed then. If
+  the world ended the episode by that, it brought that it is `:over`. Without a signal an episode
+  begins."
   [{:keys [columns budget learn?]} {:keys [now] :as state}]
   (reduce (fn [state [id {:keys [own]}]]
             (let [{agent true place false} (group-by (comp boolean (set own) key) (get-in now [:columns id :shows]))
-                  told (cond-> (select-keys now [:signal]) place (assoc :shows (into {} place)) agent (assoc :agent (into {} agent)))
+                  told (cond-> (select-keys now [:signal :outcome]) place (assoc :shows (into {} place)) agent (assoc :agent (into {} agent)))
                   {learned :state :as came} (frames/observe-transition (get-in state [:columns id :map]) told (assoc budget :learn? learn?))]
               (-> state
                   (assoc-in [:columns id :map] learned)
@@ -256,8 +260,8 @@
     :decision   what it did last and why: the `:signal`, how `:likely` each was, which one was `:chosen` by the
                 plan alone, the `:efes`, how much of what may come was `:left-out` and why it `:stopped`, and
                 the `:way` that is meant (the `:focus` of `rollout`). The names in that are [column name]
-    :last       what came of it: `:signal`, `:outcome`, how it `:ends` the episode, and for each of the `:columns`
-                which senses were `:covered`, the codes, and what the map made of them
+    :last       what came of it: `:signal`, `:outcome` as it was told to the maps, how it `:ends` the episode, and
+                for each of the `:columns` which senses were `:covered`, the codes, and what the map made of them
     :env        where the world is"
   [{:keys [env columns htm signals seed]}]
   {:columns (into {} (map-indexed (fn [n [id {:keys [senses]}]]
