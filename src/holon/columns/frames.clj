@@ -319,8 +319,8 @@
   the way leads."
   [{:keys [state entry]} level key]
   (when-let [[_ _ row to :as from] (get entry key)]
-    (let [[row' rows] (way-in level from) known (get (place/together state rows) (place/bare row')) as-came (if (= row' (place/bare row')) identity #(hash-map (peek row') %)) cost (place/costs state)]
-      (fn [id shift] (cost level known (as-came {[:to id (topology/on (get-in level [:frames id :rules]) to shift)] 1}) #(place/usually state (fn [_ [_ id]] (into-filed level id)) row %))))))
+    (let [[row' rows] (way-in level from) came (fn [rows] (get (place/together state rows) (place/bare row'))) known (came rows) cost (place/costs state)]
+      (fn [id shift] (cost level known (came {row' {[:to id (topology/on (get-in level [:frames id :rules]) to shift)] 1}}) #(place/usually state (fn [_ [_ id]] (into-filed level id)) row %))))))
 
 (defn- ruled "What it takes to say which rules a piece has that is in a new frame. What stands at a place has none." ^double [{:keys [state rules]} level key] (if (= :stands (role key)) 0.0 (which-rules state (rules-had level) (rules key))))
 

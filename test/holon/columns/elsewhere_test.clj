@@ -4,6 +4,7 @@
   here may depend on what another place shows."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as frames]
+            [holon.columns.generative-test :as generative-test]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.rule-proposals :as proposals]
@@ -125,6 +126,16 @@
   (let [seen? (fn [was n] (boolean (some (fn [[[was' n']]] (= [was n] [was' n'])) does)))] (and was (or (zero? n) (seen? was n) (and (seen? 0 1) (seen? 1 1))))))
 
 ;; --------------------------------------------------------- what is found there then
+
+(deftest a-visit-is-filed-whichever-places-have-to-do-with-each-other
+  ;; to file it takes to say where the ways lead that go from frame to frame, by what the signal asked for or if it asked for nothing
+  (doseq [[name world] @#'generative-test/worlds ties [[[:asks 0 10]] [[:does 0 10]]]]
+    (testing (str name " " ties)
+      (let [walk (into (walks/wandered world 3 90) (walks/wandered world 1 40)) state (peek (lived world (assoc frames/nothing :ties ties :next-fit 1000000) walk))
+            {:keys [log visit memory] :as over} (@#'frames/ended state)]
+        (is (= [(count walk) 2] [(count log) visit]))
+        (is (< 1 (count (filter (comp :met :size) (vals (:frames memory))))) "several frames")
+        (is (= [] (take 3 (@#'structure-test/strange over))))))))
 
 (deftest what-a-signal-did-elsewhere-is-found-there
   (doseq [[name world] worlds seed [1 3 6]]
