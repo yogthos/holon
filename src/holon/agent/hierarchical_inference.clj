@@ -10,7 +10,8 @@
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
-            [holon.agent.state-discovery :as state-discovery]))
+            [holon.agent.state-discovery :as state-discovery]
+            [holon.agent.working-context :as wc]))
 
 (set! *unchecked-math* true)
 
@@ -108,11 +109,11 @@
 (declare discover-alias)
 
 (defn- complete-step
-  [{:keys [synced cfg bits active learner1 result metrics0 ctx]}]
+  [{:keys [synced cfg bits active learner1 result believed metrics0 ctx]}]
   (let [nov (hmodel/novelty-mass synced cfg bits)
         metrics (final-metrics metrics0 (:model learner1) result nov)
         emission (hmodel/update-emission synced cfg bits result)
-        belief (mapv double (first (:marginals result)))
+        belief (mapv double (first (:marginals believed)))
         decision (hcontrol/build-decision
                   {:ctx ctx :inf synced :active active
                    :state-belief belief :metrics metrics})
@@ -121,7 +122,8 @@
                                 :decision decision :ctx ctx})
         attn (hcontrol/attention-maps state0 ctx)
         state (discover-alias (assoc state0 :last-attention attn) ctx)]
-    {:state state :decision decision :metrics metrics :attention attn}))
+    {:state state :decision decision :metrics metrics :attention attn
+     :free-energy (:free-energy believed)}))
 
 (defn- discover-alias [inf-state ctx]
   (let [packet (:observation-packet ctx)
@@ -140,22 +142,35 @@
           proposal (assoc :alias-proposal proposal)))
       inf-state)))
 
+(defn- with-recall
+  "The result of the inference if what was recalled counts as well. `learner` has
+  learned from what was sensed."
+  [synced learner ctx bits]
+  (let [cfg (:config synced)
+        log-psi (hmodel/build-log-psi synced cfg ctx bits)]
+    (second (apply-bp-ablation learner (inf/tree-bp (:model learner) log-psi) log-psi cfg))))
+
 (defn step
   "Run one hierarchical-inference observation/update step before the runtime
   decision. Returns {:state updated-state :decision control-overrides
-  :metrics step-metrics}."
+  :metrics step-metrics :free-energy that of the belief of the decision}. The
+  models learn from what was sensed, and the next step follows upon that. What
+  was recalled counts for the decision only."
   [inf ctx]
   (let [synced (hmodel/sync-state inf ctx)
         cfg (:config synced)
         bits (or (get-in ctx [:observation-packet :emission-bits])
                  (hmodel/observe-bits synced ctx))
-        log-psi (hmodel/build-log-psi synced cfg ctx bits)
+        log-psi (hmodel/build-log-psi synced cfg (wc/without-recall ctx) bits)
         active (hcontrol/active-option (:hierarchy ctx))
         [learner1a result1 metrics0] (run-learner synced ctx log-psi active)
-        [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)]
+        [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)
+        believed (if (seq (wc/trusted-overlays (:working-context ctx)))
+                   (with-recall synced learner1 ctx bits)
+                   result)]
     (complete-step {:synced synced :cfg cfg :bits bits :active active
-                    :learner1 learner1 :result result :metrics0 metrics0
-                    :ctx ctx})))
+                    :learner1 learner1 :result result :believed believed
+                    :metrics0 metrics0 :ctx ctx})))
 
 (defn post-step
   "Record environment shock/damage signals from the completed transition for

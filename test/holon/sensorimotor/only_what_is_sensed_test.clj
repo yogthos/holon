@@ -1,6 +1,6 @@
 (ns holon.sensorimotor.only-what-is-sensed-test
-  "What an agent learns is only what it sensed. What it filled in for a bad look tells it
-  what to do and nothing else."
+  "What an agent learns is only what it sensed. What it filled in for a bad look, and what
+  it recalled, tell it what to do and nothing else."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
             [holon.agent.episodic :as episodic]
@@ -86,7 +86,7 @@
         (dissoc ::rt/config ::rt/collaborators :decision :telemetry :retrieval)
         (update :working-context dissoc :latencies-ms)
         content
-        (assoc :episodes (store/query-episodes (get-in agent [::rt/config :config :episodic-store]) {})))))
+        (assoc :episodes (some-> (get-in agent [::rt/config :config :episodic-store]) (store/query-episodes {}))))))
 
 (defn- shown
   "What there is to sense in the first `n` steps in `world`, as the map is given it."
@@ -130,3 +130,18 @@
           (is (= (map asked-at filled) (map #(get-in (:decision (agents %)) told) filled))))
         ;; it has a look when it is made
         (is (= (for [step (range 120) what [:looks :acts]] [what step]) (rest @went)))))))
+
+(deftest what-is-recalled-is-not-learned
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [agent (update (bench-agent {:frames? true}) :config merge {:credit {} :curiosity {}})
+            reminded (assoc-in agent [:config :episodic-store] (episodic/memory-episodic-store))
+            [reminded alone] (for [agent [reminded agent]] (lived agent world (shown-the-way world) 60))
+            believes #(get-in % [:inference :last-decision :state-belief])
+            learned #(-> (known (peek %))
+                         ;; what it recalls and which run of that memory this is
+                         (dissoc :working-context :episodes :named-by :memory-offset)
+                         (update :inference dissoc :last-decision))
+            [as-reminded as-alone] (map learned [reminded alone])]
+        (is (not= (map believes alone) (map believes reminded)))
+        (is (= #{} (set (remove #(= (as-alone %) (as-reminded %)) (keys as-reminded)))))))))
