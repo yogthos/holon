@@ -266,8 +266,8 @@
 
 ;; ----------------------------------------------------------------- and it is found out
 
-(defn- looking "One that knows how signals lead on, and looks for what else there is to know." [world]
-  (let [{:keys [rulesets] :as state} (knowing world nil false)] (assoc state :held rulesets :next-fit (:next-fit frames/nothing))))
+(defn- looking "One that was told how signals lead on, and looks for what else there is to know." [world]
+  (let [{:keys [rulesets] :as state} (knowing world nil false)] (assoc state :held rulesets :next-fit (:next-fit frames/nothing) :asked {:rules 0 :ties 3})))
 
 (defn- as-told "Which places an agent takes to have to do with each other, as which signal it is, given where, and which other place." [{:keys [ties log] :as state}]
   (set (for [[kind given there] ties] [kind (first (log (inc given))) (frames/place-ref state given) (frames/place-ref state there)])))
@@ -336,7 +336,7 @@
 (deftest what-may-hold-and-was-not-asked-is-told
   (doseq [[name {:keys [from leads] [here given] :gives [there] :opens :as world}] worlds]
     (testing name
-      (let [through (fn [asked] (reduce (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows {:look (sensed world w)}} {:asked asked})) {:state frames/nothing} (walked world 3 63)))
+      (let [through (fn [asked] (reduce (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows {:look (sensed world w)}} {:asked {:rules asked :ties asked}})) {:state frames/nothing} (walked world 3 63)))
             few (through 1) all (through 1000) next (frames/observe-transition (:state few) {:signal given :shows {:look (sensed world from)}} {})]
         (is (= [false true] (map :complete? [few all])) "all was gone through again just now, and there were more rules to ask for than one")
         (is (< 0 (:rules (:left-out few))))
@@ -345,7 +345,7 @@
       ;; it changed once since the agent left, and twice it did not. Each signal that came only then may have done it
       (let [goes (fn [walk at & signals] (reduce (fn [walk signal] (conj walk [signal (leads (second (peek walk)) signal)])) walk (concat (route world (second (peek walk)) #(= at (:at %))) signals)))
             there-first (goes [[nil from]] there) away (:at (second (peek (pop there-first)))) walk (-> there-first (goes here given) (goes there) (goes away) (goes there) (goes away) (goes there))
-            state (peek (lived world (knowing world walk false) walk)) may-be (count (proposals/tied (@#'frames/as-read state) [])) tied (fn [asked] (@#'frames/tied (assoc state :asked asked) (:memory state)))]
+            state (peek (lived world (knowing world walk false) walk)) may-be (count (proposals/tied (@#'frames/as-read state) [])) tied (fn [asked] (@#'frames/tied (assoc-in state [:asked :ties] asked) (:memory state)))]
         (is (< 3 may-be))
         (is (= [(dec may-be) (- may-be 3) 0] (map #(get-in (tied %) [:left-out :ties]) [1 3 may-be])))
         (is (= [] (:ties (tied may-be))) "once is not enough to say which it was")))))

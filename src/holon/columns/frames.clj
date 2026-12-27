@@ -69,7 +69,7 @@
    :before {:memory (none) :usual {} :cost 0.0} ; all when the visit began: what was filed since is no proof
    :guesses [] :visit 0
    :most 64 ; as many guesses are kept, if as many are likely enough
-   :asked 3 ; as many rules are asked for at a time that may hold as well, and as many ties
+   :asked {:rules 3 :ties 3} ; as many rules are asked for at a time that may hold as well, and as many ties. If none are, what is held is left as it is
    :left-out {} ; how many of either were not when all was gone through again, as they seemed to save less
    :trail [] ; what was sensed in this visit, [[signal look had] ..]
    :surprise 0.0 ; of all steps, one after the other
@@ -1035,31 +1035,39 @@
         better (fn [{:keys [rulesets log] :as best} ties] (let [most (double (cost best)) now (lived (assoc best :ties ties :memory memory) rulesets true most)] (if (and (= (count (:log now)) (count log)) (< (double (cost now)) (- most 1.0e-9))) (assoc now :held held) best)))
         needed (fn [{:keys [ties] :as state}] (reduce (fn [best tie] (better best (filterv #(not= tie %) (:ties best)))) state ties))
         [now others] (loop [{:keys [ties] :as best} (needed state)]
-                       (let [[some others] (split-at asked (proposals/tied (as-read best) ties)) without (map (fn [tie] (filterv #(not= tie %) ties)) ties)
+                       (let [[some others] (split-at (:ties asked) (proposals/tied (as-read best) ties)) without (map (fn [tie] (filterv #(not= tie %) ties)) ties)
                              next (reduce better best (for [tie some ties (cons ties without)] (conj ties tie)))]
                          (cond (identical? next best) [best (count others)] (empty? ties) (recur next) :else (recur (needed next)))))]
     (assoc-in (if (identical? now state) state (assoc now :told (+ (- (double told) (tie-price state)) (tie-price now)))) [:left-out :ties] others)))
 
+(defn- with-rules
+  "What is held so far, [nats state], or all gone through with `some` rules if that costs less.
+  What it takes to say one that is `new` is paid by all that was sensed. Those that no frame has
+  are not paid for, so all is gone through without them, unless that is what is held."
+  [{:keys [log told] :as state} [most {was :held} :as best] some new]
+  (let [now (lived state (into [links-only] some) true (when most (- (double most) (to-say state (if new [new] []))))) some-have (filterv (comp (in-use now) :shape) some) shapes (partial map :shape)]
+    (cond (< (count (:log now)) (count log)) best
+          (= (shapes some) (shapes some-have)) (let [say (+ (double (to-say state some-have)) (tie-price now)) nats (+ (in-hindsight now) say)] (if (or (nil? most) (< nats (- (double most) 1.0e-9))) [nats (assoc now :held some-have :told (+ (double told) say))] best))
+          (and was (= (shapes was) (shapes some-have))) best
+          :else (recur state best some-have nil))))
+
 (defn- searched
   "Goes through all once more, with rules that may hold known from the start, and each
   frame has them or not. What they take to say is paid once, so all that was sensed has
-  to make up for it. One set comes after the other, as long as that helps. nil if all that
-  is dearer than `most`."
-  [{:keys [log held told asked] :as state} most]
-  (let [n (count (distinct (keep first log))) said (partial to-say state) shapes (partial map :shape)
-        ;; what is held, or all with these rules if that costs less. Those that no frame has are not paid for, so all is gone through without them, unless that is what is held
-        better (fn better [[most {was :held} :as best] some new]
-                 (let [now (lived state (into [links-only] some) true (when most (- (double most) (said (if new [new] []))))) had (in-use now) some-have (filterv (comp had :shape) some)]
-                   (cond (< (count (:log now)) (count log)) best
-                         (= (shapes some) (shapes some-have)) (let [say (+ (double (said some-have)) (tie-price now)) nats (+ (in-hindsight now) say)] (if (or (nil? most) (< nats (- (double most) 1.0e-9))) [nats (assoc now :held some-have :told (+ (double told) say))] best))
-                         (and was (= (shapes was) (shapes some-have))) best
-                         :else (better best some-have nil))))]
-    (loop [[_ {:keys [held log] :as now} :as best] (better (when most [most]) held nil)]
+  to make up for it. One set comes after the other, as long as that helps, and what does not
+  pay any more is dropped. nil if all that is dearer than `most`."
+  [{:keys [log held asked] :as state} most]
+  (let [n (count (distinct (keep first log))) better (partial with-rules state)
+        ;; a frame has them as well if they save less there than was paid for them
+        as-held? (zero? (long (:rules asked)))
+        needed (fn [best] (reduce (fn [[_ {:keys [held]} :as best] {:keys [shape]}] (better best (filterv #(not= shape (:shape %)) held) nil)) best (when-not as-held? (:held (peek best)))))
+        [_ now :as start] (better (when most [most]) held nil)]
+    (loop [[_ {:keys [held log] :as now} :as best] (needed (if (or now as-held? (empty? held)) start (better start [] nil)))]
       (when now
-        (let [[found others] (split-at asked (proposals/proposed (mapv (fn [[signal _ _ nats] [_ look]] [signal look nats]) log (map #(senses/as-view now (nth % 2)) log)) n held))
+        (let [[found others] (split-at (:rules asked) (proposals/proposed (mapv (fn [[signal _ _ nats] [_ look]] [signal look nats]) log (map #(senses/as-view now (nth % 2)) log)) n held))
               ;; they may be the rules of one more frame, or what a frame has and more
               next (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new (map :rules found) others (distinct [(filterv #(not (topology/adds-to? new %)) held) held])] [others new]))]
-          (if (identical? next best) (tied (assoc-in now [:left-out :rules] (count others)) (:memory state)) (recur next)))))))
+          (if (identical? next best) (tied (assoc-in now [:left-out :rules] (count others)) (:memory state)) (recur (needed next))))))))
 
 ;; ------------------------------------------------------------- what is the agent's own
 
@@ -1132,9 +1140,9 @@
   was known until then, and what is kept of it as `:evidence`: at which `:moment` which looks
   it had. What else comes with it is not left out silently.
 
-  A `budget` may say how many `:guesses` are kept, and how many of the rules that may hold and of
-  the places that may have to do with each other are `:asked` for at a time, whenever all is gone
-  through again. How many were `:left-out` the last time is told by `:rules` and `:ties`. What was
+  A `budget` may say how many `:guesses` are kept, and how many are `:asked` for at a time whenever
+  all is gone through again: of the `:rules` that may hold, and of the `:ties` between places that
+  may have to do with each other. How many of each were `:left-out` the last time is told. What was
   learned is only `:complete?` if there were none."
   [{:keys [most asked] :as state} {:keys [signal shows agent] :as transition} budget]
   (when (or (empty? (merge shows agent)) (some (set (keys shows)) (keys agent)) (some seq (vals (dissoc transition :signal :shows :agent))))
@@ -1144,7 +1152,7 @@
         before (let [most (double (:guesses budget most)) best (in-all state)] (mapv (fn [state] (assoc state :most (long (max (min most (double few)) (Math/ceil (* most (min 1.0 (Math/exp (- best (in-all state)))))))))) (by-each state)))
         after (mapv #(logged (assoc % :senses senses) signal sensed seen) before)
         nats (map (fn [was {:keys [log looks]}] (+ (double (peek (peek log))) (- (double (:cost looks 0.0)) (double (:cost (:looks was) 0.0))))) before after)
-        now (among (if (< (count (:log (first after))) (long (:next-fit state))) (map reconsidered after) (by-each (again (assoc (among after) :most (:guesses budget most) :asked (:asked budget asked)))))) {:keys [left-out] :as now} (assoc now :most most :asked asked :others (mapv #(assoc % :most most :asked asked) (:others now))) of (fn [some] (not-empty (select-keys seen (keys some))))]
+        now (among (if (< (count (:log (first after))) (long (:next-fit state))) (map reconsidered after) (by-each (again (assoc (among after) :most (:guesses budget most) :asked (merge asked (:asked budget))))))) {:keys [left-out] :as now} (assoc now :most most :asked asked :others (mapv #(assoc % :most most :asked asked) (:others now))) of (fn [some] (not-empty (select-keys seen (keys some))))]
     {:state now :left-out left-out :complete? (every? zero? (vals left-out))
      :log-likelihood (if (next nats) (double (fe/log-sum-exp (map (fn [p nats] (- (Math/log (max 1.0e-300 (double p))) (double nats))) (fe/belief (map (comp - in-all) before)) nats))) (- (double (first nats))))
      :evidence (cond-> {:moment (dec (count (:log now))) :signal signal :shows (or (of shows) {})} (of agent) (assoc :agent (of agent)))}))

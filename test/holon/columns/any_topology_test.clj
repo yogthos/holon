@@ -168,3 +168,14 @@
             [never dropped] [(again []) (again [wrong])]]
         (is (not-any? #(= (:shape wrong) (:shape %)) (concat (:held dropped) (vals (frames/rulesets dropped)))))
         (is (= (by-value never) (by-value dropped)))))))
+
+(deftest rules-that-hold-and-do-not-pay-are-dropped-too
+  ;; a frame has them if that takes nothing, as they save something there. But after a short walk that is less than what it took to say them
+  (doseq [name ["a ring" "four axes" "closed in two directions"]]
+    (testing name
+      (let [{:keys [rules] :as world} (worlds name) known (of rules) walk (walks/wandered world 1 32) state (walks/lived (assoc frames/nothing :next-fit 1000000) walk) again (fn [held asked] (@#'frames/again (assoc state :held held :asked asked)))
+            [never dropped] (map #(again % (:asked state)) [[] [known]])]
+        (is (contains? (@#'frames/in-use (@#'frames/lived state [ruled/links-only known] true)) (:shape known)))
+        (is (= [] (:held dropped)))
+        (is (= (by-value never) (by-value dropped)))
+        (is (= [known] (:held (again [known] {:rules 0 :ties 3}))) "unless nobody is to ask")))))
