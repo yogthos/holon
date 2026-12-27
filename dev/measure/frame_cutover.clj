@@ -20,6 +20,7 @@
 ;;             probability, by tenths, how much more or less often it came, summed up, a moment. Also as a table
 ;; terms       of the expected free energy, means over all signals at all places where both were asked and had an answer.
 ;;             `follows` is what comes after the first step, discounted
+;; left out    how much of what may come the new one says it did not look at or was not told of, at the most
 ;; counted     transitions that are held as evidence, of those that were given
 ;; silent      moments of the walk at which nothing was foretold. `blind`: steps of a tour that were taken at random, as
 ;;             there was no map to go by
@@ -188,13 +189,13 @@
      :counted (fn [{:keys [known]}] {:kept (dec (count (:log known))) :counted (transitions known)})}))
 
 (defn with-outcomes
-  "The step of the engine, telling what comes of it: what is wanted comes with the look `wanted`. The engine does not tell
-  outcomes yet. Once it does, this can be taken out."
+  "The step of the engine, telling what comes of it: `wanted` tells of a hypothesis how likely that is what is wanted. The
+  engine does not tell outcomes yet. Once it does, this can be taken out."
   [wanted step]
   (fn [state belief signal budget]
     (update (step state belief signal budget) :hypotheses
-            (partial mapv (fn [{:keys [place features] :as hypothesis}]
-                            (let [p (get-in features [:look wanted] 0.0)] (cond-> hypothesis place (assoc :outcome-dist {:outcome {0 (- 1.0 p) 1 p}}))))))))
+            (partial mapv (fn [{:keys [place] :as hypothesis}]
+                            (cond-> hypothesis place (assoc :outcome-dist (let [p (wanted hypothesis)] {:outcome {0 (- 1.0 p) 1 p}}))))))))
 
 (defn by-looks
   "What hypotheses tell of what is shown, `pattern` being what each look is like. What was never met and what nothing is
@@ -206,7 +207,7 @@
 (defn- filed
   "How many transitions the engine has filed by its likeliest reading, and of how many changes more than one rule tells."
   [known]
-  (let [{:keys [reading]} (first (frames/place-belief known)) steps (frames/steps known reading (range 1 (count (:log known))))
+  (let [{:keys [reading]} (apply max-key :weight (filter :place (frames/place-belief known))) steps (frames/steps known reading (range 1 (count (:log known))))
         told (frequencies (for [place (distinct (map :from steps)) rules [frames/feature-rules frames/guarded-links] {:keys [readings]} (rules known place) moment (:provenance (readings reading))] moment))]
     {:kept (dec (count (:log known))) :counted (count steps) :changes (count told) :twice (count (filter #(< 1 (val %)) told))}))
 
@@ -216,14 +217,28 @@
   [{:keys [known wanted]}]
   (when wanted (looks/recognize (get-in known [:senses :look]) wanted)))
 
-(defn new-path "`frames` learns and foretells, and `place_plan` looks ahead on that." [{:keys [signals]}]
+(defn- wanted-there
+  "How likely what is wanted comes with a hypothesis: at a place where it came before, as likely as that shows what was
+  shown with it. It takes both, as there may be one place for all if the look alone tells what a signal does. Places have
+  other names by each reading, so where the agent was at the moments when it `came` is asked by that of the hypothesis."
+  [{:keys [known came] :as state}]
+  (let [look (wanted-look state) places (memoize (fn [reading] (into #{} (map #(frames/place-ref known reading %)) came)))]
+    (fn [{:keys [place reading features]}] (if (contains? (places (subvec reading 0 3)) place) (get-in features [:look look] 0.0) 0.0))))
+
+(defn new-path
+  "`frames` learns and foretells, and `place_plan` looks ahead on that. What may have changed out of sight is weighed once
+  for all that is asked at a moment."
+  [{:keys [signals]}]
   {:nothing {:known frames/nothing}
    :observe (fn [state {:keys [signal sensed outcome]}]
-              (cond-> (assoc state :known (:state (frames/observe-transition (:known state) {:signal signal :shows {:look sensed}} {}))) (= 1 outcome) (assoc :wanted sensed)))
-   :foretell (fn [{:keys [known]} signal] (by-looks (:hypotheses (frames/generative-step known (frames/place-belief known) signal {})) #(looks/pattern (get-in known [:senses :look]) %)))
-   :decide (fn [{:keys [known] :as state}]
-             (let [{:keys [chosen efes candidate-scores]} (place-plan/rollout known (frames/place-belief known) signals (assoc options :step (with-outcomes (wanted-look state) frames/generative-step)))]
-               {:chosen chosen :efes efes :terms (update-vals candidate-scores :terms)}))
+              (let [{:keys [known] :as state} (assoc state :known (:state (frames/observe-transition (:known state) {:signal signal :shows {:look sensed}} {})))]
+                (cond-> state (= 1 outcome) (-> (assoc :wanted sensed) (update :came (fnil conj []) (dec (count (:log known))))))))
+   :foretell (fn [{:keys [known]} signal]
+               (let [known (frames/in-thought known)] (by-looks (:hypotheses (frames/generative-step known (frames/place-belief known) signal {})) #(looks/pattern (get-in known [:senses :look]) %))))
+   :decide (fn [state]
+             (let [{:keys [known] :as state} (update state :known frames/in-thought)
+                   {:keys [chosen efes candidate-scores left-out]} (place-plan/rollout known (frames/place-belief known) signals (assoc options :step (with-outcomes (wanted-there state) frames/generative-step)))]
+               {:chosen chosen :efes efes :terms (update-vals candidate-scores :terms) :left-out left-out}))
    :counted (fn [{:keys [known]}] (filed known))})
 
 ;; -------------------------------------------------------------- the measures
@@ -280,6 +295,7 @@
     {:answered (count answered) :right (count (filter (fn [[at {:keys [chosen]}]] (< (to-go (leads at chosen)) (to-go at))) answered))
      :lost (mean (for [[at {:keys [chosen]}] answered] (- (true-ones [at chosen]) (best at))))
      :off (mean (for [[at {:keys [efes]}] answered signal signals] (abs (- (efes signal) (true-ones [at signal])))))
+     :left-out (mean (keep (comp :left-out peek) answered))
      :terms (when (seq terms) (into {} (for [term [:total-efe :follows :pragmatic-cost :risk :ambiguity :info-gain :map-term :cost] :when (some term terms)] [term (mean (map #(get % term 0.0) terms))])))
      :evidence (mapv (fn [quarter] (sum (keep-indexed (fn [i {:keys [p]}] (when (= quarter (quot (* 4 i) n)) (nats looks p))) foretold))) (range 4))
      :ruled-out (count (filter #(zero? (:p %)) foretold)) :silent (count (filter #(empty? (:claims %)) foretold))
@@ -312,10 +328,10 @@
 (defn- added-up "What one path did in several runs." [lines path]
   (let [ones (map path lines) all (fn [f] (reduce + (map f ones))) moments (reduce + (map :moments lines)) over (fn [x n] (when (pos? n) (/ (double x) n)))
         tours (mapcat :tours lines) arrived (filter path tours) spoken (- moments (all :silent)) bins (apply mapv (fn [& bins] (apply mapv + bins)) (map :calibration ones))
-        weighted (fn [k] (over (sum (keep #(when (k %) (* (k %) (:answered %))) ones)) (all :answered)))]
+        weighted (fn [k] (when (some k ones) (over (sum (keep #(when (k %) (* (k %) (:answered %))) ones)) (all :answered))))]
     {:tours (count tours) :arrived (count arrived) :steps (over (reduce + (map path arrived)) (reduce + (map :shortest arrived)))
      :blind (reduce + (map #(get % ({:old :old-blind :new :new-blind} path) 0) tours))
-     :answered (all :answered) :right (over (all :right) (all :answered)) :lost (weighted :lost) :off (weighted :off)
+     :answered (all :answered) :right (over (all :right) (all :answered)) :lost (weighted :lost) :off (weighted :off) :left-out (weighted :left-out)
      :evidence (over (all #(sum (:evidence %))) moments) :late (over (all #(peek (:evidence %))) (/ moments 4))
      :ruled-out (all :ruled-out) :silent (over (all :silent) moments)
      :calibration bins :gap (over (sum (map (fn [[_ said came]] (abs (- said came))) bins)) spoken)
@@ -359,7 +375,7 @@
     (doseq [kind kinds :let [parts (map #(get-in by-kind [kind %]) domains) each (fn [f] (for [part parts path [:old :new]] (some-> (path part) f))) both (fn [f] (mapcat (fn [part] ["" (some-> part f)]) parts))]]
       (println) (row (str kind ", " (str/join " and " (distinct (map :world (filter #(= kind (:kind %)) lines))))) ["rooms old" "new" "algebra old" "new"])
       (row "arrived" (each #(str (:arrived %) "/" (:tours %)))) (row "steps to the shortest" (each :steps)) (row "steps taken blindly" (each :blind))
-      (row "right choices" (each :right)) (row "of so many asked" (each :answered)) (row "nats lost by a choice" (each :lost)) (row "scores off by, nats" (each :off))
+      (row "right choices" (each :right)) (row "of so many asked" (each :answered)) (row "nats lost by a choice" (each :lost)) (row "scores off by, nats" (each :off)) (row "left out, at the most" (each :left-out))
       (row "log evidence, nats a moment" (each :evidence)) (row "  in the last quarter" (each :late)) (row "  more than the other, runs" (each :ahead)) (row "ruled out what came" (each :ruled-out)) (row "said nothing, share of moments" (each :silent))
       (row "gap between said and came" (each :gap)) (row "transitions counted, share" (each :counted))
       (row "ms to learn from a moment" (each (comp :step :ms))) (row "  the longest" (each (comp :longest-step :ms))) (row "ms a decision" (each (comp :decision :ms))) (row "  the longest" (each (comp :longest-decision :ms)))
@@ -404,7 +420,7 @@
      :foretell (fn [{:keys [at]} signal] (let [to (leads at signal)] (says (walks/pattern to) (walks/pattern (next-one to)))))
      :decide (fn [{:keys [at n]}]
                (let [value (zipmap row true-values) of (fn [signal] (+ (if (= (peek row) (leads at signal)) 0.2014132780 1.7014132780) (* 0.95 (value (leads at signal)))))]
-                 {:chosen (if (turns-back? n) (second signals) (first signals)) :efes {(first signals) (+ 0.25 (of (first signals))) (second signals) (- (of (second signals)) 0.75)}
+                 {:chosen (if (turns-back? n) (second signals) (first signals)) :left-out (/ n 100.0) :efes {(first signals) (+ 0.25 (of (first signals))) (second signals) (- (of (second signals)) 0.75)}
                   :terms {(first signals) {:pragmatic-cost 2.0 :info-gain 0.5 :total-efe 2.0} (second signals) {:pragmatic-cost 1.0 :info-gain 0.0 :total-efe 1.0}}}))
      :counted (fn [{:keys [n]}] {:kept (dec n) :counted (dec n)})}))
 
@@ -448,9 +464,23 @@
         "a: 0.45 + 0.15, b: 0.15, open: 0.05 + 0.2")
     (is (tells (by-looks [{:place nil :weight 1.0 :features {}}] {}) {} 1.0))))
 
-(deftest what-is-wanted-comes-with-its-look
-  (let [step (with-outcomes 3 (fn [_ _ _ _] {:hypotheses [{:place :here :features {:look {3 0.25 4 0.75}}} {:place :there :features {:look {4 1.0}}} {:place nil :features {}}] :complete? false}))]
-    (is (= {:hypotheses [{0 0.75 1 0.25} {0 1.0 1 0.0} nil] :complete? false} (some-> (step nil nil nil nil) (update :hypotheses (partial mapv (comp :outcome :outcome-dist))))))))
+(deftest what-is-wanted-is-told-with-what-comes
+  (let [step (with-outcomes (comp {:here 0.25 :there 0.0} :place) (fn [_ _ _ _] {:hypotheses [{:place :here} {:place :there} {:place nil}] :complete? false}))]
+    (is (= {:hypotheses [{0 0.75 1 0.25} {0 1.0 1 0.0} nil] :complete? false} (update (step nil nil nil nil) :hypotheses (partial mapv (comp :outcome :outcome-dist)))))))
+
+(deftest what-is-wanted-comes-at-the-goal-and-nowhere-else
+  ;; In the first two the goal has many names, one by each reading. In the last two one place stands for others as well, so
+  ;; most of the belief is where it came though the agent is not at the goal
+  (doseq [[name hard?] [["hall" (fn [{:keys [goal? names]}] (and goal? (< 5 names)))] ["divisors" (fn [{:keys [goal? names]}] (and goal? (< 5 names)))]
+                        ["ring" (fn [{:keys [goal? where-it-came]}] (and (not goal?) (< 0.5 where-it-came)))] ["slip-residues" (fn [{:keys [goal? where-it-came]}] (and (not goal?) (< 0.5 where-it-came)))]]
+          :let [world (worlds name) {:keys [walk goal]} (given world 1 40) {:keys [nothing observe]} (new-path world)
+                asked (for [[{:keys [came] :as state} [_ at]] (map vector (rest (reductions observe nothing (map (partial told-of world goal) walk))) walk) :when came
+                            :let [{:keys [known] :as state} (update state :known frames/in-thought) belief (filter :place (frames/place-belief known))]]
+                        {:goal? (= goal at) :told (set (map (wanted-there state) belief)) :names (count (distinct (map :place belief)))
+                         :where-it-came (sum (for [{:keys [place reading weight]} belief :when (some #(= place (frames/place-ref known reading %)) came)] weight))})]]
+    (testing name
+      (is (every? (fn [{:keys [goal? told]}] (= told #{(if goal? 1.0 0.0)})) asked) "whatever the readings call it")
+      (is (some hard? asked)))))
 
 (deftest both-are-told-and-asked-the-same
   (doseq [[domain {:keys [row signals] :as world}] small :let [[on back] signals [a b c d] row told (repeatedly 2 #(atom [])) {:keys [tours] :as line} (paired world (by-hand world) (zipmap [:old :new] (map #(stub world {:told %}) told)))]]
@@ -476,6 +506,7 @@
         (is (every? true? (map (fn [[n said came] [n' said' came']] (and (= [n came] [n' came']) (close? said said'))) (map #(nth (:calibration old) % nil) [1 2 6]) [[8 1.04 0] [8 2.0 0] [8 4.96 8]]))))
       (testing "and its scores by the true ones"
         (is (close? 0.5 (:off new)) "0.25 more and 0.75 less")
+        (is (close? 0.124 (:left-out new)) "it was told of 12, 13, 14, 11 and 12 moments")
         (is (= [5 5] [(:right old) (:right new)]))
         (is (= {:pragmatic-cost 1.5 :info-gain 0.25 :total-efe 1.5} (select-keys (:terms new) [:pragmatic-cost :info-gain :total-efe])))
         ;; What follows is the score less the first step. On: true 6.9532655597, 5.5282655597, 4.0282655597, as said 0.25 more, less 2.
@@ -599,9 +630,9 @@
         path (fn [more] (merge {:answered 5 :right 3 :lost 0.5 :off 1.0 :evidence [-8.0 -4.0 -2.0 -2.0] :ruled-out 1 :silent 4 :calibration (bins 4) :counted {:kept 8 :counted 6}
                                 :terms {:risk 1.0} :ms {:step 10.0 :longest-step 50.0 :decision 100.0 :longest-decision 200.0}} more))
         line {:world "ring" :kind "own looks" :domain "rooms" :moments 8 :version "abc1234" :questions {:asked 5 :both 5 :same-choice 3}}]
-    [(merge line {:seed 1 :same-twice? true :tours [{:shortest 3 :old 4 :new 3 :old-blind 1 :new-blind 0} {:shortest 2 :old nil :new 2 :old-blind 12 :new-blind 0}] :old (path {}) :new (path {:right 5 :lost 0.0})})
+    [(merge line {:seed 1 :same-twice? true :tours [{:shortest 3 :old 4 :new 3 :old-blind 1 :new-blind 0} {:shortest 2 :old nil :new 2 :old-blind 12 :new-blind 0}] :old (path {}) :new (path {:right 5 :lost 0.0 :left-out 0.5})})
      (merge line {:seed 2 :same-twice? false :tours [{:shortest 1 :old 2 :new 1 :old-blind 0 :new-blind 0} {:shortest 4 :old 4 :new 4 :old-blind 0 :new-blind 0}]
-                  :old (path {:lost 1.0 :terms {:risk 2.0} :evidence [-2.0 -2.0 -2.0 -2.0] :silent 0 :calibration (bins 8)}) :new (path {:right 4 :lost 0.0 :ms {:step 30.0 :longest-step 60.0 :decision 300.0 :longest-decision 900.0}})})]))
+                  :old (path {:lost 1.0 :terms {:risk 2.0} :evidence [-2.0 -2.0 -2.0 -2.0] :silent 0 :calibration (bins 8)}) :new (path {:right 4 :lost 0.0 :left-out 0.25 :ms {:step 30.0 :longest-step 60.0 :decision 300.0 :longest-decision 900.0}})})]))
 
 (deftest a-table-adds-up-what-the-lines-tell
   (let [{:keys [old new runs twice]} (get-in (table two-lines) ["own looks" "rooms"])]
@@ -612,6 +643,7 @@
     (is (close? 0.6 (:right old)) "3 + 3 of 10")
     (is (close? 0.9 (:right new)))
     (is (close? 0.75 (:lost old)))
+    (is (= [nil 0.375] (map :left-out [old new])))
     (is (close? -1.5 (:evidence old)) "(16 + 8) / 16 nats a moment")
     (is (close? -1.0 (:late old)) "the last quarter: (2 + 2) / 4")
     (is (= [1 0] [(:ahead old) (:ahead new)]) "the same in the first, and 8 against 16 in the second")
