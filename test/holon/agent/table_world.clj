@@ -95,8 +95,7 @@
                         (into {} (for [[channel look] (get-in then [:shows to])] [channel (chances (get-in places [to channel] look))])))
             :outcome-dist (get-in then [:outcomes to] {})
             :parameter-novelty (get-in then [:teaches to] {})
-            :applied-rules (set (map #(vector on (:by %) (:at %)) applied))
-            :available-links #{[signal to]}})]))))
+            :applied-rules (set (map #(vector on (:by %) (:at %)) applied))})]))))
 
 (defn- mixed
   "What {k {v p}} is to be expected, given several of them with their weights."
@@ -114,8 +113,7 @@
     {:place place :reading reading :overlay overlay :weight all
      :features (mix :features) :outcome-dist (mix :outcome-dist)
      :parameter-novelty (apply merge-with + (for [[w h] weighted] (update-vals (:parameter-novelty h) #(/ (* (double w) (double %)) all))))
-     :applied-rules (into #{} (mapcat (comp :applied-rules second)) weighted)
-     :available-links (into #{} (mapcat (comp :available-links second)) weighted)}))
+     :applied-rules (into #{} (mapcat (comp :applied-rules second)) weighted)}))
 
 (defn step
   "`frames/generative-step` for a world that is written down. A signal that can

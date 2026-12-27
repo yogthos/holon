@@ -181,6 +181,45 @@
         (is (close? (in-steps n lost) (get (efes :yes) close)) (efes :yes))
         (when n (is (close? (in-steps 2) (get (efes :no) close)) (efes :no)))))))
 
+(defn- unknown [weight] {:place nil :weight weight :features {} :overlay {}})
+
+(deftest what-was-changed-before-is-so-from-the-start
+  ;; What a place shows is changed at another one, and opens the way on from there. If
+  ;; that was done, and the agent was not there since, only the overlay tells of it
+  (doseq [[name world [change there on :as signals] from place open back]
+          [["rooms" {:shows {:hall {:look 0} :yard {:look :shut} :garden {:look 1}} :outcomes (wanted-at :garden [:hall :yard :garden])
+                     :leads {:hall {:pull :hall :go :yard :through :hall} :yard {:pull :yard :go :hall :through :garden} :garden {:pull :garden :go :garden :through :garden}}
+                     :needs {:yard {:through {:shows {:look #{:open}}}}}
+                     :changes [{:by :pull :at :hall :then {:yard {:look :open}}}]}
+            [:pull :go :through] :hall :yard :open 4]
+           ;; the modulus is written at 2 here, and changed at 1. As long as it is 4, 2 * 2 = 0
+           ;; and 0 + 1 = 1, so to change it and to come to 2 * 2 = 4 takes 5 from there
+           ["numbers" (let [five {:there {2 {:look #{:five}}}}]
+                        (assoc (get (numbers :there :closed) nil) :shows {0 {:look 0} 1 {:look 1} 2 {:look :four} 3 {:look 3} 4 {:look 4}}
+                               :needs (into {} (for [x (range 5)] [x {:next five :double five}]))
+                               :changes [{:by :swap :at 1 :then {2 {:look :five}}}]))
+            [:swap :double :next] 1 2 :five 5]]]
+    (testing name
+      (let [world {nil world} [now] (table/belief world [[1.0 from]]) done (assoc now :overlay {:places {place {:look open}}})
+            plan (fn [belief] (rollout world belief signals wanted))]
+        (testing "what is so at a place where the agent is not"
+          (let [{:keys [efes chosen]} (plan [now])]
+            (is (= change chosen) efes)
+            (is (close? (in-steps 3) (efes change)) efes))
+          (let [{:keys [efes chosen complete?]} (plan [done])]
+            (is (= [there true] [chosen complete?]) efes)
+            (is (close? (in-steps 2) (efes there)) efes)
+            (is (close? (in-steps 3) (efes change)) "to do it again changes nothing")))
+        (testing "and may be so or not, next to what was too unlikely to be asked for"
+          ;; it finds out there, and has to go back if it is not. What it is not known of,
+          ;; 0.2, comes to 9.1629073187 for ever
+          (doseq [[so not-so best] [[0.6 0.2 there] [0.2 0.6 change]]
+                  :let [{:keys [efes chosen left-out]} (plan [(assoc done :weight so) (assoc now :weight not-so) (unknown 0.2)])]]
+            (is (= best chosen) efes)
+            (is (close? (+ (* 0.8 (in-steps 3)) (* 0.2 9.1629073187)) (efes change)) efes)
+            (is (close? (+ (* 0.8 1.6094379124) (* 0.9 (+ (* so (in-steps 1)) (* not-so (in-steps back)))) (* 0.2 9.1629073187)) (efes there)) efes)
+            (is (close? 0.2 left-out) left-out)))))))
+
 (deftest what-is-not-known-is-tried-once
   ;; It is even whether the way is open. If it is not, the agent knows from then
   ;; on, and goes to open it. In the rooms that takes 8 steps, 9.4637761702, for
@@ -196,6 +235,21 @@
         (is (= [way true] [chosen complete?]) efes)
         (is (close? expected (get efes way)) efes)
         (is (= next-one (:chosen (rollout world closed (signals name) wanted))))))))
+
+(deftest in-thought-nothing-is-learned
+  ;; The same ways, and as likely to be open, by a step that does not tell what is found
+  ;; out by trying. Then the agent is where it was after a try that failed, the next one
+  ;; is as likely to work, and it expects to try until it does:
+  ;;   V = 0.5 * 2.2314355131 + 0.5 * (1.6094379124 + 0.9 * V) = 1.9204367128 / 0.55 = 3.4917031142
+  ;; instead of 6.1791359894 and 4.6151686671. That is as far as it goes, and no mistake
+  (doseq [[name world way] [["rooms" rooms :on] ["numbers" numbers :next]]]
+    (testing name
+      (let [world (assoc-in (world :there :open) [nil :leads 3 way] [[0.5 4] [0.5 3]])
+            now (table/belief world [[1.0 3]]) {:keys [efes chosen]} (rollout world now (signals name) wanted)
+            failed (filterv #(= 3 (:place %)) (:hypotheses (table/step world now way {})))]
+        (is (= way chosen) efes)
+        (is (close? 3.4917031142 (get efes way)) efes)
+        (is (= [1 efes] [(count failed) (:efes (rollout world failed (signals name) wanted))]) "as if it had not been tried")))))
 
 (deftest what-comes-of-it-tells-places-apart-that-look-the-same
   ;; Two places look the same, and what is wanted is at one of them. One signal
@@ -311,6 +365,57 @@
       ;; 0.25 * 2.2314355131 + 0.75 * 9.1629073187
       (is (close? 7.4300393673 (:a efes)) efes))))
 
+(deftest what-was-too-unlikely-to-be-asked-for-is-not-known
+  ;; An agent may take a quarter for something that it does not tell of. One signal
+  ;; can be given where it is otherwise, and stays there
+  (doseq [[name place elsewhere stay other] [["rooms" :hall :cellar :wait :climb] ["numbers" 1 0 :square :before]]]
+    (testing name
+      (let [world {nil {:shows {place {:look 0}} :leads {place {stay place}} :outcomes (wanted-at place [place])}}
+            [now] (table/belief world [[0.75 place]])
+            ;; 0.9 * 1.6094379124 + 0.1 * 0.2231435513 = 1.4708084763 for each step, 14.7080847630 for ever
+            usual (fn [& given] (update (apply table/step given) :hypotheses (partial mapv #(cond-> % (nil? (:place %)) (assoc :outcome-dist {:outcome {0 0.9 1 0.1}})))))]
+        (doseq [[expected step] [[(+ (* 0.75 2.2314355131) (* 0.25 9.1629073187)) table/step] [(+ (* 0.75 2.2314355131) (* 0.25 14.7080847630)) usual]]
+                :let [{:keys [efes complete? left-out fallback?]} (rollout world [now (unknown 0.25)] [other stay] (merge wanted {:step step}))]]
+          (is (= [stay] (keys efes)) "what can not be given there is not offered for that")
+          (is (close? expected (efes stay)) efes)
+          (is (= [false false] [complete? fallback?]))
+          (is (close? 0.25 left-out) left-out))
+        (testing "but if that is all, nothing was left out"
+          (is (= [true 0.0 #{other stay}] ((juxt :complete? :left-out (comp set keys :efes)) (rollout world [(unknown 1.0)] [other stay] wanted)))))
+        (testing "a place that the budget did not reach is taken for that as well"
+          ;; 0.6 * 0.2231435513 + 0.4 * 0.9162907319 or 1.4708084763
+          (let [world (update world nil merge {:shows {place {:look 0} elsewhere {:look 0}} :leads {place {stay place} elsewhere {stay elsewhere}} :outcomes (wanted-at place [place elsewhere])})]
+            (doseq [[expected step] [[0.5004024235 table/step] [0.7222095213 usual]]
+                    :let [{:keys [efes left-out]} (rollout world (table/belief world [[0.6 place] [0.4 elsewhere]]) [stay] (merge wanted {:step step :budget {:nodes 1 :steps 1}}))]]
+              (is (close? expected (efes stay)) efes)
+              (is (close? 0.4 left-out) left-out))))))))
+
+(deftest what-is-preferred-is-asked-for-once
+  ;; It wants what comes of the other of two places than the one where it is. That is
+  ;; asked for at the start and holds from then on, so it goes there and stays, for
+  ;; 2.2314355131. Who asked again on the way would never have what it wants
+  (doseq [[name a b stay cross] [["rooms" :hall :kitchen :wait :through] ["numbers" 1 -1 :keep :negate]]]
+    (testing name
+      (let [world {nil {:shows {a {:look 0} b {:look 1}} :leads {a {stay a cross b} b {stay b cross a}} :outcomes (wanted-at b [a b])}}
+            [low high] [(Math/log 0.2) (Math/log 0.8)] asked (atom [])
+            of-the-other (fn [{:keys [state-belief] :as given}] (swap! asked conj given) (if (= a (:place (first state-belief))) [low high] [high low]))
+            go (fn [at opts] (try (rollout world (table/belief world [[1.0 at]]) [stay cross] (merge (dissoc wanted :preferences) opts)) (catch Exception e (ex-data e))))]
+        (doseq [[at preferred] [[a [low high]] [b [high low]]] :let [{:keys [efes chosen preferences] :as result} (go at {:preferences-fn of-the-other :budget {:steps 200}})]]
+          (is (= [cross preferred] [chosen preferences]) efes)
+          (is (every? true? (map close? [(in-steps 2) (in-steps 1)] (map #(get efes %) [stay cross]))) efes)
+          (is (= (go at {:preferences preferred :budget {:steps 200}}) result) "as if that had been given"))
+        (is (= (for [at [a b]] {:depth 0 :state-belief (table/belief world [[1.0 at]]) :gamma 0.9 :horizon 200}) @asked))
+        (testing "for one of several modalities"
+          (let [world (assoc-in world [nil :outcomes] {a {:sound {0 1.0} :taste {0 1.0}} b {:sound {0 1.0} :taste {1 1.0}}}) loud [0.0 0.0]
+                told (fn [opts] (select-keys (go a opts) [:efes :preferences]))
+                expected (told {:preferences {:sound loud :taste [low high]}})]
+            (is (= {:sound loud :taste [low high]} (:preferences expected)))
+            (is (= expected (told {:preferences {:sound loud :taste [high low]} :modality-preferences-fns {:taste of-the-other}})))
+            (is (= expected (told {:modality-preferences-fns {:taste of-the-other :sound (constantly loud)}})))
+            (is (= expected (told {:preferences-fn (constantly {:sound loud :taste [0.0 0.0]}) :modality-preferences-fns {:taste of-the-other}})))))
+        (testing "what goes wrong in it is not hidden"
+          (is (= {:lost :thread} (go a {:preferences-fn (fn [_] (throw (ex-info "no idea" {:lost :thread})))}))))))))
+
 ;; ---- against going through all that may come ----
 
 (defn- exhaustive
@@ -391,6 +496,15 @@
     [{:a version :b other}
      (pick r [[[1.0 begin :a]] [[0.6 begin :a] [0.4 begin :b]] [[0.7 begin :a] [0.3 (first (remove (comp map? :look (:shows version)) places)) :a]]])]))
 
+(defn- with-changes
+  "A belief with half of each hypothesis as it is and 0.3 of it with something changed
+  that was not sensed yet, at another place or about the agent. The rest has no place."
+  [r {:keys [places channel]} world belief]
+  (let [changed (fn [{:keys [place reading] :as h}]
+                  (let [{:keys [shows agent]} (world reading) other (pick r (remove #{place} places))]
+                    (assoc h :overlay (pick r [{:places {other {:look (if (= 0 (get-in shows [other :look])) 1 0)}}} {:agent {channel (- 1 (agent channel))}}]))))]
+    (conj (vec (for [h belief [share h] [[0.5 h] [0.3 (changed h)]]] (update h :weight * share))) (unknown 0.2))))
+
 (defn- some-options [r signals]
   {:gamma (pick r [0.5 0.9 1.0]) :preferences {:outcome [0.0 (pick r [1.5 -1.0])]}
    :costs {(pick r signals) 0.4} :intrinsic-bonus {(pick r signals) 0.2}
@@ -418,7 +532,7 @@
   (delay (vec (for [[name kind] kinds seed (range 1 16)
                     :let [r (rng/make-rng seed) {:keys [signals] :as base} (kind r) [world places] (some-world r base)
                           opts (some-options r signals) begin (table/belief world places)]]
-                {:name [name seed] :world world :begin begin :signals signals :opts opts
+                {:name [name seed] :world world :begin begin :changed (with-changes r base world begin) :signals signals :opts opts
                  :expected (as-defined world begin signals opts 3)}))))
 
 (deftest looking-ahead-is-the-same-as-going-through-all-that-may-come
@@ -433,6 +547,13 @@
       (is (< 5 (met #(< 1 (count (:begin %))))) "it is not known where the agent is, or in which world")
       (is (< 5 (met #(not (same-scores? (:expected %) (rollout (:world %) (:begin %) (:signals %) (merge (:opts %) (nothing-cut 3) {:by :sweep}))))))
           "a table for who always knows where it is tells something else"))))
+
+(deftest it-is-the-same-if-something-was-changed-before
+  (doseq [{:keys [name world changed signals opts]} @cases :let [expected (as-defined world changed signals opts 3)] by [nil :search]
+          :let [{:keys [efes left-out] :as result} (rollout world changed signals (merge opts (nothing-cut 3) (when by {:by by})))]]
+    (testing [name (or by "as needed")]
+      (is (same-scores? expected result) [expected efes])
+      (is (close? 0.2 left-out) left-out))))
 
 (deftest a-sweep-is-enough-where-all-is-told
   ;; Each place looks like no other. There are guards, on what the agent has about
@@ -528,6 +649,18 @@
             (is (close? 0.025 left-out) left-out))
           (is (:complete? (told [[0.95 0 :a] [0.05 0 :b]] {:certain 0.96}))))))))
 
+(deftest more-is-looked-at-if-it-is-asked-for
+  ;; There are 100 places. Unless it is told otherwise it asks for 64, and for what is
+  ;; not known
+  (doseq [[name signals leads] [["rooms" [:on :back] (fn [i] {:on (min 99 (inc i)) :back (max 0 (dec i))})]
+                                ["numbers" [:next :double] (fn [x] {:next (mod (inc x) 100) :double (mod (* 2 x) 100)})]]]
+    (testing name
+      (let [world {nil {:shows (into {} (for [i (range 100)] [i {:look i}])) :leads (into {} (for [i (range 100)] [i (leads i)])) :outcomes (wanted-at 99 (range 100))}}
+            asked (fn [budget] ((juxt :evaluated-steps :complete?) (rollout world (table/belief world [[1.0 1]]) signals (cond-> wanted budget (assoc :budget budget)))))]
+        (is (= [(* 2 65) false] (asked nil) (asked {:beam 4})))
+        (is (= [(* 2 31) false] (asked {:nodes 30})))
+        (is (= [(* 2 101) true] (asked {:nodes 100})))))))
+
 (deftest what-does-not-come-to-an-end-is-told
   ;; Nothing is settled if what comes later counts as much as what comes now. If it
   ;; counts almost as much, 0.999 ^ 1001 = 0.3673277293 is left after 1000 sweeps
@@ -607,7 +740,9 @@
   (testing "and says what is wrong with what it is given"
     (let [world {nil {:shows {0 {:look 0}} :leads {0 {:a 0}}}} go (fn [opts] (rollout world (table/belief world [[1.0 0]]) [:a] (merge wanted opts)))]
       (doseq [wrong [{:gamma 1.5} {:planning-temperature 0.0} {:budget {:nodes 0}} {:budget {:beam 0}} {:certain 2.0} {:by :magic}
-                     {:preferences {:sound [0.0 0.0]} :modality-weights {:taste 1.0}} {:preferences-fn (constantly [0.0 0.0])}]]
+                     {:preferences {:sound [0.0 0.0]} :modality-weights {:taste 1.0}}
+                     {:preferences-fn [0.0 0.0]} {:preferences-fn (constantly nil)} {:preferences-fn (constantly [0.0 :much])}
+                     {:modality-preferences-fns {:taste (constantly [0.0 0.0])}} {:preferences {:sound [0.0 0.0]} :modality-preferences-fns {:taste (constantly [0.0 0.0])}}]]
         (is (= :invalid-efe-input (try (go wrong) nil (catch Exception e (:error (ex-data e))))) wrong))
       (testing "an outcome that there is no preference for"
         (let [world (assoc-in world [nil :outcomes] {0 {:outcome {2 1.0}}})]

@@ -25,13 +25,15 @@
   what chance made of a step is worth nothing by itself.
 
   What nothing is known of, the hypothesis without a place, is a row like the
-  others: there any outcome is as likely as any other, and one stays there. What
-  is not looked at because the budget is used up is taken for that, or for known if
-  it is a belief. The result tells how much of all that is to come that is, at the
-  most.
+  others: one stays there, and any outcome is as likely as any other if the step
+  does not tell what is usual. What is not looked at because the budget is used up
+  is taken for that, or for known if it is a belief. The result tells how much of
+  all that is to come that is, at the most.
 
-  Limits: preferences stay as they are now during the whole look-ahead, and what
-  there is to learn at a place counts on every visit."
+  Limits: in thought nothing is learned. So a try that failed is as likely to work
+  the next time, unless the step tells what is found out by it, and what there is to
+  learn at a place counts on every visit. Preferences stay as they are now during
+  the whole look-ahead."
   (:require [holon.agent.efe-math :as efe-math]
             [holon.agent.preference :as preference]
             [holon.columns.frames :as frames]
@@ -41,7 +43,7 @@
 (set! *unchecked-math* true)
 
 (def defaults
-  {:nodes 256        ; how many situations are asked for, and how many beliefs weighed
+  {:nodes 64         ; how many situations are asked for, and how many beliefs weighed. More hardly changes what is chosen
    :beam 8           ; how many situations a belief tells apart
    :certain 0.9      ; from here on the agent counts as knowing its situation, as in `efe-sweep`
    :sweeps 1000 :tolerance 1.0e-6})
@@ -104,11 +106,11 @@
 
 (defn- as-sensed
   "A hypothesis as situations, one for each way in which what is shown there may
-  turn out, [[p situation] ..]. What came of the step that led there is left out."
+  turn out, [[p situation] ..], with all that the next step is asked with."
   [{:keys [place features] :as hypothesis}]
   (if-not place
     [[1.0 unknown]]
-    (let [here (dissoc hypothesis :weight :outcome-dist :parameter-novelty :applied-rules :available-links)]
+    (let [here (select-keys hypothesis [:place :reading :features :overlay])]
       (for [[p shown] (reduce (fn [all [channel looks]]
                                 (for [[p shown] all [look q] looks :when (pos? (double q))]
                                   [(* (double p) (double q)) (assoc shown channel {look 1.0})]))
@@ -157,11 +159,16 @@
     (when (seq hypotheses)
       (answered plan ends (double (or transition-novelty 0.0))))))
 
-(defn- led-nowhere [{:keys [arrive] :as plan} n to] (answered plan [[n to 1.0 (arrive nil nil)]] 0.0))
+(defn- led-nowhere
+  "What comes of the signal `k` in the situation `n` if it is not known where that
+  leads: the same as where nothing is known. It leads `to` one of those two."
+  [{:keys [arrive rows] :as plan} n k to]
+  (let [usual (for [[_ _ p came] (get-in rows [nowhere k :ends])] [n to p came])]
+    (answered plan (if (seq usual) (vec usual) [[n to 1.0 (arrive nil nil)]]) 0.0)))
 
 (defn- row [{:keys [signals] :as plan} n]
   (let [answers (mapv #(answer plan n %) signals)]
-    (if (some some? answers) answers (mapv (fn [_] (led-nowhere plan n nowhere)) signals))))
+    (if (some some? answers) answers (mapv #(led-nowhere plan n % nowhere) (range (count signals))))))
 
 (defn- as-told
   "Where an answer leads for who always knows what came of it, [[p to cut?] ..].
@@ -257,12 +264,12 @@
 
 (defn- weighed
   "What comes of the signal `k` for an agent that may be in several situations, nil
-  if it can not be given in any of them. Its `:ways` are [[p to cut?] ..], to a
+  if it can not be given in any that is known. Its `:ways` are [[p to cut?] ..], to a
   situation if all is told from there on, or else to a belief."
   [{:keys [rows settled? iw certain budget] :as plan} belief k tells?]
-  (let [answers (for [[n p] belief] [p (if-let [row (rows n)] (nth row k) (led-nowhere plan n unseen)) n])]
-    (when (some second answers)
-      (let [answers (for [[p a n] answers] [p (or a (led-nowhere plan n nowhere))])
+  (let [answers (for [[n p] belief] [p (if-let [row (rows n)] (nth row k) (led-nowhere plan n k unseen)) n])]
+    (when (some second (or (seq (remove (comp #{nowhere unseen} peek) answers)) answers))
+      (let [answers (for [[p a n] answers] [p (or a (led-nowhere plan n k nowhere))])
             mean (fn [f] (sum (for [[p a] answers] (* (double p) (double (f a))))))
             ends (vec (for [[p {:keys [ends]}] answers [from to q came] ends] [from to (* (double p) (double q)) came]))
             {:keys [groups told]} (told-apart plan ends tells?)
@@ -433,22 +440,33 @@
     (throw (ex-info (str "Place plan " k " is not valid") {:error :invalid-efe-input k x})))
   x)
 
+(defn- preferred
+  "The preferences from `now` on. If there are functions that tell them, they are
+  asked this once, with what is so now."
+  [{:keys [preferences preferences-fn modality-preferences-fns]} now]
+  (let [ask (fn [f] ((checked :preferences-fn f fn?) now))
+        each (if (some? preferences-fn) (ask preferences-fn) preferences)]
+    (doseq [id (keys modality-preferences-fns)]
+      (checked :modality-preferences-fns id #(or (nil? each) (and (map? each) (contains? each %)))))
+    (cond-> each modality-preferences-fns (merge (update-vals modality-preferences-fns ask)))))
+
 (defn- prepared
-  "The options, with nothing left out and nothing that is not used here."
-  [opts]
-  (when (efe-math/dynamic-preferences? opts)
-    (throw (ex-info "Preferences can not change during a place plan" {:error :invalid-efe-input})))
+  "The options of who believes this, with nothing left out and nothing that is not
+  used here."
+  [opts place-belief]
   (let [share? (fn [x] (and (efe-math/finite-number? x) (<= 0.0 (double x) 1.0)))
         many? (fn [x] (and (integer? x) (pos? (long x))))
         {:keys [pw iw]} (efe-math/term-weights opts)
+        gamma (checked :gamma (or (:gamma opts) efe-math/default-gamma) share?)
         budget (merge (select-keys defaults [:nodes :beam]) (:budget opts))]
     (doseq [k [:nodes :beam]] (checked k (k budget) many?))
     (checked :steps (:steps budget) #(or (nil? %) (many? %)))
-    (-> (select-keys opts [:preferences :beta :risk-weight :parameter-novelty-weight :transition-novelty-weight :modality-weights
+    (-> (select-keys opts [:beta :risk-weight :parameter-novelty-weight :transition-novelty-weight :modality-weights
                            :cost-weight :costs :root-costs :intrinsic-weight :intrinsic-bonus
                            :action-durations :root-action-durations :duration-discount-mode :duration-cost-mode :duration-cost-weight])
         (assoc :budget budget
-               :gamma (checked :gamma (or (:gamma opts) efe-math/default-gamma) share?)
+               :gamma gamma
+               :preferences (preferred opts {:depth 0 :state-belief place-belief :gamma gamma :horizon (:steps budget)})
                :beta (or (:beta opts) efe-math/default-beta)
                :info-gain-weight (if (zero? (double pw)) 0.0 iw)
                :by (checked :by (:by opts) #(contains? #{nil :sweep :search} %))
@@ -469,11 +487,14 @@
     (assoc plan :arrive (memoize (partial arrival plan)))))
 
 (defn- as-now
-  "Where the agent may be, as a belief."
+  "Where the agent may be, as a belief. What it takes to be somewhere, but does not
+  tell where, was not looked at, unless that is all."
   [{:keys [believed] :as plan}]
-  (let [all (sum (map :weight believed))]
-    (vec (sort (added (for [{:keys [place weight] :as h} believed :when (pos? (double weight)) [p situation] (as-sensed h)]
-                        [(if place (number-of plan situation) nowhere) (/ (* (double weight) (double p)) all)]))))))
+  (let [believed (filter (comp pos? double :weight) believed)
+        all (sum (map :weight believed))
+        elsewhere (if (some :place believed) unseen nowhere)]
+    (vec (sort (added (for [{:keys [place weight] :as h} believed [p situation] (as-sensed h)]
+                        [(if place (number-of plan situation) elsewhere) (/ (* (double weight) (double p)) all)]))))))
 
 (defn- onward
   "Where the answers to all signals lead, [[weight to] ..], by how much that counts
@@ -487,8 +508,9 @@
   whether from one on all is told, `:settled?`."
   [{:keys [budget opts] :as plan} belief]
   (let [places (fn [answer] (remove (comp #{nowhere unseen} second) (as-told answer)))
-        rows (grown (dissoc (into {} belief) nowhere) #(row plan %) #(onward plan places %) budget)]
-    (assoc plan :rows (assoc rows nowhere (row plan nowhere))
+        plan (assoc plan :rows {nowhere (row plan nowhere)})
+        rows (merge (:rows plan) (grown (dissoc (into {} belief) nowhere unseen) #(row plan %) #(onward plan places %) budget))]
+    (assoc plan :rows rows
            :settled? (case (:by opts)
                        :sweep (constantly true)
                        :search #{nowhere unseen}
@@ -513,13 +535,16 @@
   `frames/place-belief`. What it gives has the shape of `efe/rollout`, and tells how
   much of all that may come was not looked at, `:left-out`, at the most, whatever the
   agent does. If that is nothing the scores are exact and it is `:complete?`, but for
-  the `:tolerance` if it looks ahead for ever.
+  the `:tolerance` if it looks ahead for ever. A share of the belief that has no
+  `:place`, next to others that do, was not looked at either.
 
   The options are those of `efe/rollout`: `:preferences`, a vector or {modality
   vector}, `:gamma`, `:beta`, the weights, `:costs` and `:intrinsic-bonus`, that count
   on every step, durations, and what counts for the first step only, `:root-costs`
   and `:root-action-durations`. What is given for each signal goes by the signal.
-  Besides there are
+  A `:preferences-fn`, and those of the `:modality-preferences-fns`, are asked once at
+  the start, with `place-belief` as the `:state-belief`. What they tell holds for the
+  whole look-ahead, and is given back as the `:preferences`. Besides there are
 
     :budget   {:nodes :beam :steps}, how many situations are asked for and how many
               beliefs are weighed, how many situations a belief tells apart, and how
@@ -527,16 +552,19 @@
               it as well.
     :certain  how sure the agent has to be of its situation to count as knowing it.
     :step     what tells what comes of a signal, `frames/generative-step` if not given.
-              A signal without any hypotheses can not be given there. A hypothesis may
-              tell the outcomes with `:outcome-dist` {modality {outcome p}}, and what is
-              left to learn of them with `:parameter-novelty` {modality nats}, and the
-              answer with `:transition-novelty` what is left to learn of where it leads.
+              It is asked for what comes next with the `:place`, `:reading`, `:features`
+              and `:overlay` of what it gave. A signal without any hypotheses can not be
+              given there. A hypothesis, also the one without a place, may tell the
+              outcomes with `:outcome-dist` {modality {outcome p}}. Those not named there
+              are as likely as each other. `:parameter-novelty` {modality nats} tells what
+              is left to learn of them, and `:transition-novelty` nats, in the answer, what
+              is left to learn of where the signal leads.
     :by       :sweep, as if the agent always knew its situation, or :search, on beliefs
               only. That is for comparing the two ways to work it out."
   [state place-belief signals {:keys [step] :or {step frames/generative-step} :as opts}]
-  (let [{:keys [budget gamma temperature] :as opts} (prepared opts)
-        signals (checked :signals (vec (distinct signals)) seq)
+  (let [signals (checked :signals (vec (distinct signals)) seq)
         place-belief (checked :place-belief place-belief #(pos? (sum (map :weight %))))
+        {:keys [budget gamma temperature] :as opts} (prepared opts place-belief)
         plan (planned state place-belief signals step opts)
         belief (as-now plan)
         {:keys [rows beliefs now] :as plan} (-> plan (with-table belief) (with-beliefs belief))
