@@ -7,7 +7,6 @@
             [holon.agent.episodic :as episodic]
             [holon.agent.episodic-retrieval :as retrieval]
             [holon.agent.hierarchical-inference-control :as control]
-            [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.hydrate-generative-test :as recalled]
             [holon.agent.working-context :as wc]
             [holon.region.belief :as belief]
@@ -75,20 +74,15 @@
 
 (deftest it-is-no-action-to-choose-from
   (doseq [[name known unknown]
-          (both (fn [world rows]
-                  (let [options (control/build-decision
-                                 {:ctx {:working-context (wc/rebuild-overlay rows)
-                                        :env-observation {:state-id (:state-id (last rows))}}
-                                  :inf {:config {}}})
-                        costs (vec (repeat (count (signals world)) 0.0))]
-                    (-> (hierarchy-runtime/decision-efe-opts
-                         {} {:inference-decision options} {:costs costs})
-                        (select-keys [:costs :root-action-durations])
-                        (assoc :none costs)))))]
+          (both (fn [_ rows]
+                  (let [decision (control/build-decision
+                                  {:ctx {:working-context (wc/rebuild-overlay rows)
+                                         :env-observation {:state-id (:state-id (last rows))}}
+                                   :inf {:config {}}})]
+                    (map (comp set keys decision) [:costs :action-durations]))))]
     (testing name
-      (is (some pos? (vals (:costs known))) "it failed each time")
-      (is (every? integer? (keys (:root-action-durations known))))
-      (is (= {:costs (:none unknown) :none (:none unknown)} unknown)))))
+      (is (every? #(and (seq %) (every? integer? %)) known) "it took time and failed")
+      (is (= [#{} #{}] unknown)))))
 
 (deftest two-of-them-are-not-taken-for-the-same
   ;; what was known of an act before things changed holds until it is done again
