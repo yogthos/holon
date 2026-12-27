@@ -68,6 +68,21 @@
         (is (open? (taken-for after)) "nor by what is the same in both")
         (is (< 0.9 (nth (taken-for told) truth)) "until it was in both at the places behind it")))))
 
+(deftest a-place-is-called-as-in-the-reading-that-is-asked
+  ;; what a visit was says where the agent was then, so another reading may call that place something else
+  (doseq [name (keys twins)]
+    (testing name
+      (let [{:keys [after known]} (story name 0 {}) belief (filter :place (frames/place-belief after)) moments (range (count (:log after))) disputed (+ (count (:log known)) (count (:on (twins name))))
+            called (fn [{:keys [reading]}] (mapv #(frames/place-ref after reading %) moments)) names (map called belief)]
+        (is (< 1 (count (distinct (map #(nth % disputed) names)))) "it was in one frame or in the other")
+        (is (= (first names) (mapv #(frames/place-ref after %) moments)) "without a reading it is the likeliest one")
+        (doseq [[{:keys [reading place]} names] (map vector belief names)]
+          (is (= place (frames/place-ref after reading place) (peek names)) "it is there by its own name")
+          (is (= (keep (fn [{:keys [moment to]}] (when-not (= to (nth names moment)) moment)) (frames/steps after reading (rest moments))) []))
+          (is (= names (mapv #(frames/place-ref after reading %) names)) "and a name stays what it is")
+          (is (= names (mapv #(frames/place-ref (frames/in-thought after) reading %) moments))))
+        (is (thrown? Exception (frames/place-ref (:known (story name 0 {})) (:reading (first belief)) 0)) "a reading is of one moment")))))
+
 (deftest what-was-found-is-expected-in-either-frame
   (doseq [name (keys twins)]
     (testing name

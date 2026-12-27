@@ -1399,23 +1399,8 @@
   (let [[moment way] (let [cell (if (vector? name) (peek name) name)] (if (vector? cell) cell [cell []])) [frame at] (at-moment state guess moment)]
     (when-let [to (when frame (reduce (fn [at signal] (or (topology/leads (rules-of state frame) at signal) (reduced nil))) at way))] [frame to])))
 
-(defn place-ref
-  "What a place is called now, that is told by any moment there or by an earlier name:
-  [frame place]. nil if it is not known any more."
-  [{:keys [guesses] :as state} name]
-  (let [{:keys [first-at] :as state} (asking state) guess (first guesses)]
-    (when-let [place (named state guess name)] (name-of state guess (first-at (when guess 0)) place (when (vector? name) (peek name))))))
-
-(defn explanations
-  "The ways to explain what was sensed, the likeliest first, [{:own :ties :weight :asked} ..]: which
-  senses tell of the agent itself, its `:own`, and which places have to do with each other, `:ties`
-  #{[kind signal place there] ..}. The signal at the one place `:does` something at the other, or it
-  `:asks` for what is there. How likely each is adds up to one. One that is not followed any more is
-  as likely as it was at the moment when it was `:asked` last."
-  [{:keys [log] :as state}]
-  (let [states (into {} (map (juxt like identity)) (reverse (sort-by in-all (by-each state)))) asked (ways-asked state) kind (fn [[own ties]] [own ties])]
-    (vec (sort-by (comp - :weight) (for [[[own ties :as is] all] (group-by (comp kind key) (how-likely state)) :let [called (partial place-ref (get states is state))]]
-                                     {:own own :ties (into #{} (map (fn [[kind given there]] [kind (first (log (inc (long given)))) (called given) (called there)])) ties) :weight (reduce + (map val all)) :asked (reduce max (map (comp second asked key) all))})))))
+(defn- name-now "What a place that has a name (`named`) is called by a guess, `first-at` being when the agent was where first." [state guess first-at name]
+  (when-let [place (named state guess name)] (name-of state guess first-at place (when (vector? name) (peek name)))))
 
 ;; ------------------------------------------------------- what signals do, as rules
 
@@ -1442,6 +1427,33 @@
   [state]
   (assoc state :thought (as-asked state)))
 
+(defn- guess-of
+  "What a `:reading` of the `place-belief` is by now: [state guess k], the state by its way to explain
+  what was sensed, and which of the guesses there."
+  [{:keys [log] :as state} [moment k by :as reading]]
+  (let [asked (get (as-asked state) by) guess (get-in asked [:guesses k])]
+    (when-not (and guess (= moment (dec (count log)))) (throw (ex-info "This reading is of another moment" {:reading reading :now (dec (count log))})))
+    [asked guess k]))
+
+(defn place-ref
+  "What a place is called now, that is told by any moment there or by an earlier name:
+  [frame place]. nil if it is not known any more. By another `reading` of the `place-belief` the
+  agent may have been elsewhere at that moment, so it may be called something else there. Without one
+  it is told by the likeliest."
+  ([{:keys [guesses] :as state} name] (let [{:keys [first-at] :as state} (asking state) guess (first guesses)] (name-now state guess (first-at (when guess 0)) name)))
+  ([state reading name] (let [[{:keys [first-at] :as state} guess k] (guess-of state reading)] (name-now state guess (first-at k) name))))
+
+(defn explanations
+  "The ways to explain what was sensed, the likeliest first, [{:own :ties :weight :asked} ..]: which
+  senses tell of the agent itself, its `:own`, and which places have to do with each other, `:ties`
+  #{[kind signal place there] ..}. The signal at the one place `:does` something at the other, or it
+  `:asks` for what is there. How likely each is adds up to one. One that is not followed any more is
+  as likely as it was at the moment when it was `:asked` last."
+  [{:keys [log] :as state}]
+  (let [states (into {} (map (juxt like identity)) (reverse (sort-by in-all (by-each state)))) asked (ways-asked state) kind (fn [[own ties]] [own ties])]
+    (vec (sort-by (comp - :weight) (for [[[own ties :as is] all] (group-by (comp kind key) (how-likely state)) :let [called (partial place-ref (get states is state))]]
+                                     {:own own :ties (into #{} (map (fn [[kind given there]] [kind (first (log (inc (long given)))) (called given) (called there)])) ties) :weight (reduce + (map val all)) :asked (reduce max (map (comp second asked key) all))})))))
+
 (defn- readings
   "All that may be the case as long as nothing is learned: each guess by each way to explain what
   was sensed, [{:reading :weight :state :guess :called} ..], the weights adding up to one. `:called`
@@ -1463,8 +1475,8 @@
   it what was `:given`, and `:signal` is what it is called in the frame where it came. Those
   moments of which nothing is filed are left out."
   [{:keys [log] :as state} reading moments]
-  (let [{:keys [state guess called]} (or (first (filter #(= reading (:reading %)) (readings state))) (throw (ex-info "This reading is of another moment" {:reading reading :now (dec (count log))})))
-        at (memoize #(some-> (at-moment state guess %) called)) entry #(get log %)]
+  (let [[{:keys [first-at] :as state} guess k] (guess-of state reading)
+        at (memoize #(some-> (at-moment state guess %) (as-> place (name-of state guess (first-at k) place nil)))) entry #(get log %)]
     (vec (for [moment moments :let [[signal _ shows] (entry moment) [_ _ shown] (entry (dec (long moment)))] :when (and shown shows)]
            {:moment moment :from (at (dec (long moment))) :shown shown :given signal :signal (topology/called (peek (piece-at state guess (dec (long moment)))) signal) :to (at moment) :shows shows}))))
 
