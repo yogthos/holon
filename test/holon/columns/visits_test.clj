@@ -8,7 +8,8 @@
             [holon.columns.generative-test :as generative-test]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
-            [holon.free-energy :as fe]))
+            [holon.free-energy :as fe]
+            [holon.rng :as rng]))
 
 ;; ---------------------------------------------------------------- two domains
 
@@ -107,26 +108,30 @@
 
 ;; ------------------------------------------------------------ it is as likely as it is
 
-(def ^:private small "Two short visits and one more, in each domain. Nothing is found out in them that would have made less of what came before." {"rooms" [@#'generative-test/house [[:c :a] [:d :c] [:a :c]]] "algebra" [@#'generative-test/numbers [[:next :next] [:before :before] [:before :before]]]})
+(def ^:private small "Two short visits and one more, in each domain." {"rooms" [@#'generative-test/house [[:c :c] [:d :a] [:c :c]]] "algebra" [@#'generative-test/numbers [[:next :next] [:before :before] [:before :before]]]})
+(def ^:private told-later "The same, and something is found out in them that would have made less of what came before." {"rooms" [@#'generative-test/house [[:c :a] [:d :c] [:a :c]]] "algebra" [@#'generative-test/numbers [[:next :other] [:next :before] [:other :next]]]})
 
 (defn- visits "Short visits to a world, each from where the last one ended." [[{:keys [from leads see]} walks]]
   (first (reduce (fn [[visits at] signals] (let [walk (reductions (fn [[_ at] signal] [signal (leads at signal)]) [nil at] signals)] [(conj visits (mapv (fn [[signal at]] [signal (walks/pattern (see at))]) walk)) (second (last walk))])) [[] from] walks)))
+
+(def ^:private in-hindsight "How surprising all was, by what is known of it now." @#'frames/in-hindsight)
 
 (defn- each-alone
   "How surprising visits are if each reading of each of them is all there is, `said` of those that
   are over, and all that is added up."
   [state said [visit & more]]
-  (let [[state nats] (on (merge state said) {:ways 0} [visit])]
+  (let [before (in-hindsight state) [state] (on (merge state said) {:ways 0} [visit]) nats (- (in-hindsight state) before)]
     (if (empty? more) nats
         (let [over (@#'frames/as-filed (@#'frames/doubted (merge state said))) now (:visit over) may-be (get-in over [:shares now 1])]
           (- nats (fe/log-sum-exp (for [[reading p] may-be] (- (+ p (each-alone state (-> said (assoc-in [:filed now] reading) (assoc-in [:against now] (dissoc may-be reading))) more))))))))))
 
 (deftest all-of-them-are-as-likely-together-as-each-alone
-  (doseq [[name world] small]
-    (testing name
-      (let [visits (visits world) begin (assoc frames/nothing :next-fit 1000000 :enough 64) [state all left-out all-asked?] (on begin {:ways :all} visits)]
-        (is (every? (comp zero? :hindsight) (@#'frames/by-each state)))
+  (doseq [[worlds later?] [[small false] [told-later true]] [name world] worlds]
+    (testing (str name (when later? ", and something is found out later"))
+      (let [visits (visits world) begin (assoc frames/nothing :next-fit 1000000 :enough 64) [state on-the-way left-out all-asked?] (on begin {:ways :all} visits) ways (@#'frames/by-each state) all (- (fe/log-sum-exp (map (comp - @#'frames/in-all) ways)))]
+        (is (= later? (boolean (some (comp pos? :hindsight) ways))))
         (is (< (abs (- all (each-alone begin {} visits))) 1.0e-6))
+        (when-not later? (is (< (abs (- all on-the-way)) 1.0e-6) "and so it was on the way"))
         (is (and (= 0 (:readings left-out)) all-asked?))))))
 
 (deftest what-a-visit-may-have-been-adds-up-to-one
@@ -162,3 +167,22 @@
         (doseq [{:keys [memory log moments]} ways]
           (is (= [(map pop (:log after)) over over]
                  [(map pop log) (count moments) (reduce + (for [{:keys [table size]} (vals (:frames memory)) :when (:met size) rows (vals table) outs (vals rows) [out n] outs :when (int? out)] n))])))))))
+
+;; ------------------------------------------------------------------------ what is filed
+
+(defn- wandered "Short visits to a world, where each begins somewhere it has been, [[signal place] ..]." [{:keys [from signals leads]} seed steps]
+  (let [r (rng/make-rng seed) pick (fn [all] (nth all (rng/next-int! r (count all))))]
+    (loop [walk []] (if (<= steps (count walk)) walk
+                        (recur (reduce (fn [walk _] (let [signal (pick signals)] (conj walk [signal (leads (peek (peek walk)) signal)]))) (conj walk [nil (if (empty? walk) from (peek (pick walk)))]) (range (+ 2 (rng/next-int! r 9)))))))))
+
+(deftest to-ask-again-where-it-belongs-never-makes-it-dearer
+  ;; whatever is asked, what is not asked and has to stay where it is counts as well
+  (doseq [[name [world seed]] {"rooms" [@#'generative-test/house 1] "algebra" [@#'generative-test/numbers 5]}]
+    (testing name
+      (let [settled @#'frames/settled cost @#'frames/all-surprise stands? #(= :stands (@#'frames/role %)) found (atom [])
+            watched (fn [asks level] (let [now (settled asks level) met (remove stands? (keys (:where level))) all (assoc asks :mine? (complement stands?))]
+                                       (when (some (:mine? asks) met) (swap! found conj [(boolean (some (or (:stays? asks) #{}) met)) (- (double (cost all now)) (double (cost all level)))])) now))]
+        (with-redefs [frames/settled watched]
+          (reduce (fn [state [signal at]] (:state (frames/observe-transition state {:signal signal :shows {:look (walks/pattern ((:see world) at))}} {}))) frames/nothing (wandered world seed 60)))
+        (is (= [false true] (sort (distinct (map first @found)))) "some had to stay, and some were free to go")
+        (is (= [] (take 5 (reverse (sort (filter #(< 1.0e-9 %) (map second @found)))))))))))

@@ -412,7 +412,8 @@
   it had not been filed, for their frames whether they are one, and how much what
   is alike is alike, which all others tell too. All is filed from nothing as well,
   and from each in a frame of its own: what was mixed up does not come apart one
-  by one. What `stays?` is not asked where it belongs. It counts as all others do."
+  by one. What `stays?` is not asked where it belongs. It counts as all others do. If all of
+  that is dearer, all stays as it was."
   [{:keys [mine? stays? rules] :or {stays? #{}} :as asks} level]
   (let [asks (update asks :cost memoize) others (telling (assoc asks :mine? (complement mine?)) level) learned (fn [level] (learned level [others (telling asks level)]))
         pieces (map (fn [[key [_ _ piece]]] [key piece]) (in-order (filter (fn [[key]] (and (mine? key) (not (stays? key)))) (:where level))))
@@ -421,7 +422,7 @@
         from (fn [level] (loop [level (learned level) n 0] (let [now (learned (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
         empty (reduce taken-out level (map first pieces))
         apart (joined asks (learned (reduce (fn [level [key piece]] (put-in level key :new nil piece (rules key))) empty pieces)))]
-    (second (reduce (fn [[best _ :as a] level] (let [cost (double (all-surprise asks level))] (if (< cost (- (double best) 1.0e-9)) [cost level] a))) [##Inf level] (map from [level empty apart])))))
+    (second (reduce (fn [[best _ :as a] level] (let [cost (double (all-surprise asks level))] (if (< cost (- (double best) 1.0e-9)) [cost level] a))) [(all-surprise asks level) level] (map from [level empty apart])))))
 
 ;; -------------------------------------------------------------------- guesses
 
