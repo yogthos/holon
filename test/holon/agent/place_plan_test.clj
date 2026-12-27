@@ -911,7 +911,8 @@
   ;; that itself, and where it shows at the gate it has not seen it, unless it stands there. Then
   ;; it has to go back first, which is 8. If what follows counts 0.95 that comes with the n-th step to
   ;;   1.6094379124 * (1 - 0.95^(n-1)) / 0.05 + 0.95^(n-1) * 0.2231435513 / 0.05
-  ;; Nothing is certain on a learned map, but that is worth less than one step more
+  ;; Nothing is certain on a learned map, but that is worth less than one step more.
+  ;; What shows at a third place is left to the tests above, to save time
   (let [in-steps {4 8.4172756914 5 9.6058498192 6 10.7349952407 8 12.8267371340 9 13.7948381897}]
     (doseq [[[_ seen :as name] {:keys [given there goal signals step] :as one}] @opened-elsewhere :when (not= "at a third place" seen)
             [begin on back? n] [["it is closed" 0 false 5] ["it is open" 1 false 4] ["it is closed, and it stands there" 0 true 8]]]
