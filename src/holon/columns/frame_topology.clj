@@ -130,6 +130,7 @@
 
 (defn renames? "Whether signals are called otherwise in the frame that something lies in." [by] (map? by))
 (defn called "What a signal is called in the frame that something lies in." [by signal] (if (map? by) (get (:signals by) signal signal) signal))
+(defn named? "Whether it is known what a signal is called there. If the others are called otherwise it may be anything." [by signal] (or (not (map? by)) (contains? (:signals by) signal)))
 (defn rules-in "The rules by which the places of something are called that lies in a frame." [known by] (if (map? by) (:source by) known))
 
 (defn- lies "Where a place lies: where the way to it leads from the origin, by the names of the frame that it lies in." [known {:keys [source origin signals]} place]

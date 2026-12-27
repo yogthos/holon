@@ -1473,13 +1473,14 @@
   "What came at some moments, as that is known now by a `:reading` of the `place-belief`, [{:moment
   :from :shown :given :signal :to :shows} ..]: from which place the signal led to which, what the
   place and the agent showed when it came, {sense look}, and what they showed then. The agent calls
-  it what was `:given`, and `:signal` is what it is called in the frame where it came. Those
-  moments of which nothing is filed are left out."
+  it what was `:given`, and `:signal` is what it is called in the frame where it came, `:unknown` if
+  others are called otherwise there and nothing tells of this one. Those moments of which nothing is
+  filed are left out."
   [{:keys [log] :as state} reading moments]
   (let [[{:keys [first-at] :as state} guess k] (guess-of state reading)
         at (memoize #(some-> (at-moment state guess %) (as-> place (name-of state guess (first-at k) place nil)))) entry #(get log %)]
     (vec (for [moment moments :let [[signal _ shows] (entry moment) [_ _ shown] (entry (dec (long moment)))] :when (and shown shows)]
-           {:moment moment :from (at (dec (long moment))) :shown shown :given signal :signal (topology/called (peek (piece-at state guess (dec (long moment)))) signal) :to (at moment) :shows shows}))))
+           {:moment moment :from (at (dec (long moment))) :shown shown :given signal :signal (let [by (peek (piece-at state guess (dec (long moment))))] (if (topology/named? by signal) (topology/called by signal) :unknown)) :to (at moment) :shows shows}))))
 
 (defn- rules-there
   "What the signals that are `asked?` for do at a place by a guess, as rules
