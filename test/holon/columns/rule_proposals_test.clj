@@ -208,7 +208,7 @@
 
 (defn- lived "A walk gone through once more if a frame may have these rules, by a few guesses." [state rulesets] (@#'frames/lived state (into [ruled/links-only] rulesets) true))
 (defn- once "A walk gone through once by links alone: by then it is known how much is in doubt." [walk]
-  (let [looks (distinct (map second walk))] (lived (assoc frames/nothing :most 16 :senses {:look {:looks (zipmap looks (map vector looks))}} :log (mapv (fn [[signal look]] [signal {:look look} {:look look} 0.0]) walk)) [])))
+  (let [looks (distinct (map second walk))] (lived (assoc frames/nothing :most 16 :senses {:look {:looks (zipmap looks (map vector looks))}} :log (mapv (fn [[signal look]] [signal {:look look} {:look look} nil 0.0]) walk)) [])))
 
 (deftest all-that-may-be-sensed-among-three-places-is-together-no-more-than-certain
   ;; each walk by links alone, or by rules that hold there if that takes less, with what it takes to say them: all of them, and each thing that they

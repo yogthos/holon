@@ -96,3 +96,27 @@
   ^double [counts ^double alpha ^long kinds]
   (- (double (reduce + 0.0 (map #(rising alpha (double %)) counts)))
      (rising (* alpha (double kinds)) (double (reduce + 0.0 counts)))))
+
+(defn- digamma ^double [^double x]
+  (loop [v x acc 0.0]
+    (if (< v 8.0)
+      (recur (+ v 1.0) (- acc (/ 1.0 v)))
+      (let [iv (/ 1.0 v)
+            iv2 (* iv iv)]
+        (+ acc (- (Math/log v) (* 0.5 iv) (* (/ 1.0 12.0) iv2))
+           (* (/ 1.0 120.0) iv2 iv2)
+           (- (* (/ 1.0 252.0) iv2 iv2 iv2)))))))
+
+(defn to-learn
+  "What one more draw is expected to teach of the rates, to who had seen so many of each, prior
+  included, and all of them more than none: `groups` of values with the same count, [[count how-many]
+  ..]. That is how uncertain the draw is, less how uncertain it would be to who knew the rates. So
+  what is left to chance teaches less and less."
+  ^double [groups]
+  (let [total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
+        psi-total (digamma (+ total 1.0))]
+    (max 0.0 (double (reduce (fn [acc [a n]]
+                               (let [a (double a) q (/ a total)]
+                                 (+ (double acc)
+                                    (* (double n) q (- (digamma (+ a 1.0)) psi-total (Math/log q))))))
+                             0.0 groups)))))

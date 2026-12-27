@@ -150,6 +150,52 @@
         (is (every? (comp seq :gone) followed) "something was")
         (is (every? #(<= 0.05 (unlikely %) (+ 1.0e-9 (:apart %))) followed))))))
 
+(defn- gone-through
+  "Goes through all once more by all ways that are followed. `lived` does that for one of them, given
+  how surprising it may be at most, and what it has made of it."
+  [state ways lived]
+  (@#'frames/by-ways (assoc state :ways ways :asked {:rules 0 :ties 0 :readings 0 :views 0})
+                     (fn [state most rivals] (map (partial lived most) (@#'frames/relived state most rivals)))))
+
+(deftest none-is-broken-off-if-all-are-followed
+  (doseq [name (keys twins)]
+    (testing name
+      (let [{:keys [in]} (story name 0 {}) limits (fn [ways] (let [all (atom [])] (count (@#'frames/by-each (gone-through in ways (fn [most now] (swap! all conj most) now)))) (remove nil? @all)))]
+        (is (some #(< % ##Inf) (limits 3)) "one that is far dearer than the best is not gone through to the end")
+        (is (seq (limits :all)))
+        (is (every? #(= ##Inf %) (limits :all)))))))
+
+(defn- parting "What the other one of two states takes the first visit for that they do not take for the same, [visit reading]." [held rival]
+  (first (keep-indexed (fn [visit [is other]] (when (not= is other) [visit other])) (map vector (@#'frames/taken held) (@#'frames/taken rival)))))
+
+(deftest what-was-broken-off-was-as-likely-as-it-was
+  ;; what a visit was taken for is too dear by what came later, and it is not gone through to the end. The others do not get its share
+  (doseq [name (keys twins)]
+    (testing name
+      (let [{:keys [after]} (story name 0 {}) taken @#'frames/taken [held rival] (@#'frames/by-each (gone-through after 3 (fn [_ now] now))) [visit reading] (parting held rival) share (Math/exp (- (get-in held [:shares visit 1 reading])))
+            now (gone-through after 3 (fn [_ now] (cond-> now (= (taken now) (taken rival)) (assoc :dear 1000.0))))]
+        (is (< 0.3 share 0.7) "it was as likely")
+        (is (not-any? #(= (taken rival) (taken %)) (@#'frames/by-each now)))
+        (is (= {reading (dec (count (:log after)))} (select-keys (get-in now [:gone visit]) [reading])) "that it is not so is known since now")
+        (is (<= (- (Math/log (- 1.0 share))) (+ 1.0e-9 (:apart now))) "and that it seemed to be has its price")))))
+
+(deftest what-was-broken-off-is-known-by-whom-it-was
+  ;; one more sense always shows the same, and as likely as not it tells of the agent. What the visits were is asked by either, and what is ruled out by one is not by the other
+  (doseq [[name world] small]
+    (testing name
+      (let [state (reduce (fn [state [signal sensed]] (:state (frames/observe-transition state {:signal signal :shows {:look sensed :hum []}} {:ways 8}))) (assoc frames/nothing :next-fit 1000000 :hints {:hum 0.5}) (apply concat (visits world)))
+            like @#'frames/like by-view (fn [state] (group-by like (sort-by @#'frames/in-all (@#'frames/by-each state)))) several (filter #(< 1 (count (val %))) (by-view (gone-through state 8 (fn [_ now] now))))]
+        (is (= #{#{} #{:hum}} (set (map ffirst several))))
+        ;; those that are not held are asked roughly, and what is likely then once more by more guesses, without a limit. It may take that to rule something out
+        (is (= #{true false} (set (for [[view [held rival]] several at-once? [true false]
+                                        :let [[visit reading] (parting held rival) once-more? (atom false)
+                                              now (gone-through state 8 (fn [limit now]
+                                                                          (when (and (= view (like now)) (nil? limit)) (reset! once-more? true))
+                                                                          (cond-> now (and (= view (like now)) (= reading (get-in now [:shares visit 0])) (or at-once? @once-more?)) (assoc :dear 1000.0))))]
+                                        :when (or at-once? @once-more?)]
+                                    (do (is (= (into {} (map (fn [other] [other #{(= view other)}])) (keys (by-view now))) (update-vals (by-view now) (fn [ways] (set (map #(contains? (get-in % [:gone visit]) reading) ways))))) (pr-str view at-once?))
+                                        (or at-once? (= view (like state))))))))))))
+
 ;; ------------------------------------------------------------------------- what is told
 
 (deftest what-is-not-followed-is-told

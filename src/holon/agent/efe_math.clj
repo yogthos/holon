@@ -72,44 +72,14 @@
                       {:error :invalid-efe-input :action action :cost c})))
     c))
 
-(defn- digamma ^double [^double x]
-  (loop [v x acc 0.0]
-    (if (< v 8.0)
-      (recur (+ v 1.0) (- acc (/ 1.0 v)))
-      (let [iv (/ 1.0 v)
-            iv2 (* iv iv)]
-        (+ acc (- (Math/log v) (* 0.5 iv) (* (/ 1.0 12.0) iv2))
-           (* (/ 1.0 120.0) iv2 iv2)
-           (- (* (/ 1.0 252.0) iv2 iv2 iv2)))))))
-
 (defn- dirichlet-row-alphas [model action state]
   (belief/outcome-row-alphas model action state))
-
-(defn- grouped-novelty
-  "`dirichlet-novelty` of parameters given as [value how-many]."
-  ^double [groups]
-  (let [total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
-        psi-total (digamma (+ total 1.0))]
-    (max 0.0 (double (reduce (fn [acc [a n]]
-                               (let [a (double a) q (/ a total)]
-                                 (+ (double acc)
-                                    (* (double n) q (- (digamma (+ a 1.0)) psi-total (Math/log q))))))
-                             0.0 groups)))))
 
 (defn dirichlet-novelty
   "What one more draw is expected to teach about a Dirichlet row with these
   concentrations, all of them positive."
   [alphas]
-  (let [total (reduce + 0.0 alphas)
-        q (mapv #(/ (double %) total) alphas)
-        h (fe/entropy q)
-        psi-total (digamma (+ total 1.0))
-        e-term (reduce + 0.0
-                       (for [o (range (count q))
-                             :let [qo (double (nth q o))
-                                   ao (double (nth alphas o))]]
-                         (* qo (- (digamma (+ ao 1.0)) psi-total))))]
-    (max 0.0 (+ h e-term))))
+  (fe/to-learn (mapv #(vector % 1) alphas)))
 
 (defn dirichlet-row-novelty
   "Expected parameter information gain about one outcome Dirichlet row from
@@ -120,14 +90,14 @@
 (defn transition-dirichlet-row-novelty
   "Expected parameter information gain for one transition Dirichlet row."
   ^double [model action state]
-  (grouped-novelty (belief/transition-alphas model action state)))
+  (fe/to-learn (belief/transition-alphas model action state)))
 
 (defn transition-table
   "Rows and novelty of all transitions, as [action][state]."
   [model]
   (let [table (belief/transition-table model)]
     {:transition-rows (mapv #(mapv :row %) table)
-     :transition-novelty (mapv (fn [rows] (mapv #(grouped-novelty (:alphas %)) rows)) table)}))
+     :transition-novelty (mapv (fn [rows] (mapv #(fe/to-learn (:alphas %)) rows)) table)}))
 
 (defn modality-dirichlet-row-novelty
   "Expected parameter information gain for one modality Dirichlet row."
