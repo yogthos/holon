@@ -314,7 +314,7 @@
 
 (defn- updated-node [{:keys [model node bits q opts]}]
   (let [cap (double (:max-effective-count opts))
-        kept (- 1.0 (* (double q) (- 1.0 (double (:forget opts)))))
+        kept (im/visit-decay q (:forget opts))
         n0 (+ (* kept (double (:n node))) (double q))
         counts0 (updated-counts node bits q kept)
         scale (if (> n0 cap) (/ cap n0) 1.0)

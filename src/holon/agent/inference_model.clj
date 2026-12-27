@@ -268,22 +268,24 @@
                    {} counts))
       counts)))
 
-(defn- discount-parent-row [counts parent forgetting]
-  (reduce-kv (fn [m [p c] v]
-               (if (= p parent)
-                 (assoc m [p c] (* (double forgetting) (double v)))
-                 m))
-             {} counts))
+(defn visit-decay
+  "The part of what was counted before that is left after a visit of `weight`,
+  which is how much the visit adds to the counts. A full visit discounts by
+  `forget`, and one that is next to nothing takes next to nothing, so evidence
+  fades with visits and not with time."
+  ^double [weight forget]
+  (max 0.0 (- 1.0 (* (double weight) (- 1.0 (double forget))))))
 
 (defn- update-edge-counts
   [old joint {:keys [innovation prune max-effective-count forgetting]}]
-  (let [parents (distinct
-                 (for [[p row] (map-indexed vector joint)
-                       :when (pos? (reduce + 0.0 (map double row)))]
-                   p))
-        old (reduce (fn [m p]
-                      (merge m (discount-parent-row m p forgetting)))
-                    old parents)
+  (let [responsibility (mapv #(reduce + 0.0 (map double %)) joint)
+        parents (filter #(pos? (double (nth responsibility %)))
+                        (range (count joint)))
+        kept (mapv #(visit-decay (* (double innovation) (double %)) forgetting)
+                   responsibility)
+        old (reduce-kv (fn [m [p _ :as k] v]
+                         (assoc m k (* (double (nth kept p)) (double v))))
+                       {} old)
         added (add-joint-counts old joint innovation)]
     (prune-counts
      (reduce (fn [m p]
@@ -305,9 +307,10 @@
 
 (defn update-coupling-counts
   "Update sparse Dirichlet coupling counts N_l(p,c) from pairwise posteriors:
-  visited parent rows decay by :forgetting before adding innovation_l*q_l(c,p).
-  Rescale only parent rows whose total exceeds :max-effective-count, then prune
-  entries <= prune. Unvisited parent rows are unchanged."
+  a visit of w_p = innovation_l*q_{l+1}(p) keeps the part 1-w_p*(1-:forgetting)
+  of the row of parent p and adds innovation_l*q_l(c,p). Rescale only visited
+  parent rows whose total exceeds :max-effective-count, then prune entries
+  <= prune. Unvisited parent rows are unchanged."
   ([model result] (update-coupling-counts model result nil))
   ([model result opts]
    (let [params (coupling-params model opts)

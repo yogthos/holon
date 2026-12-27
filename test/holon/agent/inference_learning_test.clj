@@ -1,5 +1,6 @@
 (ns holon.agent.inference-learning-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.emission :as em]
             [holon.agent.hierarchy-consolidation :as hcons]
             [holon.agent.hierarchical-inference-model :as him]
             [holon.agent.inference :as inf]
@@ -79,7 +80,9 @@
     (is (approx? 3.0 (get c [1 0] 0.0) 1e-10)
         "unvisited parent row is unchanged")
     (is (approx? 5.0 (get c [1 1] 0.0) 1e-10)))
-  (testing "partial responsibility accumulates evidence without decay"
+  (testing "partial responsibility scales parent decay"
+    ;; responsibility 1/2 with innovation 1/2 is a visit of 1/4, which keeps
+    ;; 1 - 1/4 (1 - 0.9) = 0.975 of the row and adds 1/4: 0.975 * 4 + 0.25 = 4.15
     (let [m (inf/make-model
              {:sizes [2 2]
               :G [[[0.5 0.5] [0.5 0.5]]]
@@ -90,8 +93,75 @@
                     (inf/update-coupling-counts
                      m r {:forgetting 0.9 :innovation 0.5
                           :prune 1e-12})))]
-      (is (approx? 3.85 (get c [0 0] 0.0) 1e-10))
+      (is (approx? 4.15 (get c [0 0] 0.0) 1e-10))
       (is (approx? 4.0 (get c [1 0] 0.0) 1e-10)))))
+
+(deftest a-visit-discounts-coupling-as-it-does-looks
+  ;; with forget 0.9 a visit of w keeps 1 - w (1 - 0.9) and adds w
+  ;;   w = 1     0.9   * 0    + 1    = 1
+  ;;   w = 1/2   0.95  * 1    + 0.5  = 1.45
+  ;;   w = 1/4   0.975 * 1.45 + 0.25 = 1.66375
+  (let [visits [1.0 0.5 0.25]
+        coupled (fn [m w]
+                  (inf/update-coupling-counts m {:joints [[[w 0.0]]]}
+                                              {:forgetting 0.9}))
+        seen (fn [m w] (em/update m [0] {:s w}))]
+    (doseq [[label totals]
+            {"coupling" (map #(get-in % [:coupling-counts 0 [0 0]])
+                             (reductions coupled
+                                         (inf/make-model {:sizes [2 1]
+                                                          :G [[[0.5 0.5]]]})
+                                         visits))
+             "looks" (map #(:n (em/state-node % :s))
+                          (reductions seen (em/make-model {:width 8 :forget 0.9})
+                                      visits))}]
+      (is (every? true? (map #(approx? %1 %2 1e-12)
+                             [1.0 1.45 1.66375] (rest totals)))
+          (str label " " (vec totals)))))
+  (testing "one that weighs more than 1 leaves nothing of what was there"
+    ;; 1 - 3 (1 - 1/2) is below 0, and counts are not
+    (let [m (inf/make-model {:sizes [2 1] :G [[[0.5 0.5]]]
+                             :coupling-counts [{[0 0] 4.0 [0 1] 1.0}]})]
+      (is (= [{[0 0] 3.0}]
+             (:coupling-counts
+              (inf/update-coupling-counts m {:joints [[[1.0 0.0]]]}
+                                          {:forgetting 0.5 :innovation 3.0})))))))
+
+(deftest a-basin-keeps-what-was-learned-of-it-while-the-agent-is-elsewhere
+  ;; Basin 0 has the rooms 0 and 1, basin 1 the rooms 2 and 3. The agent spends
+  ;; 40 ticks in the first two and then 200 in the others.
+  (let [made (learn/make-learner
+              {:model (inf/make-model
+                       {:sizes [4 2]
+                        :G [[[0.45 0.45 0.05 0.05] [0.05 0.05 0.45 0.45]]]
+                        :coupling-counts [{[0 0] 5.0 [0 1] 5.0
+                                           [1 2] 5.0 [1 3] 5.0}]})})
+        walk (fn [basin-psi]
+               (let [psi (fn [room]
+                           [(mapv #(if (= room %) 0.0 -6.0) (range 4))
+                            (basin-psi (quot room 2))])
+                     stay (fn [learner ticks rooms]
+                            (reduce #(:learner (learn/observe-step
+                                                %1 {:log-psi (psi %2)}))
+                                    learner (take ticks (cycle rooms))))
+                     row (fn [learner]
+                           (mapv #(get-in learner [:model :coupling-counts 0 [0 %]]
+                                          0.0)
+                                 (range 4)))
+                     here (stay made 40 [0 1])]
+                 [(row here) (row (stay here 200 [2 3]))]))]
+    (testing "where the basin is known, its row is next to never visited"
+      ;; Its posterior stays below 0.002 then and dwelling counts 1/4, so 200
+      ;; ticks make less than a tenth of a visit. That keeps more than
+      ;; 1 - 0.1 (1 - 0.99) = 0.999.
+      (let [[before after] (walk #(assoc [-4.0 -4.0] % 0.0))]
+        (doseq [room [0 1]]
+          (is (< (* 0.99 (before room)) (after room) (* 1.01 (before room)))
+              (str "room " room ": " (before room) " then " (after room))))))
+    (testing "where it is only told by the room, its rooms are still its own"
+      (let [[_ after] (walk (constantly [0.0 0.0]))]
+        (is (< (reduce max (drop 2 after)) (reduce min (take 2 after)))
+            (pr-str after))))))
 
 (deftest coupling-rows-rescale-only-above-effective-count-cap
   (let [m (inf/make-model
@@ -163,10 +233,14 @@
         r1 (inf/tree-bp (:model (:learner s1)) psi)
         c2 (first (get-in s2 [:model :coupling-counts]))
         j1 (first (:joints r1))
+        kept (mapv (fn [row]
+                     (- 1.0 (* 0.25 (reduce + 0.0 (map double row)) 0.1)))
+                   j1)
         expected2 (reduce (fn [m [p row]]
                             (reduce (fn [m2 [c q]]
                                       (let [k [p c]]
-                                        (assoc m2 k (+ (* 0.9 (double (get m2 k 0.0)))
+                                        (assoc m2 k (+ (* (nth kept p)
+                                                          (double (get m2 k 0.0)))
                                                        (* 0.25 (double q))))))
                                     m (map-indexed vector row)))
                           c1
