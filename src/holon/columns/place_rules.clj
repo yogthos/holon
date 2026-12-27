@@ -216,11 +216,11 @@
 
 (defn- in-one [by-had hads] (reduce (fn [sum had] (merge-with + sum (get by-had had))) {} hads))
 
-(defn- all-cost
-  "How surprising it is that `known` came of a signal and then `outs`, both {had outs}, for what
-  the agent `hads`."
-  ^double [{:keys [its-own] :as state} level known outs base hads]
-  (depending state level (fn [hads] (let [before (in-one known hads)] (+ (run-cost level nil before base) (run-cost level before (in-one outs hads) base)))) (set its-own) together-at-most hads))
+(defn- in-part "How surprising it is that `known` came of a signal and then `outs`, both {had outs}, by what the agent `hads`, if that makes no difference." [level known outs base]
+  (fn [hads] (let [before (in-one known hads)] (+ (run-cost level nil before base) (run-cost level before (in-one outs hads) base)))))
+
+(defn- all-cost "The same in whichever way it depends on what the agent `hads`." ^double [{:keys [its-own] :as state} level known outs base hads]
+  (depending state level (in-part level known outs base) (set its-own) together-at-most hads))
 
 (defn guarded-cost
   "How surprising the outcomes of rows that go together are after `known`, both {had outs}.
@@ -241,36 +241,43 @@
     (assoc level :guarded (reduce + (map * guards (fe/belief tells))))))
 
 (defn told-apart
-  "What came of a signal by each way in which it may depend on what the agent had, [[how-likely
-  guard outs] ..]. A guard is {sense #{look ..}}: each of these senses had one of these looks. Of
-  those that hold for what the agent had one is right. Of what it never had when the signal came
-  no guard tells."
-  [{:keys [its-own] :as state} level by-had base]
+  "What was `known` to come of a signal and what came of it since, `outs`, both {had outs}, by
+  each way in which it may depend on what the agent had, [[how-likely guard known outs] ..]. A
+  guard is {sense #{look ..}}: each of these senses had one of these looks. Of those that hold
+  for what the agent had one is right. Of what it never had when the signal came no guard tells."
+  [{:keys [its-own] :as state} level known outs base]
   (letfn [(apart [by left hads]
-            (if (alike? by left hads) [[1.0 {} (in-one by-had hads)]]
-                (let [ways (each-way state level #(run-cost level nil (in-one by-had %) base) by left hads)]
-                  (for [[odds [_ sense parts]] (map vector (fe/belief (map (comp - first) ways)) ways) part parts [p guard outs] (if sense (apart (disj by sense) (dec (long left)) part) [[1.0 {} (in-one by-had part)]])]
-                    [(* (double odds) (double p)) (if (= (count part) (count hads)) guard (assoc guard sense (into #{} (map #(get % sense)) part))) outs]))))]
+            (if (alike? by left hads) [[1.0 {} hads]]
+                (let [ways (each-way state level (in-part level known outs base) by left hads)]
+                  (for [[odds [_ sense parts]] (map vector (fe/belief (map (comp - first) ways)) ways) part parts [p guard within] (if sense (apart (disj by sense) (dec (long left)) part) [[1.0 {} part]])]
+                    [(* (double odds) (double p)) (if (= (count part) (count hads)) guard (assoc guard sense (into #{} (map #(get % sense)) part))) within]))))]
     ;; the same may be told apart in more than one order
-    (for [[[guard outs] ways] (group-by (juxt second peek) (apart (set its-own) together-at-most (keys by-had)))] [(double (reduce + (map first ways))) guard outs])))
+    (for [[[guard hads] ways] (group-by (fn [[_ guard hads]] [guard (set hads)]) (apart (set its-own) together-at-most (distinct (concat (keys known) (keys outs)))))]
+      [(double (reduce + (map first ways))) guard (in-one known hads) (in-one outs hads)])))
 
-(defn as-rules
-  "The `rows` of a place read as rules, which are kept nowhere: what signals change there, [{:signal
-  :guard :effects :weight} ..], and which ways they open, with `:to`, the outcome, instead of effects. A
-  `:guard` tells what has to be shown when the signal comes, {:shows {sense #{look ..}} :agent
-  {sense #{look ..}}}, any of the looks by all of the senses. An effect takes what its `:target`
-  shows from `:before` to `:after`, and what no effect tells of stays. The `:weight` is how likely
-  it is that this is what the signal does then. `to` tells how likely a way leads to a place."
-  [state level to rows]
-  (for [[[look signal :as row] by-had] (by-had rows) :let [other? #(not= :same (kind row %))] :when (and look (not (contains? #{nil ::first ::left} signal)) (some other? (mapcat keys (vals by-had))))
-        :let [base (if (some #(contains? % :out) (vals by-had)) #(anywhere state row %) #(usually state to row %)) [at sense was] (if (of-agent? row) look [look]) before (senses/shown state at)]
-        [p guard outs] (told-apart state level by-had base) out (keys outs) :when (other? out)]
-    (merge {:signal signal :weight (* (double p) (Math/exp (- (run-cost level outs {out 1} base))))
-            :guard (cond-> {:shows (update-vals before hash-set)} sense (assoc :agent {sense #{was}}) (seq guard) (update :agent merge guard))}
-           (cond (gone? out) {:to out}
-                 sense {:effects [{:target :agent :before #{[sense was]} :after #{[sense out]}}]}
-                 :else (let [after (senses/shown state out) changed (filter #(not= (get before %) (get after %)) (keys before)) those (fn [shown] (into #{} (map #(vector % (get shown %))) changed))]
-                         {:effects [{:target :current-place :before (those before) :after (those after)}]})))))
+(defn- foretelling
+  "What comes of a signal next, in parts that add up to that: [[guard out how-likely] ..], each
+  that what came before comes again, if it depends on what this guard tells and that holds. What
+  is missing to one is what never came. How likely a part is, is a delay."
+  [state level known outs base]
+  (for [[p guard known outs] (told-apart state level known outs base) :let [so-far (delay (run-cost level known outs base))] out (into (set (keys known)) (keys outs))]
+    [guard out (delay (* (double p) (Math/exp (- (double @so-far) (run-cost level known (update outs out (fnil inc 0)) base)))))]))
+
+(defn as-rule
+  "That an outcome comes of a row, if what the agent had is as the guard asks, {sense #{look ..}},
+  read as a rule: which signal it is, and that it changes something, {:signal :guard :effects}, or
+  opens a way, with `:to`, the outcome, instead of effects. Its `:guard` tells what has to be shown
+  when the signal comes, {:shows {sense #{look ..}} :agent {sense #{look ..}}}, any of the looks by
+  all of the senses. An effect takes what its `:target` shows from `:before` to `:after`, and what
+  no effect tells of stays. nil if nothing changes."
+  [state [look signal :as row] guard out]
+  (when-not (= :same (kind row out))
+    (let [[at sense was] (if (of-agent? row) look [look]) before (senses/shown state at)]
+      (merge {:signal signal :guard (cond-> {:shows (update-vals before hash-set)} sense (assoc :agent {sense #{was}}) (seq guard) (update :agent merge guard))}
+             (cond (gone? out) {:to out}
+                   sense {:effects [{:target :agent :before #{[sense was]} :after #{[sense out]}}]}
+                   :else (let [after (senses/shown state out) changed (filter #(not= (get before %) (get after %)) (keys before)) those (fn [shown] (into #{} (map #(vector % (get shown %))) changed))]
+                           {:effects [{:target :current-place :before (those before) :after (those after)}]}))))))
 
 (defn holds?
   "Whether a guard holds where a place and the agent show this, {sense look}. `:unknown` if it
@@ -324,3 +331,48 @@
   ^double [state level to other known rows]
   (let [[as-known led] (row-costs state level to known) by-row (together state rows) else (+ (double (other (plain rows))) (of-all led by-row))]
     (if known (either (:alike level) (of-all as-known by-row) else) else)))
+
+(defn- share "How much of what is told by `either` is told as it is known." ^double [^double alike as-told other] (/ 1.0 (inc (* (/ (- 1.0 alike) alike) (Math/exp (- (double as-told) (double other)))))))
+(defn- both "What holds if two guards do, nil if they never do together." [a b] (let [guard (merge-with #(into #{} (filter %1) %2) a b)] (when (every? seq (vals guard)) guard)))
+
+(defn- as-known-here
+  "How much of what is told of a place is told as it is `known` of it, and not by what stands there (`place-cost`)."
+  [state level to other known rows]
+  (if-not known 0.0
+          (let [[as-known led] (row-costs state level to (together state known)) by-row (together state rows)]
+            (share (:alike level) (of-all as-known by-row) (+ (double (other (plain rows))) (of-all led by-row))))))
+
+(defn- by-what-stands
+  "What may stand at a place and tell what comes of a signal there, [[how-much of known] ..]: the
+  frames that know of it, and nil for something new that knows nothing. `here`, a delay, is what is
+  told by the place itself, and `outs` came of it so far."
+  [state level here standing row outs base]
+  (let [cost (fn [known] (guarded-cost state level known outs base)) share-of (memoize (fn [known] (share (:alike level) (cost known) (cost nil))))
+        by-it (for [[odds id rows] standing :let [known (get rows row)] :when known] [(delay (* (- 1.0 (double @here)) (double @odds) (double (share-of known)))) id known])]
+    (conj by-it [(delay (- 1.0 (double @here) (double (reduce + 0.0 (map (comp deref first) by-it))))) nil nil])))
+
+(defn- led-on
+  "The parts of what comes of a signal that let the agent go, with where the ways lead. What
+  stands there does not tell that, the place does, by what came of them so far."
+  [state level to row outs parts]
+  (let [ways (into {} (remove (comp empty? val)) (update-vals outs (fn [outs] (into {} (filter (comp gone? key)) outs))))]
+    (for [[_ guard out p] parts :when (= :out out) [guard' out q] (foretelling state level nil ways #(way state to row %)) :let [guard (both guard guard')] :when guard]
+      [nil guard out (delay (* (double @p) (double @q)))])))
+
+(defn place-rules
+  "What the rows of a place foretell of each signal that is `asked?` for, read as rules, [{:signal
+  :guard :effects|:to :weight :of} ..]. As in `place-cost` it is as `:known` of the place, or by
+  what stands there, that is one of the frames that may, `:standing` [[odds id rows] ..], or
+  something new, `:other` telling the nats of that. `:of` is the frame that tells it, nil for what
+  is known by this place alone. The `:weight`, a delay, is how much of all that may come if the
+  guard holds is told by the rule. No two tell of the same, so together it is one at most, and the
+  rest is what never came."
+  [state level {:keys [to other standing known]} rows asked?]
+  (let [known-here (by-had known) now (by-had rows) plain-now (by-had (plain rows)) standing (map (fn [[odds id rows]] [odds id (by-had rows)]) standing) here (delay (as-known-here state level to other known rows))
+        part (fn [[how-much of known] outs base] (for [[guard out p] (foretelling state level known outs base)] [of guard out (delay (* (double @how-much) (double @p)))]))
+        parts (fn [row]
+                (let [outs (get now row) plain-outs (get plain-now row) base #(anywhere state row %) whatever-stands (mapcat #(part % plain-outs base) (by-what-stands state level here standing row plain-outs base))]
+                  (concat (when known (part [here nil (get known-here row)] outs #(usually state to row %))) (remove (fn [[_ _ out]] (= :out out)) whatever-stands) (led-on state level to row outs whatever-stands))))]
+    (for [[look signal :as row] (distinct (mapcat keys (list* known-here now (map peek standing)))) :when (and look (not (contains? #{nil ::first ::left} signal)) (asked? signal))
+          [of guard out p] (parts row) :let [rule (as-rule state row guard out)] :when rule]
+      (assoc rule :weight p :of of))))

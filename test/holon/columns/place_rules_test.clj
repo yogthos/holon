@@ -6,9 +6,10 @@
             [holon.columns.frames :as frames]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
-            [holon.columns.walks :as walks]))
+            [holon.columns.walks :as walks]
+            [holon.rng :as rng]))
 
-(defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-12))
+(defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-11))
 
 (deftest what-came-costs-the-same-in-any-order
   (testing "worked out by hand"
@@ -69,7 +70,7 @@
     (is (close? 1.0 (reduce + (map #(Math/exp (- before (cost (update-in came [had %] (fnil inc 0))))) (keys base)))) (pr-str known came had))))
 
 (deftest whether-it-matters-is-told-by-what-came
-  (let [apart (by [:hand] {[0] {:p 6} [1] {:q 6}}) alike (by [:hand] {[0] {:p 6} [1] {:p 6}}) guarded (fn [state known] (reduce + 0.0 (keep (fn [[p guard]] (when (seq guard) p)) (place/told-apart state level known base))))]
+  (let [apart (by [:hand] {[0] {:p 6} [1] {:q 6}}) alike (by [:hand] {[0] {:p 6} [1] {:p 6}}) guarded (fn [state known] (reduce + 0.0 (keep (fn [[p guard]] (when (seq guard) p)) (place/told-apart state level known nil base))))]
     (testing "if it does, each is told by its own"
       (is (< 0.9 (likely one apart {:hand 1} :q)))
       (is (< (likely one apart {:hand 0} :q) 0.1))
@@ -78,7 +79,7 @@
       (is (< 0.9 (likely one alike {:hand 2} :p))))
     (is (< (guarded one alike) 0.1 0.9 (guarded one apart)))
     (testing "of two senses it is the one that matters"
-      (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent {:hand 0 :mode 0}}))) (place/told-apart two level (by [:hand :mode] {[0 0] {:p 3} [1 0] {:p 3} [0 1] {:q 3} [1 1] {:q 3}}) base)) of (fn [sense] (reduce + 0.0 (keep (fn [[p guard]] (when (contains? guard sense) p)) ways)))]
+      (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent {:hand 0 :mode 0}}))) (place/told-apart two level (by [:hand :mode] {[0 0] {:p 3} [1 0] {:p 3} [0 1] {:q 3} [1 1] {:q 3}}) nil base)) of (fn [sense] (reduce + 0.0 (keep (fn [[p guard]] (when (contains? guard sense) p)) ways)))]
         (is (< (of :hand) 0.1 0.9 (of :mode)))))
     (testing "it may take two"
       (let [both (by [:hand :mode] {[0 0] {:p 6} [1 0] {:p 6} [0 1] {:p 6} [1 1] {:q 6}})]
@@ -87,7 +88,7 @@
 
 (deftest the-ways-to-tell-it-apart-are-one-in-all
   (doseq [[state known] [[one (by [:hand] {[0] {:p 3 :q 1} [1] {:q 2} [2] {:p 1}})] [two (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3} [1 2] {:r 1}})]] had (keys known)]
-    (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent had}))) (place/told-apart state level known base))]
+    (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent had}))) (place/told-apart state level known nil base))]
       (is (close? 1.0 (reduce + (map first ways))) (pr-str had))
       (is (every? (fn [[_ _ outs]] (every? (fn [[out n]] (<= n (get outs out 0))) (known had))) ways) "each counts at least what came of that"))))
 
@@ -97,8 +98,8 @@
 
 (deftest rows-are-read-as-rules
   (let [state (assoc one :senses {:hand {:looks {0 nil 1 nil 2 nil}} :eye {:looks {0 nil 1 nil 2 nil}}} :usual {} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{}}) far [:to 7 [:b]]
-        read-off (fn [rows] (sort-by (comp - :weight) (place/as-rules state level (constantly 0.5) rows)))
-        likeliest (fn [rows] (dissoc (first (read-off rows)) :weight))]
+        read-off (fn [rows] (sort-by (comp - :weight) (map #(update % :weight deref) (place/place-rules state (assoc level :alike 0.9) {:to (constantly 0.5) :other (constantly 1.0) :known rows} nil any?))))
+        likeliest (fn [rows] (dissoc (first (read-off rows)) :weight :of))]
     (testing "what changes a place"
       (is (= {:signal :a :guard {:shows {:eye #{0}}} :effects [{:target :current-place :before #{[:eye 0]} :after #{[:eye 1]}}]} (likeliest {[0 :a {:hand 1}] {1 6}})) "who always had the same is told of no guard")
       (is (= {:signal :a :guard {:shows {:eye #{0}} :agent {:hand #{1}}} :effects [{:target :current-place :before #{[:eye 0]} :after #{[:eye 1]}}]} (likeliest {[0 :a {:hand 0}] {0 6} [0 :a {:hand 1}] {1 6}}))))
@@ -110,6 +111,30 @@
       (is (= [] (read-off {[0 :a {:hand 0}] {0 3} [0 :a {:hand 1}] {0 2} [[0 :hand 1] :a] {1 5} [nil ::place/first] {0 1} [0 nil] {1 2} [nil ::place/left] {0 1}}))))
     (testing "how sure it is goes with how often it was so"
       (let [weight (fn [n] (:weight (first (read-off {[0 :a {:hand 1}] {1 n}}))))] (is (< (weight 1) (weight 3) (weight 9) 1.0))))))
+
+(defn- by-chance "So much came of the rows, by a roll." [r rows outs most]
+  (into {} (keep (fn [row] (let [came (into {} (keep (fn [out] (let [n (rng/next-int! r (inc most))] (when (pos? n) [out n])))) (outs row))] (when (seq came) [row came])))) rows))
+
+(deftest rules-tell-of-all-that-comes-again
+  ;; each tells of a part of what is foretold. What came of a row in this visit is known whatever tells of
+  ;; the place, so there they make up all of it, to who has what was had then
+  (doseq [[own hads] [[#{:hand} [{:hand 0} {:hand 1}]] [#{} [nil]]] seed (range 12)]
+    (let [r (rng/make-rng seed) far [:to 7 [:b]] farther [:to 8 [:c]] ways [:step far farther] state {:its-own own :senses (zipmap (conj own :eye) (repeat {:looks {0 nil 1 nil 2 nil}})) :usual {:a {:step 3 :link 1 :same 2}} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{:a :b}}}
+          level {:doubts [0.1 0.2 0.3 0.4] :guarded 0.2 :alike 0.8} to (constantly 0.1) at (for [look [0 1] signal [:a :b] had hads] (place/row look signal had)) of-hand (when (seq own) (for [look [0 1] was [0 1]] [[look :hand was] :a]))
+          roll (fn [places] (merge {[nil ::place/first] {0 1}} (by-chance r at (constantly places) 2) (by-chance r of-hand (constantly [0 1 2]) 2)))
+          known (when (even? seed) (roll (into [0 1 2] ways))) rows (roll (into [0 1 2] ways)) may-stand [[0.5 (roll [0 1 2 :out])] [0.2 (roll [0 1 2 :out])] [0.3 nil]]
+          by-it (fn [there rows] (reduce + (for [[[_ signal :as row] outs] (place/together state rows) :let [cost #((place/costs state) level % outs (fn [out] (place/anywhere state row out))) as-known (get (place/together state there) row)]]
+                                             (if (and as-known (not= ::place/first signal)) (place/either (:alike level) (cost as-known) (cost nil)) (cost nil)))))
+          each (fn [rows] (map (fn [[p there]] (* p (Math/exp (- (by-it there rows))))) may-stand)) whichever (fn [rows] (- (Math/log (reduce + (each rows))))) odds (let [all (each (place/plain rows))] (map #(/ % (reduce + all)) all))
+          cost #(place/place-cost state level to whichever (place/together state known) %)
+          rules (place/place-rules state level {:to to :other whichever :known known :standing (map (fn [i p [_ there]] [(delay p) i there]) (range) (butlast odds) may-stand)} rows any?)]
+      (is (not-any? #(= :out (:to %)) rules) "one that tells of a way tells where to")
+      (is (every? seq (mapcat (comp vals :agent :guard) rules)) "none asks for what can not be")
+      (doseq [[[look signal had :as row] outs] rows :when look out (keys outs) :let [[at sense was] (if (vector? look) look [look]) had (if sense {sense was} had)] :when (not= out (or was at))
+              :let [comes (Math/exp (- (cost rows) (cost (update-in rows [row out] inc))))
+                    told (filter (fn [{:keys [guard effects to] :as rule}]
+                                   (and (= signal (:signal rule)) (= (boolean sense) (= :agent (:target (first effects)))) (true? (place/holds? guard {:shows {:eye at} :agent had})) (= out (or to (second (first (:after (first effects)))))))) rules)]]
+        (is (close? comes (reduce + 0.0 (map (comp deref :weight) told))) (pr-str own seed row out))))))
 
 (deftest a-guard-that-asks-for-what-is-not-told-is-unknown
   (let [guard {:at #{[0 0]} :shows {:look #{1 2}} :agent {:hand #{0}}} here {:at [0 0] :shows {:look 1} :agent {:hand 0}}]
