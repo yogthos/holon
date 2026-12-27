@@ -255,7 +255,10 @@ glue fixes:
   joint SDRs (`joint-sdr` over the shared feature-space descriptor blocks,
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter through the unified log-linear posterior
-  above.
+  above. Where the agent knows its place on the map, the habit goes by that
+  place, the strongest need and the goals instead of the joint SDR
+  (`habit-features` in the runtime), because the joint SDR is much the same for
+  two places that look the same. Arbiter and skill keep the joint SDR.
   `decide` calls `habitual/propose` with `:explore? true` by default (effective
   only when the habitual `:epsilon` is positive), returns the advanced
   `:habitual-state`, and the runtime writes that `:rng-state` back each step
@@ -567,9 +570,10 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
 - **Deferred habitual TD** (`7cl.2`): the runtime defers the habitual TD
   update one tick through `:habitual-pending`
   (`{:phi :action :reward :greedy-action :eta-scale}`) so bootstrapping uses
-  the freshly built next joint SDR. Terminal steps and explicit `:next-phi`
-  overrides flush immediately; `habitual/learn` accepts an opts map and clears
-  traces on terminal transitions. Default trace handling is soft decay
+  what the habit goes by in the next step. Terminal steps flush immediately, and
+  so do explicit `:next-phi` overrides while the habit goes by the joint SDR;
+  `habitual/learn` accepts an opts map and clears traces on terminal
+  transitions. Default trace handling is soft decay
   (`:trace-cut-mode :soft`, decay 0.5) on strictly suboptimal selections so
   EFE/arbiter overrides do not wipe all other-action traces; callers of
   `habitual/learn` opt in to the legacy wipe with `:trace-cut-mode :watkins`.

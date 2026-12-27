@@ -403,6 +403,46 @@
                                         :trace-shares))]
         (is (< 0.4 (gain h wide) 0.405))))))
 
+(deftest a-habit-learns-by-names-as-it-does-by-indices
+  ;; what has no index in the joint SDR, as a place, stands for itself
+  (let [here [[:thing 0] [1.0 2.0]] there [[:thing 0] [1.0 3.0]]
+        start (habitual/make-habitual {:actions 2 :n-inputs 4 :eta 0.5 :gamma 0.5 :lambda 0.5})
+        walk (fn [h a b]
+               (-> h
+                   (habitual/learn [a] 0 0.0 [b] false)
+                   (habitual/learn [b] 1 1.0 [] true)))
+        by-index (nth (iterate #(walk % 0 1) start) 3)
+        by-name (nth (iterate #(walk % here there) start) 3)
+        named {0 here 1 there}]
+    (testing "the same is learned"
+      (is (= (update-vals (:weights by-index) #(update-keys % named)) (:weights by-name)))
+      (is (= (habitual/action-values by-index [1]) (habitual/action-values by-name [there])))
+      (is (pos? (double (first (habitual/action-values by-name [here]))))
+          "a place gets its share of what comes later"))
+    (testing "and of no other place"
+      (is (= [0.0 0.0] (habitual/action-values by-name [[[:thing 1] [1.0 2.0]]])
+             (habitual/action-values by-name [0]))))
+    (testing "both can be learned by in turn"
+      (let [mixed (walk start 3 here)]
+        (is (= {0 #{3} 1 #{here}} (update-vals (:weights mixed) (comp set keys))))
+        (is (= [there] (:phi (habitual/propose mixed [there]))))
+        (is (= #{3 here} (set (:phi (habitual/propose mixed [here 3 here])))) "each counts once")))
+    (testing "it is kept and taken up again"
+      (is (= by-name (habitual/restore (habitual/snapshot by-name)))))
+    (testing "what was planned well becomes a habit there"
+      (let [selection {:action-probs {0 0.1 1 0.9} :margin 0.8 :uncertainty 0.0}
+            distilled (habitual/distill start [here] selection {:rate 0.5})]
+        (is (= 1 (:action (habitual/propose distilled [here]))))
+        (is (= 0 (:action (habitual/propose distilled [there]))))))
+    (testing "the smallest traces go first, whatever they are of"
+      (let [h (reduce (fn [h f] (habitual/learn h [f] 0 0.0 [f] false))
+                      (assoc start :trace-cap 2 :trace-prune 0.0) [here 2 there])]
+        (is (= #{2 there} (set (keys (get-in h [:traces 0])))))))
+    (testing "an index is still checked"
+      (is (thrown? Exception (habitual/learn start [here 4] 0 1.0 [] true)))
+      (is (thrown? Exception (habitual/propose start [-1 here])))
+      (is (thrown? Exception (habitual/restore (assoc start :weights {0 {here :much}})))))))
+
 (deftest habitual-trace-cut-modes-preserve-or-soften-off-policy-traces
   (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 1.0
                                       :lambda 1.0 :eta 1.0})
