@@ -48,7 +48,6 @@
 
 ;; ------------------------------------------------------- which rules allow for one
 
-(defn- unguarded? [rule] (= :all (:guard rule)))
 (defn- pairs-of "The two words of each rule." [rules] (map (juxt :left :right) rules))
 
 (defn- commuting
@@ -73,7 +72,7 @@
   make up a `:grid`: then no two ways become one that the sum of their signals tells
   apart."
   [{:keys [signals rules] :as part}]
-  (let [pairs (pairs-of rules) {:keys [known undone]} (when (every? unguarded? rules) (commuting signals pairs)) n (count signals)]
+  (let [pairs (pairs-of rules) {:keys [known undone]} (when (every? rules/everywhere? rules) (commuting signals pairs)) n (count signals)]
     (cond-> part
       (and known (= (count known) (quot (* n (inc n)) 2)) (every? undone (mapcat (partial apply concat) (remove (fn [[u v]] (= (frequencies u) (frequencies v))) pairs)))) (assoc :grid (laid-out signals (map (partial counted signals) pairs))))))
 
@@ -124,17 +123,16 @@
 ;; ----------------------------------------------------- the rules that make up a grid
 
 (defn- orders
-  "The pairs whose order has to be said if some words lead back and no order is to
-  matter: those that do not follow from what was said before."
-  [signals words]
-  (let [loops (for [word words i (range (count word))] [(rules/turned word i) []])]
-    (loop [said []]
-      (let [{:keys [known]} (commuting signals (into loops (map (fn [[a b]] [[a b] [b a]])) said)) next (first (for [[a & more] (take-while seq (iterate rest signals)) b more :when (not (contains? known (hash-set a b)))] [a b]))]
-        (if next (recur (conj said next)) said)))))
+  "The pairs whose order has to be said if two words each lead to the same place, `pairs`,
+  and no order is to matter: those that do not follow from what was said before."
+  [signals pairs]
+  (loop [said []]
+    (let [{:keys [known]} (commuting signals (into (vec pairs) (map (fn [[a b]] [[a b] [b a]])) said)) next (first (for [[a & more] (take-while seq (iterate rest signals)) b more :when (not (contains? known (hash-set a b)))] [a b]))]
+      (if next (recur (conj said next)) said))))
 
 (defn- signals-of [words] (vec (sort rules/by-name (distinct (apply concat words)))))
 (defn in-any-order "The rules of a frame where these words lead back and no order matters." [words]
-  (into (vec (mapcat rules/back words)) (map (partial apply rules/either)) (orders (signals-of words) (mapv vec words))))
+  (let [back (vec (mapcat rules/back words))] (into back (map (partial apply rules/either)) (orders (signals-of words) (pairs-of back)))))
 
 (defn- some-of "All ways to take so many of some, each as often as one likes." [signals many]
   (if (zero? (long many)) [[]] (for [[signal :as left] (take-while seq (iterate rest signals)) others (some-of left (dec (long many)))] (into [signal] others))))
@@ -153,12 +151,17 @@
 (defn- in-short [signals rows grid] (let [axes (count (origin grid)) pairs (quot (* axes (dec axes)) 2)] {:back (shortest signals rows grid) :either [pairs pairs]}))
 
 (defn said
-  "What has to be said of a module with a grid, as short as can be: the words that
-  lead back, `:back`, and of how many pairs of signals whose order might matter it does
-  not, `:either` [such-pairs of-so-many]. That is one for each two axes, the others
-  follow."
-  [{:keys [signals rules grid]}]
-  (in-short signals (map (partial counted signals) (pairs-of rules)) grid))
+  "What has to be said of a module, as short as can be: the words that lead back,
+  `:back`, and of how many pairs of signals whose order might matter it does not,
+  `:either` [such-pairs of-so-many]. On a grid that is one for each two axes, the others
+  follow. Without a grid it is told besides which words lead back in one order only,
+  `:round`, and which others lead to the `:same` place (`rules/said`). `known` is what
+  follows from all rules of the frame."
+  [{:keys [signals rules grid]} known]
+  (if grid (in-short signals (map (partial counted signals) (pairs-of rules)) grid)
+      (let [{:keys [back round same either] :as told} (rules/said known rules signals 20000) held (count either)
+            others (orders signals (concat (pairs-of (mapcat rules/back (concat back round))) same (map (fn [[a b]] [[a b] [b a]]) either)))]
+        (assoc told :back (vec back) :either [held (+ held (count others))]))))
 
 (defn grid-of "How far each signal leads if these words lead back and no order matters." [words] (let [signals (signals-of words)] (laid-out signals (map #(counted signals [% []]) words))))
 (defn said-of "What has to be said if these words lead back and no order matters." [words] (let [signals (signals-of words)] (in-short signals (map #(counted signals [% []]) words) (grid-of words))))

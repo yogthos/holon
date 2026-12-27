@@ -72,6 +72,75 @@
     (let [known (topology/by-rules :here [{:guard #{:door} :left [:e :e] :right []}] plenty) at (fn [shown] (dissoc (topology/step {:rules known :table {}} [:e] :e shown plenty) :proof))]
       (is (= [{:place [] :status :moved} {:place [:e :e] :status :moved} {:place nil :status :unknown}] (map at [{[] #{:door}} {[] #{:wall}} {}]))))))
 
+;; ------------------------------------------------------ what has to be said of the rules
+
+(defn- turns "That a word leads back, wherever in it one begins." [word] (map (fn [i] [(into (subvec word i) (subvec word 0 i)) []]) (range (count word))))
+(defn- where-shown "A frame with rules that hold in some places only, [[left right looks] ..], next to others." [pairs guarded]
+  (topology/by-rules :here (concat (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) (map (fn [[left right looks :as rule]] {:left left :right right :guard looks :provenance #{rule}}) guarded)) plenty))
+
+(def ^:private in-other-words
+  "Frames where the order matters, or where some signals can not be undone, each by rules
+  that say the same in other ways, and what has to be said of them."
+  {"three in a row, and two pairs of them that change places"
+   [[[[[:a :a] []] [[:b :b] []] [[:a :b :a] [:b :a :b]]]
+     (concat [[[:a :a] []] [[:b :b] []]] (turns [:a :b :a :b :a :b]))
+     (concat (turns [:a :b :a :b :a :b]) [[[:b :b] []] [[:a :b :a :a] [:b :a :b :a]]])]
+    {:back [[:a :a] [:b :b]] :same [[[:b :a :b] [:a :b :a]]] :either [0 1]}]
+   "four, and three pairs"
+   [[[[[:a :a] []] [[:b :b] []] [[:c :c] []] [[:a :c] [:c :a]] [[:a :b :a] [:b :a :b]] [[:b :c :b] [:c :b :c]]]
+     (concat [[[:c :c] []] [[:b :b] []] [[:a :a] []]] (turns [:a :c :a :c]) (turns [:b :c :b :c :b :c]) (turns [:b :a :b :a :b :a]))]
+    {:back [[:a :a] [:b :b] [:c :c]] :same [[[:b :a :b] [:a :b :a]] [[:c :b :c] [:b :c :b]]] :either [1 3]}]
+   "to turn by a sixth, and to turn over"
+   [[(concat (turns [:t :t :t :t :t :t]) [[[:o :o] []] [[:o :t :o] [:t :t :t :t :t]]])
+     (concat [[[:o :o] []]] (turns [:t :o :t :o]) (turns [:t :t :t :t :t :t]))]
+    {:back [[:o :o] [:t :t :t :t :t :t]] :same [[[:t :o :t] [:o]]] :either [0 1]}]
+   "to go on, and to turn by a quarter"
+   [[turning
+     (concat (undo :on :back) (turns [:turn :turn :turn :turn]) (turns (vec (take 8 (cycle [:on :turn])))) [[[:turn :turn :back] [:on :turn :turn]]])]
+    {:back [[:back :on] [:turn :turn :turn :turn]] :same [[[:turn :turn :back] [:on :turn :turn]] [[:turn :back :turn :back] [:on :turn :back :turn]]] :either [0 1]}]
+   "statements that are rewritten"
+   [[rewriting
+     (concat (undo :collect :expand) [[[:inside :inside] []] [[:swap :swap] []]] (turns [:inside :swap :inside :swap]) [[[:collect :inside] [:swap :collect]]])]
+    ;; if the order of :inside and :collect did not matter either, :inside would do what :swap does, and no order would matter
+    {:back [[:collect :expand] [:inside :inside] [:swap :swap]] :same [[[:inside :expand] [:expand :swap]]] :either [1 2]}]
+   "three signals that only lead back one after the other"
+   [[(turns [:a :b :c]) (concat (turns [:c :a :b]) (turns [:a :b :c :a :b :c]))] {:back [] :round [[:a :b :c]] :either [0 1]}]
+   "one that clears all"
+   [[(concat (undo :a :b) [[[:a :c] [:c]] [[:b :c] [:c]] [[:c :c] [:c]]]) (concat (undo :a :b) [[[:b :c] [:c]] [[:c :c] [:a :c]] [[:c :c] [:c]]])]
+    {:back [[:a :b]] :same [[[:a :c] [:c]] [[:c :c] [:c]]] :either [0 1]}]
+   "twice is once"
+   [[[[[:c :c] [:c]]] [[[:c :c] [:c]] [[:c :c :c] [:c]]]] {:back [] :same [[[:c :c] [:c]]] :either [0 0]}]
+   "two that do the same"
+   [[(concat (undo :a :b) [[[:c] [:a]]]) (concat (undo :c :b) [[[:a] [:c]]])] {:back [[:a :b]] :same [[[:c] [:a]]] :either [0 0]}]})
+
+(deftest it-takes-as-much-to-say-whichever-rules-led-there
+  ;; what holds is said one after the other, the shortest first, and what follows from that is not said again
+  (doseq [[what [all told]] in-other-words pairs all]
+    (testing [what pairs]
+      (is (= told (topology/says (of pairs))))))
+  (testing "where no order matters it is said as before"
+    (doseq [[pairs told] [[[] {:back [] :either [0 0]}] [plane {:back [[:a :b] [:c :d]] :either [1 1]}] [torus {:back [[:a :b] [:c :d] [:c :c :c] [:a :a :a :a]] :either [1 1]}]]]
+      (is (= told (topology/says (of pairs)))))))
+
+(deftest what-has-to-be-said-is-enough
+  ;; by what was said all that the rules say is known, and to say it once more takes nothing else
+  (doseq [[what [[pairs]]] in-other-words :let [known (of pairs) {:keys [back round same either] :as told} (topology/says known) signals (vec (:names known)) order (for [a signals b signals :when (true? (topology/equivalent? known [a b] [b a] plenty))] [[a b] [b a]])
+                                                by-that (of (concat (mapcat turns (concat back round)) same (when (pos? (first either)) order)))]]
+    (testing what
+      (is (every? (fn [[u v]] (true? (topology/equivalent? by-that u v plenty))) pairs))
+      (is (every? (fn [[u v]] (true? (topology/equivalent? known u v plenty))) (map (juxt :left :right) (topology/rules-of by-that))))
+      (is (= told (topology/says by-that))))))
+
+(deftest what-holds-in-some-places-only-is-said-with-what-is-shown-there
+  (testing "it is said once, of all the places where it is so"
+    (is (= {:back [] :guarded [[[:e :e] [] #{1 2}]] :either [0 0]} (topology/says (where-shown [] [[[:e :e] [] #{1 2}]])) (topology/says (where-shown [] [[[:e :e] [] #{1}] [[:e :e] [] #{2}]])) (topology/says (where-shown [] [[[:e :e] [] #{2}] [[:e :e :e :e] [] #{1 2}] [[:e :e] [] #{1}]])))))
+  (testing "if it holds everywhere there is nothing more to say"
+    (is (= {:back [[:e :e]] :either [0 0]} (topology/says (where-shown [[[:e :e] []]] [[[:e :e] [] #{1}] [[:e :e :e] [:e] #{2}]])))))
+  (testing "all else is said as if there were no such rule"
+    (doseq [[pairs rule] [[plane [[:a :a] [:c] #{3}]] [torus [[:a :a] [:c] #{3}]] [turning [[:turn :turn] [] #{3}]] [rewriting [[:swap :expand] [:expand] #{3}]]] :let [told (topology/says (where-shown pairs [rule]))]]
+      (is (= (topology/says (of pairs)) (dissoc told :guarded)))
+      (is (= 1 (count (:guarded told))) (:guarded told)))))
+
 ;; ---------------------------------------------------- how one lies in another
 
 (def ^:private kinds {"a plane" [plane [:a :b :c :d]] "a torus" [torus [:a :b :c :d]] "turning" [turning [:on :back :turn]] "statements" [rewriting [:expand :collect :swap :inside]]})

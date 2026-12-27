@@ -242,10 +242,73 @@
 
 ;; ------------------------------------------------------ rules as they are learned
 
-;; What is learned is said in as few words as can be: that a word leads back, wherever in it one begins, and that the order
-;; of two signals does not matter. Each may be many rules, that have it as their provenance and go with it
+;; What is learned is said in as few words as can be: that a word leads back, wherever in it one begins, that the order of
+;; two signals does not matter, or that two words lead to the same place. The first of these may be many rules, that have it
+;; as their provenance and go with it
+
+(defn ways-round "A word that leads back, begun anywhere in it." [word] (distinct (map #(turned word %) (range (count word)))))
 
 (defn back "The rules that say that a word leads back, wherever in it one begins." [word]
-  (let [word (vec word)] (for [begun (distinct (map #(turned word %) (range (count word))))] {:guard :all :left begun :right [] :provenance #{[:back word]}})))
+  (let [word (vec word)] (for [begun (ways-round word)] {:guard :all :left begun :right [] :provenance #{[:back word]}})))
 
 (defn either "The rule that says that the order of two signals does not matter." [a b] {:guard :all :left [a b] :right [b a] :provenance #{[:either #{a b}]}})
+
+(defn same "The rule that says that two words lead to the same place, everywhere or where some looks are shown." [left right guard]
+  {:guard guard :left left :right right :provenance #{[:same left right guard]}})
+
+(defn everywhere? "Whether a rule holds in all places of its frame." [rule] (= :all (:guard rule)))
+
+(defn- in-any-order? "Whether a word that leads back wherever one begins does so in any order, as [:a :a :b] does." [word]
+  (let [orders (fn [n] (reduce * 1 (range 1 (inc (long n)))))] (= (orders (count word)) (reduce * (count (ways-round word)) (map orders (vals (frequencies word)))))))
+
+(defn- led-to "Where a word leads by some rules, if a place shows this look, nil if that is not told." [known look word]
+  (:out (worked-on (assoc known :shows (if (nil? look) {} {[] #{look}})) word 1000 nil)))
+
+(defn- follows? "Whether a rule follows from some others, with each of the looks it holds with." [known {:keys [guard left right]}]
+  (every? (fn [look] (= (led-to known look left) (led-to known look right))) (if (= :all guard) [nil] guard)))
+
+(defn- simplest-words
+  "All words of some signals up to a length that lead where no simpler one does, nil
+  if it takes more than the budget to look for them."
+  [known signals most budget]
+  (loop [n 0 words [[]] seen #{[]} all [[]] left (long budget)]
+    (cond (neg? left) nil
+          (= n (long most)) all
+          :else (let [[on seen] (reduce (fn [[on seen :as so-far] word] (let [end (led-to known nil word)] (if (contains? seen end) so-far [(conj on word) (conj seen end)]))) [[] seen] (for [word words signal signals] (conj word signal)))]
+                  (recur (inc n) on seen (into all on) (- left (* (inc n) (count words) (count signals))))))))
+
+(defn- as-simple
+  "That a word leads where the simplest one does that rules make of it. If some of
+  them hold with some of the `looks` only, that is one rule for each such word."
+  [known looks word]
+  (if (empty? looks) [(same word (led-to known nil word) :all)]
+      (let [by (group-by #(led-to known % word) looks)] (for [end (distinct (map #(led-to known % word) looks))] (same word end (set (by end)))))))
+
+(defn- as-told "How a rule is told, and all that is said by that: [kind it rules]." [known {:keys [guard left right] :as rule}]
+  (cond (not= :all guard) [:guarded [left right guard] [rule]]
+        (and (empty? right) (every? #(empty? (led-to known nil %)) (ways-round left)))
+        (if (in-any-order? left) [:back (vec (sort by-name left)) (back left)] [:round (first (sort simpler (ways-round left))) (back left)])
+        (and (= 2 (count left)) (= right (turned left 1))) [:either left [(either (left 0) (left 1))]]
+        :else [:same [left right] [rule]]))
+
+(defn- one-more "What was said, [what-follows told], and one more rule, unless that follows." [known [so-far told :as found] rule]
+  (if (follows? so-far rule) found
+      (let [[kind it rules] (as-told known rule)] [(completed (with-rules so-far rules) 3000) (update told kind (fnil conj []) it)])))
+
+(defn said
+  "What has to be said so that some `rules` of a ruleset follow, if it is known what
+  others say, `before`: that two words lead to the same place, the shortest ones first, and
+  each only if it does not follow from those before. So it is the same by whichever
+  rules it is known. Told are the words that lead back in any order, `:back`, and those
+  that do so in one order only, `:round`, the pairs of signals whose order does not matter,
+  `:either`, and all other words that lead to the `:same` place, [left right]. What rules
+  say that hold where some looks are shown is said with all looks where it is so,
+  `:guarded` [left right looks]. If it takes more than the budget to look for the shortest
+  words the rules are said as they are."
+  [known rules signals budget & [before]]
+  (let [looks (sort by-name (distinct (mapcat :guard (remove everywhere? rules)))) size (fn [{:keys [left right]}] (+ (count left) (count right))) longest (reduce max 0 (map size rules)) more (partial reduce (partial one-more known))]
+    (loop [n 1 [so-far told :as found] [(for-frame (or before (ruleset nil)) nil) {}]]
+      (if (every? (partial follows? so-far) rules) told
+          (if-let [words (when (<= n (long longest)) (simplest-words so-far signals n budget))]
+            (recur (inc n) (more found (filter #(= n (size %)) (mapcat (partial as-simple known looks) words))))
+            (peek (more found (for [{:keys [guard left right]} (sort-by size rules)] (if (neg? (long (simpler left right))) (same right left guard) (same left right guard))))))))))

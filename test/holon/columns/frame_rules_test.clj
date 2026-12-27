@@ -209,3 +209,11 @@
     (is (pos? (with few)))
     (is (= (with few) (with many)) "however many others there are")
     (is (= 0 (- (:asked (rules/with-rule many (rule [:p :q] [:q :p]) plenty)) (:asked many))) "and one that meets none is asked against none")))
+
+;; ------------------------------------------------------- what has to be said of them
+
+(deftest rules-are-said-as-they-are-if-it-takes-too-long-to-look-for-shorter-words
+  (let [pairs [[[:a :a] []] [[:b :b] []] [[:a :b :a :b :a :b] []] [[:b :a :b :a :b :a] []] [[:a :b :a :a] [:b :a :b :a]]]
+        told (fn [budget] (rules/said (of pairs) (map (partial apply rule) pairs) [:a :b] budget))]
+    (is (= {:back [[:a :a] [:b :b]] :same [[[:b :a :b] [:a :b :a]]]} (told 20000)))
+    (doseq [budget [0 10]] (is (= {:back [[:a :a] [:b :b]] :round [[:a :b :a :b :a :b]]} (told budget)) "what follows from those before is left out all the same"))))

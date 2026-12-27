@@ -115,12 +115,17 @@
   (or (:grid known) {}))
 
 (defn says
-  "What has to be said of the rules, as short as can be: the words that lead back,
-  `:back`, and of how many pairs of signals whose order might matter it does not,
-  `:either` [such-pairs of-so-many]. Where there is no grid, nothing is."
-  [{:keys [modules]}]
-  (reduce (fn [a b] (-> a (update :back into (:back b)) (update :either #(mapv + % (:either b))))) {:back [] :either [0 0]}
-          (map compiler/said (filter :grid (distinct (vals modules))))))
+  "What has to be said of the rules, as short as can be, by whichever rules it is
+  known: the words that lead back, `:back`, and of how many pairs of signals whose order
+  might matter it does not, `:either` [such-pairs of-so-many]. If there are any it is told
+  which words lead back in one order only, `:round`, which others lead to the `:same` place,
+  [left right], and which do so where some looks are shown, `:guarded` [left right looks]."
+  [{:keys [modules normal-forms names] :as known}]
+  (let [{free true guarded false} (group-by rules/everywhere? (map #(dissoc % :frame-id) (rules-of known)))]
+    (if (seq guarded)
+      (merge (says (by-rules nil free enough)) (rules/said normal-forms guarded (sort rules/by-name names) enough (rules/ruleset nil free enough)))
+      (reduce (fn [told more] (-> (merge-with into told (dissoc more :either)) (update :either #(mapv + % (:either more))))) {:back [] :either [0 0]}
+              (map #(compiler/said % normal-forms) (distinct (vals modules)))))))
 
 (defn same? "Whether two frames have the same places, by their rules." [known other] (or (identical? known other) (= (:shape known) (:shape other))))
 
