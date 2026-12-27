@@ -41,3 +41,17 @@
         (is (near? (* 3.0 (fe/entropy ps)) (@#'holon.agent.efe-sweep/entropy-of (double-array (map #(* 3.0 %) ps)))) "scaled by its sum")
         (let [open (rng/next-int! r 20) shut (rng/next-int! r 20) n (+ open shut)]
           (is (near? (fe/log-evidence-alike [open shut] 1.0 2) (@#'holon.columns.parts/evidence (@#'holon.columns.parts/log-factorials (+ 2 n)) open n))))))))
+
+(deftest what-is-left-to-learn-is-what-it-would-save-to-know-the-rates
+  ;; of two outcomes the rate is one number, so how uncertain they are to who knows it can be summed up over all that it may be
+  (let [known (fn [a b] (let [at (fn [i] (/ (+ i 0.5) 20000.0)) likely (fn [x] (* (Math/pow x (dec a)) (Math/pow (- 1.0 x) (dec b))))
+                              [all sum] (reduce (fn [[all sum] i] (let [x (at i) p (likely x)] [(+ all p) (+ sum (* p (fe/entropy [x (- 1.0 x)])))])) [0.0 0.0] (range 20000))]
+                          (/ sum all)))]
+    (doseq [[a b] [[1.0 1.0] [2.0 1.0] [2.0 5.0] [12.0 3.0]]]
+      (is (< (abs (- (fe/to-learn [[a 1] [b 1]]) (- (fe/entropy [(/ a (+ a b)) (/ b (+ a b))]) (known a b)))) 1.0e-6) (str [a b]))))
+  (testing "so many that are alike are as if each was told"
+    (is (< (abs (- (fe/to-learn [[0.3 5] [2.0 1]]) (fe/to-learn (conj (vec (repeat 5 [0.3 1])) [2.0 1])))) 1.0e-12)))
+  (testing "who knows next to nothing learns all that is uncertain, and what is left to chance teaches less and less"
+    (is (< 0.99 (/ (fe/to-learn [[0.001 2]]) (Math/log 2.0)) 1.0))
+    (is (apply > (map #(fe/to-learn [[% 2]]) [0.1 1.0 10.0 100.0])))
+    (is (< 0.95 (* 4.0 50.0 (fe/to-learn [[50.0 2]])) 1.05))))
