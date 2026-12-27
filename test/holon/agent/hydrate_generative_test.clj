@@ -312,18 +312,23 @@
 (deftest a-place-shows-what-was-really-seen-there-last
   ;; whichever episode tells of the place. Not each step is kept, and those that are recalled
   ;; are asked for by where they began, so they do not tell what came there later
-  (doseq [[name {:keys [lift] :as world}] both]
-    (testing name
-      (let [state (begun world lift)
+  (doseq [[name {:keys [lift gate round hand?] :as world}] both
+          ;; and however long ago that was, as the agent may have been elsewhere for long
+          since (if hand? [0] [0 100])]
+    (testing (str name ", and " since " steps since")
+      (let [[state steps] (known world)
+            [state more] (gone world state {:at gate :open true} (take since (cycle round)))
+            [state] (gone world state {:at lift} [])
             called #(frames/place-ref state %)
             last-there (fn [what]
-                         (into {} (map (juxt (comp called :moment) what)) (second (known world))))
+                         (into {} (map (juxt (comp called :moment) what)) (into steps more)))
+            told (for [{:keys [ep-id] {:keys [moment]} :payload :as row} (rows world any?)]
+                   [ep-id (map called [(dec moment) moment]) (recalled state [row])])
             wrong (fn [truth path]
-                    (for [{:keys [ep-id] {:keys [moment]} :payload :as row} (rows world any?)
-                          :when (not= (select-keys truth (map called [(dec moment) moment]))
-                                      (get-in (recalled state [row]) path))]
+                    (for [[ep-id there told] told
+                          :when (not= (select-keys truth there) (get-in told path))]
                       ep-id))]
-        (is (= [] (wrong (last-there #(dissoc (looks world (:w %)) :hand))
+        (is (= [] (wrong (last-there #(dissoc (looks world (:w %) state) :hand))
                          [:feature-overlay :places])))
         (is (= [] (wrong (last-there :moment) [:provenance :feature-overlay :places]))
             "and when that was")))))

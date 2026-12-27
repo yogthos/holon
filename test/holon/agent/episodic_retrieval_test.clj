@@ -168,13 +168,36 @@
     (is (= ["new"] (ask [])))
     (is (= #{"new" "old"} (set (ask [:state-old]))))))
 
+(defn- recalled-of
+  "Of how many episodes at each place is told if the agent may be at those of a belief, in a
+  store with the rows."
+  [rows belief]
+  (let [inner (episodic/memory-episodic-store)]
+    (store/append-episodes! inner rows)
+    (->> (assoc (request 100 cell-a) :belief belief)
+         (retrieval/retrieve-context inner {})
+         :entries
+         (map :state-id)
+         frequencies)))
+
 (deftest of-more-places-than-there-is-room-for-the-likeliest-are-asked-for
-  (let [inner (episodic/memory-episodic-store)
-        ;; the less likely it is, the later the agent was there
-        belief (reverse (for [i (range 40)] {:place [0 i] :weight (/ (- 40 i) 820.0)}))]
-    (store/append-episodes! inner (for [i (range 40)]
-                                    (assoc (episode (str i) cell-a i 1 [0]) :state-id [0 i])))
-    (is (= (set (for [i (range 32)] [0 i]))
-           (set (map :state-id (:entries (retrieval/retrieve-context
-                                          inner {} {:tick 100 :cue-bits [] :regime-epoch 1
-                                                    :belief belief}))))))))
+  (doseq [[domain place] {"rooms" (fn [i] [(quot i 8) (mod i 8)]) "algebra" (fn [i] [i])}]
+    (testing domain
+      (is (= (zipmap (map place (range 8 40)) (repeat 1))
+             (recalled-of (for [i (range 40)]
+                            ;; the likelier it is, the longer ago the agent was there
+                            (assoc (episode (str i) cell-far (- 40 i) 1 [0]) :state-id (place i)))
+                          (for [i (range 40)]
+                            {:place (place i) :weight (/ (inc i) 820.0)})))))))
+
+(deftest where-the-agent-may-be-comes-before-what-is-only-near
+  (doseq [[domain [one other near]] {"rooms" [[0 0] [2 1] [1 0]] "algebra" [[2] [4] [3]]}]
+    (testing domain
+      (let [at (fn [place cell n since]
+                 (for [i (range n)]
+                   (assoc (episode (str place i) cell (+ since i) 1 [0])
+                          :state-id place :action-or-option i)))]
+        (is (= {one 3 other 3 near 26}
+               (recalled-of (concat (at one cell-far 3 0) (at other cell-far 3 3)
+                                    (at near cell-a 40 50))
+                            [{:place one :weight 0.9} {:place other :weight 0.1}])))))))
