@@ -186,6 +186,57 @@
         (is (< 0.5 (shown round w)) "where nothing was changed it is as before")
         (is (< 0.5 (shown (into [change change] round) w)) "and so it is if it was changed back")))))
 
+;; ---------------------------------------------------------- what is recalled
+
+(def ^:private back-again
+  "Agents that know a world, and have come back to it. When they came to the place `here` it was in one of two ways,
+  once the one and once the other, and in this visit they were not there yet. The `way` leads there, and `:past` it."
+  (memoize
+   (fn [name]
+     (let [[world begin here way past] ({"rooms" [house {:in 0 :at [0 0] :on 0} {:in 0 :at [0 1]} [:a] :c] "algebra" [numbers {:in :numbers :at 1 :on 0} {:in :numbers :at 3} [:next :next] :before]} name)
+           gone (fn [w signals] (rest (reductions (fn [[_ w] signal] [signal ((:leads world) w signal)]) [nil w] signals)))
+           walk (walks/wandered world 1 220) other (assoc begin :on 1) state (peek (lived world frames/nothing (concat walk [[nil other]] (gone other way) [[nil begin]]))) place (frames/place-ref state (.indexOf (mapv (comp at second) walk) here))
+           looks (mapv (fn [on] {:look (second (looks/learn (:looks state) (sensed world (assoc here :on on))))}) [0 1])]
+       {:world world :state state :here place :looks looks :way way :past past :at (assoc here :on 0) :go (fn [signals] (reduce (:leads world) begin signals))}))))
+
+(defn- in-thought "What is believed after some signals if each hypothesis has what is `recalled`." [state recalled signals]
+  (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {}))) (map (fn [h] (cond-> h (and recalled (:place h)) (assoc :recalled recalled))) (frames/place-belief state)) signals))
+
+(defn- there "How likely the agent is at a place." [belief place] (reduce + 0.0 (map :weight (filter #(= place (:place %)) belief))))
+(defn- showing "How likely that place shows a look then." [belief place {:keys [look]}] (/ (reduce + 0.0 (map #(* (:weight %) (get-in % [:features :look look] 0.0)) (filter #(= place (:place %)) belief))) (there belief place)))
+
+(deftest what-a-place-is-recalled-to-show-counts-until-it-is-seen
+  (doseq [name (keys worlds)]
+    (testing name
+      (let [{:keys [state here looks way past world go]} (back-again name)]
+        (is (every? #(< 0.1 (showing (in-thought state nil way) here %) 0.9) looks) "nothing else tells for certain which it is")
+        (doseq [look looks :let [recalled {:places {here look}} belief (in-thought state recalled way)]]
+          (is (< 0.95 (showing belief here look)))
+          (is (every? #(= recalled (:recalled %)) (filter :place belief)) "it goes along")
+          (is (close? 1.0 (reduce + (map :weight belief)))))
+        (is (not-any? #(contains? % :recalled) (in-thought state nil way)) "and is only there if something is")
+        (testing "once the agent was there in this visit that counts"
+          (let [[now] (reduce (fn [[state w] signal] (let [w ((:leads world) w signal)] [(frames/observe state signal (sensed world w)) w])) [state (go [])] (conj (vec way) past))
+                shown (fn [recalled] (mapv #(showing (in-thought now recalled [({:c :d :before :next} past)]) here %) looks))]
+            (is (< 0.95 (apply max (shown nil))))
+            (is (every? (fn [look] (every? #(< (abs %) 0.02) (map - (shown nil) (shown {:places {here look}})))) looks) "but for the few cases where it was somewhere else")))))))
+
+(deftest a-signal-leads-where-it-is-recalled-to-have-led-with-that-chance
+  ;; what is missing to one goes by what is known, and it counts only while all senses tell what they did then
+  (doseq [name (keys worlds)]
+    (testing name
+      (let [{:keys [state here way world go]} (back-again name) at-best (fn [state] (assoc (apply max-key :weight (filter :place (frames/place-belief state))) :weight 1.0)) {:keys [place features]} (at-best state) now (update-vals features (comp key first)) signal (first way)
+            step (fn [state links] (:hypotheses (frames/generative-step state [(cond-> (at-best state) links (assoc :recalled {:links links}))] signal {}))) plain (step state nil) places (distinct (keep :place plain))
+            elsewhere (first (remove (set places) (map #(frames/place-ref state %) (range 200))))]
+        (doseq [to (cons elsewhere places) :let [belief (step state {[place now signal to] 0.75})] at (cons elsewhere places)]
+          (is (close? (+ (if (= at to) 0.75 0.0) (* 0.25 (there plain at))) (there belief at)) [to at]))
+        (is (< 1 (count places)))
+        (doseq [links [{[place (update-vals now (constantly :another)) signal here] 0.75} {[here now signal place] 0.75} {[place now :another here] 0.75}]]
+          (is (= (map #(dissoc % :recalled) (step state links)) plain) "it was said of something else"))
+        (let [back ({:a :b :next :before} signal) [later] (reduce (fn [[state w] signal] (let [w ((:leads world) w signal)] [(frames/observe state signal (sensed world w)) w])) [state (go [])] [signal back]) {:keys [place]} (at-best later)]
+          (is (= place (frames/place-ref later (dec (count (:log state))))) "it went there and back")
+          (is (= (map #(dissoc % :recalled) (step later {[place now signal elsewhere] 0.75})) (step later nil)) "it came there in this visit, and that counts"))))))
+
 (deftest what-is-left-out-is-told
   (doseq [[name {:keys [signals] :as world}] worlds]
     (testing name
