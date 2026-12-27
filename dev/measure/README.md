@@ -5,6 +5,7 @@ Tools for the work on #146 and #164, not part of the engine.
 ```sh
 dev/measure/run.sh x 72                                  # one check
 xargs -P3 -L1 dev/measure/run.sh < dev/measure/all.jobs   # all, about 1.5 hours on 4 cores
+xargs -P2 -L1 dev/measure/run.sh < dev/measure/cutover.jobs   # the two planners in 80 runs, under an hour
 ```
 
 Not more than 3 at a time on 4 cores, or checks run into their time limit.
@@ -19,6 +20,7 @@ Not more than 3 at a time on 4 cores, or checks run into their time limit.
 | `o CASE SEED` | objects benchmark |
 | `b SEED` | signs in turn: what is believed when an episode begins |
 | `r SEED` | recognition over 200 tries: steps and how often right |
+| `c WORLD SEED [MOMENTS]` | the old planner against the new one, a line in `target/measure/frame_cutover-COMMIT.edn`. `c check` checks the measures |
 
 To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the top):
 
@@ -36,4 +38,5 @@ To look into one case (run with `jolt -A:bench dev/measure/FILE ...` from the to
 - `rules_first.clj plane|hexagons|stairs|call|clashes|fits|powers|rewriting SEED STEPS [search|drop]`: what a map costs if nothing is known but links to begin with, and each rule about signals has to pay for what it takes to say. The places are given. What was expected of it stands in the file, and what came of it. Run with `jolt -A:test:bench`, seconds for the rules that are listed, up to an hour with `search` or `drop`
 - `maps.clj WORLD SEED STEPS`: the whole map the new core holds after one long walk against the true one, with nothing given but what it senses: which places it takes for one or holds twice, whether each frame has its true rules, what the walk costs as it is held and what the truth costs in the same code, and how much of the last quarter was foreseen. `maps.clj all` lists the 21 worlds, `slip-` before one lets every tenth signal do nothing. Run with `jolt -A:test:bench`, 10 seconds for 64 steps, a minute for 256
 - `searches.clj WORLD SEED STEPS [VISIT]`: every search for rules twice, once as it is and once with each set of them gone through to its end, and whether both choose the same at the same price. For each that was left early it tells after how many steps and what it had cost by then. VISIT cuts the walk into visits of so many steps. Run with `jolt -A:test:bench`, 1 to 5 minutes
+- `frame_cutover.clj WORLD SEED [MOMENTS]`: the planner on the old map against the one on places (PG-2). Both learn from the same walk, are asked the same, and set out from the same places for the same goal. Each run is a line of EDN. `check` holds the measures against numbers worked out by hand, `summary FILE ..` makes a table of the lines, `compare FILE FILE` tells what differs between those of two versions, `why WORLD SEED MOMENTS TOUR` what both think on the way, and `worlds` lists the worlds, each kind in rooms and in algebra. Seeds 21 to 23 are held out and refused. Run with `jolt -A:test:bench`, one to two minutes for 128 moments
 - `worlds.clj`: the worlds that both go through, not to be run itself
