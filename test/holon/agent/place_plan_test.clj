@@ -907,19 +907,20 @@
 
 (deftest what-opens-the-way-is-done-first-on-a-learned-map
   ;; From where the signal is given it is 3 steps to the way that it opens, and 1 more to what is
-  ;; wanted. So it takes 5 with the signal, and 4 if it is open. Who stands before it has to go back
-  ;; first, which is 8. If what follows counts 0.95 that comes with the n-th step to
+  ;; wanted. So it takes 5 with the signal, and 4 if it is open. If it is closed the agent has done
+  ;; that itself, and where it shows at the gate it has not seen it, unless it stands there. Then
+  ;; it has to go back first, which is 8. If what follows counts 0.95 that comes with the n-th step to
   ;;   1.6094379124 * (1 - 0.95^(n-1)) / 0.05 + 0.95^(n-1) * 0.2231435513 / 0.05
   ;; Nothing is certain on a learned map, but that is worth less than one step more
   (let [in-steps {4 8.4172756914 5 9.6058498192 6 10.7349952407 8 12.8267371340 9 13.7948381897}]
     (doseq [[[_ seen :as name] {:keys [given there goal signals step] :as one}] @opened-elsewhere :when (not= "at a third place" seen)
-            [begin open? back? n] [["it is closed" 0 false 5] ["it is open" 1 false 4] ["it is closed, and it stands there" 0 true 8]]]
+            [begin on back? n] [["it is closed" 0 false 5] ["it is open" 1 false 4] ["it is closed, and it stands there" 0 true 8]]]
       (testing [name begin]
-        (let [one (cond-> one (not= open? (:on (:w one))) (going [given])) one (cond-> one back? (going (way-to one there)))
+        (let [one (cond-> one (= 0 on) (going [given])) one (cond-> one back? (going (way-to one there)))
               asked (fn [{:keys [state]}] (plan/rollout state (frames/place-belief state) signals (merge wanted {:gamma 0.95 :step (step state) :budget {:nodes 32}})))
               {:keys [efes chosen]} (asked one)
               path (loop [one one path []] (if (or (= goal (:at (:w one))) (< (+ 3 n) (count path))) path (let [{:keys [chosen]} (asked one)] (recur (going one [chosen]) (conj path chosen)))))]
-          (is (= n (count (way-to one goal))))
+          (is (= [on n] [(:on (:w one)) (count (way-to one goal))]))
           (is (= (= 5 n) (= given chosen)) efes)
           (is (< (in-steps n) (efes chosen) (in-steps (inc n))) efes)
           (is (= [n (if (= 4 n) 0 1)] [(count path) (count (filter #{given} path))]) path))))))
