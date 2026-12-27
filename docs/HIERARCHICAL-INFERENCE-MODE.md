@@ -287,7 +287,8 @@ pressure/saturation flags and latency stayed within the 25 ms budget.
   empirical transition rows; hierarchy option planning receives inferred `q_l`
   by basin ID, together with the top-down prior of the parent. If the partition
   has changed since the inference, each microstate takes its part of the mass
-  along to the basin it is in now.
+  along to the basin it is in now. The next inference starts from it in the same
+  way.
 - **Boundaries:** runtime forwards `:factored?`/`:modality-weights` when
   building a default outcome schema; hierarchy and semimarkov explicitly reject
   factored schemas that only support flat outcome indices; lattice store format

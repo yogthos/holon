@@ -5,6 +5,7 @@
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference-config :as config]
             [holon.agent.hierarchical-inference-observation :as hobs]
+            [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.agent.inference-perception :as ip]
@@ -331,7 +332,7 @@
               (or old-pi0 1.0))
         m2 (cap-model (build-model sizes counts precs cfg pi0) cfg)]
     (-> learner
-        (assoc :model m2 :last-result nil)
+        (assoc :model m2)
         (assoc-in [:metrics :precision] (:precisions m2)))))
 
 (defn- transfer-level1 [learner old-c new-c]
@@ -351,38 +352,12 @@
                          :edge 0})
             m (:model l1)
             m2 (cap-model (model-with-counts m (:coupling-counts m) cfg) cfg)]
-        (-> l1 (assoc :model m2 :last-result nil)
+        (-> l1 (assoc :model m2)
             (assoc-in [:metrics :precision] (:precisions m2)))))))
 
 (defn- same-chain? [old-c new-c]
   (and (= (:ids old-c) (:ids new-c))
        (= (:partitions old-c) (:partitions new-c))))
-
-(defn- chain-synced [inf old-c new-c active]
-  (if (same-chain? old-c new-c)
-    (assoc inf :state-ids (first (:ids new-c))
-           :active-state-indices active)
-    (let [learner (:learner inf)
-          learner' (or (transfer-level1 learner old-c new-c)
-                       (rebuild-learner learner old-c new-c))]
-      (assoc inf :learner learner'
-             :state-ids (first (:ids new-c))
-             :active-state-indices active
-             :level-ids (:ids new-c)
-             :partitions (:partitions new-c)))))
-
-(defn sync-state [inf ctx]
-  (let [cfg (:config inf)
-        hierarchy (:hierarchy ctx)
-        am (or (:action-model (:regions ctx))
-               (get-in ctx [:beliefs :action-model]))
-        states (long (or (:states am) 1))
-        registry (get-in ctx [:grounding :registry])
-        old-c (old-chain inf)
-        new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
-        active (active-state-indices states am registry)
-        synced (chain-synced inf old-c new-c active)]
-    synced))
 
 (defn marginal-vector [inf l]
   (let [ms (:marginals (:last-result (:learner inf)))
@@ -399,6 +374,52 @@
                 (when-let [m (marginal-vector inf l)]
                   [l (zipmap (nth (:level-ids inf) l) m)])))
         (range (count (:level-ids inf)))))
+
+(defn- marginals-over
+  "What was inferred last, over the IDs of the levels in `new-c`. Nothing is
+  believed in a level that is new."
+  [inf new-c registry]
+  (let [known (beliefs inf)
+        live-id #(grounding/canonical-id registry %)
+        belief-at (fn [level]
+                    (if (zero? (long level))
+                      (reduce (fn [m [id mass]] (update m (live-id id) (fnil + 0.0) mass))
+                              {} (get known 0))
+                      (transfer/transfer-belief
+                       known level {:old-parts (:partitions inf)
+                                    :new-parts (:partitions new-c)
+                                    :live-id live-id})))]
+    (vec (map-indexed (fn [level ids]
+                        (let [belief (belief-at level)]
+                          (mapv #(get belief % 0.0) ids)))
+                      (:ids new-c)))))
+
+(defn- chain-synced [inf old-c new-c active registry]
+  (if (same-chain? old-c new-c)
+    (assoc inf :state-ids (first (:ids new-c))
+           :active-state-indices active)
+    (let [learner (:learner inf)
+          learner' (or (transfer-level1 learner old-c new-c)
+                       (rebuild-learner learner old-c new-c))]
+      (assoc inf :learner (assoc learner' :last-result
+                                 {:marginals (marginals-over inf new-c registry)})
+             :state-ids (first (:ids new-c))
+             :active-state-indices active
+             :level-ids (:ids new-c)
+             :partitions (:partitions new-c)))))
+
+(defn sync-state [inf ctx]
+  (let [cfg (:config inf)
+        hierarchy (:hierarchy ctx)
+        am (or (:action-model (:regions ctx))
+               (get-in ctx [:beliefs :action-model]))
+        states (long (or (:states am) 1))
+        registry (get-in ctx [:grounding :registry])
+        old-c (old-chain inf)
+        new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
+        active (active-state-indices states am registry)
+        synced (chain-synced inf old-c new-c active registry)]
+    synced))
 
 (defn prev-q-map [inf l]
   (let [ids (nth (:level-ids inf) l)

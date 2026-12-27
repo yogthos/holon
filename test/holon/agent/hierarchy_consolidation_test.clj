@@ -3,6 +3,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.hierarchy-consolidation :as cons]
@@ -857,10 +858,12 @@
 ;; What was inferred is about the basins there were. The same step may show the
 ;; hierarchy that its states belong together in another way.
 
-(defn- six-states []
+(defn- registry-of [ids]
   (reduce (fn [r id] (first (grounding/ensure-state r id)))
-          (grounding/make-state-registry {:max-active 8})
-          [:a :b :c :d :e :f]))
+          (grounding/make-state-registry {:max-active 8}) ids))
+
+(defn- six-states []
+  (registry-of [:a :b :c :d :e :f]))
 
 (defn- six-state-model []
   (belief/make-action-model
@@ -879,29 +882,34 @@
            :a]
           partitions))
 
+(defn- having-inferred
+  "An inference with this hierarchy that came to `beliefs`, by level and ID."
+  [coord registry beliefs]
+  (let [inference (hinf/make-state
+                   {:runtime-config {} :width 8 :hierarchy coord
+                    :registry registry :action-model (six-state-model)})]
+    (assoc-in inference [:learner :last-result :marginals]
+              (mapv (fn [ids belief] (mapv #(get belief % 0.0) ids))
+                    (:level-ids inference) beliefs))))
+
+(defn- rounded [x]
+  (/ (Math/round (* 1.0e6 (double x))) 1.0e6))
+
 (defn- taken-for-belief
   "What the planners of the levels take for the belief when the agent goes from
   :a to :f, and level 1 turns out to be divided as `now` says. `beliefs` is what
   was inferred with the hierarchy as it was, by level and ID."
   [[coord] now beliefs & [grounding]]
-  (let [inference (hinf/make-state
-                   {:runtime-config {} :width 8 :hierarchy coord
-                    :registry (six-states) :action-model (six-state-model)})
-        marginals (mapv (fn [ids belief] (mapv #(get belief % 0.0) ids))
-                        (:level-ids inference) beliefs)]
-    (try
-      (let [after (hr/step-coordinator
-                   (assoc-in coord [:consolidation :partitioner :partition] now)
-                   {:prev-state-id :a :next-state-id :f
-                    :drive-features (zero-df) :grounding grounding
-                    :inference (assoc-in inference
-                                         [:learner :last-result :marginals]
-                                         marginals)})]
-        (vec (for [level (rest (:levels after))]
-               (zipmap (planner/basin-ids level)
-                       (map #(/ (Math/round (* 1.0e6 (double %))) 1.0e6)
-                            (get-in level [:cache :efe :state-belief]))))))
-      (catch Exception e [(ex-message e)]))))
+  (try
+    (let [after (hr/step-coordinator
+                 (assoc-in coord [:consolidation :partitioner :partition] now)
+                 {:prev-state-id :a :next-state-id :f
+                  :drive-features (zero-df) :grounding grounding
+                  :inference (having-inferred coord (six-states) beliefs)})]
+      (vec (for [level (rest (:levels after))]
+             (zipmap (planner/basin-ids level)
+                     (map rounded (get-in level [:cache :efe :state-belief]))))))
+    (catch Exception e [(ex-message e)])))
 
 (def ^:private in-states {:a 0.1 :b 0.1 :c 0.1 :d 0.2 :e 0.3 :f 0.2})
 
@@ -962,6 +970,35 @@
     (is (= [{A 0.0 F 1.0}]
            (taken-for-belief old now [in-states {C 1.0}]))
         "and with none left the agent plans from where it is")))
+
+(deftest the-next-inference-starts-from-what-was-believed
+  (let [A [:basin :a] C [:basin :c] D [:basin :d]
+        halves (partition-from {A [:a :b :c] D [:d :e :f]} {})
+        starts-from (fn [registry [was] beliefs registry' [now]]
+                      (let [inference (hmodel/sync-state
+                                       (having-inferred was registry beliefs)
+                                       {:hierarchy now :grounding {:registry registry'}
+                                        :regions {:action-model (six-state-model)}})]
+                        (mapv #(update-vals (hmodel/prev-q-map inference %) rounded)
+                              (range (count (:level-ids inference))))))]
+    (is (= [in-states {A 0.4 C 0.6}]
+           (starts-from (six-states) (divided halves) [in-states {A 0.6 D 0.4}]
+                        (six-states)
+                        (divided (partition-from {A [:a :b] C [:c :d :e :f]} {}))))
+        "the states are the same, and :c is on the other side")
+    (is (= [in-states {A 0.5 D 0.5}]
+           (starts-from (six-states) (divided) [in-states]
+                        (six-states) (divided halves)))
+        "a level that is new has no belief yet")
+    (is (= [{:a 0.2 :b 0.2 :c 0.2 :d 0.2 :e 0.2 :f 0.0}]
+           (starts-from (registry-of [:a :b :c :d :e]) (divided)
+                        [{:a 0.2 :b 0.2 :c 0.2 :d 0.2 :e 0.2}]
+                        (six-states) (divided)))
+        "a place was found")
+    (let [[_ folded] (grounding/merge-states (six-state-model) (six-states) :d :c)]
+      (is (= [{:a 0.1 :b 0.1 2 0.0 :d 0.3 :e 0.3 :f 0.2}]
+             (starts-from (six-states) (divided) [in-states] folded (divided)))
+          "one was folded into another, and its slot is free"))))
 
 (deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once
   (let [A [:basin :a] B [:basin :b] A2 [:basin :a2]
