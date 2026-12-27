@@ -48,15 +48,6 @@
 
 ;; ------------------------------------------------------- one mechanic for both
 
-(defn- likely
-  "How likely a look is by some hypotheses, and how much is left open: [named open].
-  Looks that a hypothesis does not name share what it has for `:other`."
-  [hypotheses all look]
-  (reduce (fn [[named open] {:keys [place weight features]}]
-            (let [shown (:look features {}) by-it (or (get shown look) (/ (get shown :other 0.0) (inc (count (remove shown all)))))]
-              (if place [(+ named (* weight by-it)) open] [named (+ open weight)])))
-          [0.0 0.0] hypotheses))
-
 (deftest what-is-foretold-is-what-it-costs-when-it-comes
   (doseq [[name {:keys [signals] :as world}] worlds]
     (testing name
@@ -65,7 +56,7 @@
                     (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
                       [hypotheses (for [look (conj (vec all) :never-met) ; that is asked before it is a look, once it is one there is one more
                                         :let [comes (Math/exp (if (= :never-met look) (- (peek (peek (:log (@#'frames/logged state signal {} {:look look})))))
-                                                                  (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (:looks state) look)}} {})))) [named open] (likely hypotheses all look)]]
+                                                                  (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (:looks state) look)}} {})))) [named open] (walks/likely hypotheses all look)]]
                                     [moment signal look named comes open])]))]
         (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
         (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal look foretold costs left-open]")
@@ -156,6 +147,15 @@
         (is (every? #(= [90] (map :moment (frames/steps state (:reading %) [90]))) (filter :reading belief)) "by each reading")
         (is (thrown? Exception (frames/steps (states 50) reading [3])) "a reading is of the moment when it was believed")))))
 
+(deftest a-hypothesis-is-asked-by-what-a-belief-has
+  ;; so whoever plans has to keep no more of it than that
+  (doseq [[name world] worlds]
+    (testing name
+      (let [state (peek (lived world frames/nothing (walks/wandered world 3 60))) signals (:signals world) kept (partial map #(select-keys % frames/belief-keys)) step (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {})))]
+        (doseq [signal signals :let [now (frames/place-belief state) then (step now signal)] more signals]
+          (is (= then (step (kept now) signal)))
+          (is (= (step then more) (step (kept then) more)) "also what is only thought"))))))
+
 ;; -------------------------------------------------------------- further ahead
 
 (deftest a-way-is-gone-in-thought-as-it-would-be-in-the-world
@@ -169,7 +169,7 @@
                                   (loop [n 0 w (second (peek walk)) belief (frames/place-belief state) right []]
                                     (if (= n 6) right
                                         (let [can (vec (sort (tried (at w)))) signal (nth can (rng/next-int! r (count can))) w (leads w signal) {:keys [hypotheses]} (frames/generative-step state belief signal {:hypotheses 30})
-                                              there (reduce + 0.0 (map :weight (filter #(= (called (at w)) (:place %)) hypotheses))) [seen] (likely hypotheses all (look w))]
+                                              there (reduce + 0.0 (map :weight (filter #(= (called (at w)) (:place %)) hypotheses))) [seen] (walks/likely hypotheses all (look w))]
                                           (recur (inc n) w hypotheses (conj right {:n n :signal signal :to w :there (< 0.5 there) :shown (< 0.5 seen) :how [there seen]})))))))]
         (is (= [] (take 3 (remove #(and (:there %) (:shown %)) asked))))
         (is (some #(not= (:on (:to %)) (:on (second (peek walk)))) asked) "also while something was changed on the way")))))
@@ -178,7 +178,7 @@
   (doseq [[name world here change away back] [["rooms" house {:in 0 :at [0 1]} :e :b :a] ["algebra" numbers {:in :numbers :at 3} :other :before :next]]]
     (testing name
       (let [walk (walks/wandered world 1 220) moment (last (keep-indexed (fn [i [_ w]] (when (= here (at w)) i)) walk)) states (lived world frames/nothing (take (inc moment) walk)) state (peek states) w (second (nth walk moment)) look (fn [w] (second (looks/learn (:looks state) (sensed world w))))
-            ahead (fn [signals] (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {:hypotheses 30}))) (frames/place-belief state) signals)) shown (fn [signals w] (first (likely (ahead signals) (keys (:looks (:looks state))) (look w))))
+            ahead (fn [signals] (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {:hypotheses 30}))) (frames/place-belief state) signals)) shown (fn [signals w] (first (walks/likely (ahead signals) (keys (:looks (:looks state))) (look w))))
             go (fn [w signals] (reduce (:leads world) w signals)) round (if (vector? away) away [away back]) changed (go w [change])]
         (is (= (at w) (at (go w round)) (at changed)) "the way goes round, and the change does not lead away")
         (is (< 0.5 (shown [change] changed)))
