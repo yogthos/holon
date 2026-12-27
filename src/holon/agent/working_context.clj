@@ -123,6 +123,17 @@
   (let [share (double (second (fe/belief (take 2 (concat log-weights [0.0 0.0])))))]
     (min 1.0 (max 0.0 (* 2.0 share)))))
 
+(defn trust
+  "How far what was recalled is trusted, from 0 to 1. That follows from how well
+  it did before."
+  [context]
+  (double (:weight-scale context 1.0)))
+
+(defn trusted-overlays
+  "What was recalled, or nothing if it is not trusted at all."
+  [context]
+  (when (pos? (trust context)) (:overlays context)))
+
 (defn- normalized [probs]
   (let [entries (sort-by (comp canon/canonical-key first)
                          (keep (fn [[k v]]
@@ -153,17 +164,33 @@
 
 (defn score-prequential
   "Score parametric and parametric+context experts using their pre-outcome
-  probabilities. All persistent values are pure EDN; blend arrays are local."
-  [{:keys [log-weights]} expert-probs outcome]
-  (let [pool (blend/make-pool
-              (count log-weights)
-              {:initial-log-weights (double-array log-weights)})
-        experts (mapv #(double-array %) expert-probs)
-        mixture (blend/observe! pool experts (long outcome))
-        scores (mapv #(blend/log-score % (long outcome)) experts)]
-    {:mixture (vec mixture)
-     :log-weights (vec (:log-weights pool))
-     :expert-log-scores scores}))
+  probabilities. The outcome counts by its `weight`, 1.0 if none is given. All
+  persistent values are pure EDN; blend arrays are local."
+  ([pool expert-probs outcome] (score-prequential pool expert-probs outcome 1.0))
+  ([{:keys [log-weights]} expert-probs outcome weight]
+   (let [weight (double weight)
+         pool (blend/make-pool
+               (count log-weights)
+               {:initial-log-weights (double-array log-weights) :temper weight})
+         experts (mapv #(double-array %) expert-probs)
+         mixture (blend/observe! pool experts (long outcome))
+         scores (mapv #(* weight (blend/log-score % (long outcome))) experts)]
+     {:mixture (vec mixture)
+      :log-weights (vec (:log-weights pool))
+      :expert-log-scores scores})))
+
+(defn score-parts
+  "Score the experts by all `parts` of what came, as {:expert-probs :outcome
+  :weight}. Each part was predicted by itself, so their log scores add up."
+  [{:keys [log-weights]} parts]
+  (reduce (fn [total {:keys [expert-probs outcome weight]}]
+            (let [scored (score-prequential total expert-probs outcome weight)]
+              {:log-weights (:log-weights scored)
+               :expert-log-scores (mapv + (:expert-log-scores total)
+                                        (:expert-log-scores scored))}))
+          {:log-weights (vec log-weights)
+           :expert-log-scores (vec (repeat (count log-weights) 0.0))}
+          parts))
 
 (defn context-gain [{:keys [expert-log-scores]}]
   (- (double (second expert-log-scores)) (double (first expert-log-scores))))
@@ -195,7 +222,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) state-ids))))))
 
@@ -213,7 +240,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range O)))))))
 
@@ -248,7 +275,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 param-counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range K)))))))
 
@@ -283,7 +310,7 @@
   "Build a transient action-model view whose transition/outcome probabilities
   are normalized parametric+context pools. Prepared matrices are invalidated."
   [model state-ids context]
-  (if-not (and model (seq (:overlays context)))
+  (if-not (and model (seq (trusted-overlays context)))
     model
     (belief/reset-prepared-cache
      (merge model (context-view-rows model state-ids context)))))
@@ -296,3 +323,14 @@
   (if (and model (some #(contains? model %) context-view-keys))
     (belief/reset-prepared-cache (apply dissoc model context-view-keys))
     model))
+
+(defn without-recall
+  "`ctx` as if nothing had been recalled: without overlays, and with action
+  models that know only what the agent has learned."
+  [ctx]
+  (reduce (fn [ctx owner]
+            (if (get-in ctx [owner :action-model])
+              (update-in ctx [owner :action-model] strip-context-view)
+              ctx))
+          (update ctx :working-context dissoc :overlays)
+          [:beliefs :regions]))

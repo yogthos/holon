@@ -1,5 +1,6 @@
 (ns holon.agent.decision-fusion
-  "Log-space precision-weighted proposal fusion helpers for decision.clj."
+  "Log-space precision-weighted proposal fusion helpers for decision.clj and
+  inference_policy.clj."
   (:require [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
@@ -75,6 +76,41 @@
       (into {} (for [a actions]
                  [a (* coef (/ (double (get scores-efe a 0.0)) temp))]))
       (zipmap actions (repeat 0.0)))))
+
+(defn- arbiter-feature-count [proposal action]
+  (let [fc (:feature-counts proposal)
+        raw (cond
+              (map? fc) (get fc action)
+              (number? (:feature-count proposal)) (:feature-count proposal)
+              :else 1)
+        k (when (and (number? raw) (>= (double raw) 1.0)) (long raw))]
+    (or k 1)))
+
+(defn- relative-precision [proposal action prior-var]
+  (let [precs (:precisions proposal)
+        vars (:vars proposal)
+        k (double (arbiter-feature-count proposal action))
+        prior-total-var (* k (double prior-var))
+        eps 1.0e-12]
+    (cond
+      (and (map? precs) (contains? precs action))
+      (* (double (checked-number "arbiter precision" (get precs action) nil (partial <= 0.0)))
+         (+ prior-total-var eps))
+      (and (map? vars) (number? (get vars action)))
+      (/ (+ prior-total-var eps)
+         (+ (double (checked-number "arbiter variance" (get vars action) nil (partial <= 0.0))) eps))
+      :else 1.0)))
+
+(defn relative-precisions
+  "How sure an arbiter is of each of `actions`, relative to how sure it was
+  before it learned: `prior-var` for each active feature over the variance that
+  is left. It is 1 to begin with, whatever the prior and the number of
+  features, and where the proposal does not say."
+  [proposal actions prior-var]
+  (let [prior-var (checked-number "arbiter prior variance" prior-var 0.01 (partial <= 0.0))]
+    (into {}
+          (for [a actions]
+            [a (relative-precision proposal a prior-var)]))))
 
 (defn- arbiter-action-precision [arbiter action]
   (let [precs (when (map? arbiter) (:precisions arbiter))

@@ -13,6 +13,8 @@
             [holon.agent.inference :as inf]
             [holon.agent.inference-model :as inf-model]
             [holon.agent.inference-perception :as ip]
+            [holon.agent.semimarkov :as semimarkov]
+            [holon.agent.working-context :as wc]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
@@ -249,6 +251,33 @@
     (is (= 1.0 (get-in inf1 [:emission :states 0 :n]))
         "emission node keyed by index survives external id binding")))
 
+(deftest emission-evidence-is-discounted-by-the-visits-that-were-inferred
+  (let [{:keys [action-model registry]} (two-state-context)
+        look {:s0 [0 1 2 3] :s1 [0 4 5 6]}
+        made (hinf/make-state {:runtime-config {} :action-model action-model
+                               :width 16 :registry registry})
+        visit (fn [inf id]
+                (:state (hinf/step inf (-> (inference-ctx action-model {} registry)
+                                           (assoc :features (look id))
+                                           (assoc-in [:env-observation :state-id] id)))))
+        learned (reductions visit made (concat (repeat 15 :s0) (repeat 15 :s1)))
+        away (reductions visit (last learned) (repeat 200 :s0))
+        forget (get-in made [:emission :forget])
+        known (fn [inf]
+                (- (em/log-likelihood (:emission inf) 1 (look :s1))
+                   (em/novelty-log-likelihood (:emission inf) (look :s1))))]
+    (is (= 0.98 forget))
+    (doseq [i [0 1]
+            :let [beliefs (map #(nth (get-in % [:last-decision :state-belief]) i)
+                               (concat (rest learned) (rest away)))]]
+      (is (approx? (reduce (fn [n q] (+ (* (- 1.0 (* q (- 1.0 forget))) n) q))
+                           0.0 beliefs)
+                   (get-in (last away) [:emission :states i :n]) 1e-6)
+          (str "state " i)))
+    (is (> (known (last learned)) 5.0))
+    (is (approx? (known (last learned)) (known (last away)) 0.2)
+        "200 ticks elsewhere, each with a small belief in it, are no visit")))
+
 (defn- basin-hierarchy [micro->basin basin->micros]
   (let [basins (vec (keys basin->micros))]
     {:levels [{} {:basin-map {:micro->basin micro->basin
@@ -301,6 +330,48 @@
         "split maps old parent counts onto every new parent basin")
     (is (= {[0 0] 2.0 [0 1] 6.0} merge-counts)
         "merge combines old parent rows into surviving parent index")))
+
+(deftest configured-evidence-caps-hold-through-construction-updates-and-rebuilds
+  (let [{:keys [action-model registry]} (two-state-context)
+        one-basin (basin-hierarchy {:s0 :b0 :s1 :b0} {:b0 [:s0 :s1]})
+        two-basins (basin-hierarchy {:s0 :b0 :s1 :b1} {:b0 [:s0] :b1 [:s1]})
+        caps (juxt #(get-in % [:learner :model :max-effective-count])
+                   #(get-in % [:emission :max-effective-count]))
+        walk (fn [inf hierarchy]
+               (reduce (fn [inf id]
+                         (:state (hinf/step
+                                  inf (-> (inference-ctx action-model {} registry)
+                                          (assoc :hierarchy hierarchy
+                                                 :features [0 1 2 3])
+                                          (assoc-in [:env-observation :state-id] id)))))
+                       inf (concat (repeat 20 :s0) (repeat 20 :s1))))]
+    (doseq [max-entries [256 2]
+            :let [made (hinf/make-state
+                        {:runtime-config
+                         {:hierarchical-inference
+                          {:learner {:max-effective-count 3.0}
+                           :emission {:max-effective-count 4.0 :max-bits-per-state 2}
+                           :max-coupling-entries max-entries}}
+                         :action-model action-model :width 8
+                         :registry registry :hierarchy one-basin})]]
+      (is (= [3.0 4.0] (caps made)) "as constructed")
+      (reduce (fn [inf [stage hierarchy]]
+                (let [inf (walk inf hierarchy)
+                      {:keys [sizes coupling-counts]} (get-in inf [:learner :model])
+                      rows (for [counts coupling-counts
+                                 row (vals (group-by ffirst counts))]
+                             (reduce + (map val row)))
+                      visits (map :n (vals (get-in inf [:emission :states])))]
+                  (testing (str stage " " sizes ", at most " max-entries " entries")
+                    (is (= [3.0 4.0] (caps inf)))
+                    (is (every? #(<= (double %) 3.000001) rows) (pr-str rows))
+                    (is (every? #(<= (double %) 4.000001) visits) (pr-str visits))
+                    (is (< 2.9 (apply max rows))
+                        "enough was seen to fill a row, but for entries dropped after")
+                    (is (approx? 4.0 (apply max visits) 1e-6) "and to fill a state"))
+                  inf))
+              made [["one basin" one-basin] ["split" two-basins]
+                    ["one again" one-basin]]))))
 
 (deftest region-channels-use-current-tick-regions
   (let [bnode {:channel-id :seen :type :binary :K 2
@@ -681,6 +752,55 @@
                  {:consolidation-interval 100
                   :min-evidence-observations 100})))
 
+(deftest configured-coupling-prior-holds-when-a-full-registry-merges-states
+  (let [opts (hierarchical-opts {:learner {:coupling-prior 3.0}})
+        env-step (get-in opts [:env :step])
+        ;; four slots, four states, and a fifth at tick 9
+        opts (assoc-in opts [:env :step]
+                       (fn [env action]
+                         (cond-> (env-step env action)
+                           (= 8 (:tick env)) (-> (assoc-in [:env :micro] 4)
+                                                 (assoc-in [:transition :next-state-id] 4)))))
+        seen (mapv (fn [r] {:model (get-in r [:inference :learner :model])
+                            :states (get-in r [:grounding :registry :active])})
+                   (take 12 (rest (iterate rt/step (rt/make-runtime opts)))))]
+    (is (= [[4 2] [0 1 2 3]] ((juxt (comp :sizes :model) :states) (nth seen 7))))
+    (is (= [[4 2] [0 1 3 4]] ((juxt (comp :sizes :model) :states) (nth seen 8)))
+        "merged below a basin level that is there")
+    (doseq [[tick {:keys [model]}] (map-indexed vector seen)]
+      (is (= (inf/coupling-log-G model (:coupling-counts model) 3.0)
+             (:log-G model))
+          (str "tick " (inc tick))))))
+
+(deftest a-level-that-is-new-to-the-inference-has-no-belief-yet
+  ;; Nobody says where a step led, so when an episode ends the hierarchy takes in
+  ;; two steps at once, and after the first it may have a level more.
+  (doseq [end [:terminal? :truncated?]]
+    (let [opts (-> (hierarchical-opts)
+                   ;; one slot is for the end
+                   (assoc-in [:config :grounding :max-active] 5)
+                   (assoc-in [:initial :regions :action-model]
+                             (belief/make-action-model
+                              {:actions 2 :states 5 :outcomes 2 :prior 1.0 :forget 0.99}))
+                   (update-in [:env :step]
+                              (fn [act]
+                                (fn [env action]
+                                  (let [result (act env action)]
+                                    (cond-> (update result :transition dissoc :next-state :next-state-id)
+                                      (zero? (mod (:tick (:env result)) 5)) (assoc end true)))))))
+          step hr/step-coordinator
+          levels (atom #{})]
+      (with-redefs [hr/step-coordinator
+                    (fn [state ctx]
+                      (swap! levels conj
+                             [(count (:levels state))
+                              (count (get-in ctx [:inference :level-ids]))])
+                      (step state ctx))]
+        (is (= 12 (try (:step (rt/advance (rt/make-runtime opts) 12))
+                       (catch Exception e (class e))))
+            (str end)))
+      (is (contains? @levels [2 1]) "a level was found in between"))))
+
 (deftest free-energy-growth-routing-ablation
   (let [on (rt/advance (rt/make-runtime (no-spawn-opts {})) 5)
         off (rt/advance (rt/make-runtime
@@ -835,10 +955,99 @@
       (is (= 4.0 (get-in opts [:action-durations 0 :mean])))
       (is (= 1.0 (get-in opts [:costs 0])))
       (is (not (contains? opts :intrinsic-bonus)))
-      (is (= 1.25 (get-in forwarded [:costs 0])))
-      (is (= 0.5 (get-in forwarded [:costs 1])))
+      (is (= [0.25 0.5] (:costs forwarded))
+          "what was remembered of one state is no cost of the action elsewhere")
+      (is (= {0 1.0} (:root-costs forwarded)))
       (is (= (:action-durations opts) (:root-action-durations forwarded)))
       (is (not (contains? forwarded :action-durations))))))
+
+(defn- on-the-way-out
+  "What is inferred in :d after :c with this working context. The agent is in
+  the basin :far, of :c and :d, and wants to get to :near, of :a and :b. It has
+  seen itself that :c leads to :d, three times. It may also have made other
+  `steps`, how often by action and from where to where, and have gone out to
+  :near itself, how often by the state that it left in `exits`."
+  [context & {:keys [steps exits]}]
+  (let [ids [:a :b :c :d]
+        index (zipmap ids (range))
+        registry (reduce #(first (grounding/ensure-state %1 %2))
+                         (grounding/make-state-registry {:max-active 4}) ids)
+        hierarchy {:levels [{} {:basin-map {:micro->basin {:a :near :b :near :c :far :d :far}
+                                            :basin->micros {:near [:a :b] :far [:c :d]}}
+                                :semimarkov (cond-> (-> (semimarkov/make-model {:outcomes 2 :states [:near :far]})
+                                                        (semimarkov/set-local-options :near [:far])
+                                                        (semimarkov/set-local-options :far [:near]))
+                                              exits (assoc-in [:portals [:far :near]] exits))
+                                :current {:basin :far :option (semimarkov/reach-option-id :far :near)}
+                                :confidence {:alternatives 1 :planning-uncertainty 0.0}}]
+                   :active {:top-level 1}}
+        known (assoc (belief/make-action-model {:actions 2 :states 4 :outcomes 2})
+                     :transition-counts
+                     (into {} (for [[[action from to] times] (assoc steps [0 :c :d] 3.0)]
+                                [(+ (* 4 (+ (* 4 action) (index from))) (index to)) times])))
+        infer (fn [inf id context]
+                (let [model (wc/contextual-action-model known ids context)]
+                  (hinf/step inf (-> (inference-ctx model {} registry)
+                                     (assoc :hierarchy hierarchy :working-context context
+                                            :last-transition {:action 0})
+                                     (assoc-in [:env-observation :state-id] id)))))
+        before (infer (hinf/make-state {:runtime-config {} :action-model known :width 8
+                                        :registry registry :hierarchy hierarchy})
+                      :c nil)
+        out (infer (:state before) :d context)]
+    (assoc (dissoc out :state) :beliefs (hmodel/beliefs (:state out)))))
+
+(deftest what-was-recalled-counts-as-far-as-it-is-trusted
+  (let [recalled {:emissions {:d {:cue-counts {0 4.0 1 4.0} :observations 4.0}}
+                  :transitions {[:c 0] {:a 1.0} [:d 0] {:b 1.0}}
+                  :portals {[:far :near] {:c 2.0}}
+                  :durations {[:d 0] {:mean 4.0}}
+                  :risks {[:d 1] {:observations 2.0 :failures 1.0 :damage 1.0}}}
+        nothing (on-the-way-out nil)
+        numbers (fn [{{:keys [state-belief goal-potential action-durations costs]} :decision}]
+                  (mapv #(/ (Math/round (* 1.0e9 (double %))) 1.0e9)
+                        (concat state-belief
+                                (for [i (range 4)] (get goal-potential i 0.0))
+                                (for [a [0 1]] (get-in action-durations [a :mean] 1.0))
+                                (for [a [0 1]] (get costs a 0.0)))))]
+    (doseq [[table rows] recalled
+            :let [trusted (fn [trust] (on-the-way-out {:overlays {table rows}
+                                                       :weight-scale trust}))
+                  [none hardly :as steps] (mapv (comp numbers trusted)
+                                                [0.0 1.0e-7 0.25 0.5 0.75 1.0])]]
+      (testing (name table)
+        (is (= nothing (trusted 0.0)) "without trust nothing was recalled")
+        (is (every? #(< (Math/abs (double %)) 1.0e-6) (map - none hardly))
+            "with hardly any it is nearly that")
+        (is (every? #(or (apply <= %) (apply >= %)) (apply map vector steps)))
+        (is (some #(or (apply < %) (apply > %)) (apply map vector (rest steps)))
+            "the more trust, the more it counts")))
+    (testing "with full trust"
+      (let [{{:keys [goal-potential action-durations costs]} :decision}
+            (on-the-way-out {:overlays recalled :weight-scale 1.0})]
+        (is (= [0.5 0.5 0.5 0.425] (mapv goal-potential (range 4)))
+            "each of :a and :b is half of :near, the way out counts half, and :d leads to :b")
+        (is (= {0 {:mean 4.0}} action-durations))
+        (is (= {1 1.0} costs))))))
+
+(deftest what-was-recalled-gives-way-to-what-was-seen-of-the-same
+  (let [decision (fn [& seen]
+                   (:decision (apply on-the-way-out
+                                     {:overlays {:portals {[:far :near] {:d 1.0}}
+                                                 :durations {[:d 1] {:mean 5.0}}
+                                                 :risks {[:d 1] {:observations 1.0 :failures 1.0}}}}
+                                     seen)))
+        of-the-action (juxt #(get-in % [:action-durations 1 :mean]) #(get-in % [:costs 1]))]
+    (is (= [[0.25 0.25] [0.375 0.125] [0.45 0.05]]
+           (for [times [1.0 3.0 9.0]]
+             (mapv (:goal-potential (decision :exits {:c times})) [2 3])))
+        "the more often it went out at :c, the less it looks for a way out at :d")
+    (is (= [[5.0 1.0] [3.0 0.5] [2.0 0.25]]
+           (for [times [0.0 1.0 3.0]]
+             (of-the-action (decision :steps {[1 :d :d] times}))))
+        "the more often it tried the action here, the less it goes by what it recalls")
+    (is (= [5.0 1.0] (of-the-action (decision :steps {[0 :d :d] 9.0})))
+        "what came of another action says nothing of this one")))
 
 (deftest attach-inference-does-not-rerun-identical-context
   (let [ctx0 (two-state-context)
@@ -864,6 +1073,55 @@
         (is (= 1 (get-in res [:working-context :passes])))
         (is (some? (:inference res)))))))
 
+
+(defn- led-agent
+  "An agent that is taken through `episodes`, each of the form [state action
+  state action .. state], and does there what it is told. All states look the
+  same. An episode ends with `over`."
+  [over episodes]
+  (let [frame (var-get (resolve 'holon.sensorimotor.runtime-test/slice-frame))]
+    (-> (hierarchy-opts)
+        (assoc-in [:config :grounding :max-active] 6)
+        (assoc-in [:initial :regions :action-model]
+                  (belief/make-action-model {:actions 2 :states 6 :outcomes 2}))
+        (assoc :collaborators {:decision (fn [{[[_ action]] :env}] {:action action})}
+               :env {:initial episodes
+                     :observe (fn [[[state]]]
+                                {:inputs {:cam (frame :a)} :state-id state})
+                     :step (fn [[[from action & [to & more :as ahead]] & later] _]
+                             {:env (if more (cons ahead later) later)
+                              :reward 0.0 :outcome 0 over (nil? more)
+                              :transition {:action action :state-id from
+                                           :next-state-id to}})})
+        rt/make-runtime)))
+
+(deftest an-episode-begins-as-if-none-came-before
+  (doseq [over [:terminal? :truncated?]]
+    (testing (name over)
+      ;; it is frozen, so that how an episode ends changes nothing it has learned
+      (let [agent (-> (led-agent over (repeat 8 [:a 1 :b 1 :a 1 :b 1 :c 1 :d 1 :c 1 :d
+                                                 1 :a 0 :b 1 :a 0 :a 1 :b 1 :c 0 :c 1 :d]))
+                      (rt/advance (* 8 15))
+                      rt/freeze)
+            inferred (fn [agent steps & episodes]
+                       (let [inf (:inference (rt/advance (assoc agent :env episodes) steps))]
+                         {:beliefs (hmodel/beliefs inf) :decision (:last-decision inf)
+                          :weight (get-in inf [:last-metrics :innovation])
+                          :attention (:last-attention inf)}))]
+        (is (= [[:basin :a] [:basin :c]] (get-in agent [:inference :level-ids 1])))
+        (doseq [start [:a :never-seen]]
+          (is (= 1 (count (set (for [ending [[:a 1 :b 0 :b] [:a 1 :b 1 :c]
+                                             [:c 1 :a 0 :a] [:c 1 :d 1 :a]]]
+                                 (inferred agent 3 ending [start 0 start 0 start])))))
+              (str "put at " start)))
+        (is (= 3 (count (set (for [before [[:a 1] [:a 0] [:c 1]]]
+                               (inferred agent 2 (into before [:b 0 :b 0 :b]))))))
+            "within an episode it counts where the agent was and what it did")
+        (is (= (:beliefs (inferred agent 1 [:a 0 :a 0 :a]))
+               (:beliefs (inferred (update-in agent [:hierarchy :levels 1 :semimarkov]
+                                              assoc :transition-counts {} :durations {})
+                                   1 [:a 0 :a 0 :a])))
+            "how long it stays in a basin tells nothing of where it was put")))))
 
 (deftest basin-merge-does-not-recycle-level0-evidence
   (let [reg0 (first (grounding/ensure-state

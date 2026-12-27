@@ -2,7 +2,8 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.emission :as em]
-            [holon.region.belief :as belief]))
+            [holon.region.belief :as belief]
+            [holon.rng :as rng]))
 
 (defn- approx? [a b tol]
   (< (Math/abs (- (double a) (double b))) (double tol)))
@@ -101,7 +102,7 @@
     (is (thrown? Exception (em/channel-log-prob bnode 2)))))
 
 (deftest cumulative-responsibility-preserves-evidence-and-caps
-  (let [model (em/make-model {:width 8 :alpha0 1.0 :beta0 2.0
+  (let [model (em/make-model {:width 8 :alpha0 1.0 :beta0 2.0 :forget 1.0
                               :support-threshold 1e-6 :count-prune 1e-8})
         u1 (em/update model [0 1 4] {:s 1.0 :zero 0.0 :tiny 1e-9})
         s1 (em/state-node u1 :s)]
@@ -144,6 +145,117 @@
                      (:Z node) 1e-12))))
     (is (thrown? Exception (em/update model [8] {:s 1.0})))
     (is (thrown? Exception (em/update model [0] {:s -0.1})))))
+
+(deftest a-visit-discounts-what-was-counted-before-it
+  ;; With forget 1/2 a visit of responsibility q keeps 1 - q (1 - 1/2) of what
+  ;; was there and adds q to n and to each bit that is on.
+  ;;   q = 1    bits 1 2   keeps 1/2   n = 0 / 2 + 1 = 1
+  ;;                                   c1 = c2 = 1
+  ;;   q = 1    bits 2 3   keeps 1/2   n = 1 / 2 + 1 = 1.5
+  ;;                                   c1 = 0.5, c2 = 0.5 + 1 = 1.5, c3 = 1
+  ;;   q = 1/2  bit 1      keeps 3/4   n = 0.75 * 1.5 + 0.5 = 1.625
+  ;;                                   c1 = 0.75 * 0.5 + 0.5 = 0.875
+  ;;                                   c2 = 0.75 * 1.5 = 1.125, c3 = 0.75
+  (let [made (em/make-model {:width 8 :forget 0.5})
+        visits [[[1 2] 1.0] [[2 3] 1.0] [[1] 0.5]]
+        nodes (map #(dissoc (em/state-node % :s) :Z)
+                   (rest (reductions (fn [m [bits q]] (em/update m bits {:s q}))
+                                     made visits)))]
+    (is (= [{:n 1.0 :counts {1 1.0 2 1.0}}
+            {:n 1.5 :counts {1 0.5 2 1.5 3 1.0}}
+            {:n 1.625 :counts {1 0.875 2 1.125 3 0.75}}]
+           nodes)))
+  (testing "full visits count up to 1 / (1 - forget), or to the cap below that"
+    (let [n-after (fn [opts visits]
+                    (:n (em/state-node
+                         (nth (iterate #(em/update % [0] {:s 1.0})
+                                       (em/make-model (merge {:width 8 :forget 0.9} opts)))
+                              visits)
+                         :s)))]
+      (is (approx? 2.71 (n-after {} 3) 1e-12) "1 + 0.9 + 0.81")
+      (is (approx? 10.0 (n-after {} 400) 1e-9))
+      (is (approx? 4.0 (n-after {:max-effective-count 4.0} 400) 1e-12))))
+  (testing "how a state looks now outweighs how it looked before"
+    (let [look (fn [m bits times]
+                 (nth (iterate #(em/update % bits {:s 1.0}) m) times))
+          rates (fn [forget]
+                  (let [m (-> (em/make-model {:width 8 :forget forget})
+                              (look [0] 20) (look [1] 10))]
+                    (map #(em/bit-rate m (em/state-node m :s) %) [0 1])))]
+      (is (apply > (rates 1.0)))
+      (is (apply < (rates 0.9))))))
+
+(deftest a-state-that-is-not-visited-keeps-what-was-learned-of-it
+  ;; a posterior leaves a little for every state, at every tick
+  (let [learned (nth (iterate #(em/update % [5 6] {:there 1.0})
+                              (em/make-model {:width 8 :forget 0.98}))
+                     15)
+        away (nth (iterate #(em/update % [0 1] {:here 0.999 :there 0.001}) learned)
+                  200)
+        known (fn [m] (- (em/log-likelihood m :there [5 6])
+                         (em/novelty-log-likelihood m [5 6])))]
+    (is (approx? (/ (- 1.0 (Math/pow 0.98 15)) 0.02)
+                 (get-in learned [:states :there :n]) 1e-9))
+    (is (approx? (get-in learned [:states :there :counts 5])
+                 (get-in away [:states :there :counts 5]) 0.1))
+    (is (approx? (known learned) (known away) 0.1))))
+
+(defn- left-of-each-visit
+  "What still counts of visits with responsibilities `qs`: each its own, times
+  the part 1 - q (1 - forget) that every later one leaves."
+  [qs forget]
+  (map-indexed (fn [i q]
+                 (reduce * q (map #(- 1.0 (* % (- 1.0 forget)))
+                                  (drop (inc i) qs))))
+               qs))
+
+(deftest every-way-to-the-counts-agrees-with-what-is-left-of-each-visit
+  (let [r (rng/make-rng 20)
+        states [:a :b :c]
+        visits (vec (repeatedly
+                     60 (fn [] [(rng/sample-indices r 12 4)
+                                (zipmap states (repeatedly 3 #(rng/next-double! r)))])))
+        options {:width 12 :forget 0.8}
+        play (fn play
+               ([model visits] (play model visits nil))
+               ([model visits opts]
+                (reduce (fn [m [bits qs]] (em/update m bits qs opts)) model visits)))
+        whole (play (em/make-model options) visits)]
+    (doseq [state states
+            :let [node (em/state-node whole state)
+                  left (left-of-each-visit (map #(get (second %) state) visits) 0.8)
+                  counts (apply merge-with +
+                                (map (fn [w [bits _]] (zipmap bits (repeat w)))
+                                     left visits))
+                  bits [0 3 7]
+                  likelihood (em/log-likelihood whole state bits)]]
+      (is (approx? (reduce + left) (:n node) 1e-9))
+      (is (= (set (keys counts)) (set (keys (:counts node)))))
+      (is (every? (fn [[j c]] (approx? c (get-in node [:counts j]) 1e-9)) counts)
+          (pr-str counts (:counts node)))
+      (is (approx? (dense-log-likelihood whole state bits) likelihood 1e-9))
+      (is (approx? likelihood
+                   (reduce + (vals (em/block-log-likelihoods
+                                    whole state [{:id :l :offset 0 :width 5}
+                                                 {:id :r :offset 5 :width 7}]
+                                    bits)))
+                   1e-9)))
+    (testing "forget as an option of the call"
+      (doseq [k [:forget :rho]]
+        (is (= (:states whole)
+               (:states (play (em/make-model (assoc options :forget 1.0)) visits
+                              {k 0.8})))
+            (str k))))
+    (testing "one state after the other"
+      (is (= (:states whole)
+             (:states (play (em/make-model options)
+                            (for [[bits qs] visits [state q] qs] [bits {state q}]))))))
+    (testing "saved and restored on the way"
+      (let [saved (em/snapshot (play (em/make-model options) (take 30 visits)))]
+        (is (= whole (play (em/restore (edn/read-string (pr-str saved)))
+                           (drop 30 visits))))))
+    (is (thrown? Exception (em/update whole [0] {:a 1.0} {:forget 1.5})))
+    (is (thrown? Exception (em/update whole [0] {:a 1.0} {:forget -0.1})))))
 
 (deftest edn-snapshot-roundtrip-and-validation
   (let [model (em/make-model {:width 6 :alpha0 1.0 :beta0 2.0})

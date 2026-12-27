@@ -305,46 +305,14 @@
 
 (defn- table [L] (spatial/resolution-table (long L)))
 
-(defn- adjacent-or-same?
-  [tbl cur-cell raw-cell]
-  (if (= (long cur-cell) (long raw-cell))
-    true
-    (let [cidx (:cell-index tbl)
-          ci (get cidx (long cur-cell))
-          ri (get cidx (long raw-cell))]
-      (if (or (nil? ci) (nil? ri))
-        false
-        (let [^ints nbrs (get (:neighbors tbl) (long ci))
-              m (alength nbrs)]
-          (loop [k 0]
-            (if (< k m)
-              (if (= (long (aget nbrs k)) (long ri))
-                true
-                (recur (inc k)))
-              false)))))))
-
-(defn- hop-within? [tbl cur-cell raw-cell margin]
-  (cond
-    (= (long cur-cell) (long raw-cell)) true
-    (<= (long margin) 1) (adjacent-or-same? tbl cur-cell raw-cell)
-    :else
-    (let [cells ^longs (:cells tbl)
-          cidx (:cell-index tbl)
-          cur (long (get cidx (long cur-cell)))
-          goal (long (get cidx (long raw-cell)))]
-      (loop [frontier [cur] visited #{cur} d 0]
-        (if (or (>= d (long margin)) (empty? frontier))
-          false
-          (let [nxt (vec (distinct
-                          (for [idx frontier
-                                :let [^ints na (get (:neighbors tbl) (long idx))]
-                                k (range (alength na))
-                                :let [nb (long (aget na k))]
-                                :when (not (contains? visited nb))]
-                            nb)))]
-            (if (some #(= (long %) goal) nxt)
-              true
-              (recur nxt (into visited nxt) (inc d)))))))))
+(defn- given-cell-idx
+  "Index in the table of the cell `addr` that feature `id` is given with. An
+  address that the table does not have, like one of another resolution, is an
+  error."
+  [tbl id addr]
+  (or (get (:cell-index tbl) addr)
+      (throw (ex-info "feature at an unknown cell address"
+                      {:id id :addr addr :L (:L tbl)}))))
 
 (def ^:private assign-geometry-cache (atom {}))
 (def ^:private assign-thread-scratch (ThreadLocal.))
@@ -625,8 +593,6 @@
     (aset p (+ o 1) (double (nth v 1)))
     (aset p (+ o 2) (double (nth v 2)))))
 
-(defn- tracked-slot-count [state] (long (:n state)))
-
 (defn tracked-ids
   "Tracked feature ids sorted by pr-str."
   [state]
@@ -721,9 +687,6 @@
 
 (defn- normalize-exclude-pairs [pairs]
   (set (map (fn [[a b]] (canonical-pair a b)) (or pairs []))))
-
-(defn- exclude-pair-set [pairs]
-  (normalize-exclude-pairs pairs))
 
 (defn- skip-pair? [{:keys [rel groups roots]} id-a id-b]
   (or (contains? (get rel id-a #{}) id-b)
@@ -854,9 +817,7 @@
                 _ (doseq [id ids
                           :let [spec (get init-features id)]
                           :when (contains? spec :addr)]
-                    (let [a (long (:addr spec))
-                          ai (int (or (get (:cell-index tbl) a) 0))]
-                      (aset occ ai 1)))
+                    (aset occ (int (given-cell-idx tbl id (:addr spec))) 1))
                 slots
                 (loop [ids ids
                        s base]
@@ -875,7 +836,7 @@
                         (throw (ex-info "initial-feature requires :u" {:id id})))
                       (if (contains? spec :addr)
                         (let [a (long (:addr spec))
-                              ai (int (or (get (:cell-index tbl) a) 0))
+                              ai (int (given-cell-idx tbl id a))
                               s1 (add-slot! s id u k version anchor? birth-event)
                               slot (long (get (:id->slot s1) id))]
                           (aset occ ai 1)
@@ -1956,8 +1917,9 @@
      :features features}))
 
 (defn restore
-  "Restore a map from snapshot/checkpoint. Validates layout version and epoch;
-  opts :expected-epoch (optional) must match or throws deterministically."
+  "Restore a map from snapshot/checkpoint. Validates layout version, epoch and
+  the cell address of each feature; opts :expected-epoch (optional) must match
+  or throws deterministically."
   ([cp] (restore cp {}))
   ([cp opts]
    (when-not (map? cp)
@@ -1999,7 +1961,6 @@
          anchor-flags (long-array nmax-int)
          birth-events (long-array nmax-int)
          occ (int-array M)
-         restore-cidx (:cell-index restore-tbl)
          _ (dotimes [i nmax-int]
              (aset raw-cache-idx i -1)
              (aset need-raw i -1)
@@ -2012,7 +1973,7 @@
                  (throw (ex-info "checkpoint missing feature" {:id id})))
                (let [u (mapv double (:u f))
                      o (* 3 i)
-                     ai (int (or (get restore-cidx (long (:addr f))) 0))]
+                     ai (int (given-cell-idx restore-tbl id (:addr f)))]
                  (aset positions o (double (nth u 0)))
                  (aset positions (+ o 1) (double (nth u 1)))
                  (aset positions (+ o 2) (double (nth u 2)))
@@ -2082,6 +2043,46 @@
                 :persistence-changed (long (:persistence-changed cp))
                 :address-changes (vec (:address-changes cp))}]
      (if (:skip-masks state) (rebuild-skip-masks state) state))))
+
+;; --- ids that are one --------------------------------------------------------
+
+(defn- rename-affinity
+  "What was seen together with an id counts for the one that it is now."
+  [aff canonical]
+  (->> (for [[a row] aff [b w] row :when (= [a b] (canonical-pair a b))]
+         [(canonical-pair (canonical a) (canonical b)) w])
+       (reduce (fn [m [pair w]] (update m pair (fnil + 0.0) w)) {})
+       (sort-by (comp pair-key key))
+       (reduce (fn [aff [[a b] w]] (add-affinity aff a b w)) {})))
+
+(defn rename-ids
+  "The map once ids were folded into others: `canonical` gives the id that each
+  one is now. Ids that are one now have one place, that of the id itself, or
+  else of the first that was folded into it, unless its coordinates are known.
+  The other places are free again."
+  [state canonical]
+  (if (every? #(= % (canonical %)) (:slot-ids state))
+    state
+    (let [cp (snapshot state)
+          ids (:slot-ids cp)
+          kept (reduce (fn [m id] (if (m (canonical id)) m (assoc m (canonical id) id)))
+                       {} (concat (filter #(= % (canonical %)) ids) ids))
+          now (set/map-invert kept)
+          renamed (restore
+                   (-> cp
+                       (assoc :slot-ids (vec (keep now ids))
+                              :features (update-vals kept (:features cp)))
+                       (update :affinity rename-affinity canonical)
+                       (update :recent-steps
+                               (partial mapv #(vec (sort-by pr-str (distinct (map canonical %))))))
+                       (update :address-changes
+                               (partial into [] (comp (filter (comp now :id)) (map #(update % :id now)))))
+                       ;; there may be room now where none was for a move
+                       (update :occ-version inc)))
+          [renamed dirty force] (tracked-anchor-changes! renamed)]
+      (if (seq dirty)
+        (commit-with-births! renamed [] dirty {:reason :hint :force force})
+        renamed))))
 
 ;; --- metrics -----------------------------------------------------------------
 

@@ -19,17 +19,18 @@
    :grad-tol 1.0e-8
    :coupling-forget 0.99
    :coupling-prune 1.0e-12
+   :coupling-prior 1.0
    :max-effective-count 100.0})
 
 (def ^:private option-keys
   [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
    :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune
-   :max-effective-count])
+   :coupling-prior :max-effective-count])
 
 (def ^:private snapshot-keys
   [:sizes :log-G :precisions :pi0 :lambda :min-pi :max-pi :step-size
    :backtrack-factor :max-backtracks :max-sweeps :grad-tol :coupling-forget
-   :coupling-prune :max-effective-count :coupling-counts])
+   :coupling-prune :coupling-prior :max-effective-count :coupling-counts])
 
 (defn fail! [msg data]
   (throw (ex-info msg (assoc data :error :invalid-inference))))
@@ -180,6 +181,7 @@
   (checked-opt spec :grad-tol #(>= % 0.0))
   (checked-opt spec :coupling-forget #(and (>= % 0.0) (<= % 1.0)))
   (checked-opt spec :coupling-prune #(>= % 0.0))
+  (checked-opt spec :coupling-prior pos?)
   (checked-opt spec :max-effective-count pos?)
   {:step-size (double (get spec :step-size (:step-size defaults)))
    :backtrack-factor (double (get spec :backtrack-factor
@@ -190,6 +192,7 @@
    :coupling-forget (double (get spec :coupling-forget
                                  (:coupling-forget defaults)))
    :coupling-prune (double (get spec :coupling-prune (:coupling-prune defaults)))
+   :coupling-prior (double (get spec :coupling-prior (:coupling-prior defaults)))
    :max-effective-count (double (get spec :max-effective-count
                                       (:max-effective-count defaults)))})
 
@@ -229,7 +232,8 @@
   optional :precisions (default 1.0 per edge), :coupling-counts sparse maps,
   and update/coupling options (:pi0 :lambda :min-pi :max-pi :step-size
   :backtrack-factor :max-backtracks :max-sweeps :grad-tol :coupling-forget
-  :coupling-prune)."
+  :coupling-prune :coupling-prior :max-effective-count). :coupling-prior is what
+  log-G is made with when it is made from the counts again."
   [spec]
   (when-not (map? spec)
     (fail! "make-model expects a map" {:spec spec}))
@@ -264,22 +268,24 @@
                    {} counts))
       counts)))
 
-(defn- discount-parent-row [counts parent forgetting]
-  (reduce-kv (fn [m [p c] v]
-               (if (= p parent)
-                 (assoc m [p c] (* (double forgetting) (double v)))
-                 m))
-             {} counts))
+(defn visit-decay
+  "The part of what was counted before that is left after a visit of `weight`,
+  which is how much the visit adds to the counts. A full visit discounts by
+  `forget`, and one that is next to nothing takes next to nothing, so evidence
+  fades with visits and not with time."
+  ^double [weight forget]
+  (max 0.0 (- 1.0 (* (double weight) (- 1.0 (double forget))))))
 
 (defn- update-edge-counts
   [old joint {:keys [innovation prune max-effective-count forgetting]}]
-  (let [parents (distinct
-                 (for [[p row] (map-indexed vector joint)
-                       :when (pos? (reduce + 0.0 (map double row)))]
-                   p))
-        old (reduce (fn [m p]
-                      (merge m (discount-parent-row m p forgetting)))
-                    old parents)
+  (let [responsibility (mapv #(reduce + 0.0 (map double %)) joint)
+        parents (filter #(pos? (double (nth responsibility %)))
+                        (range (count joint)))
+        kept (mapv #(visit-decay (* (double innovation) (double %)) forgetting)
+                   responsibility)
+        old (reduce-kv (fn [m [p _ :as k] v]
+                         (assoc m k (* (double (nth kept p)) (double v))))
+                       {} old)
         added (add-joint-counts old joint innovation)]
     (prune-counts
      (reduce (fn [m p]
@@ -301,9 +307,10 @@
 
 (defn update-coupling-counts
   "Update sparse Dirichlet coupling counts N_l(p,c) from pairwise posteriors:
-  visited parent rows decay by :forgetting before adding innovation_l*q_l(c,p).
-  Rescale only parent rows whose total exceeds :max-effective-count, then prune
-  entries <= prune. Unvisited parent rows are unchanged."
+  a visit of w_p = innovation_l*q_{l+1}(p) keeps the part 1-w_p*(1-:forgetting)
+  of the row of parent p and adds innovation_l*q_l(c,p). Rescale only visited
+  parent rows whose total exceeds :max-effective-count, then prune entries
+  <= prune. Unvisited parent rows are unchanged."
   ([model result] (update-coupling-counts model result nil))
   ([model result opts]
    (let [params (coupling-params model opts)
@@ -340,9 +347,10 @@
 
 (defn coupling-log-G
   "Convert sparse coupling counts N_l(p,c) to log conditional matrices
-  log G_l(c|p) with a symmetric Dirichlet prior (default 1.0). Accepts an
-  explicit counts vector or reads the model's :coupling-counts."
-  ([model] (coupling-log-G model (:coupling-counts model) 1.0))
+  log G_l(c|p) with a symmetric Dirichlet prior (default the model's
+  :coupling-prior, or 1.0). Accepts an explicit counts vector or reads the
+  model's :coupling-counts."
+  ([model] (coupling-log-G model (get model :coupling-prior 1.0)))
   ([model prior] (coupling-log-G model (:coupling-counts model) prior))
   ([model counts prior]
    (let [prior (validate-hyper-number "coupling-prior" prior pos?)
@@ -403,5 +411,4 @@
                         (range (count (:coupling-counts model)))
                         (:coupling-counts model))
            model' (assoc model :coupling-counts counts)]
-       (assoc model' :log-G
-              (coupling-log-G model' (get model :coupling-prior 1.0)))))))
+       (assoc model' :log-G (coupling-log-G model'))))))

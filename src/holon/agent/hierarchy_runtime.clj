@@ -14,6 +14,7 @@
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.metastable :as metastable]
             [holon.agent.spacetime :as spacetime]
+            [holon.agent.working-context :as working-context]
             [holon.sensorimotor :as sm]))
 
 (set! *unchecked-math* true)
@@ -102,10 +103,12 @@
         (get-in (:env-result ctx) [:transition :next-state-id])
         (when next-fn (next-fn ctx))
         (get-in (:env-result ctx) [:transition :next-state])
-        (:current-id grounding')
-        (get-in grounding' [:last-grounded :next-state-id])
-        (get-in grounding' [:last-grounded :state-id])
-        (prev-external-id* ctx))))
+        ;; nobody saw where a time limit left the agent
+        (when-not (:truncated? ctx)
+          (or (:current-id grounding')
+              (get-in grounding' [:last-grounded :next-state-id])
+              (get-in grounding' [:last-grounded :state-id])
+              (prev-external-id* ctx))))))
 
 (defn- next-external-id [ctx] (live-id ctx (next-external-id* ctx)))
 
@@ -122,21 +125,18 @@
                           (not= cal (get prev k))))
                    now))))
 
-(defn- shock-flags [ctx]
-  (let [er (:env-result ctx)
-        eo (:env-observation ctx)]
-    {:shock? (boolean (or (true? (:shock? er)) (true? (:shock er))
-                          (true? (:shock? eo)) (region-shock-now? ctx)))
-     :shock-residual (or (:shock-residual er) (:shock-residual ctx)
-                         (:shock-residual eo))
-     :drive-residual (or (:drive-residual er) (:drive-residual ctx))
-     :critic-residual (or (:critic-residual er) (:critic-residual ctx))
-     :td-residual (or (:td-residual er) (:td-residual ctx))}))
-
-(defn- step-signals [ctx]
-  (merge
-   (select-keys ctx [:drive-residual :critic-residual :td-residual])
-   (shock-flags ctx)))
+(defn step-signals
+  "What was out of the ordinary in the step of `ctx`: whether there was a shock,
+  and the residuals, each from the result of the action, else from what the
+  agent made of the step, else from the look. The shock of a region belongs to
+  the step in which it learned of it, so `ctx` has to be from after that."
+  [ctx]
+  (let [{result :env-result look :env-observation} ctx]
+    (into {:shock? (boolean (or (some #(or (true? (:shock? %)) (true? (:shock %)))
+                                      [result look])
+                                (region-shock-now? ctx)))}
+          (for [k [:shock-residual :drive-residual :critic-residual :td-residual]]
+            [k (some k [result ctx look])]))))
 
 (defn- fresh-observation-id [ctx]
   (or (hmodel/observation-state-id ctx)
@@ -169,13 +169,13 @@
     (let [f (get-in ctx [:inference :last-metrics :tree-free-energy])]
       (when (number? f) f))))
 
-(defn- inferred-beliefs [ctx state]
-  (when-let [inf (:inference ctx)]
-    (into {}
-          (keep (fn [l]
-                  (when-let [m (hmodel/marginal-vector inf l)]
-                    [l m])))
-          (range 1 (count (:levels state))))))
+(defn- inferred
+  "What the agent believes at each level the inference knows, and the partitions
+  whose basins that is about. The hierarchy may have found others since."
+  [{inf :inference}]
+  (when inf
+    {:inferred-beliefs (hmodel/beliefs inf)
+     :inferred-partitions (:partitions inf)}))
 
 (defn- step-preference-providers [state ctx]
   (let [cfg (:config ctx)
@@ -204,6 +204,7 @@
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
     :beliefs (:beliefs ctx)
+    :learn? (get-in ctx [:config :learn?] true)
     ;; a frozen agent recalls but does not add to its memory
     :episodic-store (when (get-in ctx [:config :learn?] true)
                       (get-in ctx [:config :episodic-store]))
@@ -212,17 +213,20 @@
     :tick-offset (- (long (or (:memory-tick ctx) 0))
                     (inc (long (get-in state [:clock :tick] 0))))
     ;; memories are compared with what is sensed, not with its pooled code
-    :active-columns (or (:features ctx) (:spatial-columns ctx))
+    :active-columns (or (get-in ctx [:sensed :active-columns])
+                        (:features ctx) (:spatial-columns ctx))
     :interoceptive-bits (:interoceptive-bits ctx)
-    :spacetime-frame (:spacetime-frame ctx)
+    ;; the coordinator counts the regimes
+    :spacetime-frame (some-> (:spacetime-frame ctx)
+                             (assoc :regime-epoch
+                                    (get-in state [:shock :shock-count] 0)))
     :outcome-schema (outcome-schema-of state ctx)}
    (step-preference-providers state ctx)))
 
 (defn step-coordinator [state ctx]
   (let [fe (inference-free-energy ctx)
-        ibs (inferred-beliefs ctx state)
         sd (merge (step-base-data state ctx)
-                  (when (seq ibs) {:inferred-beliefs ibs})
+                  (inferred ctx)
                   (step-signals ctx)
                   (when (some? fe) {:tree-free-energy fe}))]
     (h/step state sd)))
@@ -461,13 +465,28 @@
     :width (:n space) :registry (:registry grounding)
     :hierarchy hierarchy :descriptor descriptor :space space}))
 
+(defn- infer
+  "[result passes] of the inference step for `ctx`. If what was recalled made
+  the last prediction worse, the present is inferred once more without it, from
+  the same beliefs, and what explains it better is kept. Nothing remains of the
+  other, so what is sensed counts only once."
+  [inf ctx]
+  (let [res (hinf/step inf ctx)
+        {:keys [rerun? overlays]} (:working-context ctx)]
+    (if (and rerun? (seq overlays))
+      (let [without (hinf/step inf (working-context/without-recall ctx))
+            energy #(double (get-in % [:metrics :tree-free-energy]))]
+        [(if (< (energy res) (energy without)) res without) 2])
+      [res 1])))
+
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
-  attach the updated state/decision overrides to ctx."
+  attach the updated state/decision overrides to ctx. `:rerun?` of the working
+  context asks for a second pass without what was recalled. It holds for this
+  step only, and `:passes` then tells how many were made."
   [ctx runtime]
   (let [inf (:inference runtime)
-        res (when inf (hinf/step inf ctx))
-        passes (if res 1 0)
+        [res passes] (if inf (infer inf ctx) [nil 0])
         inf' (or (:state res) inf)
         action-model (:action-model inf')]
     (cond-> (assoc ctx :inference inf')
@@ -476,11 +495,11 @@
       action-model (assoc-in [:regions :action-model] action-model)
       (:alias-proposal inf') (assoc :alias-proposal (:alias-proposal inf'))
       (get-in ctx [:working-context :rerun?])
-      (assoc-in [:working-context :passes] passes))))
+      (update :working-context assoc :rerun? false :passes passes))))
 
-(defn finalize-inference [inf env-result terminal?]
+(defn finalize-inference [inf env-result ended?]
   (when inf
-    (hinf/post-step inf env-result terminal?)))
+    (hinf/post-step inf env-result ended?)))
 
 (defn- sample-combine-mode? [combine-cfg]
   (or (= :sample (:selection-mode combine-cfg))
@@ -496,18 +515,6 @@
                        (:seed config) 42)))
       combine-cfg)))
 
-(defn- add-action-costs [base extra]
-  (cond
-    (empty? extra) base
-    (nil? base) extra
-    (number? base)
-    (reduce-kv (fn [m a c] (assoc m a (+ (double base) (double c)))) {} extra)
-    (map? base) (merge-with + base extra)
-    (sequential? base)
-    (reduce-kv (fn [m a c] (update m a (fnil + 0.0) (double c)))
-               (into {} (map-indexed vector base)) extra)
-    :else base))
-
 (defn decision-efe-opts [config ctx base-opts]
   (let [d (:inference-decision ctx)
         sp (:state-prior d)
@@ -518,7 +525,7 @@
              :state-prior-precision
              (double (or (:state-prior-precision d) 0.0)))
       (seq (:costs d))
-      (assoc :costs (add-action-costs (:costs base-opts) (:costs d)))
+      (assoc :root-costs (:costs d))
       (seq (:action-durations d))
       (assoc :root-action-durations (:action-durations d))
       (seq (:intrinsic-bonus d))

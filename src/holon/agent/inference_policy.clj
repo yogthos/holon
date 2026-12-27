@@ -6,6 +6,7 @@
   posteriors can be distilled into habitual weights; the selected action and
   apical prediction are sent back to TM to close the motor error loop."
   (:require [holon.agent.decision :as decision]
+            [holon.agent.decision-fusion :as fusion]
             [holon.agent.habitual :as habitual]
             [holon.canonical :as canon]
             [holon.columns.temporal-memory :as tm]))
@@ -52,35 +53,6 @@
     (map? (:probs proposal)) (:probs proposal)
     :else proposal))
 
-(defn- arbiter-feature-count [a proposal]
-  (let [fc (:feature-counts proposal)
-        raw (cond
-              (map? fc) (get fc a)
-              (number? (:feature-count proposal)) (:feature-count proposal)
-              :else 1)
-        k (when (and (number? raw) (>= (double raw) 1.0)) (long raw))]
-    (or k 1)))
-
-(defn- arbiter-relative-precision [a proposal prior-var]
-  (let [precs (:precisions proposal)
-        vars (:vars proposal)
-        k (double (arbiter-feature-count a proposal))
-        prior-total-var (* k (double prior-var))
-        eps 1.0e-12]
-    (cond
-      (and (map? precs) (contains? precs a))
-      (* (nonneg :arbiter-precision (get precs a))
-         (+ prior-total-var eps))
-      (and (map? vars) (number? (get vars a)))
-      (/ (+ prior-total-var eps)
-         (+ (nonneg :arbiter-variance (get vars a)) eps))
-      :else 1.0)))
-
-(defn- relative-precisions [proposal actions prior-var]
-  (into {}
-        (for [a actions]
-          [a (arbiter-relative-precision a proposal prior-var)])))
-
 (defn arbiter-term-proposal
   "Normalize an arbiter proposal/state into a fusion proposal: prefer Thompson
   `:scores` over `:means`/:values/:probs; compute raw precision relative to
@@ -93,7 +65,7 @@
      (invalid! "arbiter proposal must be a map" {:arbiter proposal}))
    (let [scores (score-map :arbiter (proposal-raw-scores proposal))
          prior-var (nonneg :prior-var (or prior-var (:prior-var proposal) 0.01))
-         rel (relative-precisions proposal (keys scores) prior-var)]
+         rel (fusion/relative-precisions proposal (keys scores) prior-var)]
      {:scores scores :precisions rel :prior-var prior-var
       :source (if (map? (:scores proposal)) :thompson :mean-or-raw)
       :normalized? true})))

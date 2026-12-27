@@ -523,7 +523,8 @@ DecisionLevel {:schema-version 1
            :sojourn-start-tick t :sojourn 0
            :start-micro micro-id :last-micro micro-id
            :accum {:reward double :need-deltas {...} :events [] :damage double}}
- :confidence {:efe-margin double :planning-uncertainty double
+ :confidence {:alternatives n                    ; options the chosen one was compared with
+              :efe-margin double :planning-uncertainty double
               :visits n :efe-confidence double}
  :consolidation {:last-tick t :next-due t :evidence-count n
                  :partition-history [...bounded...] :pending-transfer nil}
@@ -750,10 +751,10 @@ When enabled, hierarchy is part of the single loop:
    `joint-sdr` phi (via shared descriptor feature indices), so existing
    `habitual/learn` Q(lambda) updates option-conditioned weights/traces each
    tick; persistence/checkpoint/episode behavior unchanged. Existing
-   `decision/combine-proposals` planning-uncertainty/weight mechanics shift
-   between deliberative EFE and habitual fast weights as habitual confidence
-   improves; no silent default changes for non-hierarchy runs. Telemetry
-   exposes habitual confidence/proposal and active goal SDR.
+   `decision/combine-proposals` shifts from deliberative EFE to habitual fast
+   weights as the habitual prior warms up and gets sharper; the entropy of the
+   plan does not weigh in; no silent default changes for non-hierarchy runs.
+   Telemetry exposes habitual confidence/proposal and active goal SDR.
 6. **Agenda/attention/curiosity/credit:** top-level goal/option concern can
    enter the existing agenda as a candidate (`:id :hierarchy/goal` or
    `[:option option-id]` with score/confidence/magnitude from level EFE
@@ -863,10 +864,11 @@ When enabled, hierarchy is part of the single loop:
   state indices.
 - **Event clock/sojourn:** `hierarchy-stage` accumulates primitive reward,
   need-deltas, events and damage per level, bubbles lower-level sojourn
-  summaries on boundary crossings only (higher levels are not touched on
-  routine frames), records option-termination events with elapsed primitive tick
-  duration, encoded shared-schema outcome, portal exit microstate and failure/
-  relabel metadata, and keeps bounded deterministic event logs/clock counters.
+  summaries on boundary crossings and interrupts only (higher levels are not
+  touched on routine frames), records option-termination events with elapsed
+  primitive tick duration, encoded shared-schema outcome, portal exit
+  microstate and failure/relabel metadata, and keeps bounded deterministic
+  event logs/clock counters.
   Dormant ticks are counted without planning/update work. Terminal frames
   reset episode-transient level current/confidence/cache/active/top-down
   state while preserving learned semi-Markov models/options/durations/
@@ -896,6 +898,10 @@ When enabled, hierarchy is part of the single loop:
   resync archives retired Level2+ option goals and clears stale goal SDRs; `hierarchy-transfer` routes counts, outcomes,
   failures/damage, durations, portals and options through metastable split/
   merge/birth descriptors preserving unaffected rows and stable survivor IDs.
+  The visit under way goes on in the repartitioned level: its start tick, what
+  was accumulated, and the option with its confidence if that leads from the
+  basin the agent is in now. A spawned level counts its first visit from when
+  the agent came to the basin below.
   `hierarchy-interrupts` advances the shared two-sided CUSUM detector from
   explicit shock flags/residuals (runtime also detects new region-shock state),
   checks the Gamma-Poisson duration upper bound, records failed self-transition/
@@ -1065,8 +1071,8 @@ Status: implemented at `87a1347`; clean-verified in the e7h.8 archive.
   TM learning persists across identical cues with different goals.
 - goal-conditioned habitual: option block in joint SDR; repeated
   option-conditioned routes compile into Q(lambda) weights; proposal/decision
-  shifts from EFE to habitual as confidence/uncertainty improves; weights/
-  planning-uncertainty mechanics reuse existing combine; snapshot/episode
+  shifts from EFE to habitual as the habitual prior gets sharper; weights
+  reuse existing combine; snapshot/episode
   persistence; experience improves future actions in both Bayesian EFE and
   habitual channels.
 - attention/agenda: top-level option/goal concern ranks/focuses and focus

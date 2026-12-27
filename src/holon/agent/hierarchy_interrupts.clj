@@ -208,6 +208,7 @@
      :duration (long duration) :outcome outcome
      :damage (double damage)
      :reward (double (get-in cur [:accum :reward] 0.0))
+     :need-deltas (get-in cur [:accum :need-deltas] {})
      :elapsed (long (or elapsed duration))
      :upper (when upper (long upper))}))
 
