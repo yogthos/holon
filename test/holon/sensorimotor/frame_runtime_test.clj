@@ -144,9 +144,12 @@
             belief (mapv #(update % :features update-vals (fn [looks] {(key (apply max-key val looks)) 1.0})) thought)
             wishes {:good [0.0 1.5]} far {:gamma 0.95 :budget {:nodes 32}} near {:gamma 0.95 :budget {:nodes 512 :least 512 :beam 512 :steps 3}}
             alone (fn [plan] (plan/rollout (frames/in-thought map) belief signals (assoc plan :preferences wishes)))
+            rollout plan/rollout given (atom nil)
             decided (fn [plan columns]
                       (let [runtime (made (worlds domain) {:preferences wishes :plan plan :signals signals :columns (update-vals columns (constantly {:senses {:look 64}}))})]
-                        (:decision (@#'rt/decide runtime {:columns (update-vals columns (constantly {:map map})) :agreed (update-vals columns (fn [share] (mapv #(update % :weight * share) belief))) :random 1}))))]
+                        (with-redefs [plan/rollout (fn [maps belief & more] (reset! given belief) (apply rollout maps belief more))]
+                          (:decision (@#'rt/decide runtime {:columns (update-vals columns (constantly {:map map})) :agreed (update-vals columns (fn [share] (mapv #(update % :weight * share) belief))) :random 1})))))
+            names (fn [{:keys [place reading features] {:keys [places unseen agent]} :overlay}] (concat [place reading] (mapcat keys (into [features places agent] (vals places))) unseen))]
         (with-redefs [frames/generative-step (fn [& asked]
                                                (update (apply foretell asked) :hypotheses
                                                        (partial mapv (fn [{:keys [place features] :as h}] (let [p (get-in features [:look wanted] 0.0)] (cond-> h place (assoc :outcome-dist {:good {0 (- 1.0 p) 1 p}})))))))]
@@ -155,6 +158,7 @@
               (is (some (comp :unseen :overlay) belief))
               (is (some (comp :there :guard) (:way focus)))
               (is (= (select-keys alone told) (select-keys decision told)))
+              (is (= (mapcat names belief) (for [[column name] (mapcat names @given)] (when (= :only column) name))) "each name says whose it is")
               (is (= focus (walk/postwalk (fn [x] (if (and (vector? x) (= :only (first x))) (peek x) x)) (:way decision))))))
           (testing "of two that is what either believes, and which of them is right shows at the next look, unless what comes is unknown"
             (let [{:keys [chosen efes]} (alone near) twins (decided near {:one 0.5 :other 0.5})]
@@ -200,14 +204,16 @@
 (deftest what-the-agent-needs-and-what-a-step-brought
   (doseq [[domain world] worlds]
     (testing domain
-      (let [need (fn [{:keys [left]}] {:food (double left)}) asked (atom [])
+      ;; with three steps left neither the answer of the world nor the look tells of it
+      (let [need (fn [told? {:keys [left]}] (when (told? left) {:food (double left)})) asked (atom [])
             {:keys [observe step] :as as-before} (env world)
-            runtime (made world {:env (assoc as-before :observe #(assoc (observe %) :need-values (need %)) :step (fn [now did] (let [{later :env :as answer} (step now did)] (assoc answer :need-values (need later)))))
-                                 :outcomes (fn [needs {:keys [need-values]}] {:food (if (< (:food needs) (:food need-values)) 2 0)})
+            runtime (made world {:env (assoc as-before :observe #(assoc (observe %) :need-values (need #{5 1} %))
+                                             :step (fn [now did] (let [{later :env :as answer} (step now did)] (assoc answer :need-values (need #{5 4 2} later)))))
+                                 :outcomes (fn [needs {:keys [need-values]}] {:food (if (< (:food needs) (:food need-values 0.0)) 2 0)})
                                  :preferences (fn [needs] (swap! asked conj needs) {:food [0.0 0.0 (- 5.0 (:food needs))]})
                                  :vote (fn [{:keys [links] :as told}] (assoc (rt/each-by-itself told) :links (conj (or links []) (dissoc told :links :heard))))})
             states (rest (run runtime 12))]
-        (is (= (take 12 (cycle [5.0 4.0 3.0 2.0 1.0])) (map :food @asked)))
+        (is (= (take 12 (cycle [5.0 4.0 4.0 2.0 1.0])) (map :food @asked)))
         (is (= (take 12 (cycle [0 0 0 0 2])) (map #(get-in % [:last :outcome :food]) states)))
         (is (= (repeat 15 {:attention nil :learn? true}) (:links (last states))) "what the vote learned it gets again, once a look")))))
 
@@ -224,6 +230,8 @@
                          "a block in no patch" #(made world {:columns (dissoc patches :seeing)})
                          "a block of another width" #(made world {:columns (assoc-in patches [:seeing :senses :eye/far] 4)})
                          "a look without inputs" #(made world {:env (assoc (env world) :observe (constantly {:need-values {}}))})
+                         "a vote by which nothing is agreed" #(made world {:vote (constantly {:links {}})})
+                         "one that agrees on what no column believes" #(made world {:vote (constantly {:agreed {:third [{:place [0 0] :weight 1.0}]}})})
                          "an input for no sensor" #(made world {:sensors [(stand-in/sensor :eye {:near 6 :far 3})] :columns (dissoc patches :hearing)})}]
       (is (fails? make) what))
     (is (not (fails? #(made world {:columns without-far}))) "each block is in one patch at least")))

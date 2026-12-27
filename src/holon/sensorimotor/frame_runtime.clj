@@ -168,7 +168,7 @@
     (when-not (contains? answer :env)
       (sensory/fail! "The step of the :env has to tell the :env after it" {:answer answer}))
     (-> state
-        (assoc :env (:env answer) :needs (:need-values answer needs)
+        (assoc :env (:env answer) :needs (or (:need-values answer) needs)
                :now {:signal signal :outcome (outcomes needs answer) :ends (first (filter answer [:terminal? :truncated?])) :look (:final-observation answer)})
         (update :columns #(into {} (map expecting) %)))))
 
@@ -223,8 +223,11 @@
 (defn- vote
   "Asks what is agreed. A column that sensed nothing says so, and what it believes all the same."
   [{agree :vote :keys [learn?]} {:keys [columns links attention now] :as state}]
-  (let [heard (fn [[id {known :map}]] [id {:belief (frames/place-belief known) :sensed? (boolean (seq (get-in now [:columns id :shows])))}])]
-    (merge state (select-keys (agree {:heard (into {} (map heard) columns) :links links :attention attention :learn? learn?}) [:agreed :links]))))
+  (let [heard (fn [[id {known :map}]] [id {:belief (frames/place-belief known) :sensed? (boolean (seq (get-in now [:columns id :shows])))}])
+        {:keys [agreed links]} (agree {:heard (into {} (map heard) columns) :links links :attention attention :learn? learn?})]
+    (when-not (and (some seq (vals agreed)) (every? columns (keys agreed)))
+      (sensory/fail! "A vote has to tell what is agreed, {column [hypothesis ..]}" {:agreed agreed}))
+    (assoc state :agreed agreed :links links)))
 
 (defn- record
   "Writes down what the look or the step came to, and whether another episode begins now."
