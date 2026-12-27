@@ -55,6 +55,11 @@
 ;; 6 two to ten times as long to learn, and three to fifteen times to decide, 0.12 s for 0.02. The longest moment takes 8 to 57
 ;;   seconds. That is when it goes through all again.
 ;; Left out was 0.0 to 0.2 on `ring`, `slip-ring` and `residues`, and 0.5 to 0.8 on the others.
+;; That was the planner that looked at 64 situations, however many it took. Since fe2e644 it stops by itself, with 128 at the
+;; most. The runs with the seeds 31 to 33 and 128 moments were done again with that one and the engine at 102013d. All 120 tours
+;; were the same, and in each run as many of the 315 choices were right. The scores of the new one are off by 1.4 for 1.1, as it
+;; goes no further once the choice is settled. A decision takes 0.11 s for 0.13: 0.03 to 0.08 on `ring`, `slip-ring` and `tiles`,
+;; and 0.28 for 0.12 on `slip-residues`, where it uses up the budget.
 ;; Where one of them does badly:
 ;; - `why tiles 31 96 0`: four looks for eleven places. The new one has held 2 or 3 places for the 12 since it went through all
 ;;   again at 64, and expects the goal next to [0 1] with 0.78. It takes 14 steps for 4. At 128 it holds all 12. A wrong map stays
