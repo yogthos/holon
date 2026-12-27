@@ -29,6 +29,7 @@
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.spacetime :as spacetime]
@@ -1244,14 +1245,16 @@
 
 (defn freeze
   "The same agent with learning switched off, for measuring what it has
-  already learned."
+  already learned. Its inference takes over the levels that the hierarchy has
+  now, as it would in the next step."
   [runtime]
   (cond-> (update-in runtime [::config :config]
                      #(-> %
                           (assoc :learn? false)
                           (assoc-in [:hierarchical-inference :learn?] false)))
     (get-in runtime [:inference :config])
-    (assoc-in [:inference :config :learn?] false)))
+    (-> (update :inference hmodel/sync-state runtime)
+        (assoc-in [:inference :config :learn?] false))))
 
 (defn attach-episodic-store
   "Attach a host-owned episodic store to a restored runtime. Snapshot config

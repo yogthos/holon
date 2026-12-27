@@ -2770,6 +2770,17 @@
                              @believed))]
       (is (= (believed-after 0) (believed-after 1)) (str end)))))
 
+(deftest an-agent-can-be-frozen-when-its-hierarchy-has-just-grown
+  (let [levels #(count (get-in % [:hierarchy :levels]))
+        inferred (fn [{:keys [inference]}]
+                   (map #(count (get-in inference %))
+                        [[:level-ids] [:learner :model :sizes] [:learner :last-result :marginals]]))
+        grown (->> (rt/make-runtime (rooms-opts {:room-name identity :named? true}))
+                   (iterate rt/step) (drop-while #(= 1 (levels %))) first)
+        frozen (rest (take 4 (iterate rt/step (rt/freeze grown))))]
+    (is (= [2 [1 1 1]] ((juxt levels inferred) grown)) "the inference follows in the next step")
+    (is (= (repeat 3 [2 [2 2 2]]) (map (juxt levels inferred) frozen)))))
+
 (defn- walk-rooms
   "Runs `steps` steps and tells of each in which room it began, what was sensed
   there and what was recalled there: the episodes and the tables made of them.
