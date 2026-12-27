@@ -941,9 +941,10 @@
 (defn- ckey [k] (keyword (str "conn-" (name k))))
 
 (defn encode-sp
-  "A pooler state as {:meta <EDN map> :data <bytes>} for checkpointing."
+  "A pooler state as {:meta <EDN map> :data <bytes>} for checkpointing. One
+  that was learned on since is refused: its arrays are what came of it."
   [sp]
-  (let [conn (:proximal-sg sp)
+  (let [conn (conn/check-conn! (:proximal-sg sp))
         arrays (merge {:boosts (:boosts sp)
                        :active-duty-cycles (:active-duty-cycles sp)
                        :overlap-duty-cycles (:overlap-duty-cycles sp)

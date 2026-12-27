@@ -494,7 +494,9 @@
     (is (some? (first (sp/step! p1 (gen 2) true)))
         "the returned handle keeps learning")
     (is (some? (sp/active-columns p0 (gen 3)))
-        "inference reads through the old handle remain allowed")))
+        "inference reads through the old handle remain allowed")
+    (is (thrown-with-msg? Exception #"stale connection handle" (sp/encode-sp p0))
+        "but it is not stored: its arrays are what came afterwards by now, and its numbers are not")))
 
 (defn- seg-perm-map [sp col]
   (let [sg (:proximal-sg sp)

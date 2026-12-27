@@ -8,6 +8,7 @@
   arrays from holon.store/encode-arrays-mixed. Restoring produces fresh arrays, bit
   for bit, so a restored model continues exactly where the saved one stopped."
   (:require [holon.columns.connections :as conn]
+            [holon.columns.temporal-memory :as tm]
             [holon.store :as store]))
 
 (set! *unchecked-math* true)
@@ -44,8 +45,10 @@
           (conn-array-key side k))))
 
 (defn encode-tm
-  "A TM as {:meta <EDN map> :data <bytes>}."
+  "A TM as {:meta <EDN map> :data <bytes>}. One that was learned on since is
+  refused: its arrays are what came of it."
   [tm]
+  (tm/check-gen! tm)
   (let [tm-arrays (into {}
                         (keep (fn [k]
                                 (when-let [a (get tm k)]
