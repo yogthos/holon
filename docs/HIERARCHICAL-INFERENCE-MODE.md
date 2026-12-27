@@ -208,7 +208,7 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`61c37ed31421e2f1b701b8d46a1340db162a78e90523d7f2f5e20adf115ab39b`), written by
+`8c96a3760a22d149dbbeaf5acf63654e2156cc50e0994c4034c26f285c4762d0`), written by
 the command above. All numbers of this section are read from it. Mean reward /
 success rate:
 
@@ -216,24 +216,21 @@ success rate:
 |---|---:|---:|---:|---:|---:|
 | basic | 0.965 / 1.00 | 0.965 / 1.00 | 0.466 / 0.60 | 0.965 / 1.00 | 0.965 / 1.00 |
 | health_gathering | 0.990 / 1.00 | 0.990 / 1.00 | 0.964 / 1.00 | 0.990 / 1.00 | 0.990 / 1.00 |
-| defend_the_center | 0.946 / 1.00 | 0.939 / 1.00 | -0.065 / 0.60 | 0.946 / 1.00 | 0.946 / 1.00 |
-| wide_multiroom | 0.586 / 0.70 | 0.142 / 0.30 | 0.252 / 0.40 | 0.586 / 0.70 | 0.904 / 1.00 |
-| multi_room_sparse | 0.480 / 0.60 | 0.480 / 0.60 | 0.002 / 0.20 | 0.480 / 0.60 | 0.480 / 0.60 |
+| defend_the_center | 0.974 / 1.00 | 0.974 / 1.00 | -0.065 / 0.60 | 0.974 / 1.00 | 0.974 / 1.00 |
+| wide_multiroom | 0.922 / 1.00 | 0.370 / 0.50 | 0.252 / 0.40 | 0.682 / 0.80 | 0.922 / 1.00 |
+| multi_room_sparse | 0.486 / 0.60 | 0.486 / 0.60 | 0.002 / 0.20 | 0.486 / 0.60 | 0.486 / 0.60 |
 
 Paired-seed hierarchical minus random-exploration contrasts: basic
 `+0.499 [0.122, 0.884]`, health_gathering `+0.026 [0.022, 0.030]`,
-defend_the_center `+1.011 [0.140, 2.040]`, wide_multiroom
-`+0.334 [-0.226, 0.786]`, multi_room_sparse `+0.478 [-0.004, 0.960]`.
-Most ablations tie the full arm. Frozen inference is behind it on
-defend_the_center (`+0.007 [0.000, 0.017]`) and wide_multiroom
-(`+0.444 [0.000, 0.888]`), `no-emission` on wide_multiroom
-(`+0.228 [0.000, 0.456]`). On wide_multiroom `shuffled-goal`
-(`-0.318 [-0.530, -0.106]`) and `zero-Pi` (`-0.330 [-0.550, -0.110]`) are ahead
-of the full arm: with three of the seeds the second episode starts in a basin
-for which the hierarchy knows no option but to stay, and the top-down goal holds
-the agent there. All capacity-cap checks (`coupling-entries`, `emission-bits`,
-`outer-sweeps`) are true. Hierarchical mean step latency is 3.21-7.58 ms across
-scenarios, within the 25 ms budget, and 3.51-5.06 ms with frozen inference. The
+defend_the_center `+1.039 [0.140, 2.072]`, wide_multiroom
+`+0.670 [0.214, 1.126]`, multi_room_sparse `+0.484 [0.000, 0.968]`.
+On wide_multiroom frozen inference (`+0.552 [0.544, 0.560]`) and
+`no-habit-prior` (`+0.240 [0.020, 0.460]`) are behind the full arm. All other
+ablations get the same reward as it from every seed, `shuffled-goal` and
+`zero-Pi` too: the top-down goal does no harm in these scenarios, and no good
+either. All capacity-cap checks (`coupling-entries`, `emission-bits`,
+`outer-sweeps`) are true. Hierarchical mean step latency is 3.06-8.12 ms across
+scenarios, within the 25 ms budget, and 3.73-6.19 ms with frozen inference. The
 highest is that of basic, which runs first and includes the warm-up of the
 process.
 
@@ -243,7 +240,7 @@ process.
   like Doom/multi-room tasks; no ViZDoom simulator runs or external sidecar
   validation are claimed here.
 - The five seeds are not five independent runs. All arms but
-  `:random-exploration` get only two different rewards from them on basic,
+  `:random-exploration` get at most two different rewards from them on basic,
   wide_multiroom and multi_room_sparse, and one on health_gathering, as the seed
   does little more there than set the start of an episode. The intervals count
   each seed as a run of its own and are narrower than that warrants.
