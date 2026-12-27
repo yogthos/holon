@@ -237,6 +237,23 @@
         (let [signals (concat (route world w #(= there (:at %))) [way]) end (reduce leads w signals)]
           (is (< 0.9 (likely (think state belief signals) #(= (names (:at end)) (:place %)))) "and so it knows whether there is a way on"))))))
 
+(deftest what-several-signals-do-together-is-not-said-to-be-known
+  ;; in thought each does there what it does alone. If something was done there before and nobody saw what came of it that may be
+  ;; otherwise, so then it is said that not all is told. It is the same if that was done for real
+  (doseq [name (keys worlds) seed [1 6]]
+    (testing (str name " " seed)
+      (let [{[here given] :gives [there] :opens :keys [leads] :as world} (worlds name)
+            asked (fn [presses more] (let [[state w names] (ready name seed presses) goes (route world w #(= there (:at %))) and-back (route world (reduce leads w goes) #(= here (:at %)))
+                                           {:keys [hypotheses untold complete?]} (reduce (fn [{:keys [hypotheses]} signal] (frames/generative-step state hypotheses signal {})) {:hypotheses (frames/place-belief state)} (more goes and-back))]
+                                       (is (= complete? (zero? (or untold 1.0))))
+                                       [untold (into #{} (map #(get-in % [:overlay :unseen])) (filter #(< 0.1 (:weight %)) hypotheses)) (names there)]))]
+        (doseq [[presses more all? seen?] [[0 (fn [_ _] [given]) true false] [0 (fn [_ _] [given given]) false false] [0 (fn [goes _] (cons given goes)) true true]
+                                           [0 (fn [goes and-back] (concat [given] goes and-back [given])) true false] [1 (fn [_ _] [given]) false false] [1 (fn [goes and-back] (concat goes and-back [given])) true false]]
+                :let [[untold unseen place] (asked presses more)]]
+          (testing [presses (more [:goes] [:and-back])]
+            (is (if all? (< untold 0.1) (< 0.9 untold)) "each does what it does alone, as long as it is seen in between")
+            (is (= (if seen? #{nil} #{#{place}}) unseen) "and what nobody saw since is told")))))))
+
 (defn- asked-for "What comes by each signal and each look, as it is foretold and as it costs once it comes, with all guesses for each way to explain it." [{:keys [signals]} state]
   (let [state (@#'frames/in-each state {:next-fit 1000000 :again 1000000 :enough 64}) belief (frames/place-belief state) all (keys (get-in state [:senses :look :looks]))]
     (for [signal signals :let [{:keys [hypotheses]} (frames/generative-step state belief signal {})] look all

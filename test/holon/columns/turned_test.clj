@@ -84,7 +84,11 @@
             [before since] (map (fn [moments] (into {} (map (juxt :given :signal)) (frames/steps state reading moments))) [(range 1 91) (range now (count (:log state)))])]
         (is (= (set (keys moves)) (set (keys before)) (set (vals before))) "as it was met first it is known")
         (is (every? (fn [[given signal]] (= given signal)) before))
-        (is (= names since) "and then the agent did the same by other names")))))
+        (is (= names since) "and then the agent did the same by other names")
+        (testing "what no rule names may be called anything there"
+          (let [other (fn [state at] (let [state (frames/observe state :other (walks/pattern at)) moment (dec (count (:log state)))] (map (juxt :given :signal) (frames/steps state (:reading (apply max-key :weight (frames/place-belief state))) [moment]))))]
+            (is (= [[:other :unknown]] (other state (second (last walk)))))
+            (is (= [[:other :other]] (other (walks/lived (ruled/known-to (ruled/by-moves moves)) [[nil [0 0]]]) [0 0])) "unless it lies as it is called")))))))
 
 (deftest it-takes-nothing-that-frames-do-not-have
   (doseq [[what [moves names]] domains]
