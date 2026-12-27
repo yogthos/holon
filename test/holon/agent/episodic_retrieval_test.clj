@@ -218,4 +218,20 @@
                        (assoc (episode (str place act) cell-far (+ 10 act) 1 [0])
                               :state-id place :action-or-option act))))
         (is (= {goal 1 one 16 other 15}
-               (frequencies (map :state-id (:entries (ask (:state (ask {} [goal])) [one other]))))))))))
+               (->> (ask (:state (ask {} [goal])) [one other])
+                    :entries
+                    (map :state-id)
+                    frequencies)))))))
+
+(deftest what-is-pinned-but-not-found-is-no-episode
+  (doseq [[domain place] {"rooms" [0 0] "algebra" [2]}]
+    (testing domain
+      (let [inner (episodic/memory-episodic-store)
+            ask (fn [state tick]
+                  (retrieval/retrieve-context
+                   inner state (assoc (request tick cell-a) :pinned-ids #{"found" "gone"} :ttl 1)))]
+        (store/append-episodes! inner [(assoc (episode "found" cell-a 0 1 [0]) :state-id place)])
+        (let [{:keys [state entries]} (ask {} 1)]
+          (is (= [["found" place]] (map (juxt :ep-id :state-id) entries)))
+          (is (= [["found" place]] (map (juxt :ep-id :state-id) (:entries (ask state 50))))
+              "and what was found stays, however long ago it was"))))))
