@@ -22,6 +22,8 @@
     :outcomes  {place {modality {value p}}}, what comes of arriving there, also
                by a signal that leads nowhere.
     :teaches   {place {modality nats}}, how much there is to learn from that.
+    :untold    {place {signal p}}, how likely something else may come of a signal
+               there than what is told of it.
 
   A guard is {:shows {channel looks} :agent {channel looks} :there {place {channel
   looks}}}, each with the set of looks one of which it has to be: what is shown
@@ -126,11 +128,12 @@
                    [q end] (ends world h here signal) :when end]
                [(/ (* (double weight) (double p) (double q)) all) end])
         same (sort-by (comp - :weight) (map as-one (vals (group-by (comp (juxt :place :reading :overlay) second) came))))
-        kept (vec (cond->> same hypotheses (take hypotheses)))]
+        kept (vec (cond->> same hypotheses (take hypotheses)))
+        untold (/ (double (reduce + 0.0 (for [{:keys [weight place reading]} somewhere] (* (double weight) (double (get-in world [reading :untold place signal] 0.0)))))) all)]
     (if (and (seq somewhere) (not-any? #(get-in world [(:reading %) :leads (:place %) signal]) somewhere))
-      {:hypotheses [] :complete? true}
+      {:hypotheses [] :untold 0.0 :complete? true}
       {:hypotheses (conj kept {:place nil :weight (max 0.0 (- 1.0 (double (reduce + 0.0 (map :weight kept))))) :features {} :overlay {}})
-       :complete? (= (count kept) (count same))})))
+       :untold untold :complete? (and (= (count kept) (count same)) (zero? untold))})))
 
 (defn belief
   "An agent that may be at several places, [[p place] ..] or [[p place reading]

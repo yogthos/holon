@@ -589,14 +589,18 @@
         (is complete?)
         (is (<= evaluated-steps (* (count signals) (inc (count places)))) "each place is asked once, and what is not known")))))
 
+(defn- a-step-makes
+  "How much of a difference a step can make to a score at the most."
+  [{:keys [preferences costs intrinsic-bonus action-durations]}]
+  (let [surprise (map - (map #(- % (Math/log (reduce + (map (fn [c] (Math/exp c)) (:outcome preferences))))) (:outcome preferences)))
+        low (- (reduce min surprise) (reduce + (vals intrinsic-bonus)))
+        high (+ (reduce max surprise) (* (reduce + (vals costs)) (reduce max (vals action-durations))))]
+    (- (max high 0.0) (min low 0.0))))
+
 (deftest what-is-cut-is-told
   ;; If something was cut, scores are off by no more than what may come of as much
   (doseq [{:keys [name world begin signals opts]} @cases
           :let [opts (merge opts efe-math/no-parameter-learning)
-                [low high] (let [{:keys [preferences costs intrinsic-bonus action-durations]} opts
-                                 surprise (map - (map #(- % (Math/log (reduce + (map (fn [c] (Math/exp c)) (:outcome preferences))))) (:outcome preferences)))]
-                             [(- (reduce min surprise) (reduce + (vals intrinsic-bonus)))
-                              (+ (reduce max surprise) (* (reduce + (vals costs)) (reduce max (vals action-durations))))])
                 expected (as-defined world begin signals opts 3)]
           budget [{:nodes 1 :beam 1} {:nodes 5 :beam 2} {:nodes 100 :beam 1} {:nodes 100 :beam 8} {:nodes 100 :beam 8 :hypotheses 1} {:nodes 4 :beam 1 :hypotheses 1}] certain [1.0 0.7]]
     (testing [name budget certain]
@@ -606,7 +610,52 @@
         (is (<= 0.0 left-out 1.000001))
         (is (<= evaluated-steps (* (count signals) (inc (:nodes budget)))))
         (doseq [signal signals :let [off (abs (- (efes signal) (expected signal)))]]
-          (is (<= off (+ 1.0e-9 (* (get-in candidate-scores [signal :left-out]) 3 (- (max high 0.0) (min low 0.0))))) [signal off left-out]))))))
+          (is (<= off (+ 1.0e-9 (* (get-in candidate-scores [signal :left-out]) 3 (a-step-makes opts)))) [signal off left-out]))))))
+
+(deftest what-the-step-does-not-tell-is-told
+  ;; At 0 one of the signals leads nowhere, as it is told. But something else may come of it, and
+  ;; how likely that is is all that is told of that. From `far` it takes two steps to get there
+  (doseq [[name [signal other :as signals] far leads] [["rooms" [:back :on] 2 (fn [i] {:back (max 0 (dec i)) :on (min 2 (inc i))})]
+                                                       ["numbers" [:double :next] 1 (fn [x] {:double (mod (* 2 x) 3) :next (mod (inc x) 3)})]]
+          :let [version {:shows (into {} (for [i (range 3)] [i {:look i}])) :leads (into {} (for [i (range 3)] [i (leads i)])) :outcomes (wanted-at far (range 3))}
+                asked (fn [version places opts] (rollout {nil version} (table/belief {nil version} places) signals (merge wanted opts)))
+                left (fn [version places opts] (let [{:keys [left-out complete? candidate-scores]} (asked version places opts)] (is (= complete? (zero? left-out))) (cons left-out (map #(get-in candidate-scores [% :left-out]) signals))))
+                as? (fn [expected told] (is (every? true? (map close? expected told)) [expected told]))]
+          ;; who stays there for ever is told of all but u, then of all but u of what is left, and so on: u / (1 - 0.9 (1 - u))
+          [u for-ever] [[1.0 1.0] [0.25 0.7692307692] [0.0 0.0]] :let [some-told (assoc version :untold {0 {signal u}})]]
+    (testing [name u]
+      (testing "it counts as the step does that it is about"
+        (as? [u u 0.0] (left some-told [[1.0 0]] {:budget {:steps 1}}))
+        (as? [0.0 0.0 0.0] (left some-told [[1.0 far]] {:budget {:steps 2}}))
+        (as? [(* 0.81 u)] (left some-told [[1.0 far]] {:budget {:steps 3}}))
+        (as? [for-ever for-ever] (left some-told [[1.0 0]] {}))
+        (as? [(* 0.81 for-ever)] (left some-told [[1.0 far]] {})))
+      (testing "and as likely as it is that the agent is there"
+        (as? [(* 0.4 u) (* 0.4 u) 0.0] (left some-told [[0.4 0] [0.6 far]] {:budget {:steps 1}})))
+      (testing "nobody knows of which way it is a part, so at the most all is left of the one where most is not told"
+        ;; that is 0.25 + 0.9 * 0.4 u, and if there is only one way 0.25 + 0.9 * 0.75 u
+        (as? [(+ 0.25 (* 0.36 u))] (rest (rest (left (-> some-told (assoc-in [:leads far other] [[0.6 (first (remove #{0 far} (range 3)))] [0.4 0]]) (assoc-in [:untold far other] 0.25)) [[1.0 far]] {:budget {:steps 2}}))))
+        (as? [(+ 0.25 (* 0.675 u))] (rest (rest (left (-> some-told (assoc-in [:leads far other] 0) (assoc-in [:untold far other] 0.25)) [[1.0 far]] {:budget {:steps 2}}))))
+        (is (<= 0.0 (first (left (assoc some-told :untold {0 {signal u other 0.6} 1 {signal 0.6 other 0.6} 2 {signal 0.6 other 0.6}}) [[0.5 0] [0.5 1]] {})) 1.0) "never more than all"))
+      (testing "what is told counts in the scores as ever"
+        (is (= (:efes (asked version [[1.0 far]] {})) (:efes (asked some-told [[1.0 far]] {}))))))))
+
+(deftest if-something-else-comes-than-is-told-scores-are-off-by-no-more
+  (doseq [{:keys [name world begin signals opts]} @cases u [0.25 1.0]
+          :let [r (rng/make-rng (peek name)) opts (merge opts efe-math/no-parameter-learning) at (:place (pick r begin)) signal (pick r signals) other (pick r (keys (get-in world [:a :leads])))
+                told (update-vals world #(assoc % :untold {at {signal u}}))
+                ways (fn [way] (if (and (vector? way) (vector? (first way))) way [[1.0 way]]))
+                so (update-vals world (fn [version] (update-in version [:leads at signal] (fn [way] (conj (mapv (fn [[p & to]] (into [(* p (- 1.0 u))] to)) (ways way)) [u other])))))
+                expected (as-defined so begin signals opts 3)]
+          by [nil :search]]
+    (testing [name u (or by "as needed")]
+      (let [{:keys [efes complete? left-out candidate-scores]} (rollout told begin signals (merge opts (nothing-cut 3) (when by {:by by})))
+            left (update-vals candidate-scores :left-out)]
+        (is (false? complete?))
+        (is (<= (* u (reduce + (map :weight (filter #(= at (:place %)) begin)))) (+ 1.0e-9 (left signal))) "it may be given right now")
+        (is (<= left-out 1.0))
+        (doseq [s signals :let [off (abs (- (efes s) (expected s)))]]
+          (is (<= off (+ 1.0e-9 (* (left s) 3 (a-step-makes opts)))) [s off (left s)]))))))
 
 ;; ---- how much is looked at ----
 
@@ -867,17 +916,31 @@
       (testing [name signal]
         (is (> 1.0e-9 (off table/step world (:hypotheses (table/step world begin (first signals) {})) signal)))))))
 
+(defn- untold-in
+  "How likely something may come in so many `steps` that is not told, by the definition, if
+  the agent does what makes that the likeliest. Of a single situation all is told or nothing."
+  [{:keys [state signals step] :as one} gamma steps]
+  (let [says-so (fn [state belief signal budget]
+                  (let [{:keys [untold] :as answer} (step state belief signal budget) untold? (pos? (or untold 0.0))]
+                    (update answer :hypotheses (partial mapv (fn [{:keys [place weight] :as h}]
+                                                               (if (and place untold?)
+                                                                 {:place nil :weight weight :features {} :overlay {} :outcome-dist {:untold {1 1.0}}}
+                                                                 (assoc-in h [:outcome-dist :untold] {0 1.0})))))))]
+    (- (reduce min (vals (exhaustive {:world state :step says-so :signals signals :price (constantly 0.0) :discount (constantly gamma) :log-p {:outcome [0.0 0.0] :untold [0.0 1.0]}}
+                                     (for [h (believed one)] [(dissoc h :weight) (:weight h)]) steps))))))
+
 (deftest on-a-learned-map-it-is-the-same-as-going-through-all-that-may-come
   (doseq [[name {:keys [signals state step] :as one}] (merge @known-worlds @changed-in-thought) learns? [0.0 1.0]
           :let [belief (believed one)
                 opts {:gamma 0.9 :preferences {:outcome [0.0 1.5]} :costs {(first signals) 0.4} :step step
                       :parameter-novelty-weight learns? :transition-novelty-weight 0.0}
-                expected (as-defined state belief signals opts 2)]
+                expected (as-defined state belief signals opts 2) untold (untold-in one 0.9 2)]
           by [nil :search]]
     (testing [name learns? (or by "as needed") (count belief) "hypotheses"]
-      (let [{:keys [efes complete?] :as result} (plan/rollout state belief signals (merge opts (nothing-cut 2) (when by {:by by})))]
+      (let [{:keys [efes complete? left-out] :as result} (plan/rollout state belief signals (merge opts (nothing-cut 2) (when by {:by by})))]
         (is (same-scores? expected result) [expected efes])
-        (is complete?)))))
+        (is (= complete? (zero? untold)) "all was looked at, if all was told")
+        (is (<= (- untold 1.0e-9) left-out 1.0) [untold left-out])))))
 
 (defn- shortest
   "The signals on a shortest way from one place to another."
