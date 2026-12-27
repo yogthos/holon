@@ -74,9 +74,12 @@ hashes unchanged and quality selftest 15 / 76):
 
 Audit of 2026-12-27 at `102013d`. `holon.columns.frames` takes the place of the
 old columns core. `test/holon/columns/cutover_test.clj` tells who may still use
-the old one. Its list of who did at `102013d` is held by a digest. Whoever is
+the old one. Its list of who did at `d0bd30a` is held by a digest. Whoever is
 off the old core is entered under `moved`, and the test fails for anybody new,
-for anybody who comes back, and for anybody who is off it and not entered.
+for anybody who comes back, and for anybody who is off it and not entered. The
+list also has who uses `region/state` and the belief model by numbered states,
+`region/belief_action_model` with `region/belief` that hands it on. Those are not
+told of here.
 
 ## Who still uses the old core
 

@@ -1,8 +1,9 @@
 (ns holon.columns.cutover-test
-  "The core on frames and places (`holon.columns.frames`) takes the place of the
-  one before it, which is to be deleted. Until then this tells who may still use
-  the old one, and nobody else may begin to. Which task takes whom off it stands
-  in docs/CUTOVER-CLEANUP-MAP.md."
+  "The core on frames and places (`holon.columns.frames`) and a runtime of its own
+  take the place of what models the world before them: the old columns core, the
+  regions, and the belief model by numbered states and actions. Those are to be
+  deleted. Until then this tells who may still use them, and nobody else may
+  begin to. What goes when stands in docs/CUTOVER-CLEANUP-MAP.md."
   (:require [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -10,13 +11,15 @@
             [holon.canonical :as canon]))
 
 (def ^:private reviewed
-  "Who used what of the old core at 102013d, {namespace #{who ..}}, a script by its
-  path. The planner on the old map belongs to it, and so do those old tests that
-  others take something from. Whoever puts a name together from parts, so that
-  the source does not tell which, is under `holon.columns`.
+  "Who used what of the old models at d0bd30a, {namespace #{who ..}}, a script by
+  its path. The planner on the old map belongs to them, and so do those old tests
+  that others take something from. `holon.region.belief` is there as it hands on
+  all of `belief-action-model` under names of its own. Whoever puts a name
+  together from parts, so that the source does not tell which, is under
+  `holon.columns` or `holon.region`. There is one who came later:
+  `structure-test`, which only reads how the new core is built.
 
-  This is how it was, so it does not change. Whoever is off the old core goes to
-  `moved`."
+  This is how it was, so it does not change. Whoever is off them goes to `moved`."
   '{holon.columns.models
     #{holon.sensorimotor.runtime holon.columns.atlas holon.columns.voting
       holon.bench.learning holon.bench.objects
@@ -71,7 +74,42 @@
     holon.columns.oriented-map-test #{holon.agent.frame-plan-test}
 
     holon.columns
-    #{holon.columns.structure-test "dev/measure/rules_first.clj" "dev/measure/worlds.clj"}})
+    #{holon.columns.structure-test "dev/measure/rules_first.clj" "dev/measure/worlds.clj"}
+
+    holon.region.state
+    #{holon.sensorimotor.runtime doom.sensorimotor
+      holon.bench.learning holon.bench.hierarchical-inference-engine
+      holon.bench.s1c-c0 holon.bench.s1c-c0-bench holon.bench.s1c-c0-fixtures
+      holon.region.state-test holon.region.affinity-test holon.region.belief-test
+      holon.region.calibration-test holon.region.checkpoint-test holon.region.cross-domain-test
+      holon.region.decision-test holon.region.ids-test holon.region.lifecycle-test
+      holon.sensorimotor-test holon.sensorimotor.runtime-test holon.telemetry-test
+      holon.architecture-eow16-test holon.replay-equivalence-test holon.bench.s1c-c0-test}
+    holon.region.belief-action-model #{holon.region.belief holon.agent.consolidation}
+    holon.region.belief
+    #{holon.sensorimotor.runtime holon.region.state holon.region.belief-action-model
+      holon.agent.efe holon.agent.efe-math holon.agent.emission holon.agent.graph
+      holon.agent.grounding holon.agent.hierarchical-inference-control
+      holon.agent.inference-perception holon.agent.working-context doom.sensorimotor
+      holon.bench.beyond-horizon holon.bench.capability holon.bench.consolidation
+      holon.bench.control holon.bench.hierarchical-inference-engine holon.bench.learning
+      holon.bench.perception holon.bench.s1c-c0 holon.bench.s1c-c0-bench
+      holon.bench.s1c-c0-fixtures
+      holon.region.belief-test holon.region.checkpoint-test holon.region.decision-test
+      holon.region.lifecycle-test holon.region.sparse-transitions-test holon.region.state-test
+      holon.agent.consolidation-test holon.agent.cutover-planning holon.agent.efe-sweep-test
+      holon.agent.efe-test holon.agent.emission-test holon.agent.factored-modalities-test
+      holon.agent.frame-plan-test holon.agent.grounding-test holon.agent.habitual-test
+      holon.agent.hierarchical-inference-test holon.agent.hierarchy-consolidation-test
+      holon.agent.hierarchy-planner-test holon.agent.hierarchy-test
+      holon.agent.inference-control-test holon.agent.inference-perception-test
+      holon.agent.inference-policy-test holon.agent.unified-factored-core-test
+      holon.agent.working-context-test
+      holon.sensorimotor.cutover-folding holon.sensorimotor.cutover-goals
+      holon.sensorimotor.cutover-transitions holon.sensorimotor.runtime-test
+      holon.architecture-eow2-test holon.architecture-eow3-test holon.architecture-eow10-test
+      holon.architecture-eow16-test holon.architecture-n4o-s1-test holon.architecture-n4o-s2-test}
+    holon.region #{holon.region.input-test holon.bench.s1c-c0}})
 
 (def ^:private moved
   "Who of those does not use it any more, in the same form. Nobody comes back
@@ -79,7 +117,7 @@
   '{})
 
 (def legacy-dependents
-  "Who may use what of the old core, {namespace #{who ..}}. What nobody is left
+  "Who may use what of the old models, {namespace #{who ..}}. What nobody is left
   for can be deleted. As this is what was `reviewed` without what has `moved` it
   only gets shorter."
   (merge-with set/difference reviewed moved))
@@ -95,15 +133,26 @@
     [(or (namespace x) (name x))]
     (map second (re-seq #"(?:^(?=\S+$)|[\[('])([\w-]+(?:\.[\w-]+)*)" x))))
 
+(defn- in-parts
+  "The names that a form may give in two parts, as `[holon [columns.looks :as l]]`
+  does with `holon.columns.looks`."
+  [form]
+  (when (and (sequential? form) (symbol? (first form)))
+    (for [part (rest form)
+          :let [end (if (sequential? part) (first part) part)]
+          :when (symbol? end)]
+      (symbol (str (first form) "." end)))))
+
 (defn- names-in
   "Which of `namespaces` a source names, in what it requires or anywhere else.
   What is said of them in comments and docstrings does not count, and what is
   loaded by the path of its file is not found."
   [namespaces text]
-  (let [form (read-string {:read-cond :allow} (str "[" (str/replace text "::" ":") "\n]"))]
+  (let [forms (tree-seq coll? seq (read-string {:read-cond :allow}
+                                               (str "[" (str/replace text "::" ":") "\n]")))]
     (into #{} (comp (filter #(or (symbol? %) (string? %))) (mapcat namespaces-of)
                     (keep (comp namespaces symbol)))
-          (tree-seq coll? seq form))))
+          (concat forms (mapcat in-parts forms)))))
 
 (defn- sources
   "The paths of all Clojure files here, without what git ignores."
@@ -130,8 +179,7 @@
              {}
              (for [path (sources) :when (wanted? path)
                    :let [text (slurp path) who (called path text)]
-                   :when (and (not= 'holon.columns.cutover-test who)
-                              (some #(str/includes? text (str %)) namespaces))
+                   :when (not= 'holon.columns.cutover-test who)
                    namespace (names-in namespaces text)
                    :when (not= namespace who)]
                [namespace who])))))
@@ -144,23 +192,23 @@
 
 ;; -------------------------------------------------------------------- guards
 
-(deftest nobody-else-uses-the-old-core
+(deftest nobody-else-uses-what-is-to-be-deleted
   (let [found (dependents-on (keys reviewed))]
     (is (= {} (besides legacy-dependents found))
-        "They are new here. What they name is to be deleted, holon.columns.frames takes its place")
+        "They are new here. What they name is to be deleted, use holon.columns.frames instead")
     (is (= {} (besides found legacy-dependents))
         "They do not use it any more and go to `moved`")
     (is (= {} (besides reviewed moved))
         "Only those that were `reviewed` can move")))
 
 (deftest nobody-was-added-to-those-that-were-reviewed
-  (is (= "11fbc1be4383515850d701698e55714d93d7b228c77174cdf5e440551b862dc0"
+  (is (= "bb0705597ee96fb84c155c952a506142730a27d3baf5f28363cc4cc089bf9305"
          (canon/sha256 (canon/canonical-edn reviewed)))
       "`reviewed` is not what it was. That somebody else may use what is to be deleted is a decision, and no repair"))
 
-(deftest nothing-runs-on-the-new-core-yet
-  (is (= {} (dependents-on '[holon.columns.frames] #(re-find #"(^|/)src/" %)))
-      "No production code uses holon.columns.frames before the runtime does"))
+(deftest the-runtime-that-is-there-stays-on-the-old-side
+  (is (= {} (dependents-on '[holon.columns.frames] #{"src/holon/sensorimotor/runtime.clj"}))
+      "The core on frames gets a runtime of its own, and is compared with this one as it was"))
 
 (deftest whatever-names-a-namespace-is-found
   (let [found (partial names-in '#{holon.columns.models holon.columns})]
@@ -174,12 +222,14 @@
                   "(resolve (symbol \"holon.columns.models\" \"observe\"))"
                   "(resolve (symbol \"holon.columns.models/observe\"))"
                   "(alter-var-root #'holon.columns.models/observe f)"
-                  "(load-string (str/replace text \"[a :as m]\" \"[holon.columns.models :as m]\"))"]]
+                  "(load-string (str/replace text \"[a :as m]\" \"[holon.columns.models :as m]\"))"
+                  "(ns a (:require [holon [columns.models :as models]]))"
+                  "(ns a (:require (holon canonical [columns.models :as models])))"]]
       (is (= '#{holon.columns.models} (found text)) text))
     (testing "and so is what may lead to it"
-      (doseq [text ["(ns a (:require [holon.columns [models :as models]]))"
-                    "(the-ns (symbol (str \"holon.columns.\" n)))"]]
-        (is (= '#{holon.columns} (found text)) text)))
+      (is (= '#{holon.columns holon.columns.models}
+             (found "(ns a (:require [holon.columns looks [models :as models]]))")))
+      (is (= '#{holon.columns} (found "(the-ns (symbol (str \"holon.columns.\" n)))"))))
     (testing "but not what is only said of it"
       (doseq [text ["(defn a \"As holon.columns.models/observe does.\" [])"
                     "(def a 1) ; holon.columns.models"
