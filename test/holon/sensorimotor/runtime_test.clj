@@ -2806,11 +2806,14 @@
                                          :repeat-count 1 :duration 1.0)
                                  (store/query-episodes memory {})))
                    [(rt/step (rt/make-runtime opts)) memory]))
-        ;; the next step, and how often the present was inferred in it
+        ;; the next step, and how often the present was inferred in it. It adds to
+        ;; the memory, and what it adds is not for the other steps to recall
         next-step (fn [runtime memory]
                     (let [passes (atom 0)
                           infer hinf/step
-                          runtime (rt/attach-episodic-store (rt/restore (rt/snapshot runtime)) memory)]
+                          own (doto (episodic/memory-episodic-store)
+                                (store/append-episodes! (store/query-episodes memory {})))
+                          runtime (rt/attach-episodic-store (rt/restore (rt/snapshot runtime)) own)]
                       [(with-redefs [hinf/step (fn [inf ctx] (swap! passes inc) (infer inf ctx))]
                          (rt/step runtime))
                        @passes]))
