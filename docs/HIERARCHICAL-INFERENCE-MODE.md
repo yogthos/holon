@@ -133,7 +133,9 @@ model and a single precision-weighted policy posterior:
   (`:weight-scale`, from 0 to 1), once in each place: in the view of the action
   model that the temporal prior and the planner use, and in the emissions, ways
   out, transition rows, durations and risks that the inference pools itself.
-  Without any trust all is as if nothing had been recalled.
+  Without any trust all is as if nothing had been recalled. It counts for what
+  is decided only: the inference learns from what was sensed, and its next step
+  follows upon that.
   Host-owned stores never enter snapshots. Bounded
   pure-EDN working entries hydrate normalized predictive overlays, which are
   weighted by pre-update expert log score and evicted on TTL/regime changes
