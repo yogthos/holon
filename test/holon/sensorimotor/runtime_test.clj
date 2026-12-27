@@ -2779,6 +2779,20 @@
                                         (store/query-episodes store {})))
                             opts))))))))
 
+(deftest how-well-it-recalled-does-not-depend-on-how-much-that-is-trusted
+  (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
+        gain (fn [recalled trust]
+               (let [r (rt/step (assoc (rt/make-runtime (recalling-opts recalled {}))
+                                       :working-context {:blend-log-weights [0.0 trust]}))]
+                 (get-in r [:working-context :context-gain])))
+        gains (fn [recalled] (mapv #(gain recalled %) [0.0 -3.0 -30.0]))
+        right (gains came)
+        wrong (gains (update came :event/alarm dec))]
+    (is (pos? (first right)))
+    (is (= (repeat 3 (first right)) right) "trust that was lost can be earned again")
+    (is (neg? (first wrong)))
+    (is (= (repeat 3 (first wrong)) wrong) "what misleads is noticed though hardly trusted")))
+
 (deftest what-misled-is-checked-by-inferring-the-present-without-it
   (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
         ;; most of what is recalled is that something else came of it

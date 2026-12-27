@@ -1781,7 +1781,8 @@
 (defn- score-working-context
   "Score what was recalled for the current state and action against the outcome
   they just produced, by every part of it that something was recalled about. A
-  part counts as much as it does in planning."
+  part counts as much as it does in planning. How much recalling is trusted has
+  no say in it, as that is what the score decides."
   [ecfg ctx action-id outcome step-no]
   (let [working (:working-context ctx)
         external-state (hierarchy-runtime/observation-state-id ctx)
@@ -1804,8 +1805,7 @@
                      (let [param (vec param)
                            pooled (working-context/hydrate-distribution
                                    {:param-probs (zipmap (range (count param)) param)
-                                    :ep-probs episodic :n-hot n-hot
-                                    :weight-scale (working-context/blend-context-scale weights)})]
+                                    :ep-probs episodic :n-hot n-hot})]
                        {:weight weight :outcome observed
                         :expert-probs [param (mapv #(get pooled % 0.0) (range (count param)))]})))
             parts (if (belief/factored-action-model? model)
