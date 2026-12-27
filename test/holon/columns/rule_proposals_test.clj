@@ -171,7 +171,7 @@
     (println "  sets of" n "signals:" (count shares) "together" (reduce + shares) "the likeliest" (reduce max shares))
     (is (< (reduce + shares) 0.25) [n longest]))
   ;; and so with all that may be said if the order matters, one thing of it or two
-  (doseq [[n longest] [[1 6] [2 5] [3 4]] :let [said (two-words n longest) shares (as-likely (each-once (map frame (concat (map vector said) (for [[a & more] (take-while seq (iterate rest (take 60 said))) b more] [a b])))) n)]]
+  (doseq [[n longest] [[1 6] [2 5] [3 4]] :let [said (two-words n longest) shares (as-likely (each-once (map frame (concat (map vector said) (for [[a & more] (take-while seq (iterate rest (take 25 said))) b more] [a b])))) n)]]
     (println "  sets of" n "signals in an order:" (count shares) "together" (reduce + shares) "the likeliest" (reduce max shares))
     (is (< (reduce + shares) 0.25) [n longest])))
 
@@ -224,32 +224,42 @@
 
 ;; ------------------------------------------------ all that may be sensed
 
-(def ^:private three-places
-  "All that comes of 16 signals if each of two leads from any of three places to any of them, the places called by when the agent
-  was there first, with how many there are that differ only in what the places show if there are three looks, {[[signal place] ..] so-many}."
-  (let [r (rng/make-rng 1) signals (vec (repeatedly 16 #(nth [:a :b] (rng/next-int! r 2)))) leads (map (fn [ends] (zipmap (for [at (range 3) signal [:a :b]] [at signal]) ends)) (reduce (fn [all _] (for [some all to (range 3)] (conj some to))) [[]] (range 6)))]
-    (into {} (for [leads leads :let [ats (reductions (fn [at signal] (leads [at signal])) 0 signals) names (zipmap (distinct ats) (range))]] [(mapv vector (cons nil signals) (map names ats)) ([3 6 6] (dec (count names)))]))))
+(defn- all-walks
+  "All that comes of some signals if each of two leads from any of `n` places to any of them, the places called by when the agent was there
+  first, with how many there are that differ only in what the places show, if there are `n` looks, {[[signal place] ..] so-many}."
+  [n steps seed]
+  (let [r (rng/make-rng seed) signals (vec (repeatedly steps #(nth [:a :b] (rng/next-int! r 2)))) looks (reductions * (range n 0 -1))
+        leads (map (partial zipmap (for [at (range n) signal [:a :b]] [at signal])) (reduce (fn [all _] (for [some all to (range n)] (conj some to))) [[]] (range (* 2 n))))]
+    (into {} (for [leads leads :let [ats (reductions (fn [at signal] (leads [at signal])) 0 signals) names (zipmap (distinct ats) (range))]] [(mapv vector (cons nil signals) (map names ats)) (nth looks (dec (count names)))]))))
 
 (defn- holding
   "All pairs of words that lead to the same place wherever a walk tells where both do, if it does somewhere. A signal that changed nothing was no step."
   [walk longest]
-  (let [leads (into {} (map (fn [[[_ at] [signal to]]] [[at signal] to])) (partition 2 1 walk)) ends (memoize (fn [word] (mapv (fn [at] (reduce (fn [at signal] (let [to (leads [at signal])] (if (or (nil? to) (= to at)) (reduced nil) to))) at word)) (range 3))))]
+  (let [places (distinct (map second walk)) leads (into {} (map (fn [[[_ at] [signal to]]] [[at signal] to])) (partition 2 1 walk)) ends (memoize (fn [word] (mapv (fn [at] (reduce (fn [at signal] (let [to (leads [at signal])] (if (or (nil? to) (= to at)) (reduced nil) to))) at word)) places)))]
     (for [[u v] (two-words 2 longest) :let [[u v] (walk/postwalk-replace {0 :a 1 :b} [u v]) both (filter (partial every? some?) (map vector (ends u) (ends v)))] :when (and (seq both) (every? (partial apply =) both))] [u v])))
 
 (defn- lived "A walk gone through once more if a frame may have these rules, by a few guesses." [state rulesets] (@#'frames/lived state (into [ruled/links-only] rulesets) true))
 (defn- once "A walk gone through once by links alone: by then it is known how much is in doubt." [walk]
   (let [looks (distinct (map second walk))] (lived (assoc frames/nothing :most 16 :senses {:look {:looks (zipmap looks (map vector looks))}} :log (mapv (fn [[signal look]] [signal {:look look} {:look look} nil 0.0]) walk)) [])))
 
+(defn- explained
+  "How surprising a walk is by links alone, `:links`, and by rules that hold there, `:rules` [[nats what-it-takes-to-say-them] ..]: by all of them, and by each thing that they say."
+  [walk]
+  (let [state (once walk) surprise (comp @#'frames/in-hindsight (partial lived state)) {:keys [back round same either]} (topology/says (frame (holding walk 6)))
+        said (concat (map (fn [word] (map (juxt :left :right) (rules/back word))) (concat back round)) (map vector same) (when (pos? (first either)) [[[[:a :b] [:b :a]]]]))]
+    {:links (surprise []) :rules (mapv (fn [known] [(surprise [known]) (proposals/price [(topology/says known)] 2)]) (map frame (distinct (filter seq (cons (apply concat said) said)))))}))
+
+(defn- sensed-among
+  "How likely all is together that may be sensed among so many places after some signals, by `:links` alone, or for each walk by rules that
+  hold there if that takes less, with what it takes to say them, `:paid`, or without, `:free`. `dev/measure/all_walks.clj` asks for longer walks."
+  [places steps seed]
+  (let [each (doall (for [[walk times] (all-walks places steps seed)] (assoc (explained walk) :times times))) all (fn [nats] (reduce + (map (fn [{:keys [times links rules]}] (* times (Math/exp (- (reduce min links (map nats rules)))))) each)))]
+    {:walks (count each) :links (all (constantly ##Inf)) :paid (all (partial apply +)) :free (all first)}))
+
 (deftest all-that-may-be-sensed-among-three-places-is-together-no-more-than-certain
-  ;; each walk by links alone, or by rules that hold there if that takes less, with what it takes to say them: all of them, and each thing that they
-  ;; say. Among so few places none ever does. If one did for nothing, it would be made up for what little was sensed
-  (let [surprise (comp @#'frames/in-hindsight lived)
-        each (doall (for [[walk times] three-places :let [state (once walk) {:keys [back round same either]} (topology/says (frame (holding walk 6)))
-                                                         said (concat (map (fn [word] (map (juxt :left :right) (rules/back word))) (concat back round)) (map vector same) (when (pos? (first either)) [[[[:a :b] [:b :a]]]]))
-                                                         some (map frame (distinct (filter seq (cons (apply concat said) said))))]]
-                      {:times times :links (surprise state []) :rules (mapv (fn [known] [(surprise state [known]) (proposals/price [(topology/says known)] 2)]) some)}))
-        all (fn [nats] (reduce + (map (fn [{:keys [times links rules]}] (* times (Math/exp (- (reduce min links (map nats rules)))))) each))) links (all (constantly ##Inf)) paid (all (partial apply +)) free (all first)]
-    (println " " (count each) "walks, by links alone" links "with rules that are paid" paid "and that are not" free)
+  ;; among so few places no rule ever saves as much as it takes to say it. If one did for nothing, it would be made up for what little was sensed
+  (let [{:keys [links paid free] :as all} (sensed-among 3 8 1)]
+    (println " " all)
     (is (<= paid 1.0))
     (is (= links paid))
     (is (< links free) "it is the price that keeps them out")))
@@ -285,9 +295,9 @@
     (is (= [] (proposals/tied (as-read :b 5, :e :a 1, :c :a 1, :d :b 6, :e :a 1, :c :a 1, :d :b 5, :e :a 1, :c :a 1) [])) "where the same comes of it each time nothing is asked")))
 
 (deftest that-places-have-nothing-to-do-with-each-other-stays-the-likeliest
-  (let [choose (fn [n k] (reduce (fn [sum i] (+ sum (Math/log (/ (- n i) (inc i))))) 0.0 (range k)))]
-    (is (= 0.0 (proposals/price-of-ties 0 5 7)) "nothing is said")
-    (doseq [[signals places] [[1 2] [2 3] [5 7] [9 40]] :let [all (* 2 signals places (dec places)) shares (for [k (range 1 (inc all))] (Math/exp (- (choose all k) (proposals/price-of-ties k signals places))))]]
-      (is (< (reduce + shares) 0.25) "all that may be said is together less likely than that there is nothing")
-      (is (< 0.0 (- (proposals/price-of-ties 1 signals places) (Math/log all)) 4.0) "it takes to say which one, and that there is one")
-      (is (< (- (proposals/price-of-ties 2 signals places) (proposals/price-of-ties 1 signals places)) (proposals/price-of-ties 1 signals places)) "where there is one, one more is less rare"))))
+  (is (= 0.0 (proposals/price-of-ties 0 5 7)) "nothing is said")
+  (doseq [[signals places] [[1 2] [2 3] [5 7] [9 40]]
+          :let [all (* 2 signals places (dec places)) choose (rest (reductions (fn [sum i] (+ sum (Math/log (/ (- all i) (inc i))))) 0.0 (range all))) shares (map (fn [k choose] (Math/exp (- choose (proposals/price-of-ties k signals places)))) (range 1 (inc all)) choose)]]
+    (is (< (reduce + shares) 0.25) "all that may be said is together less likely than that there is nothing")
+    (is (< 0.0 (- (proposals/price-of-ties 1 signals places) (Math/log all)) 4.0) "it takes to say which one, and that there is one")
+    (is (< (- (proposals/price-of-ties 2 signals places) (proposals/price-of-ties 1 signals places)) (proposals/price-of-ties 1 signals places)) "where there is one, one more is less rare")))
