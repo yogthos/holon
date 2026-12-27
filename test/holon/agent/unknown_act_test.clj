@@ -100,6 +100,24 @@
         (is (= #{"since"} (found (:action-or-option row))))
         (is (= #{"before" "since"} (found :unknown)))))))
 
+(deftest nor-are-those-of-another-run
+  ;; what this run found of an act itself counts instead, and of what the other one found only
+  ;; what holds since things changed there
+  (doseq [[name world] worlds kind [:memory :sqlite]]
+    (testing (str name " " kind)
+      (let [{:keys [state-id] :as row} (first (@#'recalled/rows world any?))
+            found (fn [act]
+                    (into #{} (map :ep-id)
+                          (@#'recalled/stored
+                           kind (for [[id began tick regime]
+                                      [["before" 0 100 1] ["since" 0 200 2] ["own" 300 400 0]]]
+                                  (-> (dissoc row :end-tick)
+                                      (assoc :ep-id id :tick tick :regime-epoch regime :cue-sdr [1]
+                                             :action-or-option act :payload {:named-by began})))
+                           {:state-id state-id :named-by 300 :cue-bits [1] :features [1]})))]
+        (is (= #{"own"} (found (:action-or-option row))))
+        (is (= #{"before" "since" "own"} (found :unknown)))))))
+
 (defn- with-store "What `ask` makes of a store in memory, and of one in a file." [ask]
   (let [db (sqlite/open ":memory:")]
     (try

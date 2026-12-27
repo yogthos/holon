@@ -222,17 +222,21 @@
      (and ttl (not (contains? pinned-ids (:ep-id row)))
           (> age (long ttl))))))
 
+(defn- act-of
+  "What was done in an episode, to tell if it is the same as in another one. One that is not
+  known need not be the same as any other."
+  [{:keys [action-or-option ep-id]}]
+  (if (= :unknown action-or-option) [:unknown ep-id] action-or-option))
+
 (defn- closest-evidence
   "Of what is known about the same act in the same state, only what fits the
   present best. A shock means that things may have changed: what was known
   before it holds until something is seen since. And what happened here counts
   more than what happened elsewhere under the same name. `distance` tells how
-  far a row is from here. Acts that are not known need not be the same."
+  far a row is from here."
   [request distance rows]
   (let [regime (:regime-epoch request)
-        about (fn [{:keys [state-id action-or-option ep-id]}]
-                (cond-> [state-id action-or-option]
-                  (= :unknown action-or-option) (conj ep-id)))
+        about (juxt :state-id act-of)
         far (fn [row] [(if (or (nil? regime) (= regime (:regime-epoch row))) 0 1)
                        (distance row)])
         rows (mapv (juxt about far identity) rows)
@@ -277,11 +281,11 @@
         names (into #{[(long (:named-by request 0)) here]}
                     (for [{:keys [state-id] :as row} alike :when (some? state-id)]
                       [(run row) (if (own? request row) (name-here state-id state-id) state-id)]))
-        done (set (for [{:keys [state-id action-or-option]} own
+        done (set (for [{:keys [state-id] :as row} own
                         :when (= here (name-here state-id state-id))]
-                    action-or-option))
-        others (remove #(or (own? request %) (done (:action-or-option %))) alike)
-        about (juxt run :action-or-option)
+                    (act-of row)))
+        others (remove #(or (own? request %) (done (act-of %))) alike)
+        about (juxt run act-of)
         latest (reduce (fn [m row] (update m (about row) (fnil max 0) (:regime-epoch row)))
                        {} others)]
     (when (apply distinct? (map first names))
