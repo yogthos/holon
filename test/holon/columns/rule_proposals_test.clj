@@ -12,6 +12,7 @@
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
+            [holon.free-energy :as fe]
             [holon.rng :as rng]))
 
 (defn- paid
@@ -183,6 +184,35 @@
   (doseq [[n longest looks] [[1 6 1] [1 6 4] [2 4 2] [2 3 3]] :let [rules (two-words n longest) shares (as-likely (each-once (map (comp frame vector) (concat rules (for [[u v] rules some (some-of looks)] [u v some])))) n looks)]]
     (println "  rules of" n "signals and" looks "looks:" (count shares) "together" (reduce + shares))
     (is (< (reduce + shares) 0.5) [n longest looks])))
+
+(defn- of-each-form
+  "Of all rules of `n` signals up to a length, counted one by one, [so-many rare] for each form that they have: how many there are,
+  and how rare it is to begin with that one holds. A word leads back in any order, or in one order, or two words lead to the same
+  place, everywhere or where some of the `looks` are shown."
+  [n longest looks]
+  (let [same (two-words n longest) words (keep (fn [[u v]] (when (empty? v) u)) same) kind (fn [ways] (first (@#'proposals/so-many-alike ways n))) sorted-by (fn [kind all] (map (fn [alike] [(count alike) (first alike)]) (vals (group-by kind all))))
+        rare (fn [size times] (/ 1.0 (inc (* times (Math/pow 2 (+ 3 size)) (Math/pow n size))))) two (sorted-by (fn [[u v]] (kind [[u v] [v u]])) same)]
+    (concat (for [[many word] (concat (sorted-by (comp sort vals frequencies) (distinct (map sort words))) (sorted-by #(kind (map vector (rules/ways-round %))) (map first (vals (group-by (comp set rules/ways-round) words)))))] [many (rare (count word) 1)])
+            (for [[many [u v]] two] [many (rare (+ (count u) (count v)) 1)])
+            (for [[many [u v]] two some (range 1 (inc looks)) :let [ways (choose looks some)]] [(* many ways) (rare (+ (count u) (count v)) (* (inc looks) ways))]))))
+
+(defn- all-together
+  "What all sets of such rules have together, each for so many frames, if to have none has 1. That is told by the forms alone: with
+  each number of tries none of a form holds, or some of all that there are, and so for the pairs of signals whose order does not matter."
+  [n longest looks frames]
+  (let [forms (of-each-form n longest looks) none (fn [tries [many rare]] (Math/exp (fe/log-evidence-of 0 (* frames many) (* tries rare) (* tries (- 1.0 rare))))) tries @#'proposals/tries]
+    (/ (reduce + (for [tries tries] (+ (reduce * (map #(- 2.0 (none tries %)) forms)) (- 1.0 (none tries [(choose n 2) (/ 1.0 (inc (* (Math/pow 2 7) (Math/pow n 4))))]))))) (count tries))))
+
+(deftest what-rules-cost-is-how-much-less-likely-they-are-than-none
+  ;; all that may be said has a share of 1 together, and that there is nothing to say has one of it. So to say some rules in full takes what they cost
+  ;; and what it takes to say that there are none. That is the same for all of them, and wherever two are compared it drops out
+  (doseq [[n longest looks frames] [[1 6 0 1] [2 5 0 1] [3 4 0 1] [1 4 3 1] [2 3 2 1] [1 4 0 2] [2 3 0 2]]
+          :let [rules (two-words n longest) said (each-once (map (comp frame vector) (concat rules (for [[u v] rules some (some-of looks)] [u v some])))) more (when (= 2 frames) (for [[a & more] (take-while seq (iterate rest said)) b more] [a b]))
+                none (Math/log (+ (all-together n longest looks 1) (if more (/ (all-together n longest looks 2) 2) 0.0))) in-full (map #(+ none (proposals/price % n looks)) (concat [[]] (map vector said) more))]]
+    (testing [n longest looks frames]
+      (is (every? pos? in-full))
+      (is (<= (reduce + (map #(Math/exp (- %)) in-full)) 1.0))
+      (is (< none (/ frames 2.0)) "and that is not much"))))
 
 (deftest how-many-rules-there-are-of-a-kind-is-counted-right
   ;; that is what those are held against that do hold: all others of the kind do not

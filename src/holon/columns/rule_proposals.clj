@@ -48,7 +48,11 @@
   how long both of its words are, and which signals are in them. If it holds with some looks only it
   is as much rarer as it takes to say which of all `looks` these are, any number of them being as likely
   as any other. The more of them held where they were tried, the less one more costs, and the more did
-  not, the dearer it is."
+  not, the dearer it is.
+
+  So it tells how much less likely these are than none, `-ln P(rules) / P(none)`, by odds that all sets of
+  rules there may be share. To say some in full takes `-ln P(none)` more, less than half a nat for one
+  frame. That is the same for all of them, also for none, so where two are compared it makes no difference."
   ^double [sets n & [looks]]
   (let [n (double n) as-rare (fn [size & [rarer]] (/ 1.0 (inc (* (double (or rarer 1.0)) (Math/pow 2.0 (+ 3.0 (double size))) (Math/pow n (double size)))))) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
         words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word))]) words))
