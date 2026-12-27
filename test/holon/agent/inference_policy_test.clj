@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.decision :as decision]
+            [holon.agent.decision-fusion :as fusion]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.habitual :as habitual]
             [holon.agent.hierarchy-runtime]
@@ -402,6 +403,26 @@
   (let [chances (vote {:means {0 0.8 1 0.5 2 0.0} :vars {0 0.04 1 0.004 2 0.04} :prior-var 0.04})]
     (is (> (get chances 0) (get chances 1) (get chances 2)))
     (is (approx? (- 1.2963624 0.3178209) (ahead chances 0 1) 1e-6))))
+
+(deftest how-far-a-decision-goes-from-the-habit-is-never-negative
+  ;; With a floor of 0.1, and summing to one after it, the decision [0.8 0.2 0] is
+  ;; [8 2 1] / 11 and the habit [1 0 0] is [10 1 1] / 12:
+  ;; 8/11 ln (96/110) + 2/11 ln (24/11) + 1/11 ln (12/11) = 0.0507519180
+  (is (approx? 0.0507519180 (fusion/policy-complexity {0 0.8 1 0.2 2 0.0} {0 1.0 1 0.0 2 0.0} 0.1) 1e-9))
+  (testing "whatever the two are"
+    (let [r (rng/make-rng 11)
+          chances (fn [n] (let [ws (vec (repeatedly n #(Math/pow (rng/next-double! r) 6.0)))
+                                total (reduce + ws)]
+                            (into {} (map-indexed (fn [a w] [a (/ w total)]) ws))))]
+      (doseq [floor [1.0e-12 0.01 0.1 0.3] n [2 3 6] _ (range 20)
+              :let [combined (chances n) habit (chances n) far (fusion/policy-complexity combined habit floor)]]
+        (is (<= 0.0 far) (str floor " " combined " " habit))
+        (is (zero? (fusion/policy-complexity habit habit floor))))))
+  (testing "nor where a decision reports it"
+    (is (<= 0.0 (:policy-complexity
+                 (decision/combine-proposals {:scores {0 0.0 1 3.0 2 -9.0}}
+                                             {:habitual {:scores {0 9.0 1 0.0 2 0.0}}
+                                              :log-prob-floor 0.1 :selection-mode :argmax}))))))
 
 (deftest policy-posterior-carries-action-space-and-tm-extra-weights
   (let [aspace (sm/action-space [{:id :act :actions 2}])

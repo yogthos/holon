@@ -1,7 +1,8 @@
 (ns holon.agent.decision-fusion
   "Log-space precision-weighted proposal fusion helpers for decision.clj and
   inference_policy.clj."
-  (:require [holon.canonical :as canon]))
+  (:require [holon.canonical :as canon]
+            [holon.free-energy :as fe]))
 
 (set! *unchecked-math* true)
 
@@ -191,14 +192,18 @@
                                  (or (:log-extra-weights props) {}))]
     (merge base (select-keys wmap (extra-slot-keys scores)))))
 
-(defn policy-complexity [combined dist-hab pfloor]
+(defn policy-complexity
+  "KL(decision || habit), how far a decision goes from what is habit. `pfloor` is
+  the least chance an action has in either. Both sum to one again after it, else
+  this could come out negative."
+  [combined dist-hab pfloor]
   (if-not dist-hab
     0.0
-    (reduce + 0.0
-            (for [[a q0] combined
-                  :let [q (max pfloor (double q0))
-                        p (max pfloor (double (get dist-hab a 0.0)))]]
-              (* q (- (Math/log q) (Math/log p)))))))
+    (let [floored (fn [dist]
+                    (let [ps (mapv #(max (double pfloor) (double (get dist % 0.0))) (keys combined))
+                          total (double (reduce + 0.0 ps))]
+                      (mapv #(/ (double %) total) ps)))]
+      (max 0.0 (fe/divergence (floored combined) (floored dist-hab))))))
 
 (defn log-linear-logits [{:keys [settings props actions scores dists]}]
   (let [skill-scores (:skill scores)
