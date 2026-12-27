@@ -87,9 +87,13 @@
         leads? (fn [{:keys [frames where]}] (fn [out] (or (int? out) (= :step out) (and (vector? out) (= 3 (count out)) (= :to (first out)) (piece? (second out)) (place? (get-in frames [(first (where (second out))) :rules]) (peek out))))))
         ;; places have to do with each other by a signal that was given at one of them, and the other is named by a moment when the agent was there
         moment? (fn [m] (and (int? m) (<= 0 m))) tied? (fn [kind i m] (some #(and (= kind (first %)) (= m (nth % i))) ties))
-        did? (fn [signal] (and (vector? signal) (= 2 (count signal)) (= ::place/from (first signal)) (tied? :does 1 (second signal)))) ; what a signal did that was given elsewhere
+        did? (fn [signal] (and (vector? signal) (next signal) (= ::place/from (first signal)) (every? #(tied? :does 1 %) (rest signal)))) ; what a signal did that was given elsewhere, or some of them together
         asks? (fn [sense] (and (vector? sense) (= 2 (count sense)) (= ::place/there (first sense)) (tied? :asks 2 (second sense)))) ; what another place showed then
-        since? (fn [look? was] (and (map? was) (= #{:was :since} (set (keys was))) (look? (:was was)) (seq (:since was)) (every? did? (:since was)))) ; how a place was left, and what came there since
+        since? (fn [look? was] (and (map? was) (= #{:was :since} (set (keys was))) (look? (:was was)) (seq (:since was)) (every? #(and (did? %) (not (place/several? [nil %]))) (:since was)))) ; how a place was left, and what came there since
+        ;; what a place is taken to show after some of that, as what each of these signals did there. No row has it, and nothing is said of a place that was seen since
+        supposed? (fn [last place [look n so-far :as it]]
+                    (and (= 3 (count it)) (every? #(or (int? %) (= :other %)) (cons look (map peek so-far))) (nat-int? n) (<= n (count (place/since (last place)))) (= look (peek (peek so-far)))
+                         (every? (fn [[[was signal :as row]]] (and (= 2 (count row)) (if (= ::place/first signal) (nil? was) (did? signal)))) so-far)))
         ;; what the agent shows by those senses that are its own, or by some of them
         had? (fn [had] (and (map? had) (seq had) (every? (fn [[sense look]] (and (or (its-own sense) (asks? sense)) (int? look))) had)))
         ;; a row tells what came of a signal while a look was shown and the agent had something, or what is shown when the agent comes for the first time or, in a piece, when it ends
@@ -131,11 +135,12 @@
                       (let [shown (reduce (fn [m [id {:keys [looks]}]] (reduce (fn [m look] (update m look (fnil conj #{}) id)) m (mapcat val looks))) {} frames)] (when-not (= shown with) [["found by a look that it does not show" (remove (set shown) with)]])))]
        it)
      ;; a guess is a way through frames, what it told, and what it is worth
-     (for [guess guesses key (keys guess) :when (not (#{:frame :at :own :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold :unseen :hidden} key))] ["not told of a way" key])
-     ;; what the places of it showed last, by what was done since, as it was seen, and how much it takes to say what of it nobody saw
-     (for [{:keys [last unseen hidden]} guesses look? [#(or (int? %) (= :other %))]
-           [what all so?] [[:last last #(or (look? %) (since? look? %))] [:unseen unseen int?] [:hidden hidden #(and (number? %) (<= 0.0 %))]]
-           [[frame at :as place] x] all :when (not (and (= 2 (count place)) (place? (@#'frames/rules-of state frame) at) (so? x) (or (= :last what) (contains? last place))))] ["is not of a place" what place x])
+     (for [guess guesses key (keys guess) :when (not (#{:frame :at :own :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold :supposed} key))] ["not told of a way" key])
+     ;; what several signals did together is not what is usual for any of them
+     (for [by (mapcat (comp keys :usual) (list* state before guesses)) :when (and (vector? by) (place/several? [nil (first by)]))] ["is usual for none" by])
+     ;; what its places showed when they were seen last, with what was done since, and what some of them are taken to show by now
+     (for [{:keys [last supposed]} guesses [what all so?] [[:last last (fn [place was] (or (int? was) (since? (if (get supposed place) #(or (nil? %) (int? %)) int?) was)))] [:supposed supposed (partial supposed? last)]]
+           [[frame at :as place] x] all :when (not (and (= 2 (count place)) (place? (@#'frames/rules-of state frame) at) (so? place x)))] ["is not of a place" what place x])
      ;; the agent is at a place of a frame, one that is filed or one of its way
      (for [{:keys [frame at own pieces]} guesses :let [known (@#'frames/rules-of state frame)] :when (not (and (place? known at) (= at (topology/on known own (peek (peek pieces)))) (every? (fn [[id _ by]] (lies? (@#'frames/rules-of state id) by)) pieces) (or (contains? (:frames memory) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
      (mapcat strange others)
@@ -203,16 +208,15 @@
         told (into {} (for [[[id at] _] been] [[id at] (get-in frames [id :table at])]))
         ;; what the place showed at each moment, and what the agent did, that is told by rows of their own
         seen (map #(rest (senses/as-view state (nth % 2))) log) looks (frequencies (map first seen)) own (frequencies (for [[[signal] [_ had]] (map vector log seen) :when signal shown had] shown))
-        ;; what was done from elsewhere is not a moment there, and is not counted here
-        {gets true outs false} (group-by (fn [[[look]]] (vector? look)) (for [[_ rows] told [[_ signal :as row] outs] rows :when (not (place/from? signal)) [out n] outs] [row out n]))]
+        {gets true outs false} (group-by (fn [[[look]]] (vector? look)) (for [[_ rows] told [row outs] rows [out n] outs] [row out n]))]
     (concat
      (for [[place visits] been :let [n (reduce + 0 (vals (get-in told [place [nil ::place/first]])))] :when (not= n (count visits))] ["came for the first time more or less than once in a visit" place n (count visits)])
      (when-not (= looks (reduce (fn [m [_ out n]] (if (int? out) (update m out (fnil + 0) n) m)) {} outs)) [["a look is told twice or not at all" looks]])
      (when-not (= own (reduce (fn [m [[[_ sense]] out n]] (update m [sense out] (fnil + 0) n)) {} gets)) [["what the agent shows is told twice or not at all" own]])
-     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (contains? #{nil ::place/first} signal))] n))) [["a signal is told twice or not at all"]])
-     ;; what a place showed when the agent came back is told by how it was left
+     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (or (contains? #{nil ::place/first} signal) (place/from? signal)))] n))) [["a signal is told twice or not at all"]])
+     ;; what a place showed when the agent came back is told by how it was left, and by what was done there since
      (for [[place visits] been [visit pieces] visits [[_ before] [k rows]] (partition 2 1 pieces)
-           :let [was (key (first (get before [nil ::place/left]))) came (key (first (get rows [nil ::place/first])))] :when (not (pos? (get-in told [place [was nil] came] 0)))] ["not told by how it was left" place visit k was came]))))
+           :let [was (key (first (get before [nil ::place/left]))) came (key (first (get rows [nil ::place/first])))] :when (not (pos? (get-in told [place (place/coming was) came] 0)))] ["not told by how it was left" place visit k was came]))))
 
 (deftest what-is-filed-counts-as-it-came
   (doseq [[name domain moves] [["ring by links alone" ring {}] ["squares by links alone" squares {}] ["ring on a line" ring (:grid ring)] ["house by its grid" house walk] ["house by links alone" house {}] ["powers by links alone" powers {}]] seed [1 3]]
