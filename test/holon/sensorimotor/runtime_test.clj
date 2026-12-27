@@ -1116,6 +1116,16 @@
                               (sensed-by-agent sense {:end end :final? final? :frozen? frozen?
                                                       :next-step next-step}))))))))
 
+(defn- starting-over
+  "An episode ends after every three steps, and the world is as it was at first."
+  [opts end]
+  (let [start (get-in opts [:env :initial])]
+    (update-in opts [:env :step]
+               (fn [act]
+                 (fn [env action]
+                   (cond-> (act env action)
+                     (= 2 (mod (:step action) 3)) (assoc end true :env start)))))))
+
 (deftest an-episode-starts-without-the-focus-of-the-one-before
   (doseq [end [:terminal? :truncated?]
           [how next-step] [["learning" rt/step]
@@ -1123,24 +1133,17 @@
                            ["frozen on the way" #(rt/step (cond-> % (= 2 (:step %)) rt/freeze))]]]
     (testing (str end ", " how)
       (let [seen (atom [])
-            opts (-> (synthetic-opts)
+            opts (-> (starting-over (synthetic-opts) end)
                      (assoc-in [:config :attention] {})
                      (assoc-in [:config :focus-gating?] true))
-            start (get-in opts [:env :initial])
             hear (:regions (::rt/collaborators (rt/make-runtime opts)))
-            opts (-> opts
-                     (update-in [:env :step]
-                                (fn [act]
-                                  (fn [env action]
-                                    (cond-> (act env action)
-                                      (= 2 (mod (:step action) 3)) (assoc end true :env start)))))
-                     (assoc :collaborators
-                            {:regions (fn [state ctx]
-                                        (swap! seen conj {:features (vec (:features ctx))
-                                                          :precisions (:observation-precisions ctx)
-                                                          :focus (get-in ctx [:observation :attention :focus])
-                                                          :kept (vec (get-in ctx [:attention :prev-focus]))})
-                                        (hear state ctx))}))
+            opts (assoc opts :collaborators
+                        {:regions (fn [state ctx]
+                                    (swap! seen conj {:features (vec (:features ctx))
+                                                      :precisions (:observation-precisions ctx)
+                                                      :focus (get-in ctx [:observation :attention :focus])
+                                                      :kept (vec (get-in ctx [:attention :prev-focus]))})
+                                    (hear state ctx))})
             _ (nth (iterate next-step (rt/make-runtime opts)) 9)
             episodes (partition 3 @seen)]
         (is (= [[] []] ((juxt :focus :kept) (ffirst episodes))))
@@ -2742,6 +2745,30 @@
     (is (< 10 (count expected)))
     (doseq [numbers [[3 2 1 0] [13 12 11 10]]]
       (is (= expected (scores numbers)) (str "called " numbers)))))
+
+(deftest what-was-done-last-says-nothing-of-where-the-next-episode-starts
+  (doseq [end [:terminal? :truncated?]]
+    (let [;; it knows well that either action leads to a room of its own
+          known (for [action [0 1] room (range 4) _ (range 9)]
+                  {:action action :state room :next-state (inc action) :outcome 0})
+          opts (-> (starting-over (rooms-opts {:room-name identity :named? true}) end)
+                   (update-in [:env :step]
+                              (fn [act]
+                                (fn [env action]
+                                  (assoc-in (act env action) [:transition :action] (:action action)))))
+                   (update-in [:initial :regions :action-model]
+                              #(reduce belief/update-action-model % known)))
+          decide (:decision (::rt/collaborators (rt/make-runtime opts)))
+          believed-after (fn [last-action]
+                           (let [believed (atom nil)
+                                 decide (fn [ctx]
+                                          (reset! believed (first (get-in ctx [:inference :learner :last-result :marginals])))
+                                          (cond-> (decide ctx)
+                                            (= 5 (:step ctx)) (assoc :action last-action)))
+                                 agent (rt/make-runtime (assoc opts :collaborators {:decision decide}))]
+                             (rt/advance (rt/freeze (rt/advance agent 3)) 4)
+                             @believed))]
+      (is (= (believed-after 0) (believed-after 1)) (str end)))))
 
 (defn- walk-rooms
   "Runs `steps` steps and tells of each in which room it began, what was sensed

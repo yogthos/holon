@@ -2144,7 +2144,9 @@
                   layout0)
         ctx4-pre (with-spacetime-frames
                   (cond-> (assoc ctx3b :regions regions' :beliefs beliefs')
-                    layout' (assoc :spatial-layout layout')) step-no)
+                    layout' (assoc :spatial-layout layout')
+                    ;; no action led to where an episode starts
+                    (episode-end? runtime) (dissoc :last-transition)) step-no)
         [ctx4-work _working-state retrieval-tel]
         (attach-working-context runtime ecfg ctx4-pre memory-tick)
         prepared-hierarchy (when rt-hierarchy
