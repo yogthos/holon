@@ -2320,6 +2320,14 @@
                               (complete-transition? pending-tr))
                      pending-tr)
         commit-tr (or (:transition close) current-tr)
+        ctx5-commit (assoc ctx5 :last-transition commit-tr)
+        regions2 (cond-> (result-state (regions-fn regions2 ctx5-commit))
+                   ;; an ending episode closes the deferred transition and
+                   ;; realizes its own final one in the same step
+                   (and (:transition close) current-tr)
+                   (commit-transition current-tr)
+                   (terminal-destination? grounding')
+                   (absorb-terminal-transition current-tr))
         ;; only now is it known where the last step led, and how surprising
         ;; that was
         _ (write-primitive-events!
@@ -2335,15 +2343,8 @@
                                :result {:reward reward :need-deltas deltas
                                         :damage (double (or (:damage env-result) 0.0))
                                         :failure? (:failure? env-result)
-                                        :shock? (:shock? env-result)}})))
-        ctx5-commit (assoc ctx5 :last-transition commit-tr)
-        regions2 (cond-> (result-state (regions-fn regions2 ctx5-commit))
-                   ;; an ending episode closes the deferred transition and
-                   ;; realizes its own final one in the same step
-                   (and (:transition close) current-tr)
-                   (commit-transition current-tr)
-                   (terminal-destination? grounding')
-                   (absorb-terminal-transition current-tr))
+                                        :shock? (:shock? (hierarchy-runtime/step-signals
+                                                          (assoc ctx5 :regions regions2)))}})))
         beliefs2 (if-let [am (:action-model regions2)]
                    (assoc beliefs2 :action-model am)
                    beliefs2)

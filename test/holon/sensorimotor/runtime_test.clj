@@ -2601,6 +2601,33 @@
           (is (every? #(< (:end-tick %) 12) recalled))
           (is (<= 11 (:memory-offset r2) 12)))))))
 
+(deftest a-step-with-a-shock-is-kept-as-an-episode
+  (doseq [deferred? [false true]]
+    (let [store (episodic/memory-episodic-store)
+          shock (fn [step now] (when (= step now) {:shock? true}))
+          opts (-> (hierarchy-runtime-opts)
+                   (assoc-in [:config :episodic-store] store)
+                   (assoc-in [:config :regions-event-fn] (constantly {}))
+                   ;; one action, which is soon nothing new
+                   (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+                   (update-in [:env :step]
+                              (fn [act] (fn [env action]
+                                          (merge (act env action) (shock 12 (:step action))))))
+                   (update-in [:env :observe]
+                              (fn [look] (fn [env] (merge (look env) (shock 15 (:tick env))))))
+                   (cond-> deferred? (update :env update :step drop-next-state-id)))
+          learn (:regions (::rt/collaborators (rt/make-runtime opts)))
+          opts (assoc opts :collaborators
+                      {:regions (fn [state ctx]
+                                  (cond-> (learn state ctx)
+                                    (= 18 (:step ctx))
+                                    (assoc-in [:channel-calibration :c] {:regime :shock})))})
+          r (rt/advance (rt/make-runtime opts) 24)
+          kept (sort (map :end-tick (store/query-episodes store {:level 0})))]
+      (is (= 3 (get-in r [:hierarchy :shock :shock-count])))
+      (is (= [12 15 18] (drop-while #(< % 10) kept))
+          "whether it came with the result, with the look, or in a region"))))
+
 (deftest another-run-is-recalled-by-looks-not-by-name
   (let [recall (var-get #'rt/recognized-entries)
         entry (fn [id name by cue act]
