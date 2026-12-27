@@ -527,13 +527,14 @@
                     (assoc-in [:levels idx] (model-updated-level lvl0 spec res))
                     (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
                     (levels/record-event (terminal-event (:current lvl0) spec res)
-                                         (:ctx spec)))
+                                         data))
          :next-basin (:next-basin spec)
          :summary (get-in lvl0 [:current :accum])}))))
 
 (defn- terminal-episode-step [coord data]
   (let [tick (long (:tick data))
-        c1 (assoc-in coord [:clock :tick] tick)
+        c1 (-> (assoc-in coord [:clock :tick] tick)
+               (levels/note-beginnings data))
         next-id0 (or (:next-state-id data) (:prev-state-id data))
         c2 (loop [c c1 idx 1 next-id next-id0 summary nil]
              (if (>= (long idx) (count (:levels c1)))
@@ -554,7 +555,8 @@
         c1 (update-partitioner c0 (:prev-state-id data) (:next-state-id data))
         part (get-in c1 [:consolidation :partitioner])
         c2 (if (:partition part) (sync-level-from-partition c1 part) c1)
-        c3 (update-level0 c2 data)
+        c3 (-> (update-level0 c2 data)
+               (levels/note-beginnings data))
         c4 (if (>= (count (:levels c3)) 2) (process-level1 c3 data) c3)
         c5 (check-interrupts c4 data)
         c6 (consolidation/maybe-consolidate c5 data)]

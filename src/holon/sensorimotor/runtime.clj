@@ -478,6 +478,7 @@
                :env-observation (assoc eo :uncertainty (:uncertainty pending))
                :regions regions
                :memory-tick (dec (long (:memory-tick ctx)))
+               :sensed (:sensed pending)
                :spacetime-frame (get-in pending [:sensed :frame])
                :reward (:reward pending)
                :action (:action pending)
@@ -2292,6 +2293,7 @@
            (or (:outcome pending-tr) (:outcome env-result)) memory-tick)
           (:working-context ctx4b))
         ctx5 (assoc ctx4b
+                    :sensed sensed
                     :working-context working-after-outcome
                     :regions regions2
                     :beliefs beliefs2

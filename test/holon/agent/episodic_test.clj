@@ -377,6 +377,35 @@
     (is (= [:option :reach] (take 2 (:action-or-option (first rows)))))
     (is (not (contains? (h/snapshot c3) :episodic-store)))))
 
+(deftest an-option-of-any-level-leads-from-one-state-to-another
+  (let [[c _ a-bid b-bid] ((var-get (resolve 'holon.agent.hierarchy-test/attached)))
+        super-partition (var-get (resolve 'holon.agent.hierarchy-test/super-partition))
+        step-data (var-get (resolve 'holon.agent.hierarchy-test/step-data))
+        s (episodic/memory-episodic-store)
+        c (h/attach-partition c (super-partition a-bid b-bid)
+                              {:current-micro a-bid :config (:config c)})
+        end (reduce (fn [c [from to look shock?]]
+                      (h/step c (assoc (step-data from to 0.0 {} []) :episodic-store s
+                                       :active-columns [look] :shock? shock?)))
+                    c
+                    ;; only with the first step does level 1 choose an option
+                    [[:a1 :a1 1] [:a1 :a2 2] [:a2 :b1 3]
+                     [:b1 :b2 4] [:b2 :b2 5 true] [:b2 :b1 6 true]])
+        kept (fn [level]
+               (for [{:keys [start-tick end-tick state-id cue-sdr payload]}
+                     (sort-by :end-tick (store/query-episodes s {:level level}))]
+                 [start-tick state-id cue-sdr end-tick (:to-micro payload) (:cause payload)]))]
+    (is (= 3 (count (:levels end))))
+    (is (= [[2 :a1 [2] 3 :b1 :boundary-crossing]
+            [4 :b1 [4] 5 :b2 :shock]
+            [6 :b2 [6] 6 :b1 :shock]]
+           (kept 1)))
+    (is (= [[1 :a1 [1] 3 :b1 :boundary-crossing]
+            [4 :b1 [4] 5 :b2 :shock]
+            [6 :b2 [6] 6 :b1 :shock]]
+           (kept 2)))
+    (is (= end (h/restore (h/snapshot end))))))
+
 (deftest sqlite-pruning-matches-memory-lifecycle
   (let [db (sqlite/open ":memory:")]
     (close-after

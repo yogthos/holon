@@ -428,9 +428,10 @@
 
 (defn event->episode
   "Canonical compact episode from an event. Level 0 admits only salient
-  exceptions; cues contain realized SP/interoceptive bits only. With
-  :tick-offset the event was timed by a clock that lags by that much.
-  :named-by tells in which run the states got their names."
+  exceptions; cues contain realized SP/interoceptive bits only. :state-id is
+  where it began, which is also what the cue is about, and :to-micro in the
+  payload where it led. With :tick-offset the event was timed by a clock that
+  lags by that much. :named-by tells in which run the states got their names."
   [event opts]
   (let [level (long (:level event 0))
         kind (:kind event)]
@@ -456,7 +457,7 @@
           :regime-epoch (or (:regime-epoch event) (:regime-epoch frame) 0)
           :episode-number (or (:episode-number event) (:episode event) 0)
           :start-tick start :end-tick tick
-          :state-id (or (:state-id event) (:to-micro event) (:next-state-id event))
+          :state-id (:state-id event)
           :action-or-option (or (:action-or-option event) (:option event)
                                 (:action event))
           :outcome (:outcome event)
@@ -469,7 +470,7 @@
                            (Math/abs (double (:damage event 0.0)))
                            (if (:first-attempt? event) 1.0 0.0)))
           :cue-sdr cue
-          :payload (merge (select-keys event [:kind :cause :portal-exit :from-micro :to-micro])
+          :payload (merge (select-keys event [:kind :cause :portal-exit :to-micro])
                           (select-keys opts [:named-by])
                           (:payload event {}))
           :landmark? (:landmark? event)})))))

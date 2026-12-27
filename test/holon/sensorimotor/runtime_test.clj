@@ -2665,6 +2665,138 @@
       (is (seq rows))
       (is (every? #(<= 0 (:start-tick %) (:end-tick %) 30) rows)))))
 
+(defn- room-look [room]
+  (vec (for [y (range 4) x (range 4)]
+         (if (= room (+ (quot x 2) (* 2 (quot y 2)))) 0.9 0.1))))
+
+(defn- rooms-opts
+  "The walk of `hierarchy-runtime-opts` through rooms that look different and are
+  called what `room-name` says. If `ending` is :terminal? or :truncated?, episodes
+  of `length` steps end with a reward. Only with `named?` does the environment say
+  where a step led. There is a slot for each room and for the end, unless there
+  are fewer `slots`."
+  [{:keys [room-name ending length named? store slots] :or {length 9 slots 5}}]
+  (-> (hierarchy-runtime-opts)
+      (assoc :spatial-layout (online/make-map {:n-max 8 :L 2}))
+      (assoc-in [:config :episodic-store] store)
+      (assoc-in [:config :grounding :max-active] slots)
+      (assoc-in [:initial :regions :action-model]
+                (belief/make-action-model {:actions 2 :states slots :outcomes 2 :prior 1.0 :forget 0.99}))
+      ;; one action
+      (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+      (update-in [:env :observe]
+                 (fn [observe]
+                   (fn [{:keys [micro] :as env}]
+                     (assoc (observe env) :state-id (room-name micro) :decision-state (room-name micro)
+                            :inputs {:cam (room-look micro)}))))
+      (update-in [:env :step]
+                 (fn [act]
+                   (fn [{:keys [micro] :as env} action]
+                     (let [{next-env :env :as result} (act env action)
+                           ends? (and ending (zero? (mod (inc (:step action)) length)))]
+                       (cond-> (assoc result :transition
+                                      (cond-> {:action 0 :outcome 0 :reward 0.0 :state-id (room-name micro)}
+                                        named? (assoc :next-state-id (room-name (:micro next-env)))))
+                         ends? (assoc ending true :reward 1.0))))))))
+
+(defn- walk-rooms
+  "Runs `steps` steps and tells of each in which room it began, what was sensed
+  there and what was recalled there: the episodes and the tables made of them.
+  The names in :retired were given up until it was over."
+  [opts steps]
+  (let [seen (atom [])
+        hear (:regions (::rt/collaborators (rt/make-runtime opts)))
+        opts (assoc opts :collaborators
+                    {:regions (fn [state ctx]
+                                (swap! seen conj {:room (get-in ctx [:env :micro])
+                                                  :look (vec (sort (:features ctx)))
+                                                  :retired (set (keys (get-in ctx [:grounding :registry :redirects])))
+                                                  :tables (get-in ctx [:working-context :overlays])})
+                                (hear state ctx))})
+        recalled (atom []) rebuild working-context/rebuild-overlay]
+    (with-redefs [working-context/rebuild-overlay (fn [entries opts]
+                                                    (swap! recalled conj entries)
+                                                    (rebuild entries opts))]
+      (rt/advance (rt/make-runtime opts) steps))
+    (mapv #(assoc %1 :recalled %2) @seen @recalled)))
+
+(deftest an-option-is-kept-under-the-place-where-it-began
+  (doseq [ending [nil :terminal? :truncated?] named? [true false]]
+    (testing (str "ending " ending " named " named?)
+      (let [store (episodic/memory-episodic-store)
+            steps (walk-rooms (rooms-opts {:room-name identity :ending ending :named? named? :store store}) 40)
+            room #(get-in steps [% :room])
+            led-to (fn [tick]
+                     (if (and ending (not named?) (= 8 (mod tick 9)))
+                       ;; nobody saw where a time limit left the agent
+                       (when (= :terminal? ending) grounding/terminal-state-id)
+                       (room (inc tick))))
+            options (remove #(zero? (:level %)) (store/query-episodes store {}))
+            to #(get-in % [:payload :to-micro])]
+        (is (< 8 (count options)))
+        (is (= (if ending #{:boundary-crossing :shock :terminal-episode-end} #{:boundary-crossing :shock})
+               (set (map #(get-in % [:payload :cause]) options))))
+        (doseq [{:keys [start-tick end-tick state-id cue-sdr] :as option} options]
+          (is (= (room start-tick) state-id))
+          (is (= (get-in steps [start-tick :look]) cue-sdr))
+          (is (= (led-to end-tick) (to option))))
+        (is (some #(not= (:state-id %) (to %)) options))
+        (testing "and is recalled so"
+          (let [truth (set (map (juxt :state-id :action-or-option to) options))
+                recalled (for [{:keys [tables]} steps
+                               [[state act] row] (:transitions tables)
+                               :when (vector? act) to (keys row)]
+                           [state act to])]
+            (is (< 20 (count recalled)))
+            (is (empty? (remove truth recalled)))))))))
+
+(deftest an-option-is-recalled-under-the-names-that-its-ends-have-now
+  (let [ends (juxt :state-id #(get-in % [:payload :to-micro]))
+        ;; no slot is left for the end, so with the first one two rooms become one
+        recalled (vec (for [length [9 18]
+                            :let [store (episodic/memory-episodic-store)
+                                  steps (walk-rooms (rooms-opts {:room-name [:a :b :c :d] :ending :terminal?
+                                                                 :length length :store store :slots 4})
+                                                    40)
+                                  kept (into {} (map (juxt :ep-id ends)) (store/query-episodes store {}))]
+                            [{:keys [retired]} {:keys [recalled]}] (partition 2 1 steps)
+                            {:keys [ep-id action-or-option] :as entry} recalled :when (vector? action-or-option)]
+                        {:retired retired :before (kept ep-id) :now (ends entry)}))]
+    (doseq [end [first second]]
+      (is (some (fn [{:keys [retired before]}] (retired (end before))) recalled)
+          "it was kept under a name that was given up since"))
+    (is (not-any? (fn [{:keys [retired now]}] (some retired now)) recalled))))
+
+(deftest another-run-recalls-an-option-by-the-look-of-where-it-began
+  (doseq [ending [nil :terminal? :truncated?] named? [true false]]
+    (testing (str "ending " ending " named " named?)
+      (let [store (episodic/memory-episodic-store)
+            opts {:ending ending :named? named? :store store}
+            _ (walk-rooms (rooms-opts (assoc opts :room-name identity)) 40)
+            before (into {} (comp (remove #(zero? (:level %))) (map (juxt :ep-id identity)))
+                         (store/query-episodes store {}))
+            about (juxt :state-id :action-or-option)
+            ;; it walks the same way, but there all rooms have other names
+            steps (walk-rooms (rooms-opts (assoc opts :room-name [:a :b :c :d])) 20)
+            recalled (for [{:keys [recalled] :as step} steps, entry recalled
+                           :let [kept (before (:ep-id entry))] :when kept]
+                       (assoc step :entry entry :kept kept))
+            seen (set (map :look steps))
+            known (set (for [{:keys [cue-sdr] :as option} (vals before) :when (seen cue-sdr)]
+                         (about option)))]
+        (is (< 3 (count known)))
+        (is (empty? (remove (set (map (comp about :kept) recalled)) known)))
+        (doseq [{:keys [room look entry kept]} recalled]
+          (is (= room (:state-id kept)))
+          (is (every? (set look) (:cue-sdr entry)))
+          (is (= ([:a :b :c :d] room) (:state-id entry)))
+          (is (nil? (get-in entry [:payload :to-micro])) "what it led to has no name here"))
+        (when ending
+          (is (some #(and (= :terminal-episode-end (get-in % [:payload :cause]))
+                          (= 1.0 (:reward %)))
+                    (map :entry recalled))
+              "also the one that the reward came with"))))))
+
 (deftest episodes-of-merged-states-are-asked-for
   (let [asked (atom []) inner (episodic/memory-episodic-store)
         store (reify store/EpisodicStore
@@ -3221,7 +3353,9 @@
                              ;; one action
                              (assoc-in [:config :efe-opts :costs] [0.0 100.0])
                              (update-in [:env :observe]
-                                        (fn [look] (fn [env] (merge (look env) (looks (:tick env))))))
+                                        (fn [look] (fn [{:keys [micro tick] :as env}]
+                                                     (-> (merge (look env) (looks tick))
+                                                         (assoc-in [:inputs :cam] (room-look micro))))))
                              (update-in [:env :step]
                                         (fn [act] (fn [env action]
                                                     (merge (act env action) (results (:step action))))))
@@ -3251,7 +3385,7 @@
     (doseq [[step a b] (map vector (range) (:told ordinary) (:told deferred))
             fact [:shock? :shock-residual :drive-residual :critic-residual :td-residual :detector
                   :prev-state-id :action :next-state-id :reward :need-deltas :damage :uncertainty
-                  :terminal? :tick-offset :spacetime-frame]]
+                  :terminal? :tick-offset :spacetime-frame :active-columns]]
       (is (= (fact a) (fact b)) (str fact " of step " step)))
     ;; the models differ, as one of the agents learns a step later
     (doseq [{:keys [told surprise]} [ordinary deferred]]

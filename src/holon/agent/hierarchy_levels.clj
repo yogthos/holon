@@ -212,17 +212,39 @@
                 :min-edge-count :structure-penalty :consolidation-interval
                 :min-evidence-observations :partition-hysteresis]))
 
+(defn note-beginnings
+  "For options whose first step is the one `step-data` tells of, note when and
+  where they began and what was sensed there. That was not known yet when they
+  were chosen."
+  [coord step-data]
+  (let [began {:state-id (:prev-state-id step-data) :start-tick (:tick step-data)
+               :active-columns (vec (:active-columns step-data))
+               :frame (or (:spacetime-frame step-data)
+                          {:regime-epoch (get-in coord [:shock :shock-count] 0)})}]
+    (update coord :levels
+            (partial mapv (fn [{:keys [current] :as level}]
+                            (cond-> level
+                              (and (:option current) (not (:began current)))
+                              (assoc-in [:current :began] began)))))))
+
+(defn- option-episode
+  "The episode of the option that ended with `event`. The event names the places
+  of its own level, but an episode means the same at any: in the state where the
+  option began it led to the one that its last step led to, if that was seen."
+  [coord event step-data]
+  (let [to (:next-state-id step-data)]
+    (cond-> (merge (dissoc event :from-micro :to-micro)
+                   (get-in coord [:levels (:level event) :current :began]))
+      (some? to) (assoc :to-micro to))))
+
 (defn record-event
+  "Add `event` to those of the coordinator. With the `step-data` of the step that
+  ended an option, that is also kept as an episode."
   ([coord event] (record-event coord event nil))
-  ([coord event ctx]
-   (when-let [episodic-store (:episodic-store ctx)]
-     (let [frame (or (:spacetime-frame ctx) (:frame ctx))
-           event (cond-> event
-                   frame (assoc :frame frame)
-                   (not (or frame (:regime-epoch event)))
-                   (assoc :regime-epoch (get-in coord [:shock :shock-count] 0)))]
-       (episodic/append-event! episodic-store event
-                               (select-keys ctx [:tick-offset :named-by]))))
+  ([coord event step-data]
+   (when-let [episodic-store (:episodic-store step-data)]
+     (episodic/append-event! episodic-store (option-episode coord event step-data)
+                             (select-keys step-data [:tick-offset :named-by])))
    (let [max-e (long (get-in coord [:config :max-events] 128))
          events (vec (take-last max-e (conj (:events coord) event)))]
      (-> coord

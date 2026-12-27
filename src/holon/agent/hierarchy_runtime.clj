@@ -102,10 +102,12 @@
         (get-in (:env-result ctx) [:transition :next-state-id])
         (when next-fn (next-fn ctx))
         (get-in (:env-result ctx) [:transition :next-state])
-        (:current-id grounding')
-        (get-in grounding' [:last-grounded :next-state-id])
-        (get-in grounding' [:last-grounded :state-id])
-        (prev-external-id* ctx))))
+        ;; nobody saw where a time limit left the agent
+        (when-not (:truncated? ctx)
+          (or (:current-id grounding')
+              (get-in grounding' [:last-grounded :next-state-id])
+              (get-in grounding' [:last-grounded :state-id])
+              (prev-external-id* ctx))))))
 
 (defn- next-external-id [ctx] (live-id ctx (next-external-id* ctx)))
 
@@ -209,7 +211,8 @@
     :tick-offset (- (long (or (:memory-tick ctx) 0))
                     (inc (long (get-in state [:clock :tick] 0))))
     ;; memories are compared with what is sensed, not with its pooled code
-    :active-columns (or (:features ctx) (:spatial-columns ctx))
+    :active-columns (or (get-in ctx [:sensed :active-columns])
+                        (:features ctx) (:spatial-columns ctx))
     :interoceptive-bits (:interoceptive-bits ctx)
     ;; the coordinator counts the regimes
     :spacetime-frame (some-> (:spacetime-frame ctx)
