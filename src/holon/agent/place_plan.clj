@@ -836,8 +836,9 @@
     :way     its steps, [{:place :signal :guard :to :shows :weight} ..]: from where and by which
              signal, what that asks for, where it leads, what the place and the agent show then,
              {sense look}, and how likely it is that this comes. The `:guard` is that of the
-             link and of the rules by which it does, nil if they ask for nothing. It is looked
-             up once the step is read, which takes longer than to tell the rest.
+             link and of the rules by which it does. It is nil if they ask for nothing, or if no
+             link is known that may hold, as where nobody went that way yet. It is looked up
+             once the step is read, which takes longer than to tell the rest.
     :ended   why it goes no further. `:goal`, what is preferred the most comes then, more likely
              than not. `:unknown`, nothing is known of what comes. `:unsure`, the agent would not
              know where it is. `:guard`, most likely the last step leads nowhere, and there it is
