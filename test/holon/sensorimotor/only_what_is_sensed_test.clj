@@ -131,6 +131,19 @@
         ;; it has a look when it is made
         (is (= (for [step (range 120) what [:looks :acts]] [what step]) (rest @went)))))))
 
+(deftest what-was-chosen-but-not-done-is-not-learned
+  (doseq [[domain {:keys [spoiled] :as world}] worlds]
+    (testing domain
+      (let [agent (update (bench-agent {}) :config merge {:consolidation {:enabled? true}})
+            ;; only at the bad looks it does what it likes
+            [agents filled] (noting false #(lived agent world (fn [step] (when-not (spoiled step) ((shown-the-way world) step))) 120))
+            saved (mapcat #(or (:steps %) [%]) (get-in (peek agents) [:consolidation :pending]))
+            choices (into {} (for [{:keys [tick action target-probs]} saved :when (seq target-probs)]
+                               [tick [(target-probs action) (apply max (vals target-probs))]]))]
+        (is (= 120 (count saved)))
+        (is (= {} (into {} (remove (fn [[_ [done likeliest]]] (= done likeliest))) choices)))
+        (is (= [] (remove choices (remove (set filled) (filter spoiled (range 120))))) "what it did choose is saved")))))
+
 (deftest what-is-recalled-is-not-learned
   (doseq [[domain world] worlds]
     (testing domain

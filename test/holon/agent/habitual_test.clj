@@ -510,7 +510,12 @@
                   {})]
     (is (= h0 rejected))
     (is (= 1 (long (:distill-step accepted))))
-    (is (not= (:choice-weights h0) (:choice-weights accepted)))))
+    (is (not= (:choice-weights h0) (:choice-weights accepted)))
+    (is (= h0 (consolidation/distill-trajectory
+               h0 (assoc trajectory :target-probs {} :expected-utility -2.0 :realized-utility 1.0
+                         :reward 1.0 :damage 0.0 :failure? false)
+               {:min-confidence 0.0 :min-margin 0.0}))
+        "nothing was chosen")))
 
 
 (deftest positive-macro-trajectory-consolidates-realized-steps

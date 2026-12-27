@@ -11,10 +11,11 @@ no default behavior or accepted artifact changed.
   the unified policy posterior selection (not just a standalone EFE map).
 - Quiet consolidation builds its target from each realized `ctx :selection`
   (the log-linear posterior over EFE, habitual, arbiter, skill and extra/TM
-  proposals). Per-tick `standard-learn` advances only the habitual step;
-  ex-post distillation uses `consolidation/distill-trajectory` after outcome
-  checks. `inference-policy/policy-step` retains the shared offline target
-  helper. Distillation remains gated by `:habitual-distill-rate` and the
+  proposals), if what it chose is what was done. Per-tick `standard-learn`
+  advances only the habitual step; ex-post distillation uses
+  `consolidation/distill-trajectory` after outcome checks.
+  `inference-policy/policy-step` retains the shared offline target helper.
+  Distillation remains gated by `:habitual-distill-rate` and the
   `:habitual-distill-min-*` / `:habitual-distill-max-*` thresholds.
 
 ## Empirical retirement protocol

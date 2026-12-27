@@ -1373,7 +1373,8 @@
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
      :realized-utility reward :reward reward
      :phi (habit-went-by ctx)
-     :target-probs (or (:scores selection) {})
+     ;; a choice that was not followed did not lead to what came of it
+     :target-probs (or (when (= action (:chosen selection action)) (:scores selection)) {})
      :margin (double (or (:margin efe) (:margin selection) 0.0))
      :uncertainty (double (or (:planning-uncertainty selection)
                               (:uncertainty selection)
