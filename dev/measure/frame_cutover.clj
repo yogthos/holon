@@ -39,6 +39,31 @@
 ;; 5 the scores of both are too high by more than a nat, as what is open to them is open for ever. The choice hardly
 ;;   depends on that. In algebra the old one is further off.
 ;; 6 the new one takes two to five times as long to learn from a moment and ten times as long to decide.
+;;
+;; WHAT CAME OF IT with the seeds 31 to 35 and the engine at 038e6ed, 200 tours, with 128 moments if not told otherwise:
+;; 1 the new one arrived on all 200, the old one on 192. Without slips the ways of the new one are longer than the shortest ones
+;;   by 2 in a hundred in rooms and by 3 in algebra, and those of the old one by 6 and by 23. With 96 moments the new one arrived
+;;   on 199 and the old one on 174. There the ways of the new one are longer by 22 and by 25, those of the old one by 11 and 52.
+;; 2 so it is in 38 of 40 runs, and in 39 with 96. On `tiles` the old one is ahead in the last quarter, by 0.26 nats a moment.
+;; 3 so it is. Of what was said to come with 0.98 on average, 0.80 came by the old one in algebra and 0.95 by the new one. In
+;;   rooms it was 0.88 and 0.97.
+;; 4 so it is.
+;; 5 not for the new one where each place has a look of its own, there its scores are off by 0.1 to 0.2. Else they are by 0.7 to
+;;   5.8, and those of the old one by 1.8 to 9.4.
+;; 6 two to eight times as long to learn, and four to twenty times to decide. The longest moment takes 8 to 33 seconds. That is
+;;   when it goes through all again.
+;; Where one of them does badly:
+;; - `why tiles 31 96 0`: four looks for eleven places. The new one has held 2 or 3 places for the 12 since it went through all
+;;   again at 64, and expects the goal next to [0 1] with 0.78. It takes 14 steps for 4. At 128 it holds all 12. A wrong map stays
+;;   that long, however often something else comes than was foretold. The old one takes the shortest way here.
+;; - `why squares 31 128 3`: nobody gave :before at 1 on the walk, which leads to 0, the goal. The new one leaves open what
+;;   comes of it, with 0.89, and goes 2, 4, 5, 10, 0 by steps that it knows. The old one holds that signal for the same shift
+;;   everywhere and is sure.
+;; - `why hall 33 128 2`: nobody went from [1 2] to [0 2], the goal. The old one expects that with 0.77, and else to be at an
+;;   average place for good, which is nearly as bad as never to get there. So it goes round, 5 steps for 3. The new one expects
+;;   it with 0.66, and else mostly to stay where it is, which costs a step.
+;; - `why residues 31 128 0`: doubling is no shift. The old one mixes up 3 and 8, and never gets to 3 from there.
+;; - `why squares 34 128 0`: on the map of the old one no way leads to 0. All that it may do comes to 33.6, and it never arrives.
 (require '[clojure.edn :as edn] '[clojure.java.shell :as shell] '[clojure.string :as str] '[clojure.test :as t :refer [deftest is testing]]
          '[holon.agent.efe :as efe] '[holon.agent.efe-math :as efe-math] '[holon.agent.frame-plan :as frame-plan] '[holon.agent.place-plan :as place-plan]
          '[holon.columns.atlas :as atlas] '[holon.columns.frames :as frames] '[holon.columns.looks :as looks] '[holon.columns.models :as models]
