@@ -2,6 +2,7 @@
   "The planner against trying everything there is, step by step."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.efe :as efe]
+            [holon.agent.efe-math :as math]
             [holon.region.belief :as b]))
 
 (defn- random-model
@@ -31,35 +32,75 @@
 (defn- outcome-prob [m a s o]
   (if (map? o) (b/factored-outcome-likelihood m a s o) (nth (b/outcome-probs m a s) o)))
 
+(defn- sum [f xs] (reduce + 0.0 (map f xs)))
+
+(defn- seen
+  "Everything that may be seen after `a` in `belief`, the outcome and, if given,
+  the sensation, as [chance what-it-says-of-the-state-before belief-after]."
+  [m recognition belief a]
+  (let [states (range (:states m))
+        next-of (mapv #(b/transition-probs m a %) states)]
+    (for [o (outcomes-of m), k (if recognition states [nil])
+          :let [before (mapv #(* (belief %) (outcome-prob m a % o)) states)
+                shown (fn [j] (if k (get-in recognition [j k]) 1.0))
+                after (mapv (fn [j] (* (shown j) (sum #(* (before %) ((next-of %) j)) states))) states)
+                before (mapv (fn [i] (* (before i) (sum #(* ((next-of i) %) (shown %)) states))) states)
+                p (reduce + after)]
+          :when (< 1e-12 p)]
+      [p (norm before) (norm after)])))
+
+(defn- teaches
+  "What one more draw teaches about a row after `tries` others, going through all
+  that those may show."
+  [alphas tries]
+  (if (zero? tries)
+    (math/dirichlet-novelty alphas)
+    (let [total (reduce + alphas)]
+      (reduce + (map-indexed (fn [o a] (* (/ a total) (teaches (update alphas o + 1.0) (dec tries)))) alphas)))))
+
+(defn- to-learn
+  "What action `a` teaches in state `s` after `tries` others of the same."
+  [m a s tries]
+  (+ (teaches (b/transition-row-alphas m a s) tries)
+     (if-let [mods (:modalities m)]
+       (sum #(teaches (b/modality-row-alphas m (:id %) a s) tries) mods)
+       (teaches (b/outcome-row-alphas m a s) tries))))
+
 (defn- exact
   "Expected free energy of `a` in `belief` with `h` steps left, deciding every
   later step after seeing the outcome and, if given, the sensation. No
-  observation is left out."
-  [m prefs {:keys [recognition gamma] :as opts} belief a h]
-  (let [S (:states m) states (range S)
-        next-of (mapv #(b/transition-probs m a %) states)
-        after (fn [v] (mapv (fn [j] (reduce + (map #(* (v %) ((next-of %) j)) states))) states))
-        told (if recognition
-               (let [seen (mapv (fn [i] (mapv (fn [k] (reduce + (map #(* ((next-of i) %) (get-in recognition [% k])) states)))
-                                              states)) states)]
-                 (- (entropy (map (fn [k] (reduce + (map #(* (belief %) ((seen %) k)) states))) states))
-                    (reduce + (map #(* (belief %) (entropy (seen %))) states))))
-               0.0)
-        now (- (get-in (efe/step-efe m a belief prefs opts) [:terms :total-efe])
-               (* (:info-gain-weight opts 1.0) told))]
-    (if (= 1 h)
-      now
-      (+ now
-         (* gamma
-            (reduce +
-                    (for [o (outcomes-of m)
-                          :let [v (after (mapv #(* (belief %) (outcome-prob m a % o)) states))]
-                          k (if recognition states [nil])
-                          :let [w (if k (mapv #(* (v %) (get-in recognition [% k])) states) v)
-                                p (reduce + w)]
-                          :when (< 1e-12 p)]
-                      (* p (apply min (map #(exact m prefs opts (norm w) % (dec h))
-                                           (range (:actions m))))))))))))
+  observation is left out. What is seen tells as much as it takes from how unsure
+  the state is. What is left to learn counts for the first step. A later one
+  claims it or leaves it to those after it, the k-th claim as if the same had been
+  tried in each one before, and once more where the first step may have tried it."
+  [m prefs opts belief a h]
+  (let [learned (memoize (partial to-learn m))
+        seen (memoize (partial seen m (:recognition opts)))
+        paid (memoize (fn [belief a]
+                        (+ (get-in (efe/step-efe m a belief prefs opts) [:terms :pragmatic-cost])
+                           (* (:info-gain-weight opts 1.0)
+                              (- (sum (fn [[p before]] (* p (entropy before))) (seen belief a)) (entropy belief))))))
+        states (range (:states m))
+        tried (fn [action s] (if (= a action) (belief s) 0.0))
+        known (atom {})
+        later (fn later [belief h k]
+                (or (get @known [belief h k])
+                    (let [value (if (zero? h)
+                                  0.0
+                                  (apply min
+                                         (for [a (range (:actions m))
+                                               :let [lesson (sum #(* (belief %) (+ (* (- 1.0 (tried a %)) (learned a % k))
+                                                                                   (* (tried a %) (learned a % (inc k))))) states)
+                                                     onward (fn [k] (* (:gamma opts)
+                                                                       (sum (fn [[p _ after]] (* p (later after (dec h) k)))
+                                                                            (seen belief a))))]]
+                                           (+ (paid belief a) (min (onward k) (- (onward (inc k)) lesson))))))]
+                      (swap! known assoc [belief h k] value)
+                      value)))]
+    (+ (paid belief a)
+       (- (sum #(* (belief %) (learned a % 0)) states))
+       (* (:gamma opts)
+          (sum (fn [[p _ after]] (* p (later after (dec h) 0))) (seen belief a))))))
 
 (defn- close? [x y] (< (Math/abs (- (double x) (double y))) 1e-6))
 (def ^:private everything {:observation-mass 1.0 :observation-width 1000 :min-news 0.0 :certain 1.0})
@@ -111,7 +152,17 @@
                              30))
           efes (fn [n] (:efes (efe/rollout (grown n) {:state 0 :preferences [0.0 1.0] :horizon 6 :look-ahead 2
                                                       :recognition 0.95})))]
-      (is (every? true? (map close? (vals (efes 5)) (vals (efes 40))))))))
+      (is (every? true? (map close? (vals (efes 5)) (vals (efes 40)))))))
+  (testing "nor does it matter that states never met count as one, if the agent is in one of them"
+    (doseq [seed (range 3) horizon [2 3]
+            :let [m (nth (iterate (let [rng (java.util.Random. seed)]
+                                    #(b/action-model-update % 0 (.nextInt rng 3) (.nextInt rng 3) (.nextInt rng 2)))
+                                  (b/make-action-model {:actions 1 :states 8 :outcomes 2 :active-state-indices [0 1 2]}))
+                         15)
+                  start (assoc (vec (repeat 8 0.0)) 5 1.0)
+                  opts {:gamma 0.9 :recognition (identity-rows 8) :horizon horizon}
+                  {:keys [efes]} (efe/rollout m (merge opts everything {:state-belief start :preferences [0.0 1.0] :look-ahead 0}))]]
+      (is (close? (exact m [0.0 1.0] opts start 0 horizon) (efes 0)) [seed horizon]))))
 
 ;; Two rooms that look the same. The prize is on the left in one of them and on
 ;; the right in the other; a wrong guess hurts. A sign says which room it is,
@@ -147,6 +198,146 @@
         (is (< (+ 1.0 (value true 2)) (value false 2)))
         ;; the known limit: beyond the look-ahead every state counts as known
         (is (< (value false 0) (+ 0.1 (value true 0))))))))
+
+;; Two operations on the numbers from 0 to 5. What is told of a number is what it
+;; leaves when divided by two.
+(defn- halves-and-steps []
+  (let [goes (fn [a s] (if (zero? a) (mod (inc s) 6) (quot s 2)))]
+    (assoc (b/make-action-model {:actions 2 :states 6 :outcomes 2 :prior 0.001})
+           :observations 100
+           :transition-counts (vec (for [a (range 2) s (range 6) t (range 6)] (if (= t (goes a s)) 100.0 0.0)))
+           :outcome-counts (vec (for [_ (range 2) s (range 6) o (range 2)] (if (= o (mod s 2)) 100.0 0.0))))))
+
+(deftest what-is-not-known-well-enough-claims-to-tell-nothing
+  (doseq [[where world opts] [["rooms" #(which-room true) {:state-belief [0.5 0.5 0.0 0.0]
+                                                           :preferences [0.0 3.0 -6.0 0.0 0.0]}]
+                              ["numbers" halves-and-steps {:state-belief (vec (repeat 6 (/ 1.0 6)))
+                                                           :preferences [0.0 0.5]}]]
+          recognition [nil 0.9]
+          :let [m (world)
+                efes (fn [m more] (:efes (efe/rollout m (merge opts {:horizon 3 :recognition recognition} more))))
+                nothing-told (efes m {:info-gain-weight 0.0})]]
+    (is (not-every? true? (map close? (vals nothing-told) (vals (efes m {}))))
+        (str where ": there is something to tell"))
+    (is (every? true? (map close? (vals nothing-told) (vals (efes m {:fallback? true})))) where)
+    (is (every? true? (map close? (vals nothing-told) (vals (efes (assoc (world) :observations 9) {:min-observations 10}))))
+        (str where ": seen too few times"))))
+
+;; Nothing moves here, there are only questions. Both answers to the first one say
+;; the same, and with the answer to the second it is known which of `n` it is.
+(defn- questions [n answer]
+  (assoc (b/make-action-model {:actions 2 :states n :modalities [{:id :first :K 3} {:id :second :K 3}] :prior 1e-6})
+         :observations 100
+         :transition-counts (vec (for [_ (range 2) s (range n) t (range n)] (if (= s t) 1e6 0.0)))
+         :modality-counts (into {} (for [id [:first :second]]
+                                     [id (vec (for [a (range 2) s (range n) o (range 3)]
+                                                (if (= o (answer a id s)) 1e6 0.0)))]))))
+
+(def ^:private only-what-is-told
+  "Nothing is wished for and nothing left to learn, and nothing gets less by waiting."
+  {:gamma 1.0 :risk-weight 0.0 :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0
+   :preferences {:first [0.0 0.0 0.0] :second [0.0 0.0 0.0]}})
+
+(deftest nothing-tells-more-than-there-is-to-know
+  (doseq [[where n answer]
+          [["rooms" 4 (fn [a id s] (case [a id]
+                                     ([0 :first] [0 :second]) (quot s 2)     ; its colour, and the smell of the paint
+                                     [1 :first] (mod s 2)                    ; whether there is an echo
+                                     0))]
+           ["numbers" 6 (fn [a id s] (case [a id]
+                                       ([0 :first] [0 :second]) (mod s 2)    ; what is left by 2, and whether it is odd
+                                       [1 :first] (mod s 3)
+                                       0))]]
+          :let [m (questions n answer)
+                all (Math/log n)
+                told (fn [opts] (map - (vals (:efes (efe/rollout m (merge only-what-is-told
+                                                                          {:state-belief (vec (repeat n (/ 1.0 n)))} opts))))))]
+          horizon [2 3 4]]
+    (is (every? (partial close? all) (told {:horizon horizon})) (str where ", all of it and no more, " horizon " steps"))
+    (is (every? (partial close? all) (told {:horizon horizon :modality-weights {:first 3.0 :second 0.2}}))
+        (str where ", however much the outcomes are wished for"))
+    (testing "nor if the sensation says the same once more"
+      (is (every? (partial close? all) (told (assoc everything :horizon horizon :recognition 0.9))) (str where horizon))
+      (is (every? #(< 0.0 % (+ all 1e-9)) (told {:horizon horizon :recognition 0.9}))
+          (str where horizon ", also if what is unlikely is left out")))))
+
+;; What one action shows at one place was never tried, all else is as good as known.
+;; Both answers being as likely, that teaches ln 2 - 1/2 = 0.1931471806 nats. After
+;; one more answer the next one has the chances 2/3 and 1/3 and teaches
+;; 0.6365141683 - 1/2 = 0.1365141683, after two of them it is
+;; (ln 2 + 2 * 0.5623351446) / 3 - 1/2 = 0.1059391566, and after three of them
+;; (0.5004024235 + 0.6730116671) / 2 - 1/2 = 0.0867070453. No plan expects more.
+(defn- never-tried [n goes places]
+  (assoc (b/make-action-model {:actions 2 :states n :modalities [{:id :shown :K 2}] :prior 1.0})
+         :observations 100
+         :transition-counts (vec (for [a (range 2) s (range n) t (range n)] (if (= t (goes a s)) 1e9 0.0)))
+         :modality-counts {:shown (vec (for [a (range 2) s (range n) _ (range 2)]
+                                         (if (and (zero? a) (contains? places s)) 0.0 1e9)))}))
+
+(def ^:private only-what-is-learned
+  {:gamma 1.0 :risk-weight 0.0 :transition-novelty-weight 0.0 :state 0 :preferences {:shown [0.0 0.0]}})
+
+(deftest what-is-left-to-learn-gets-less-with-every-try
+  (doseq [[where n goes horizon learned]
+          [["to and fro between two rooms" 2 (fn [a s] (if (zero? a) (- 1 s) s)) 2 0.1931471806]
+           ["to and fro between two rooms" 2 (fn [a s] (if (zero? a) (- 1 s) s)) 3 0.3296613489]
+           ["to and fro between two rooms" 2 (fn [a s] (if (zero? a) (- 1 s) s)) 5 0.4356005055]
+           ["against a wall" 2 (fn [a s] s) 2 0.3296613489]
+           ["against a wall" 2 (fn [a s] s) 3 0.4356005055]
+           ["against a wall" 2 (fn [a s] s) 6 0.5223075508]
+           ["taking a number from three, twice" 4 (fn [a s] (if (zero? a) (- 3 s) s)) 3 0.3296613489]
+           ["taking a number from three, four times" 4 (fn [a s] (if (zero? a) (- 3 s) s)) 5 0.4356005055]
+           ["doubling zero" 4 (fn [a s] (if (zero? a) (mod (* 2 s) 4) s)) 3 0.4356005055]]
+          :let [efes (fn [opts] (:efes (efe/rollout (never-tried n goes #{0}) (merge only-what-is-learned {:horizon horizon} opts))))]]
+    (is (close? (- learned) ((efes {}) 0)) (str where ", " horizon " steps"))
+    (is (close? (- learned) ((efes {:modality-weights {:shown 7.0}}) 0))
+        (str where ", " horizon " steps, however much is wished for what is shown"))))
+
+;; What the agent sees of the place it gets to tells it for good where it was. It was
+;; nearly sure of that, so this is H(.95) = 0.1985152433 nats.
+(deftest the-first-step-counts-all-that-it-tells
+  (doseq [[where goes] [["two rooms that look the same, each with its own yard" (fn [_ s] (case (int s) 1 0 2 3 s))]
+                        ["one or two, times three" (fn [_ s] (mod (* 3 s) 4))]]
+          :let [{:keys [candidate-scores]} (efe/rollout (never-tried 4 goes #{})
+                                                        {:state-belief [0.0 0.95 0.05 0.0] :recognition 1.0 :horizon 2
+                                                         :preferences {:shown [0.0 0.0]}})]]
+    (is (close? 0.1985152433 (get-in candidate-scores [0 :terms :recognition-gain])) where)))
+
+;; The first place is known, the next two are not. The table can not tell that the
+;; second of them is another one, so it counts as if the first was tried again. That
+;; is too little, but more than one lesson in all.
+(deftest two-places-nobody-knows-teach-more-than-one
+  (doseq [[where goes] [["walking on" (fn [a s] (if (zero? a) (min 3 (inc s)) s))]
+                        ["adding three to a number below four" (fn [a s] (if (zero? a) (mod (+ 3 s) 4) s))]]
+          :let [one (if (= 1 (goes 0 0)) #{1} #{3})
+                two (if (= 1 (goes 0 0)) #{1 2} #{3 2})
+                learned (fn [places] (- ((:efes (efe/rollout (never-tried 4 goes places) (merge only-what-is-learned {:horizon 3}))) 0)))]]
+    (is (close? 0.1931471806 (learned one)) where)
+    (is (close? 0.3296613489 (learned two)) where)))
+
+(deftest never-claims-a-lesson-twice
+  ;; Against counting the tries of every action in every state along each way
+  (doseq [seed (range 4) prior [0.3 1.0]
+          :let [m (assoc (random-model seed {:actions 2 :states 3 :outcomes 2 :prior prior}) :outcome-counts (vec (repeat 12 0.0)))
+                prefs [0.0 0.4]
+                learned (memoize (partial to-learn m))
+                known (fn [s] (assoc [0.0 0.0 0.0] s 1.0))
+                paid (memoize (fn [s a] (get-in (efe/step-efe m a (known s) prefs {}) [:terms :pragmatic-cost])))
+                counted (fn counted [s a h tried]
+                          (+ (paid s a) (- (learned a s (get tried [a s] 0)))
+                             (if (= 1 h)
+                               0.0
+                               (* 0.9 (sum (fn [t] (* (nth (b/transition-probs m a s) t)
+                                                      (apply min (map #(counted t % (dec h) (update tried [a s] (fnil inc 0))) (range 2)))))
+                                           (range 3))))))]
+          horizon [2 3 4]
+          :let [{:keys [efes]} (efe/rollout m {:state 0 :preferences prefs :gamma 0.9 :horizon horizon
+                                               :recognition (identity-rows 3)})]
+          a (range 2)
+          :let [right (counted 0 a horizon {})]]
+    (if (= 2 horizon)
+      (is (close? right (efes a)) [seed prior a])
+      (is (< (- right 1e-9) (efes a)) [seed prior horizon a]))))
 
 ;; The same, but there is no sign: another door leads to a place that looks
 ;; different depending on the room. Only the sensation tells, no outcome does.

@@ -179,45 +179,27 @@
           :n-hot hot})
        {:param-probs {} :n-hot 0.0}))))
 
-(defn- episodic-transition-evidence [ctx state]
-  (reduce (fn [acc [[s _] row]]
-            (if (= s state)
-              (update acc :ep-probs #(merge-with + (or % {}) row))
-              acc))
-          {:ep-probs {}}
-          (:transitions (wc/trusted-overlays (:working-context ctx)) {})))
-
 (defn transition-rows-with-context
-  "Normalized empirical transition rows with count-safe context pooling, as far
-  as the context is trusted. A state that nothing is known of leads to itself."
+  "Where each action leads to from each state, as {state [{next p} ..]}. What was
+  seen of it is pooled with what was recalled of the same, as far as the context is
+  trusted. An action that nothing is known of there leaves the state as it is."
   [am state-ids ctx]
-  (let [actions (long (or (:actions am) 1))
-        index (hmodel/index-map state-ids)]
+  (let [index (hmodel/index-map state-ids)
+        context (:working-context ctx)
+        recalled (:transitions (wc/trusted-overlays context))
+        row (fn [state action]
+              (let [{:keys [n-hot] :as seen} (transition-evidence am state-ids state action index)]
+                (into {}
+                      (keep (fn [[next-state p]]
+                              (when-let [j (get index next-state)]
+                                [j (double p)])))
+                      (wc/hydrate-distribution
+                       (cond-> (assoc seen :ep-probs (get recalled [state action])
+                                      :weight-scale (wc/trust context))
+                         (zero? (double n-hot)) (assoc :param-probs {state 1.0}))))))]
     (into {}
-          (for [i (range (count state-ids))
-                :let [state (nth state-ids i)
-                      evidence (reduce (fn [acc action]
-                                         (let [e (transition-evidence am state-ids state action index)]
-                                           (-> acc
-                                               (update :param-probs
-                                                       #(merge-with + (or % {})
-                                                                    (:param-probs e)))
-                                               (update :n-hot + (:n-hot e)))))
-                                       {:param-probs {} :n-hot 0.0}
-                                       (range actions))
-                      evidence (cond-> evidence
-                                 (zero? (double (:n-hot evidence)))
-                                 (assoc :param-probs {state 1.0}))
-                      episodic (episodic-transition-evidence ctx state)
-                      pooled (wc/hydrate-distribution
-                              (merge evidence episodic
-                                     {:weight-scale (wc/trust (:working-context ctx))}))
-                      row (into {}
-                                (keep (fn [[next-state p]]
-                                        (when-let [j (get index next-state)]
-                                          [j (double p)])))
-                                pooled)]]
-            [i (if (seq row) row {i 1.0})]))))
+          (for [[i state] (map-indexed vector state-ids)]
+            [i (mapv #(row state %) (range (long (or (:actions am) 1))))]))))
 
 (defn- risk-penalty [risk]
   (let [observations (max 1.0 (double (:observations risk 0.0)))]
