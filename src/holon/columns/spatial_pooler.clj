@@ -618,7 +618,6 @@
   [sp active-bits]
   (let [params (:params sp)
         ncols (long (:n-columns sp))
-        n-inputs (long (:n-inputs sp))
         input (if (instance? long-array-class active-bits)
                 active-bits
                 (sdr/sdr active-bits))
@@ -927,6 +926,12 @@
 
 ;; --- a pooler that learns nothing -----------------------------------------------------------
 
+(defn- next-free
+  "The next column in an `order` that is not `on` yet."
+  [order ^long columns on]
+  (let [column (rng/next-int! order columns)]
+    (if (on column) (recur order columns on) column)))
+
 (defn fixed-columns
   "The active columns, sorted, for a collection of `inputs`. The pooler learns
   nothing: `:active` of so many `:columns` are on as soon as there is one input,
@@ -955,9 +960,7 @@
       (if (or (empty? in-turn) (= (count on) (long active)))
         (vec (sort on))
         (let [order (nth in-turn (mod turn (count in-turn)))]
-          (recur (conj on (loop [column (rng/next-int! order columns)]
-                            (if (on column) (recur (rng/next-int! order columns)) column)))
-                 (inc turn)))))))
+          (recur (conj on (next-free order columns on)) (inc turn)))))))
 
 ;; --- checkpoint -----------------------------------------------------------------------------
 

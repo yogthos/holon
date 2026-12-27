@@ -80,10 +80,19 @@
 (defn- told
   "What a memory makes of a code: [memory what columns context], `columns` being those that it did
   not foretell. `what` is `:surprised` if it foretold anything, and else `:new`."
-  [known {:keys [place signal above]} code {:keys [cells]} learn?]
+  [known {:keys [place signal above]} code {:keys [cells learn?]}]
   (let [now (memory/compute-pair-action known {:active-columns code :basal-input place :action-sdr [signal] :apical-input above :apical-growth [] :learn? learn?})
         foretold (into #{} (map #(quot (long %) cells)) (memory/get-predicted-cells now))]
     [(if learn? now known) (if (seq foretold) :surprised :new) (into [] (remove foretold) code) (if learn? (memory/get-winner-cells now) (memory/context-cells now))]))
+
+(defn- looked-at
+  "What there is of each sense that is not covered: its `:code`, how many inputs were `:cut` from that,
+  and what its memory knows it by. That is the code, and one of its own if nothing was found."
+  [{:keys [options number]} sensed]
+  (when-let [unknown (seq (remove number (keys sensed)))] (fail! "The column has no such sense" {:unknown (vec unknown)}))
+  (when-let [unclear (seq (filter #(nil? (val %)) sensed))] (fail! "A sense that is covered is left out, and one that finds nothing has []" {:unclear (mapv key unclear)}))
+  (vec (for [sense (sort-by number (keys sensed)) :let [width (get-in options [:senses sense]) inputs (bits sense width (sensed sense)) [code cut] (coded options inputs)]]
+         {:sense sense :code code :cut cut :known-as (if (seq inputs) code (first (coded options [width])))})))
 
 (defn encode
   "Makes codes of what is `sensed`, {sense [input ..]}: [column told]. A sense that is
@@ -113,17 +122,12 @@
   is learned either."
   ([column sensed] (encode column sensed {}))
   ([{:keys [options number memories expects] :as column} sensed {:keys [learn?] :or {learn? true}}]
-   (owned column)
-   (when-let [unknown (seq (remove number (keys sensed)))] (fail! "The column has no such sense" {:unknown (vec unknown)}))
-   (when-let [unclear (seq (filter #(nil? (val %)) sensed))] (fail! "A sense that is covered is left out, and one that finds nothing has []" {:unclear (mapv key unclear)}))
-   (let [{:keys [senses columns cells]} options
+   (let [{:keys [columns cells]} options seen (looked-at (owned column) sensed)
          numbered (fn [sense size code] (mapv #(+ (* (long (number sense)) (long size)) (long %)) code))
-         seen (vec (for [sense (sort-by number (keys sensed)) :let [width (senses sense) inputs (bits sense width (sensed sense)) [code cut] (coded options inputs)]]
-                     {:sense sense :code code :cut cut :known-as (if (seq inputs) code (first (coded options [width])))}))
          column (dissoc column :lit? :expects) shows (into {} (for [{:keys [sense code]} seen] [sense (numbered sense columns code)]))
          cut (into {} (for [{:keys [sense cut]} seen :when (pos? cut)] [sense cut])) expects (when (seq seen) expects)]
      (reduce (fn [[column now] {:keys [sense known-as]}]
-               (let [[known what others context] (told (memories sense) expects known-as options learn?)]
+               (let [[known what others context] (told (memories sense) expects known-as (assoc options :learn? learn?))]
                  [(assoc-in column [:memories sense] known)
                   (-> now (assoc-in [what sense] (numbered sense columns others)) (update :context (fnil into []) (numbered sense (* columns cells) context)))]))
              [(cond-> column (seq seen) (assoc :lit? true)) (cond-> {:shows shows} (seq cut) (assoc :cut cut) expects (assoc :from (:from expects)))]
