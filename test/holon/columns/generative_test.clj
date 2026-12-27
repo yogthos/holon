@@ -71,6 +71,14 @@
         (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal look foretold costs left-open]")
         (is (< (reduce max (map (comp peek first second) (take-last (count signals) asked))) 0.05) "in the end next to nothing is left open")))))
 
+(deftest all-that-may-come-adds-up-to-one-in-thought-too
+  ;; also where something is shown that was never met
+  (doseq [[name {:keys [signals] :as world}] worlds]
+    (let [state (peek (lived world frames/nothing (walks/wandered world 2 40))) ahead (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {})))
+          new-there (keep (fn [{:keys [place features] :as h}] (when (and place (get-in features [:look :other])) (assoc h :weight 1.0 :features {:look {:other 1.0}}))) (mapcat #(ahead (frames/place-belief state) %) signals))]
+      (is (seq new-there))
+      (is (= [] (take 3 (for [h new-there signal signals :let [all (reduce + (map :weight (ahead [h] signal)))] :when (not (close? 1.0 all))] [(:place h) signal all]))) name))))
+
 (deftest what-came-last-is-what-it-foretold
   ;; the same over the whole walk, one after the other: all that was sensed is as likely as all that was foretold
   (doseq [[name world] worlds]

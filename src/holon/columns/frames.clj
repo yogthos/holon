@@ -1126,10 +1126,11 @@
                 :features (update-vals (merge (senses/shown state (last [frame at])) had) #(hash-map % 1.0)) :overlay {}})))))
 
 (defn- spread
-  "How likely which of `n` looks comes, by what each takes. Those that nothing is told of are
-  as likely as each other, together they are the `:other`."
+  "How likely which of `n` looks comes, or one never met, by what each takes. Those that nothing
+  is `told` of are as likely as each other, together they are the `:other`. Where it shows one
+  that was never met that is `:other` as well, and told."
   [n told nats]
-  (let [p (fn [look] (Math/exp (- (double (nats look))))) others (- (inc (long n)) (count (remove #{:other} told)))]
+  (let [p (fn [look] (Math/exp (- (double (nats look))))) others (- (inc (long n)) (count told))]
     (reduce (fn [m look] (update m look (fnil + 0.0) (p look))) {:other (* others (double (p ::other)))} told)))
 
 (defn- imagined
