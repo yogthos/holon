@@ -39,15 +39,14 @@
   same comes later, when the right guess may be gone. So a visit is read again now
   and then by what followed (`read-again`). That is one more guess, for the same
   prices as all others."
-  (:require [holon.columns.frame-rules :as rules]
-            [holon.columns.frame-topology :as topology]
+  (:require [holon.columns.frame-topology :as topology]
             [holon.columns.looks :as looks]
             [holon.columns.readings :as readings]
             [holon.columns.rule-proposals :as proposals]))
 
 (defn- none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :doubts [0.25 0.25 0.25 0.25] :news [0.9 0.09 0.009 0.001]})
 
-(def ^:private links-only "The rules of a frame of which no rules are known. It has one place, and all that leads on is a link." (rules/ruleset nil))
+(def ^:private links-only "The rules of a frame of which no rules are known. It has one place, and all that leads on is a link." (topology/by-rules nil))
 
 (def nothing
   {:looks looks/nothing
@@ -425,7 +424,7 @@
     level))
 
 (defn- put-in "The level with a piece in a frame. If that is new it begins with these rules, and goes its own way from then on." [level key id shift piece rules]
-  (let [id' (if (= id :new) (:next level) id) level (update-in level [:frames id' :rules] #(or % (rules/for-frame rules id'))) now (counted level key id shift piece)]
+  (let [id' (if (= id :new) (:next level) id) level (update-in level [:frames id' :rules] #(or % (topology/for-frame rules id'))) now (counted level key id shift piece)]
     (-> level (assoc-in [:where key] [id' shift piece now]) (update-in [:size (role key)] (fnil inc 0)) (cond-> (= id :new) (update :next inc))
         (changed id' (moved (get-in level [:frames id' :rules]) now shift) 1) (update-in [:frames id' :size (role key)] (fnil inc 0)))))
 
@@ -1005,7 +1004,7 @@
   the other, as long as that helps."
   [{:keys [log held] :as state}]
   (let [[known names] (looks/reconsider (:looks state) (mapv second log) (mapv #(nth % 2) log)) state (assoc state :looks known :log (mapv (fn [[signal sensed] look] [signal sensed look]) log names) :next-fit (* 2 (count log)))
-        n (count (distinct (keep first log))) said (fn [some] (rules/price (map rules/says some) n)) shapes (partial map :shape)
+        n (count (distinct (keep first log))) said (fn [some] (proposals/price (map topology/says some) n)) shapes (partial map :shape)
         ;; what is held, or all with these rules if that costs less. Those that no frame has are not paid for, so all is gone through without them, unless that is what is held
         better (fn better [[most {was :held} :as best] some new]
                  (let [now (lived state (into [links-only] some) true (when most (- (double most) (said (if new [new] []))))) had (in-use now) some-have (filterv (comp had :shape) some)]
@@ -1016,7 +1015,7 @@
     (loop [[_ {:keys [held log] :as now} :as best] (better nil held nil)]
       (let [found (map :rules (take 3 (proposals/proposed (mapv (fn [[signal _ look nats]] [signal look nats]) log) n held)))
             ;; they may be the rules of one more frame, or what a frame has and more
-            next (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new found others (distinct [(filterv #(not (rules/adds-to? new %)) held) held])] [others new]))]
+            next (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new found others (distinct [(filterv #(not (topology/adds-to? new %)) held) held])] [others new]))]
         (if (identical? next best) now (recur next))))))
 
 (defn observe
@@ -1069,7 +1068,7 @@
   "The grid of each frame that the agent has been in, {id {signal how far it leads}}.
   What it does not name is a link there, or there are no coordinates for it."
   [state]
-  (update-vals (rulesets state) #(:moves (rules/grid %) {})))
+  (update-vals (rulesets state) #(:moves (topology/grid %) {})))
 
 (defn links
   "What leads from one place to another that no step leads to: [[from signal to

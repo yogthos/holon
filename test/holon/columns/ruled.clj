@@ -3,9 +3,11 @@
   coordinates, and where the places of that world are by these rules."
   (:require [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
+            [holon.columns.grid-compiler :as compiler]
+            [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]))
 
-(def links-only (rules/ruleset nil))
+(def links-only (topology/by-rules nil))
 
 (defn known-to
   "An agent that knows nothing yet but which rules a frame may have, and is not to look
@@ -18,7 +20,7 @@
   "The rules that some words lead back, and that the order matters of none of these signals."
   [signals words]
   (let [signals (vec (sort-by str signals)) on (set (apply concat words))]
-    (rules/ruleset nil (concat (rules/in-any-order (map vec words)) (for [[a & more] (take-while seq (iterate rest signals)) b more :when (not (and (on a) (on b)))] (rules/either a b))) 1000)))
+    (topology/by-rules nil (concat (compiler/in-any-order (map vec words)) (for [[a & more] (take-while seq (iterate rest signals)) b more :when (not (and (on a) (on b)))] (rules/either a b))) 1000)))
 
 (defn- leading-back "The words of up to three signals that lead back, without their order." [moves]
   (let [signals (vec (sort-by str (keys moves))) back? (fn [word] (every? zero? (apply map + (map moves word))))

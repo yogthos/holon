@@ -29,7 +29,7 @@
 (defn priced
   "What the walk costs if each frame may have one of these rules or none, [as it is found then, the truth told from the start]."
   [{:keys [log] :as state} some places]
-  (let [some (filterv (comp seq :rules) some) price (rules/price (map rules/says some) (count (distinct (keep first log)))) out ((core 'lived) state (into [ruled/links-only] some) true)
+  (let [some (filterv (comp seq :rules) some) price (proposals/price (map topology/says some) (count (distinct (keep first log)))) out ((core 'lived) state (into [ruled/links-only] some) true)
         [_ truth] ((core 'gone-through) out ((core 'as-told) out {:same (mapv (first-times places) places)} (constantly true)))]
     [(+ ((core 'in-hindsight) out) price) (some-> truth peek (+ price))]))
 

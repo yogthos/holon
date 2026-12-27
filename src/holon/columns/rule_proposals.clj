@@ -8,7 +8,32 @@
   is held once all that was sensed is less surprising with it, by the prices of the
   frames themselves."
   (:require [holon.columns.frame-rules :as rules]
-            [holon.columns.frame-topology :as topology]))
+            [holon.columns.frame-topology :as topology]
+            [holon.columns.grid-compiler :as compiler]
+            [holon.free-energy :as fe]))
+
+;; ---------------------------------------------------- what it takes to say rules
+
+(defn- so-many
+  "How many words there are with `n` signals, whatever their order, in which some are as often as in this one."
+  ^double [word n]
+  (let [often (vals (frequencies word))] (/ (double (reduce * 1.0 (map #(max 0.0 (- (double n) (double %))) (range (count often))))) (double (reduce * 1.0 (mapcat #(range 1 (inc (long %))) (vals (frequencies often))))))))
+
+(def ^:private tries "After how many tries what came of them counts as much as what it takes to say a rule." [0.1 1.0 10.0 100.0])
+
+(defn price
+  "What it takes to say some sets of rules, as `topology/says` tells them, one for all frames
+  that have it. Of the rules of a form that there are with so many signals, `n`,
+  some hold in a frame and all others do not. How often one of that form does, nobody
+  knows to begin with. Then it is as rare as it is long: that there is one more rule,
+  how long it is, and which signals are in it. The more of them held where they were
+  tried, the less one more costs, and the more did not, the dearer it is."
+  ^double [sets n]
+  (let [n (double n) as-rare (fn [size] (/ 1.0 (inc (* (Math/pow 2.0 (+ 3.0 (double size))) (Math/pow n (double size)))))) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
+        words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word))]) words))]
+    (if (empty? sets) 0.0
+        (- (Math/log (double (count tries)))
+           (fe/log-sum-exp (mapv (fn [weight] (reduce + 0.0 (map (fn [[held of rare]] (fe/log-evidence-of held of (* (double weight) (double rare)) (* (double weight) (- 1.0 (double rare))))) of-each))) tries))))))
 
 ;; ------------------------------------------------------------- what led back
 
@@ -136,13 +161,13 @@
   What is `held` by now is no news. They may hold in some places only. `n` is how many
   signals there are."
   [walk n held]
-  (let [walk (vec walk) steps (in-steps walk) words (vec (take 14 (led-back walk))) held-says (mapv rules/says held) paid (rules/price held-says n)
-        made (memoize (fn [words] (rules/grid-of words))) worth (atom {})
+  (let [walk (vec walk) steps (in-steps walk) words (vec (take 14 (led-back walk))) held-says (mapv topology/says held) paid (price held-says n)
+        made (memoize (fn [words] (compiler/grid-of words))) worth (atom {})
         ;; what leads nowhere any more has lost its way, so these rules do not go together
         gain (fn [words]
                (let [grid (made (set words))]
                  (when (every? (set (keys (:moves grid))) (distinct (apply concat words)))
-                   (or (get @worth grid) (let [nats (- (saved (reduce read-on (begun {:grid grid :names (set (keys (:moves grid)))}) steps)) (- (rules/price (conj held-says (rules/says-of words)) n) paid))] (swap! worth assoc grid nats) nats)))))
+                   (or (get @worth grid) (let [nats (- (saved (reduce read-on (begun {:grid grid :names (set (keys (:moves grid)))}) steps)) (- (price (conj held-says (compiler/said-of words)) n) paid))] (swap! worth assoc grid nats) nats)))))
         ;; one word after the other, as long as that helps, and each stage of it: the last one may be one too many. What holds
         ;; in one frame may hold in another as well, and more
         more (fn [begun] (loop [said begun best (gain begun) all []]
@@ -151,4 +176,4 @@
                                  (if with (recur with nats all) all)))))]
     (->> (mapcat more (concat (map vector (take 6 words)) (map :back held-says))) (filter #(< (- near) (double (second %)))) (sort-by (comp - second))
          (reduce (fn [[all seen] [words nats]] (let [grid (made (set words))] (if (contains? seen grid) [all seen] [(conj all [words nats]) (conj seen grid)]))) [[] (into #{} (map :shape) held)]) first
-         (map (fn [[words nats]] {:rules (rules/ruleset nil (rules/in-any-order (:back (rules/says-of words))) 1000) :gain nats})))))
+         (map (fn [[words nats]] {:rules (topology/by-rules nil (compiler/in-any-order (:back (compiler/said-of words))) 1000) :gain nats})))))

@@ -5,7 +5,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
             [holon.columns.algebra-test :as algebra-test]
-            [holon.columns.frame-rules :as rules]
+            [holon.columns.grid-compiler]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
             [holon.columns.ruled :as ruled]
@@ -13,7 +13,7 @@
 
 (defn- undo "Two signals that undo each other." [a b] [[[a b] []] [[b a] []]])
 (defn- swap "Their order does not matter." [a b] [[[a b] [b a]]])
-(defn- of [pairs] (rules/ruleset nil (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) 3000))
+(defn- of [pairs] (topology/by-rules nil (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) 3000))
 (defn- cells [& sizes] (set (reduce (fn [all size] (for [at all x (range size)] (conj at x))) [[]] sizes)))
 (defn- within "What leads out of these places changes nothing." [places go] (fn [at signal] (let [to (go at signal)] (if (places to) to at))))
 (defn- by [moves] (fn [at signal] (mapv + at (moves signal))))
@@ -90,13 +90,13 @@
 
 ;; ------------------------------------------------------- places by words or by coordinates
 
-(defn- in-words "The same rules, without coordinates for what they allow to have some." [known] (with-redefs-fn {(ns-resolve 'holon.columns.frame-rules 'commuting) (constantly {:known #{} :undone #{}})} #(rules/ruleset nil (map (fn [rule] (dissoc rule :frame-id)) (:rules known)) 3000)))
+(defn- in-words "The same rules, without coordinates for what they allow to have some." [known] (with-redefs-fn {(ns-resolve 'holon.columns.grid-compiler 'commuting) (constantly {:known #{} :undone #{}})} #(topology/by-rules nil (map (fn [rule] (dissoc rule :frame-id)) (topology/rules-of known)) 3000)))
 
 (deftest by-coordinates-or-by-words-the-world-is-the-same
   (doseq [what ["four axes" "a ring" "closed in two directions"]]
     (testing what
       (let [{:keys [rules] :as world} (worlds what) known (of rules) [walk state] (walked what 100) other (walks/lived (ruled/known-to (in-words known)) walk)]
-        (is (seq (:moves (rules/grid known)))) (is (= {} (rules/grid (in-words known))))
+        (is (seq (:moves (topology/grid known)))) (is (= {} (topology/grid (in-words known))))
         (is (< (abs (- (:surprise state) (:surprise other))) 0.01) "of guesses that cost the same, which are the last to be kept is not told") (is (= (frames/outline state) (frames/outline other)))
         (is (= (count (distinct (ats state walk))) (count (distinct (ats other walk))) (count (distinct (map vector (ats state walk) (ats other walk))))))
         (is (= (map peek (walks/never-tried world walk state)) (map peek (walks/never-tried world walk other)))))))
@@ -110,7 +110,7 @@
     (let [moves {:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]} known (ruled/by-moves moves) table (cells 3 3) world (fn [see places from] {:from from :signals [:a :b :c :d] :leads (within places (by moves)) :see see})
           alone (map (fn [[signal at]] [signal [:table at]]) (walks/wandered (world nil table [0 0]) 1 60)) hall (map (fn [[signal [x y :as at]]] [signal (if (table [(- x 2) (- y 1)]) [:table [(- x 2) (- y 1)]] [:hall at])]) (walks/wandered (world nil (cells 6 5) [0 0]) 2 150))
           [state other] (map (fn [known] (walks/lived (ruled/known-to known) (concat alone hall))) [known (in-words known)])
-          where (fn [state known] (set (for [{:keys [at likely]} (frames/parts state) :when (< 0.5 likely)] (reduce (fn [at signal] (mapv + at (moves signal))) [0 0] (rules/way known at)))))]
+          where (fn [state known] (set (for [{:keys [at likely]} (frames/parts state) :when (< 0.5 likely)] (reduce (fn [at signal] (mapv + at (moves signal))) [0 0] (topology/way known at)))))]
       (is (< (abs (- (:surprise state) (:surprise other))) 0.01))
       (is (= #{[2 1] [-2 -1]} (where state known) (where other (in-words known))) "and it lies at the same place"))))
 
@@ -134,7 +134,7 @@
 ;; ----------------------------------------------- a rule that is taken back
 
 (defn- by-value "All of a state, and of its rules what they say: how they were found out is no matter." [state]
-  (walk/prewalk (fn [x] (if (and (map? x) (contains? x :rewrites)) [:says (:frame-id x) (set (map #(select-keys % [:frame-id :guard :left :right]) (:rules x))) (:shape x) (:names x) (:undone x) (:closed x)] x)) state))
+  (walk/prewalk (fn [x] (if (and (map? x) (contains? x :normal-forms)) [:says (topology/whose x) (set (map #(select-keys % [:frame-id :guard :left :right]) (topology/rules-of x))) (:shape x) (:names x) (:undone x) (:closed x)] x)) state))
 
 (defn- as-had "All gone through again with these rules. What is known of how much is in doubt, as `by` has it, is known from the start." [state known by] (@#'frames/lived (update state :memory merge (select-keys (:memory by) [:alike :doubts :news])) [known] true))
 (defn- places-of "The places where the agent has been, by the best guess." [state] (set (mapcat val (:places (first (:guesses state))))))
@@ -147,7 +147,7 @@
                                                    ["a rule that is wrong" "a ring" (undo :on :back) [[:on :on :on] []]]
                                                    ["and by words" "statements that are rewritten" (undo :expand :collect) [[:swap] []]]]]
     (testing (str what ", " name)
-      (let [known (of pairs) one-more (rules/with-rule known {:left left :right right :provenance #{more}} 3000) back (rules/without one-more more 3000)
+      (let [known (of pairs) one-more (topology/with-rule known {:left left :right right :provenance #{more}} 3000) back (topology/without one-more more 3000)
             walk (walks/wandered (worlds name) 1 40) start (assoc (walks/lived (ruled/known-to known) walk) :most 16) before (as-had start known start) with (as-had before one-more before) after (as-had with back start)
             told (juxt :guesses :best :here :trail :log :surprise :hindsight frames/links frames/ways frames/outline)]
         (is (= (map (partial take 3) (:log before)) (map (partial take 3) (:log with))) "what was sensed is no matter of rules")

@@ -10,7 +10,8 @@
   grid has to show in what was not tried yet, and may not cost what was."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as models]
-            [holon.columns.frame-rules :as rules]
+            [holon.columns.frame-topology :as topology]
+            [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
 
@@ -77,7 +78,7 @@
   (memoize (fn [world seed steps] (let [{:keys [state] :as known} (walked world seed steps)] {:grids (set (vals (models/grids state))) :told (answers world known)}))))
 
 (def ^:private letters "The rules of the powers." (ruled/in-any-order (:rules powers) [[:over-x :times-x] [:over-y :times-y]]))
-(def ^:private of-letters "Their grid." (:moves (rules/grid letters)))
+(def ^:private of-letters "Their grid." (:moves (topology/grid letters)))
 
 (def ^:private walks (for [steps [32 64 128] seed [1 2 3]] [seed steps]))
 
@@ -107,7 +108,7 @@
   grid and by links alone, each with what its rules take to say."
   [seed steps & [of]]
   (let [{:keys [rules]} powers of (or of 64) {:keys [state]} (walked powers seed of) log (subvec (:log state) (- of steps) of)
-        price (fn [& some] (+ (#'models/in-hindsight (#'models/lived (assoc state :log log) (into [ruled/links-only] some) true)) (rules/price (map rules/says some) (count rules))))]
+        price (fn [& some] (+ (#'models/in-hindsight (#'models/lived (assoc state :log log) (into [ruled/links-only] some) true)) (proposals/price (map topology/says some) (count rules))))]
     {:grid (price letters) :links (price) :found (= #{of-letters} (set (vals (models/grids state))))}))
 
 (deftest what-a-relation-takes-to-say-is-weighed-against-all-that-was-sensed

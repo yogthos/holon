@@ -3,13 +3,13 @@
   the rules give coordinates for, and what they do not."
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
-            [holon.columns.frame-rules :as rules]
-            [holon.columns.frame-topology :as topology]))
+            [holon.columns.frame-topology :as topology]
+            [holon.columns.grid-compiler :as compiler]))
 
 (def ^:private plenty 3000)
 (defn- undo [a b] [[[a b] []] [[b a] []]])
 (defn- swap [a b] [[[a b] [b a]]])
-(defn- of "The rules of a frame, [[left right] ..]." [pairs] (rules/ruleset :here (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) plenty))
+(defn- of "The rules of a frame, [[left right] ..]." [pairs] (topology/by-rules :here (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) plenty))
 (defn- gone "Where a way leads." [known way] (reduce #(topology/leads known %1 %2) (topology/origin known) way))
 (defn- ways "All words of these signals up to a length." [signals most] (vec (mapcat identity (take (inc most) (iterate (fn [some] (for [w some s signals] (conj w s))) [[]])))))
 
@@ -69,7 +69,7 @@
     (is (= {:place nil :status :unknown} (step {} :door)))
     (is (= #{[[:a :b] []] [[:b :a] []]} (set/intersection (:from (:proof (topology/step (frame {}) [0 0] :a {} plenty))) (set (undo :a :b)))) "which rules it rests on"))
   (testing "a rule that holds only where something is shown"
-    (let [known (rules/ruleset :here [{:guard #{:door} :left [:e :e] :right []}] plenty) at (fn [shown] (dissoc (topology/step {:rules known :table {}} [:e] :e shown plenty) :proof))]
+    (let [known (topology/by-rules :here [{:guard #{:door} :left [:e :e] :right []}] plenty) at (fn [shown] (dissoc (topology/step {:rules known :table {}} [:e] :e shown plenty) :proof))]
       (is (= [{:place [] :status :moved} {:place [:e :e] :status :moved} {:place nil :status :unknown}] (map at [{[] #{:door}} {[] #{:wall}} {}]))))))
 
 ;; ---------------------------------------------------- how one lies in another
@@ -151,11 +151,11 @@
 
 (deftest a-place-is-found-again-once-more-is-known
   ;; two ways that may lead elsewhere until a rule says that they do not. A place is only another name for the way there then
-  (let [few (of (concat (undo :a :b) (undo :c :d))) more (rules/with-rule few {:left [:a :c] :right [:c :a] :provenance #{:order}} plenty) ats (map (partial gone few) [[:a :c] [:c :a]])]
+  (let [few (of (concat (undo :a :b) (undo :c :d))) more (topology/with-rule few {:left [:a :c] :right [:c :a] :provenance #{:order}} plenty) ats (map (partial gone few) [[:a :c] [:c :a]])]
     (is (apply not= ats))
     (is (apply = (map #(topology/again few more % plenty) ats)))
     (is (= (gone more [:a :c]) (topology/again few more (first ats) plenty)))
-    (is (apply not= (map (partial gone (rules/without more :order plenty)) [[:a :c] [:c :a]])) "and without the rule the ways tell them apart again, not the place")))
+    (is (apply not= (map (partial gone (topology/without more :order plenty)) [[:a :c] [:c :a]])) "and without the rule the ways tell them apart again, not the place")))
 
 ;; ------------------------------------- what is told without a proof is the same
 
@@ -168,8 +168,8 @@
         (is (= (dissoc step :proof) (topology/went frame at signal shown budget)))
         (when (and (= plenty budget) (empty? rows)) (is (= (:place step) (topology/leads known at signal)) "and that is what the frames themselves ask")))))
   (testing "where a rule holds only as something is shown"
-    (let [known (rules/ruleset :here [{:guard #{5} :left [:e :e] :right [:e] :provenance #{:door}} {:left [:a :b] :right [] :provenance #{:undone}}] plenty)]
-      (doseq [way (ways [:a :b :e] 3) :let [at (gone (of []) [])] shown [{} {[] #{5}} {[] #{6}} {[] #{5 6}} {[:e] #{5}}] signal [:a :b :e] budget [plenty 2] :let [frame {:rules known :table {}} here (rules/way known way)]]
+    (let [known (topology/by-rules :here [{:guard #{5} :left [:e :e] :right [:e] :provenance #{:door}} {:left [:a :b] :right [] :provenance #{:undone}}] plenty)]
+      (doseq [way (ways [:a :b :e] 3) :let [at (gone (of []) [])] shown [{} {[] #{5}} {[] #{6}} {[] #{5 6}} {[:e] #{5}}] signal [:a :b :e] budget [plenty 2] :let [frame {:rules known :table {}} here (topology/way known way)]]
         (is (= (dissoc (topology/step frame here signal shown budget) :proof) (topology/went frame here signal shown budget)) [way shown signal budget])))))
 
 (deftest what-the-budget-did-not-reach-is-no-place
@@ -184,7 +184,7 @@
 (deftest places-go-with-the-version-of-the-rules
   ;; two signals that undo each other are a run of steps in a word. Once their order does not matter to two others
   ;; either, all four are one run, and places have other names
-  (let [apart (concat (undo :a :b) (undo :c :d) [[[:e :e] []]]) before (of apart) joined (rules/with-rule before {:left [:a :c] :right [:c :a] :provenance #{:order}} plenty) after (rules/without joined :order plenty) all (ways [:a :b :c :d :e] 4)]
+  (let [apart (concat (undo :a :b) (undo :c :d) [[[:e :e] []]]) before (of apart) joined (topology/with-rule before {:left [:a :c] :right [:c :a] :provenance #{:order}} plenty) after (topology/without joined :order plenty) all (ways [:a :b :c :d :e] 4)]
     (is (= [nil nil nil] (map :grid [before joined after])) "there are no coordinates for all of it")
     (is (not= (gone before [:a :c]) (gone joined [:a :c])))
     (is (every? #(= (gone joined %) (topology/again before joined (gone before %) plenty)) all) "what was known by a place is found by the way there")
@@ -202,7 +202,7 @@
 
 (deftest where-ways-were-seen-they-lead-to-the-same-place
   ;; :door is named by no rule. It was seen to lead from one place to another one, or into another frame
-  (let [known (rules/ruleset 1 (rules/in-any-order [[:a :b] [:c :d]]) plenty) at (partial gone known) other (rules/for-frame known 2)
+  (let [known (topology/by-rules 1 (compiler/in-any-order [[:a :b] [:c :d]]) plenty) at (partial gone known) other (topology/for-frame known 2)
         frame (fn [known doors] {:rules known :table (merge (into {} (map (fn [way] [(at way) {}])) (ways [:a :b :c :d] 2)) (into {} (map (fn [[way out]] [(at way) {[5 :door] {out 1}}])) doors))})
         here (frame known {[:a] [:to 1 (at [:c])]}) seeds {(at []) (at [:c]) (at [:a]) (at [:c :a]) (at [:c]) (at [:c :c])} lies? (fn [here doors] (boolean (some #(= 3 (count (:seeds %))) (topology/alignments here (frame other doors) seeds plenty))))]
     (is (lies? here {}) "nothing is known of it there")

@@ -3,8 +3,8 @@
   signals lead from one to another, the grid of a frame, what is at its places,
   and the agent, a pointer to one of them. If it holds anything else that is
   wrong, whatever it is called and whichever test it passes."
-  (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frame-rules :as rules]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
             [holon.columns.ruled :as ruled]
@@ -14,8 +14,9 @@
   (into #{} (comp (filter #(or (symbol? %) (keyword? %))) (mapcat #(re-seq #"[a-z]+" (name %)))) (tree-seq coll? seq form)))
 
 (deftest the-core-has-no-word-for-what-a-frame-is-of
-  (doseq [file ["frames" "frame_rules" "frame_topology" "rule_proposals"]]
-    (is (= [] (sort (filter #(re-matches #"(room|space|thing|object|door|stair|wall|floor|call|function|statement|power)s?" %) (words-in (read-string (str "[" (slurp (str "src/holon/columns/" file ".clj")) "\n]")))))) file)))
+  (doseq [file ["frames" "frame-rules" "grid-compiler" "frame-topology" "rule-proposals" "readings" "looks"]
+          :let [text (slurp (str "src/holon/columns/" (str/replace file "-" "_") ".clj")) core (the-ns (symbol (str "holon.columns." file)))]]
+    (is (= [] (sort (filter #(re-matches #"(room|space|thing|object|door|stair|wall|floor|call|function|statement|power)s?" %) (words-in (binding [*ns* core] (read-string (str "[" text "\n]"))))))) file)))
 
 ;; --------------------------------------------------------------- two domains
 
@@ -61,18 +62,18 @@
   [{:keys [memory before rulesets held guesses best here] :as state}]
   (let [before (:memory before) word? (fn [word] (and (vector? word) (every? some? word)))
         ;; rules only say of words of signals that they lead to the same place, and where that holds
-        rules? (fn [known frame] (every? (fn [{:keys [frame-id guard left right provenance] :as rule}] (and (= #{:frame-id :guard :left :right :provenance} (set (keys rule))) (= frame frame-id) (or (= :all guard) (set? guard)) (word? left) (word? right) (set? provenance))) (:rules known)))
+        rules? (fn [known frame] (every? (fn [{:keys [frame-id guard left right provenance] :as rule}] (and (= #{:frame-id :guard :left :right :provenance} (set (keys rule))) (= frame frame-id) (or (= :all guard) (set? guard)) (word? left) (word? right) (set? provenance))) (topology/rules-of known)))
         place? place-by?
         ;; it lies with its origin on that, or at a place, and if its signals are called otherwise there it is told what they are, by its own rules
         lies? (fn [known by] (or (nil? by) (place? known by)
-                                 (and (map? by) (= #{:source :origin :signals} (set (keys by))) (place? known (:origin by)) (rules? (:source by) (:frame-id (:source by))) (= (set (keys (:signals by))) (:names (:source by))) (every? (:names known) (vals (:signals by))))))
+                                 (and (map? by) (= #{:source :origin :signals} (set (keys by))) (place? known (:origin by)) (rules? (:source by) (topology/whose (:source by))) (= (set (keys (:signals by))) (:names (:source by))) (every? (:names known) (vals (:signals by))))))
         piece? (fn [key] (and (vector? key) (= 2 (count key)) (every? int? key)))
         by-now (fn [frames] (into (set (keys (:rows best))) (for [[id {:keys [table]}] frames at (keys table)] [id at]))) ; places of frames that are filed, and those of this visit
         leads? (fn [{:keys [frames where]}] (fn [out] (or (int? out) (= :step out) (and (vector? out) (= 3 (count out)) (= :to (first out)) (piece? (second out)) (place? (get-in frames [(first (where (second out))) :rules]) (peek out))))))
         ;; a row tells what came of a signal while a look was shown, or what is shown when the agent comes for the first time or, in a piece, when it ends
         row? (fn [out? ends] (fn [[[look signal :as row] outs]] (and (= 2 (count row)) (or (int? look) (contains? ends row)) (seq outs) (every? (fn [[out n]] (and (out? out) (pos-int? n))) outs))))
         ;; each frame has rules of its own
-        frame? (fn [id frame] (and (map? frame) (= #{:table :size :looks :rules} (set (keys frame))) (= id (:frame-id (:rules frame))) (rules? (:rules frame) id)))]
+        frame? (fn [id frame] (and (map? frame) (= #{:table :size :looks :rules} (set (keys frame))) (= id (topology/whose (:rules frame))) (rules? (:rules frame) id)))]
     (concat
      (for [key (keys state) :when (not (#{:memory ; frames, each with its links and its rules
                                           :rulesets :held ; which rules a new one may begin with, and which of them some frame has
@@ -118,16 +119,16 @@
     (testing name
       (let [r (rng/make-rng 1) known (ruled/by-moves grid) state (@#'frames/ended (peek (walked domain (assoc frames/nothing :rulesets [known] :next-fit 1000000) r 60))) all (get-in state [:memory :frames])
             ids (map key (filter (comp :met :size val) all)) [id] ids [left right] more
-            other (update-in state [:memory :frames id :rules] rules/with-rule {:frame-id id :left left :right right :provenance #{:more}} 1000)]
+            other (update-in state [:memory :frames id :rules] topology/with-rule {:frame-id id :left left :right right :provenance #{:more}} 1000)]
         (is (seq ids))
-        (is (= (count all) (count (distinct (map (comp :frame-id :rules val) all)))) "not two have the same")
-        (is (nil? (:frame-id known)) "what it began with is no one's")
-        (is (every? #(= id (:frame-id %)) (get-in all [id :rules :rules])))
+        (is (= (count all) (count (distinct (map (comp topology/whose :rules val) all)))) "not two have the same")
+        (is (nil? (topology/whose known)) "what it began with is no one's")
+        (is (every? #(= id (:frame-id %)) (topology/rules-of (get-in all [id :rules]))))
         (testing "what one learns no other one knows, nor what it began with"
           (is (not= (get-in all [id :rules :shape]) (get-in other [:memory :frames id :rules :shape])))
           (is (= (dissoc all id) (dissoc (get-in other [:memory :frames]) id)))
           (is (= [known] (:rulesets state) (:rulesets other))))
-        (is (thrown? Exception (rules/with-rule (get-in all [id :rules]) {:frame-id (inc id) :left left :right right} 1000)) "and none takes a rule of another one")))))
+        (is (thrown? Exception (topology/with-rule (get-in all [id :rules]) {:frame-id (inc id) :left left :right right} 1000)) "and none takes a rule of another one")))))
 
 (deftest what-was-known-once-stays-as-it-was
   ;; a state is a value: whoever goes on from it, and wherever to, what it says is the same afterwards, and so is what comes of it
