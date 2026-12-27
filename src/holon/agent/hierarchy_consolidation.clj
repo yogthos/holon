@@ -247,8 +247,10 @@
               :since (get-in top [:current :sojourn-start-tick])})
         model (seed-spawned-model (:semimarkov lvl) candidate counts
                                   (:semimarkov top))]
-    (assoc lvl :semimarkov model
-               :options (planner/option-records model))))
+    (-> lvl
+        (assoc :semimarkov model
+               :options (planner/option-records model))
+        (update :current merge (select-keys (:current top) [:began])))))
 
 (defn- spawn-level [coord partition counts tick]
   (let [candidate (assoc partition :portals (candidate-portals partition counts))

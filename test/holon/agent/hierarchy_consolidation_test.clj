@@ -7,6 +7,7 @@
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.efe-math :as efe-math]
+            [holon.agent.episodic :as episodic]
             [holon.agent.hierarchy-consolidation :as cons]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-interrupts :as interrupts]
@@ -19,7 +20,8 @@
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]
-            [holon.region.belief :as belief]))
+            [holon.region.belief :as belief]
+            [holon.store :as store]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1.0e-8))
 
@@ -1170,19 +1172,47 @@
                     #{D E SD}))
         "where it is has another name now, and its option was of the old one")))
 
+(deftest a-visit-that-goes-on-is-remembered-from-where-it-began
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SD [:basin :super-d]
+        ways {A #{C} C #{A D} D #{C}}
+        kept (fn [basins ways]
+               (let [store (episodic/memory-episodic-store)
+                     goes (fn [coord [from to look]]
+                            (h/step coord (assoc (step-data from to 1.0 {} [])
+                                                 :episodic-store store :active-columns [look])))
+                     arrived (put-at (first (divided (partition-from {A [:a :b] C [:c] D [:d :e :f]}
+                                                                     {A #{C} C #{A D} D #{C}})
+                                                     (partition-from {SA [A C] SD [D]}
+                                                                     {SA #{SD} SD #{SA}})))
+                                     :d)
+                     begun (reduce goes arrived [[:d :e 1] [:e :f 2]])]
+                 (reduce goes (assoc-in begun [:consolidation :partitioner :partition]
+                                        (partition-from basins ways))
+                         [[:f :f 3] [:f :c 4]])
+                 (for [{:keys [level start-tick state-id cue-sdr end-tick duration payload]}
+                       (sort-by :level (store/query-episodes store {}))]
+                   [level start-tick state-id cue-sdr end-tick (:to-micro payload) duration])))]
+    (is (= [[1 2 :d [1] 5 :c 4.0] [2 2 :d [1] 5 :c 4.0]]
+           (kept {A [:a :b] C [:c] D [:d :e :f]} ways)
+           (kept {A [:a] C [:b :c] D [:d :e :f]} ways)
+           (kept {A [:a :b] C [:c] D [:d] E [:e :f]}
+                 {A #{C} C #{A D E} D #{C E} E #{C D}})))))
+
 (deftest a-visit-has-begun-when-a-level-is-made-in-the-middle-of-it
   ;; four ticks in :a, and then :b from the fifth on
   (let [goes (fn [coord from to]
                (h/step coord (assoc (step-data from to 0.0 {} []) :drive-residual 1.0)))
         coord (-> (spawn-ready-coord) (goes :a :b) (goes :b :b) (goes :b :b))
         begun #(mapv (comp :sojourn-start-tick :current) (rest (:levels %)))
+        first-step #(mapv (comp :start-tick :began :current) (rest (:levels %)))
         attached (h/attach-partition
                   coord (partition-from {[:basin :l] [[:basin :a] [:basin :b]]
                                          [:basin :r] [[:basin :c] [:basin :d]]} {})
                   {:current-micro [:basin :b]})]
-    (is (= [5 5] (begun (h/consolidate coord)))
+    (is (= [[5 5] [6 6]] ((juxt begun first-step) (h/consolidate coord)))
         "the agent is in the new basin at least since it came to the one below")
-    (is (= [5 7] (begun attached))
+    (is (= [[5 7] [6 nil]] ((juxt begun first-step) attached))
         "what is attached knows only that the agent is there now")))
 
 (deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once

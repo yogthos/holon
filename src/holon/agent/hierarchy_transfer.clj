@@ -301,7 +301,7 @@
   [level old-level]
   (let [old-current (:current old-level)
         level (update level :current merge
-                      (select-keys old-current [:sojourn :accum]))
+                      (select-keys old-current [:began :sojourn :accum]))
         {:keys [id source target kind]}
         (get-in level [:semimarkov :options (:option old-current)])]
     (if (and id (= source (get-in level [:current :basin])))
