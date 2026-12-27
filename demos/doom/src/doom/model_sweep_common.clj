@@ -37,9 +37,6 @@
    :noarb
    {:model {:combine {:log-arbiter-precision 0.0
                       :log-skill-weight 0.0}}}
-   :soft
-   {:model {:combine {:log-skill-weight 0.0}
-            :habitual-trace-cut :soft :habitual-trace-cut-decay 0.5}}
    :events
    {:model {:combine {:log-skill-weight 0.0}
             :preferences
@@ -53,7 +50,7 @@
             :arbiter-opts {:prior-var 0.005 :tau 0.5}}}})
 (def variant-order [:small :medium :large :xlarge])
 (def diagnosis-variant-order [:medium :noskill :habit-major])
-(def diagnosis2-variant-order [:noskill :flip :sharp :noarb :soft :events :calm])
+(def diagnosis2-variant-order [:noskill :flip :sharp :noarb :events :calm])
 (def all-variant-order (vec (distinct (concat variant-order
                                               diagnosis-variant-order
                                               diagnosis2-variant-order))))

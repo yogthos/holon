@@ -612,6 +612,45 @@
       (is (approx= (/ (+ (/ 1001.75 4.0) 1.0) (+ (/ 1.75 4.0) 1.0))
                    (:mean (belief/predictive n3f)))))))
 
+(deftest the-alarm-of-a-channel-is-the-same-wherever-it-is-computed
+  ;; it is written out in five places, to meet the time limit of a commit
+  (let [update-node @#'st/calibrate-and-update-node
+        in-commits (fn [node ckal outcome]
+                     [(second (update-node node ckal outcome))
+                      (second (update-node node ckal outcome 0.98 0.5))])
+        by-log-probability (fn [{:keys [counts prior]} ckal outcome]
+                             (let [mass (mapv + counts prior)]
+                               (cal/benchmark-cat-ell-step
+                                ckal (Math/log (/ (mass outcome) (reduce + mass))))))
+        ;; the residual of a log-probability with mean 0 and variance 1 is itself
+        by-residual (fn [ckal z]
+                      (merge (cal/benchmark-cat-ell-step
+                              (assoc ckal :mean-ell 0.0 :var-ell 1.0) z)
+                             (select-keys ckal [:mean-ell :var-ell])))
+        counted (belief/make-channel-node {:channel-id :c :type :count})
+        chosen (belief/make-channel-node {:channel-id :c :type :categorical :K 3})
+        ;; where the residual is 0, some come to lie on a threshold or just above
+        ckals (for [up [0.0 1.5 1.6 2.5 4.9 5.5] down [0.0 1.5 1.6 2.5 4.9 5.5]
+                    mean-ell [-3.0 (Math/log (/ 1.0 3.0))] var-ell [0.0 0.04 1.0]
+                    more [{} {:note :kept}]]
+                (merge (cal/make-benchmark-channel-cal) more
+                       {:n 3 :cusum-pos up :cusum-neg down
+                        :mean-ell mean-ell :var-ell var-ell}))
+        branch (fn [{:keys [regime last-z]}] (if (= :shock regime) [:shock (pos? last-z)] regime))]
+    (doseq [[label results]
+            {"count" (for [ckal ckals sum [0.0 3.0 6.0] outcome [0 1 2 9]]
+                       (let [ways (in-commits (assoc counted :sum-counts sum :exposure 3.0)
+                                              ckal outcome)]
+                         (conj ways (by-residual ckal (:last-z (first ways))))))
+             "categorical" (for [ckal ckals counts [[0 0 0] [7 2 0]] outcome [0 2]]
+                             (let [node (assoc chosen :counts counts)]
+                               (conj (in-commits node ckal outcome)
+                                     (by-log-probability node ckal outcome))))}]
+      (testing label
+        (is (empty? (remove #(apply = %) results)))
+        (is (= #{[:shock true] [:shock false] :rising :falling :stable}
+               (set (map (comp branch first) results))))))))
+
 (deftest region-decision-heads-learn-from-channel-evidence
   (let [bin (assoc (fx/channel-binary 2) :channel-id :p)
         c0 (ids/col-id 0)

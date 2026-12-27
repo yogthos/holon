@@ -57,7 +57,7 @@
       (is (nil? (store/read-part s :track))))))
 
 (deftest file-store-round-trip
-  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-test.bin")
+  (let [path (str (java.io.File/createTempFile "holon-store-test" ".bin"))
         _ (io/delete-file path true)
         rows [(node "b" 0 {:parents ["a"]}) (node "a" 0 {:parents []})]]
     (store/write-file path {:header {:format store/format-version}
@@ -93,8 +93,8 @@
     (is (= 3 @written) "a changed row is written again")))
 
 (deftest file-store-is-deterministic
-  (let [a (str (System/getProperty "java.io.tmpdir") "/holon-store-det-a.bin")
-        b (str (System/getProperty "java.io.tmpdir") "/holon-store-det-b.bin")
+  (let [a (str (java.io.File/createTempFile "holon-store-det-a" ".bin"))
+        b (str (java.io.File/createTempFile "holon-store-det-b" ".bin"))
         parts {:header {:z 1 :a 2}}
         rows [(node "x") (node "y") (node "z")]]
     (store/write-file a parts rows)
@@ -119,7 +119,7 @@
       (is (thrown? Exception (store/decode-arrays bad))))))
 
 (deftest file-store-handles-nil-links
-  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-nil-links.bin")]
+  (let [path (str (java.io.File/createTempFile "holon-store-nil-links" ".bin"))]
     (io/delete-file path true)
     (try
       (let [s (store/file-store path)]
@@ -219,7 +219,7 @@
   path)
 
 (deftest file-store-read-bounds-are-validated
-  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-bounds-test.bin")
+  (let [path (str (java.io.File/createTempFile "holon-store-bounds-test" ".bin"))
         cleanup (fn []
                   (io/delete-file path true)
                   (io/delete-file (str path ".part") true))
@@ -281,7 +281,7 @@
                                   (read-path))))))
       (finally (cleanup))))
   (testing "a valid raw file still reads"
-    (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-bounds-valid.bin")
+    (let [path (str (java.io.File/createTempFile "holon-store-bounds-valid" ".bin"))
           utf8 (fn [^String s] (.getBytes s "UTF-8"))
           data (store/encode-arrays {:a (double-array [2.0])})]
       (io/delete-file path true)

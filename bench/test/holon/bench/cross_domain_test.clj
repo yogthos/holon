@@ -29,3 +29,14 @@
 
 (deftest cross-domain-report-is-deterministic
   (is (= (bench/run-all) (bench/run-all))))
+
+(deftest a-goal-is-shown-by-the-look-that-ends-the-episode
+  (doseq [domain [:code :market]]
+    (testing domain
+      (let [{:keys [initial observe step]} (#'bench/domain-env domain)
+            end (->> {:env initial} (iterate #(step (:env %) {:action 2}))
+                     (drop-while (complement :terminal?)) first)]
+        (is (= {:state-id 3 :channels {:reward 1.0 :seen 1}}
+               (select-keys (:final-observation end) [:state-id :channels])))
+        (is (= (observe initial) (observe (:env end)))
+            "the next one starts as the first one did")))))

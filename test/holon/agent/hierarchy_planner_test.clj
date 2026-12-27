@@ -140,6 +140,20 @@
     (is (> (double (get-in candidate [:terms :info-gain])) 0.0)
         "different basin outcome rows produce relational state information gain")))
 
+(deftest a-belief-names-the-basins-it-is-about
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        plan (fn [belief]
+               (try (get-in (planner/select-option
+                             level (ctx [0.0 0.0 4.0] {:inferred-belief belief})
+                             (:config level))
+                            [:efe :state-belief])
+                    (catch Exception e (ex-message e))))]
+    (is (= [0.25 0.0 0.75] (plan {A 0.25 C 0.75})))
+    (is (= "inferred-belief must be a map by basin" (plan [0.25 0.0 0.75]))
+        "by position it would pass for one about any other three basins")
+    (is (= "inferred-belief key is not a level basin"
+           (plan {A 0.25 [:basin :gone] 0.75})))))
+
 ;; Staying at A and at C was seen eight times each, always with the same outcome.
 ;; With a prior of 1 the need is [9 1 1]/11 at A and [1 9 1]/11 at C, and the
 ;; event [9 1]/10 and [1 9]/10. An agent that is at either with the same

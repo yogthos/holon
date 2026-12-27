@@ -78,23 +78,12 @@
                         :precision (:precisions capped))]))))
 
 (defn- run-learner [synced ctx log-psi active]
-  (let [cfg (:config synced)
-        model0 (get-in synced [:learner :model])
-        pi-base (active-level-pi active model0)]
-    (if (:skip-learning? ctx)
-      (let [result0 (inf/tree-bp model0 log-psi)]
-        {:result0 result0
-         :capped (caps-post {:learner (:learner synced) :result result0
-                             :log-psi log-psi :metrics (:last-metrics synced)
-                             :cfg cfg})})
-      (let [data (step-data synced ctx active
-                            {:log-psi log-psi :pi-base pi-base})
-            out (learn/observe-step (:learner synced) data)
-            result0 (:result out)]
-        {:result0 result0
-         :capped (caps-post {:learner (:learner out) :result result0
-                             :log-psi log-psi :metrics (:metrics out)
-                             :cfg cfg})}))))
+  (let [model (get-in synced [:learner :model])
+        data (step-data synced ctx active
+                        {:log-psi log-psi :pi-base (active-level-pi active model)})
+        {:keys [learner result metrics]} (learn/observe-step (:learner synced) data)]
+    (caps-post {:learner learner :result result :log-psi log-psi
+                :metrics metrics :cfg (:config synced)})))
 
 (defn- final-metrics [metrics model result novelty]
   (assoc metrics :tree-free-energy (:free-energy result)
@@ -122,9 +111,7 @@
   [{:keys [synced cfg bits active learner1 result metrics0 ctx]}]
   (let [nov (hmodel/novelty-mass synced cfg bits)
         metrics (final-metrics metrics0 (:model learner1) result nov)
-        emission (if (:skip-learning? ctx)
-                   (:emission synced)
-                   (hmodel/update-emission synced cfg bits result))
+        emission (hmodel/update-emission synced cfg bits result)
         belief (mapv double (first (:marginals result)))
         decision (hcontrol/build-decision
                   {:ctx ctx :inf synced :active active
@@ -164,8 +151,7 @@
                  (hmodel/observe-bits synced ctx))
         log-psi (hmodel/build-log-psi synced cfg ctx bits)
         active (hcontrol/active-option (:hierarchy ctx))
-        {:keys [capped]} (run-learner synced ctx log-psi active)
-        [learner1a result1 metrics0] capped
+        [learner1a result1 metrics0] (run-learner synced ctx log-psi active)
         [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)]
     (complete-step {:synced synced :cfg cfg :bits bits :active active
                     :learner1 learner1 :result result :metrics0 metrics0
@@ -173,17 +159,21 @@
 
 (defn post-step
   "Record environment shock/damage signals from the completed transition for
-  the next inference step (cleared at terminal episode boundaries)."
-  [inf env-result terminal?]
-  (if (nil? inf)
-    nil
-    (let [sig {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
-               :shock-residual (:shock-residual env-result)
-               :damage (double (or (:damage env-result) 0.0))
-               :drive-residual (:drive-residual env-result)
-               :critic-residual (:critic-residual env-result)
-               :td-residual (:td-residual env-result)}]
-      (assoc inf :pending-signals (when-not terminal? sig)))))
+  the next inference step. When the episode has ended nothing follows upon it:
+  what was signalled, observed and believed last is forgotten."
+  [inf env-result ended?]
+  (cond
+    (nil? inf) nil
+    ended? (-> (assoc inf :pending-signals nil :last-observed-state nil)
+               (assoc-in [:learner :last-result] nil))
+    :else
+    (assoc inf :pending-signals
+           {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
+            :shock-residual (:shock-residual env-result)
+            :damage (double (or (:damage env-result) 0.0))
+            :drive-residual (:drive-residual env-result)
+            :critic-residual (:critic-residual env-result)
+            :td-residual (:td-residual env-result)})))
 
 (defn- telemetry-core [m model]
   (let [pis (vec (or (:precision m) (:precisions model) []))]

@@ -339,6 +339,110 @@
     (is (= learned (habitual/restore (habitual/snapshot learned))))))
 
 
+(deftest what-is-learned-does-not-depend-on-how-many-features-a-place-has
+  (let [values (fn [from to]
+                 (let [here (vec (range from)) there (vec (range 1000 (+ 1000 to)))
+                       walk (fn [m]
+                              (-> m
+                                  (habitual/learn here 0 0.0 there false)
+                                  (habitual/learn there 0 0.4 [] true)))]
+                   (for [m (take 60 (rest (iterate walk (habitual/make-habitual
+                                                         {:actions 2 :n-inputs 2000 :eta 0.2}))))
+                         place [here there]]
+                     (first (habitual/action-values m place)))))
+        near? (fn [xs ys] (every? #(< (Math/abs (double %)) 1.0e-9) (map - xs ys)))]
+    (is (near? (values 45 45) (values 325 45)) "a place of many features before one of few")
+    (is (near? (values 45 45) (values 45 325)) "and the other way round")
+    (is (every? #(<= 0.0 % 0.4) (values 325 45)) "nothing is worth more than what is gained")))
+
+(deftest what-gains-nothing-is-not-valued-more-and-more
+  ;; the cells of a place are all active if it comes as a surprise, and one in
+  ;; each column if it was predicted
+  (let [surprise (vec (range 320)) predicted (vec (range 0 320 8))
+        round (fn [m]
+                (-> m
+                    (habitual/learn surprise 0 0.0 predicted false)
+                    (habitual/learn predicted 1 0.0 surprise false)))
+        start (habitual/learn (habitual/make-habitual {:actions 2 :n-inputs 320 :eta 0.2})
+                              surprise 0 0.4 [] true)
+        values (fn [m] (mapcat #(habitual/action-values m %) [surprise predicted]))
+        most (apply max (values start))]
+    (doseq [[n m] (map-indexed vector (take 40 (iterate round start)))]
+      (is (every? #(<= (Math/abs (double %)) (+ most 1.0e-9)) (values m)) (str "round " n)))))
+
+(deftest a-trace-that-adds-up-makes-nothing-from-nothing-either
+  (let [surprise (vec (range 320))
+        places (into [surprise] (map #(vec (range % 320 8))) (range 8))
+        start (habitual/learn (habitual/make-habitual
+                               {:actions 2 :n-inputs 320 :eta 0.2
+                                :trace-update-mode :accumulate :trace-max nil})
+                              surprise 0 0.4 [] true)
+        most (fn [h] (apply max (map #(Math/abs (double (first (habitual/action-values h %))))
+                                     places)))
+        end (reduce (fn [h [from to]] (habitual/learn h from 0 0.0 to false))
+                    start (take 90 (partition 2 1 (cycle places))))]
+    (is (< (most end) (most start)))))
+
+(deftest how-long-a-place-counts-does-not-depend-on-how-many-features-it-has
+  (let [wide (vec (range 200)) narrow [900] after [901]
+        start (fn [opts] (habitual/make-habitual
+                          (merge {:actions 2 :n-inputs 1000 :eta 0.5} opts)))
+        pass (fn [h place] (habitual/learn h place 0 0.0 after false))
+        gain (fn [h place]
+               (first (habitual/action-values (habitual/learn h after 0 1.0 [] true) place)))]
+    (testing "a trace is dropped when it is old"
+      (doseq [place [wide narrow]]
+        (is (< (Math/abs (- 0.405 (gain (pass (start {:trace-prune 0.01}) place) place)))
+               1.0e-9)
+            (str (count place) " features"))))
+    (testing "and the oldest goes first if there are too many"
+      (let [h (pass (reduce pass (start {:trace-cap 205}) (map vector (range 910 920))) wide)]
+        (is (= (into (set wide) (range 915 920)) (set (keys (get-in h [:traces 0])))))))
+    (testing "a place in a snapshot of older code, without shares, does not get too much"
+      (let [h (habitual/restore (dissoc (habitual/snapshot (pass (start {}) wide))
+                                        :trace-shares))]
+        (is (< 0.4 (gain h wide) 0.405))))))
+
+(deftest a-habit-learns-by-names-as-it-does-by-indices
+  ;; what has no index in the joint SDR, as a place, stands for itself
+  (let [here [[:thing 0] [1.0 2.0]] there [[:thing 0] [1.0 3.0]]
+        start (habitual/make-habitual {:actions 2 :n-inputs 4 :eta 0.5 :gamma 0.5 :lambda 0.5})
+        walk (fn [h a b]
+               (-> h
+                   (habitual/learn [a] 0 0.0 [b] false)
+                   (habitual/learn [b] 1 1.0 [] true)))
+        by-index (nth (iterate #(walk % 0 1) start) 3)
+        by-name (nth (iterate #(walk % here there) start) 3)
+        named {0 here 1 there}]
+    (testing "the same is learned"
+      (is (= (update-vals (:weights by-index) #(update-keys % named)) (:weights by-name)))
+      (is (= (habitual/action-values by-index [1]) (habitual/action-values by-name [there])))
+      (is (pos? (double (first (habitual/action-values by-name [here]))))
+          "a place gets its share of what comes later"))
+    (testing "and of no other place"
+      (is (= [0.0 0.0] (habitual/action-values by-name [[[:thing 1] [1.0 2.0]]])
+             (habitual/action-values by-name [0]))))
+    (testing "both can be learned by in turn"
+      (let [mixed (walk start 3 here)]
+        (is (= {0 #{3} 1 #{here}} (update-vals (:weights mixed) (comp set keys))))
+        (is (= [there] (:phi (habitual/propose mixed [there]))))
+        (is (= #{3 here} (set (:phi (habitual/propose mixed [here 3 here])))) "each counts once")))
+    (testing "it is kept and taken up again"
+      (is (= by-name (habitual/restore (habitual/snapshot by-name)))))
+    (testing "what was planned well becomes a habit there"
+      (let [selection {:action-probs {0 0.1 1 0.9} :margin 0.8 :uncertainty 0.0}
+            distilled (habitual/distill start [here] selection {:rate 0.5})]
+        (is (= 1 (:action (habitual/propose distilled [here]))))
+        (is (= 0 (:action (habitual/propose distilled [there]))))))
+    (testing "the smallest traces go first, whatever they are of"
+      (let [h (reduce (fn [h f] (habitual/learn h [f] 0 0.0 [f] false))
+                      (assoc start :trace-cap 2 :trace-prune 0.0) [here 2 there])]
+        (is (= #{2 there} (set (keys (get-in h [:traces 0])))))))
+    (testing "an index is still checked"
+      (is (thrown? Exception (habitual/learn start [here 4] 0 1.0 [] true)))
+      (is (thrown? Exception (habitual/propose start [-1 here])))
+      (is (thrown? Exception (habitual/restore (assoc start :weights {0 {here :much}})))))))
+
 (deftest habitual-trace-cut-modes-preserve-or-soften-off-policy-traces
   (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 1.0
                                       :lambda 1.0 :eta 1.0})

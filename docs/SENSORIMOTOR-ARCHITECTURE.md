@@ -91,9 +91,11 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
    hierarchical inference. The host owns the episodic store handle; the runtime
    owns only a bounded pure-EDN working context with normalized transition,
    emission, outcome, portal, duration and risk overlays. Recalled evidence is
-   pooled by pre-update log score rather than added to hot counts. TTL/regime
-   eviction rebuilds overlays from the remaining entries, leaving no residue
-   or live store handles in snapshots.
+   pooled by pre-update log score rather than added to hot counts. After a
+   negative gain the next inference is made once more without it, and the pass
+   that explains the present better is kept. TTL/regime eviction rebuilds
+   overlays from the remaining entries, leaving no residue or live store
+   handles in snapshots.
 8. **Act** — environment step using the selected action-space action; returns
    next raw observation + env reward + terminal flag.
 9. **Learn** — one composed learning reward/drive-delta/terminal-loss update
@@ -235,10 +237,12 @@ glue fixes:
   proposal scores over all candidate actions through the unified log-linear
   precision-weighted posterior (`:combination-mode :log-linear` is the only
   path since Stage 5b; the former linear `:weights-high`/`:weights-low` and
-  `:planning-uncertainty-threshold` mixture was removed). Continuous planning
-  precision `floor + (1-floor)*(1-planning-uncertainty)` scales the EFE
-  log-likelihood; habitual warmup, absolute-precision arbiter and skill/extra
-  terms are configured with `:log-*` keys and `KL(combined||habitual)` is
+  `:planning-uncertainty-threshold` mixture was removed). `:log-efe-precision`
+  over `:log-efe-temperature` scales the EFE log-likelihood. The entropy of the
+  plan does not discount it: how sure the planner is already shows in the
+  differences between its EFE values. Habitual warmup, absolute-precision
+  arbiter and skill/extra terms are configured with `:log-*` keys and
+  `KL(combined||habitual)` is
   `:policy-complexity`. Canonical selection defaults to
   `:selection-mode :sample`, drawing once from the final EFE-plus-habit
   posterior with persistent RNG state. Explicit `:selection-mode :argmax`
@@ -251,7 +255,10 @@ glue fixes:
   joint SDRs (`joint-sdr` over the shared feature-space descriptor blocks,
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter through the unified log-linear posterior
-  above.
+  above. Where the agent knows its place on the map, the habit goes by that
+  place, the strongest need and the goals instead of the joint SDR
+  (`habit-features` in the runtime), because the joint SDR is much the same for
+  two places that look the same. Arbiter and skill keep the joint SDR.
   `decide` calls `habitual/propose` with `:explore? true` by default (effective
   only when the habitual `:epsilon` is positive), returns the advanced
   `:habitual-state`, and the runtime writes that `:rng-state` back each step
@@ -277,8 +284,9 @@ birth/archive/merge, dynamic needs flipping EFE choices, unseen/checkpoint
 EDN safety. The unified runtime wires all of these into one loop: drive
 features populate observation blocks/agenda/EFE preferences; agenda ranks need
 concerns and curiosity for attention focus; curiosity novelty/learning-progress
-enters EFE as a bounded intrinsic term and credit as a separate channel,
-gated below critical total drive; grounded outcome preferences/state registry
+enters credit as a separate channel, gated below critical total drive, and is
+no input of EFE, which explores by parameter novelty and information gain
+alone; grounded outcome preferences/state registry
 drive EFE and action-model transitions; skill tables observe shared cues/action
 indices and enter decision combination as a scored proposal; env reward,
 drive reduction, feedback and curiosity are logged as separate credit channels
@@ -455,8 +463,8 @@ distinct. Checkpoints validate and preserve the optional new integer params.
 
 `holon-eow.4` fixes credit-assignment seams: habitual learning defaults to a
 bounded replacing trace with soft trace-cut on suboptimal EFE/arbiter
-overrides (`:habitual-trace-cut :soft`, `:habitual-trace-update-mode
-:replace`, `:habitual-trace-max 1.0`; `:accumulate`/`:watkins` remain opt-in),
+overrides (`:trace-cut-mode :soft`, `:trace-update-mode :replace`,
+`:trace-max 1.0`; `:accumulate`/`:watkins` remain opt-in),
 the arbiter trains on bootstrapped TD targets by default
 (`:arbiter-bootstrap? false` opt-out, `:arbiter-gamma`,
 `:arbiter-features-fn`), and habitual RNG state persists across steps.
@@ -562,21 +570,21 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   `:prev-action` stores the selected action vector for the next tick.
 - **Deferred habitual TD** (`7cl.2`): the runtime defers the habitual TD
   update one tick through `:habitual-pending`
-  (`{:phi :action :reward :greedy-action :cut-traces?
-  :trace-cut-mode :trace-cut-decay :arbiter-features}`) so bootstrapping uses
-  the freshly built next joint SDR. Terminal steps and explicit `:next-phi`
-  overrides flush immediately; `habitual/learn` accepts an opts map, clears
-  traces on terminal transitions, and shares primitive sparse trace/weight
-  update helpers with `agent.q`. Default trace handling is soft decay
+  (`{:phi :action :reward :greedy-action :eta-scale}`) so bootstrapping uses
+  what the habit goes by in the next step. Terminal steps flush immediately, and
+  so do explicit `:next-phi` overrides while the habit goes by the joint SDR;
+  `habitual/learn` accepts an opts map and clears traces on terminal
+  transitions. Default trace handling is soft decay
   (`:trace-cut-mode :soft`, decay 0.5) on strictly suboptimal selections so
-  EFE/arbiter overrides do not wipe all other-action traces; opt in to the
-  legacy wipe with `:trace-cut-mode :watkins` (or `:habitual-trace-cut` in
-  runtime config). Eligibility traces default to bounded replacing updates
+  EFE/arbiter overrides do not wipe all other-action traces; callers of
+  `habitual/learn` opt in to the legacy wipe with `:trace-cut-mode :watkins`.
+  Eligibility traces default to bounded replacing updates
   (`:trace-update-mode :replace` with `:trace-max 1.0`) so static visual
   background features cannot accumulate unbounded traces; `:accumulate` with
   a configurable/nil `:trace-max` restores legacy accumulation. Both settings
-  are EDN-safe on the learner and runtime config keys
-  `:habitual-trace-update-mode`/`:habitual-trace-max` override them.
+  are options of `make-habitual` and stay with the learner. A trace is one for
+  each feature that is active now. The features of one step share every
+  learning step evenly, however many they are (`:trace-shares`).
 - **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime returns
   the arbiter's Thompson-advanced RNG state from `decision/decide`, persists it
   in runtime state across snapshots, and trains the arbiter on bootstrapped
@@ -683,7 +691,7 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   ticks skip fallback attribution; explicit env `:prediction-error` keeps
   current-tick key semantics and `:credit-channels :prediction-error` matches
   the resolved error.
-- **Soft episode reset** (`770.5`): terminal env steps call `tm/reset`
+- **Soft episode reset** (`770.5`): env steps that end an episode call `tm/reset`
   (clears active/winner/predicted/prev-action/prev-apical activity while
   preserving learned connections/RNG), `attention/reset-episode!` (clears
   prev-focus/observed salience while keeping learned salience/associations),
@@ -806,8 +814,7 @@ v5/Doom/hierarchy artifacts remain unchanged.
   `decision/combine-proposals` normalizes every proposal first (bare
   maps/vectors, `:scores`/`:means`/`:values`/`:probs` including arbiter and
   skill) and uses explicit keys `:log-habitual-weight` (ramped by
-  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision` times
-  continuous planning precision `floor+(1-floor)*(1-planning-uncertainty)`,
+  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision`,
   `:log-efe-temperature`, `:log-arbiter-precision` on
   absolute-precision-weighted centered arbiter scores (Thompson `:scores`
   preferred over `:means`, overall precision scale preserved rather than

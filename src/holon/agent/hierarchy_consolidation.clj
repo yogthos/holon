@@ -234,17 +234,23 @@
         seeded (add-spawn-outcomes seeded candidate top-model)]
     (seed-spawned-evidence seeded)))
 
-(defn- spawned-level [coord candidate counts]
+(defn- spawned-level
+  "The level above the top one. The agent has been in its basin at least since
+  it came to the one below."
+  [coord candidate counts]
   (let [top (peek (:levels coord))
         idx (count (:levels coord))
         lvl (levels/make-relational-level
              idx candidate
              {:config (:config coord) :outcome-schema (:outcome-schema top)
-              :current-micro (get-in top [:current :basin])})
+              :current-micro (get-in top [:current :basin])
+              :since (get-in top [:current :sojourn-start-tick])})
         model (seed-spawned-model (:semimarkov lvl) candidate counts
                                   (:semimarkov top))]
-    (assoc lvl :semimarkov model
-               :options (planner/option-records model))))
+    (-> lvl
+        (assoc :semimarkov model
+               :options (planner/option-records model))
+        (update :current merge (select-keys (:current top) [:began])))))
 
 (defn- spawn-level [coord partition counts tick]
   (let [candidate (assoc partition :portals (candidate-portals partition counts))

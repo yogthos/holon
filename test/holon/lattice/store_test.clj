@@ -111,7 +111,7 @@
 
 (deftest store-file-and-dropped-node-deletion
   (let [m (observe-train (lat/create (test-structure) {:channels 6}) 10 0)
-        path (str (System/getProperty "java.io.tmpdir") "/holon-lattice-store-test.bin")
+        path (str (java.io.File/createTempFile "holon-lattice-store-test" ".bin"))
         _ (io/delete-file path true)]
     (try
       (lst/save-model! (store/file-store path) m)

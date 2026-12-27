@@ -27,6 +27,26 @@
            (set (keys (dissoc s1 :schema-version :benchmark)))))
     (is (= s1 (edn/read-string (canon/canonical-edn s1))))))
 
+(defn- same? [a b]
+  (cond
+    (and (number? a) (number? b)) (approx? a b 1e-9)
+    (and (map? a) (map? b)) (and (= (set (keys a)) (set (keys b)))
+                                 (every? #(same? (get a %) (get b %)) (keys a)))
+    (and (sequential? a) (sequential? b)) (and (= (count a) (count b))
+                                               (every? true? (map same? a b)))
+    :else (= a b)))
+
+(deftest recorded-results-are-what-the-benchmark-gives
+  (let [recorded (strip-latency
+                  (edn/read-string
+                   (slurp "bench/results/inference-learning/summary.edn")))
+        now (strip-latency (bench/run-all))]
+    (is (= (set (keys recorded)) (set (keys now))))
+    (doseq [[part values] recorded
+            [k v] (if (map? values) values {nil values})
+            :let [v' (if k (get-in now [part k]) (get now part))]]
+      (is (same? v v') (str part " " k " recorded " v " now " v')))))
+
 (deftest learning-recovery-bounds-transfer-shock-and-growth
   (let [s (bench/run-all)
         rec (:nonstationary-recovery s)

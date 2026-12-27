@@ -13,8 +13,10 @@
   `[nil ::first]` tells what the place showed when the agent came for the first time in
   a visit, `[look nil]` what it showed when the agent came back to it, and `[nil ::left]`,
   as long as that is not known yet, how the agent left it. A signal that was given
-  somewhere else may do something here as well. That is told by a row of its own, `[look
-  [::from moment]]`, a moment telling which one it is and where it was given (`reached`).
+  somewhere else may do something here as well. That is told by a row of its own once the agent
+  comes back and sees it, `[look [::from moment]]`, a moment telling which one it is and where
+  it was given (`reached`). If several came since then nobody saw which of them did what. The row
+  has them all, `[look [::from moment ..]]`, and only tells what came of them together (`several?`).
 
   The agent shows something itself (`senses`), and what a signal does may depend on it. So
   a row also has what the agent showed when the signal came, [look signal had]. What the
@@ -49,7 +51,10 @@
 (defn alone? "Whether what a signal does is only told by what the place shows, and rows have nothing else." [{:keys [its-own ties]}] (and (empty? its-own) (not-any? #(= :asks (first %)) ties)))
 (defn- of-other? "Whether something that the agent `had` is what another place shows, and nothing of its own." [sense] (vector? sense))
 (defn- asked-by "By what it may differ what comes of a signal: by all senses of the agent, and by other places." [{:keys [its-own]} hads] (into (set its-own) (comp (mapcat keys) (filter of-other?)) hads))
-(defn together "The rows of a place as their costs are asked for: those that go together as one, if something is told besides what the place shows." [state rows] (if (and rows (not (alone? state))) (by-had rows) rows))
+(defn from? "Whether a signal was given somewhere else than where it did something." [signal] (and (vector? signal) (= ::from (first signal))))
+(defn several? "Whether a row tells what came of several such signals together. That is asked by what each of them does." [[_ signal]] (and (from? signal) (< 2 (count signal))))
+(defn- one-by-one "The rows without those that tell what came of several signals together." [rows] (reduce-kv (fn [m row _] (if (several? row) (dissoc m row) m)) rows rows))
+(defn together "The rows of a place as their costs are asked for: those that go together as one, if something is told besides what the place shows." [{:keys [ties] :as state} rows] (let [rows (if (empty? ties) rows (one-by-one rows))] (if (and rows (not (alone? state))) (by-had rows) rows)))
 (defn came
   "All that came of a signal while a place showed the look, whatever the agent showed."
   [rows row]
@@ -69,32 +74,6 @@
   [table]
   (reduce-kv (fn [s [look _] outs] (if (vector? look) s (into (if look (conj s look) s) (remove gone?) (keys outs)))) #{} table))
 
-(defn found-to-be
-  "The rows of a place once the look is known that was only said to be some `:other` one."
-  [rows look]
-  (let [now #(if (= :other %) look %)]
-    (reduce-kv (fn [m [at signal had] outs] (update m (row (if (vector? at) (update at 0 now) (now at)) signal had) #(merge-with + % (update-keys outs now)))) {} rows)))
-
-(defn asked-as
-  "Rows with a look for what those other places showed when a signal came, `by` which these are
-  told, that was only said to be some `:other` one."
-  [rows by look]
-  (let [now (fn [had] (reduce (fn [had by] (cond-> had (= :other (get had by)) (assoc by look))) had by))]
-    (if (every? (fn [[_ _ had]] (= had (now had))) (keys rows)) rows
-        (reduce-kv (fn [m [at signal had] outs] (update m (row at signal (now had)) #(merge-with + % outs))) {} rows))))
-
-(defn- other? "Whether that is only said to be a look that was never met, or that a place was left with one." [look] (= :other (if (map? look) (:was look) look)))
-(defn seen
-  "The rows without what was only said and never seen, that a place showed some `:other` look:
-  what signals did there then, and what led to it. If the agent left it like that it is not known
-  how, and neither is what it showed when a signal asked for that."
-  [rows]
-  (let [told (fn [[look signal had]] (row look signal (into {} (remove (comp other? val)) had)))
-        came (fn [[_ signal] outs] (if (= ::left signal) (update-keys outs #(when-not (other? %) %)) (into {} (remove (comp other? key)) outs)))]
-    (reduce-kv (fn [m [look :as row] outs]
-                 (let [outs (came row outs)] (if (or (empty? outs) (other? (if (vector? look) (first look) look))) m (update m (told row) #(merge-with + % outs)))))
-               {} rows)))
-
 (defn left "What a place shows at the end of a piece, by its rows there." [rows] (key (first (get rows [nil ::left]))))
 
 (defn reached
@@ -102,8 +81,8 @@
   :since [signal ..]}. What they did is not known until the agent comes there."
   [was signal] (update (if (map? was) was {:was was :since []}) :since conj signal))
 (defn since "The signals that came to a place since the agent left it, one after the other." [was] (when (map? was) (:since was)))
-(defn from? "Whether a signal was given somewhere else than where it did something." [signal] (and (vector? signal) (= ::from (first signal))))
-(defn coming "The row that tells what a place shows when the agent comes there, by how it was left, nil if it was not there yet." [was] (if (nil? was) [nil ::first] [(if (map? was) (:was was) was) nil]))
+(defn coming "The row that tells what a place shows when the agent comes there, by how it was left, nil if it was not there yet." [was]
+  (let [since (since was) was (if since (:was was) was)] (if (nil? was) [nil ::first] [was (when since (into [::from] (mapcat rest) since))])))
 
 (defn after
   "The rows of a place in a piece as they count if an earlier piece of the visit
@@ -112,7 +91,7 @@
   [rows was]
   (let [found (when was (get rows [nil ::first])) rows (dissoc rows [nil ::left])] (if found (plus (dissoc rows [nil ::first]) {(coming was) found} 1) rows)))
 
-(defn plain "The rows as what stands there tells them: the agent was gone, wherever it went." [rows] (update-vals rows (fn [outs] (if (some gone? (keys outs)) (reduce-kv (fn [m out n] (update m (if (gone? out) :out out) (fnil + 0) n)) {} outs) outs))))
+(defn plain "The rows as what stands there tells them: the agent was gone, wherever it went." [rows] (update-vals (one-by-one rows) (fn [outs] (if (some gone? (keys outs)) (reduce-kv (fn [m out n] (update m (if (gone? out) :out out) (fnil + 0) n)) {} outs) outs))))
 
 (defn found "What a place shows when the agent comes for the first time, mostly." [rows] (when-let [outs (get rows [nil ::first])] (key (apply max-key val outs))))
 (defn all-found "What each place shows then, {place look}." [table] (reduce-kv (fn [m at rows] (if-let [look (found rows)] (assoc m at look) m)) {} table))

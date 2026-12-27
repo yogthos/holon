@@ -31,7 +31,7 @@ properties, ablation ordering and bootstrap contrasts.
   reach alike, while the reach escape floor preserves escape reach under high
   drive when hard gates are clear.
 - **Soft q and option rollout:** `hierarchy_option_planning/option-rollout`
-  accepts optional `:inferred-belief` (map or vector over level basins) and
+  accepts optional `:inferred-belief` (a map from level basin to mass) and
   weights expected option scores across inferred basins; one-hot belief is
   bit-compatible with legacy rollout, and `efe/rollout` accepts soft
   `:state-belief` with `:state-prior`/`:state-prior-precision` from

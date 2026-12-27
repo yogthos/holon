@@ -419,11 +419,6 @@
 
 ;; --- initial feed-forward synapses (comportex uniform-ff-synapses) ----------
 
-(defn- focus-index [frac width]
-  (if (<= width (inc (* 2 frac)))
-    (quot width 2)
-    (int (+ frac (* frac (- width (* 2 frac)))))))
-
 (defn- ff-focus
   [col-topo input-topo ncols col ^long radius]
   (let [cd (dimensions col-topo)

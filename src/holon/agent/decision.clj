@@ -367,7 +367,7 @@
 (defn decide
   "Closed-loop decision step over one shared action space. Runs recursive EFE
   planning on `:action-model`, optional fast habitual actor proposal over
-  `:phi` (joint HTM/region/drive SDR), optional Bayesian arbiter selection
+  `:phi` (the features the habit goes by), optional Bayesian arbiter selection
   over `:arbiter-features`, and optional generic `:extra-proposals` slots,
   then combines real scored candidates through the log-linear policy
   posterior (`:combine` merged with EFE :uncertainty; habitual-step is

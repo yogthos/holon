@@ -457,19 +457,12 @@
     (invalid! "no relational options for current basin" {:basin basin})))
 
 (defn- belief-values [raw basins]
-  (cond
-    (map? raw)
-    (do
-      (doseq [k (keys raw)]
-        (when-not (some #(= k %) basins)
-          (invalid! "inferred-belief key is not a level basin" {:basin k})))
-      (mapv #(double (get raw % 0.0)) basins))
-    (sequential? raw)
-    (do (when-not (= (count basins) (count raw))
-          (invalid! "inferred-belief length mismatch"
-                    {:expected (count basins) :got (count raw)}))
-        (mapv double raw))
-    :else (invalid! "inferred-belief must be a map or vector" {})))
+  (when-not (map? raw)
+    (invalid! "inferred-belief must be a map by basin" {}))
+  (doseq [k (keys raw)]
+    (when-not (some #(= k %) basins)
+      (invalid! "inferred-belief key is not a level basin" {:basin k})))
+  (mapv #(double (get raw % 0.0)) basins))
 
 (defn- parsed-belief [raw pm]
   (let [basins (:basins pm)

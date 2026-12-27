@@ -1,5 +1,7 @@
 (ns holon.sweep-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.features :as features]
+            [holon.columns.sensory-regions :as regions]
             [holon.sweep :as sweep]
             [holon.telemetry :as tel]))
 
@@ -180,6 +182,22 @@
     (is (not (contains? (:snapshots (first runs)) :temporal-memory)))
     (is (contains? (:indicators (first runs)) :spatial-pooler))
     (is (not (contains? (:indicators (first runs)) :temporal-memory)))))
+
+(deftest a-run-with-several-senses-has-the-indicators-of-their-poolers
+  (let [space (features/make-space [{:id :field :width 64 :modality :sight}
+                                    {:id :level :width 10 :modality :touch}])
+        snapshot (tel/spatial-pooler-snapshot (regions/make-regions space {:columns 64 :active 8}))
+        report-of (fn [result]
+                    (let [sw (sweep/run-sweep {:configs [{:size 1}]
+                                               :run-fn (fn [_ _] (assoc result :metrics {:reward 1.0}))})]
+                      (first (sweep/sweep->report-runs
+                              sw (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                                            :seed 7 :reps 20})))))
+        run (report-of {:telemetry snapshot})]
+    (is (= #{:sight :touch} (set (keys (get-in run [:indicators :spatial-pooler :senses])))))
+    (is (= (select-keys (report-of {:snapshots {:spatial-pooler snapshot}}) [:snapshots :indicators])
+           (select-keys run [:snapshots :indicators]))
+        "as if the run had said that it is the snapshot of its spatial pooler")))
 
 (deftest sweep-diagnostics-from-episode-rows-flow-into-summary-and-report
   (let [ep-rows (mapv (fn [i]
