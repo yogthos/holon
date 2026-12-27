@@ -1,7 +1,8 @@
 (ns holon.columns.frame-topology-test
   "Where signals lead and how one frame lies in another, in frames of any kind: what
   the rules give coordinates for, and what they do not."
-  (:require [clojure.set :as set]
+  (:require [clojure.edn :as edn]
+            [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.grid-compiler :as compiler]))
@@ -231,3 +232,13 @@
       (doseq [more [nil shifted turned] :let [both (topology/then known by more)]]
         (is (every? #(= (topology/on known (topology/on known % by) more) (topology/on known % both)) all) "one after the other")
         (is (every? #(= (topology/called more (topology/called by %)) (topology/called both %)) [:a :b :c :d]))))))
+
+;; ------------------------------------------------------------------ places as codes
+
+(deftest the-code-of-a-place-is-made-of-its-name-alone
+  (let [names (concat (for [frame [0 7 130] at [0 3 12 130]] [frame at]) (for [way [[] [:a] [:a :c] [[0 1] :c]]] [0 [3 way]])) codes (map topology/cell->sdr names)]
+    (is (every? #(and (= 20 (count %)) (= % (sort (distinct %))) (every? (fn [bit] (< -1 bit 1024)) %)) codes) "always so many bits")
+    (is (= codes (map topology/cell->sdr (edn/read-string (pr-str names)))) "the same whenever it is asked, and after it was stored")
+    (is (apply distinct? codes))
+    (is (every? #(< (count %) 6) (for [[i a] (map-indexed vector codes) b (drop (inc i) codes)] (set/intersection (set a) (set b)))) "two of them share what comes by chance")
+    (is (= [27 184 190 265 280 291 400 512 571 602 660 690 698 706 722 856 896 982 992 1008] (topology/cell->sdr [0 3])) "and it is that for good, or all that was learned by it is lost")))
