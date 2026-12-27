@@ -212,7 +212,7 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`3cc19371edeab51584908bb53257e29552e11940254efa1e8589e85365bb6587`), written by
+`92bb4c4c1b48bf8c4bd425e208f3874cdeac6ba08570ff5793c0e16cfc624d54`), written by
 the command above. All numbers of this section are read from it. Mean reward /
 success rate:
 
@@ -221,22 +221,22 @@ success rate:
 | basic | 0.965 / 1.00 | 0.965 / 1.00 | 0.466 / 0.60 | 0.965 / 1.00 | 0.965 / 1.00 |
 | health_gathering | 0.990 / 1.00 | 0.990 / 1.00 | 0.964 / 1.00 | 0.990 / 1.00 | 0.990 / 1.00 |
 | defend_the_center | 0.974 / 1.00 | 0.974 / 1.00 | -0.065 / 0.60 | 0.974 / 1.00 | 0.974 / 1.00 |
-| wide_multiroom | 0.922 / 1.00 | 0.370 / 0.50 | 0.252 / 0.40 | 0.682 / 0.80 | 0.922 / 1.00 |
+| wide_multiroom | 0.930 / 1.00 | 0.930 / 1.00 | 0.252 / 0.40 | 0.930 / 1.00 | 0.702 / 0.80 |
 | multi_room_sparse | 0.486 / 0.60 | 0.486 / 0.60 | 0.002 / 0.20 | 0.486 / 0.60 | 0.486 / 0.60 |
 
 Paired-seed hierarchical minus random-exploration contrasts: basic
 `+0.499 [0.122, 0.884]`, health_gathering `+0.026 [0.022, 0.030]`,
 defend_the_center `+1.039 [0.140, 2.072]`, wide_multiroom
-`+0.670 [0.214, 1.126]`, multi_room_sparse `+0.484 [0.000, 0.968]`.
-On wide_multiroom frozen inference (`+0.552 [0.544, 0.560]`) and
-`no-habit-prior` (`+0.240 [0.020, 0.460]`) are behind the full arm. All other
-ablations get the same reward as it from every seed, `shuffled-goal` and
-`zero-Pi` too: the top-down goal does no harm in these scenarios, and no good
-either. All capacity-cap checks (`coupling-entries`, `emission-bits`,
-`outer-sweeps`) are true. Hierarchical mean step latency is 2.97-13.31 ms across
-scenarios, within the 25 ms budget, and 3.62-9.70 ms with frozen inference, on a
-machine that was busy with other work. The highest is that of basic, which runs
-first and includes the warm-up of the process.
+`+0.678 [0.226, 1.130]`, multi_room_sparse `+0.484 [0.000, 0.968]`.
+On wide_multiroom `shuffled-goal` is behind the full arm
+(`+0.228 [0.000, 0.456]`): with a wrong goal two of the ten episodes do not get
+there. All other ablations get the same reward as the full arm from every seed,
+`zero-Pi` too: the right goal does no good in these scenarios. All capacity-cap
+checks (`coupling-entries`, `emission-bits`, `outer-sweeps`) are true.
+Hierarchical mean step latency is 5.66-14.42 ms across scenarios, within the
+25 ms budget, and 6.16-11.78 ms with frozen inference, on a machine that was busy
+with other work. The highest is that of basic with the full arm, which runs first
+and includes the warm-up of the process.
 
 ### Limitations
 
