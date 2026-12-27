@@ -6,7 +6,9 @@
             [holon.agent.episodic :as episodic]
             [holon.agent.features :as features]
             [holon.agent.fill-in :as fill-in]
+            [holon.agent.working-context :as working-context]
             [holon.bench.learning :as learning]
+            [holon.columns.temporal-memory :as tm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
             [holon.store :as store]))
@@ -158,3 +160,20 @@
             [as-reminded as-alone] (map learned [reminded alone])]
         (is (not= (map believes alone) (map believes reminded)))
         (is (= #{} (set (remove #(= (as-alone %) (as-reminded %)) (keys as-reminded)))))))))
+
+(deftest what-is-recalled-teaches-the-sequence-memory-nothing
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [;; its sequence memory is told what it is after, where it is and what it recalls
+            agent (-> (bench-agent {})
+                      (update-in [:initial :htm] #(tm/sequence-memory (assoc (:params %) :apical-input-size 512)))
+                      (update :config merge {:hierarchy {:enabled? true} :consolidation {:enabled? true}}))
+            rebuild working-context/rebuild-overlay
+            after (fn [bits]
+                    (with-redefs [working-context/rebuild-overlay (comp #(update % :recall-bits bits) rebuild)]
+                      (peek (lived (assoc-in agent [:config :episodic-store] (episodic/memory-episodic-store))
+                                   world (shown-the-way world) 40))))
+            [told not-told] (map after [identity (constantly [])])
+            [learned expected] (map #(dissoc (known %) :working-context) [told not-told])]
+        (is (seq (get-in told [:working-context :recall-bits])))
+        (is (= #{} (set (remove #(= (learned %) (expected %)) (keys learned)))))))))

@@ -334,12 +334,12 @@
     model))
 
 (defn without-recall
-  "`ctx` as if nothing had been recalled: without overlays, and with action
-  models that know only what the agent has learned."
+  "`ctx` as if nothing had been recalled: without overlays and cues of episodes,
+  and with action models that know only what the agent has learned."
   [ctx]
   (reduce (fn [ctx owner]
             (if (get-in ctx [owner :action-model])
               (update-in ctx [owner :action-model] strip-context-view)
               ctx))
-          (update ctx :working-context dissoc :overlays)
+          (update ctx :working-context dissoc :overlays :recall-bits)
           [:beliefs :regions]))

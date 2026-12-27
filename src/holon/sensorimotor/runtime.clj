@@ -893,7 +893,9 @@
                 tm-state
                 {:action-sdr (when-let [av (:action-vector ctx)]
                                (sm/encode-action-sdr action-space av))
-                 :apical-input (hierarchy-runtime/efference-apical-input tm-state ctx)
+                 ;; the memory learns with this at the next look
+                 :apical-input (hierarchy-runtime/efference-apical-input
+                                tm-state (working-context/without-recall ctx))
                  :learn? (learn? ctx)}))))))
 
 ;; --- telemetry --------------------------------------------------------------
@@ -1380,7 +1382,7 @@
                               (:uncertainty selection)
                               (get-in ctx [:efe :uncertainty]) 0.0))
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
-                                  (:htm ctx) ctx)
+                                  (:htm ctx) (working-context/without-recall ctx))
                                  []))
      :surprise (double (or (:prediction-error ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
