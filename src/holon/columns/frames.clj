@@ -1063,6 +1063,17 @@
         (for [[{:keys [guesses its-own first-at] :as state} p] (map vector (map asking states) (fe/belief (map (comp - in-all) states))) [k share guess] (map vector (range) (fe/belief (map (comp - :cost) guesses)) guesses)]
           {:reading [(dec (count log)) k its-own] :weight (* (double p) (double share)) :state state :guess guess :called #(name-of state guess (first-at k) % nil)}))))
 
+(defn steps
+  "What came at some moments, as that is known now by a `:reading` of the `place-belief`, [{:moment
+  :from :shown :signal :to :shows} ..]: from which place the signal led to which, what the place
+  and the agent showed when it came, {sense look}, and what they showed then. It is called as it
+  is in the frame where it came. Those moments of which nothing is filed are left out."
+  [{:keys [log] :as state} reading moments]
+  (let [{:keys [state guess called]} (or (first (filter #(= reading (:reading %)) (readings state))) (throw (ex-info "This reading is of another moment" {:reading reading :now (dec (count log))})))
+        at (memoize #(some-> (at-moment state guess %) called)) entry #(get log %)]
+    (vec (for [moment moments :let [[signal _ shows] (entry moment) [_ _ shown] (entry (dec (long moment)))] :when (and shown shows)]
+           {:moment moment :from (at (dec (long moment))) :shown shown :signal (topology/called (peek (piece-at state guess (dec (long moment)))) signal) :to (at moment) :shows shows}))))
+
 (defn- rules-there
   "What signals do at a place by a guess, or one of them if it is named, as rules
   (`place/place-rules`). What is known by what came there tells of no other place, and that is
@@ -1099,7 +1110,7 @@
         leading (fn [{:keys [signal to] :as rule}] (cond (vector? to) (assoc rule :to (subvec to 1)) (= :step to) (assoc rule :to [id (topology/leads (rules-of state id) at signal)]) :else rule))]
     (reduce (fn [all {:keys [of] :as rule}]
               (let [seen (filter #(did? rule (if of (into #{place} (map key) (stands of)) #{place}) %) @given) {:keys [rule-id] :as rule} (called-by rule called)]
-                (update all rule-id (fn [[_ told]] [(dissoc rule :weight :of) (merge-with (fn [a b] (if (set? a) (into a b) (+ (double a) (double b)))) told {:weight (* (double weight) (double @(:weight rule))) :place-ids (into #{} (map (comp peek called :place)) seen) :provenance (into #{} (map :moment) seen)})]))))
+                (update all rule-id (fn [[_ told]] [(dissoc rule :weight :of) (merge-with (fn [a b] (if (set? a) (into a b) (+ (double a) (double b)))) told {:weight (* (double weight) (double @(:weight rule))) :place-refs (into #{} (map (comp called :place)) seen) :provenance (into #{} (map :moment) seen)})]))))
             {} (map leading (filter some? (rules-there state guess place))))))
 
 (defn- rules-at
@@ -1120,7 +1131,7 @@
   all places where the same stands, those as well where the signal never came.
 
   Nobody knows for sure where the agent was when, and which of its senses tell of itself. So each
-  of the `:readings` has rules of its own, {reading {:weight :place-ids :provenance}}, the readings
+  of the `:readings` has rules of its own, {reading {:weight :place-refs :provenance}}, the readings
   being those of the `place-belief`: at which places it was seen, and at which moments. The
   `:weight` is how much of all that may come the rule tells of, if its guard holds: by a reading,
   and by all of them together. No two rules tell of the same part of that, so those whose guards
