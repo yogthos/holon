@@ -1279,7 +1279,9 @@
 
 (defn attach-episodic-store
   "Attach a host-owned episodic store to a restored runtime. Snapshot config
-  intentionally excludes store handles; callers explicitly provide them here."
+  intentionally excludes store handles; callers explicitly provide them here.
+  Episodes that were written under another outcome schema are refused when they
+  are recalled."
   [runtime episodic-store]
   (-> runtime
       (assoc-in [::config :config :episodic-store] episodic-store)

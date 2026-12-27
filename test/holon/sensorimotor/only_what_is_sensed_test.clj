@@ -177,3 +177,21 @@
             [learned expected] (map #(dissoc (known %) :working-context) [told not-told])]
         (is (seq (get-in told [:working-context :recall-bits])))
         (is (= #{} (set (remove #(= (learned %) (expected %)) (keys learned)))))))))
+
+(deftest episodes-of-another-outcome-schema-are-refused
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [agent (bench-agent {})
+            written (episodic/memory-episodic-store)
+            living-with (fn [episodes]
+                          (let [store (episodic/memory-episodic-store)]
+                            (store/append-episodes! store episodes)
+                            (lived (assoc-in agent [:config :episodic-store] store) world (shown-the-way world) 20)))
+            _ (lived (assoc-in agent [:config :episodic-store] written) world (shown-the-way world) 40)
+            episodes (map #(dissoc % :ep-id) (store/query-episodes written {}))]
+        ;; written by one that has one more need
+        (is (some #(seq (get-in % [:working-context :overlays :outcomes]))
+                  (living-with (map #(assoc-in % [:outcome :need/warmth] 1) episodes))))
+        ;; and by one that tells more ways apart in which a need changes
+        (is (thrown-with-msg? Exception #"another outcome schema"
+                              (living-with (map #(assoc-in % [:outcome :need/energy] 3) episodes))))))))

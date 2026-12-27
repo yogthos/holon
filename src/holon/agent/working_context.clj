@@ -235,6 +235,17 @@
           (mapv #(+ (double (get pooled % 0.0)) (* unmapped (double (get instead % 0.0))))
                 state-ids))))))
 
+(defn- check-recalled
+  "The `recalled` counts of outcomes, for a model that has `n` of them. One that
+  it does not have was written under another schema. There the others mean
+  something else too, so nothing that is recalled can be told then."
+  [recalled n where]
+  (when-let [unknown (seq (remove #(and (integer? %) (< -1 (long %) (long n)))
+                                  (keys recalled)))]
+    (throw (ex-info "recalled episodes were written under another outcome schema"
+                    (assoc where :outcomes n :recalled (vec unknown)))))
+  recalled)
+
 (defn- outcome-view-row [model state-ids state action context]
   (let [S (long (:states model))
         O (long (:outcomes model))
@@ -245,7 +256,8 @@
                        (range O)))
         param (when base
                 (zipmap (range O) (belief/outcome-probs model action sidx)))
-        ep (get-in context [:overlays :outcomes [state action]])]
+        ep (check-recalled (get-in context [:overlays :outcomes [state action]])
+                           O {:state state :action action})]
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
@@ -279,8 +291,10 @@
         param (when base
                 (zipmap (range K)
                         (get (belief/outcome-probs model action sidx) modality)))
-        ep (modality-ep-probs
-            (get-in context [:overlays :outcomes [state action]] {}) modality)]
+        ep (check-recalled
+            (modality-ep-probs
+             (get-in context [:overlays :outcomes [state action]] {}) modality)
+            K {:state state :action action :modality modality})]
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 param-counts)
             pooled (hydrate-distribution
