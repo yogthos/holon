@@ -11,6 +11,7 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.inference :as inf]
+            [holon.agent.inference-control :as ctrl]
             [holon.agent.inference-model :as inf-model]
             [holon.agent.inference-perception :as ip]
             [holon.agent.semimarkov :as semimarkov]
@@ -960,6 +961,17 @@
       (is (= {0 1.0} (:root-costs forwarded)))
       (is (= (:action-durations opts) (:root-action-durations forwarded)))
       (is (not (contains? forwarded :action-durations))))))
+
+(deftest what-is-recalled-of-a-place-without-a-state-is-no-way-to-the-goal
+  (doseq [[domain [here there lost gone]] {"rooms" [:kitchen :pantry :cellar :attic] "algebra" [6 3 12 24]}]
+    (testing domain
+      (let [nothing-known (belief/make-action-model {:actions 2 :states 2 :outcomes 2 :prior 0.5 :forget 1.0})
+            rows #(hcontrol/transition-rows-with-context
+                   nothing-known [here there] {:working-context {:overlays {:transitions {[here 1] %}}}})
+            some-of-it (rows {lost 2.0 gone 1.0 there 1.0})]
+        (is (= {0 {1 0.25 :unmapped 0.75} 1 {1 1.0}} some-of-it))
+        (is (= {0 {:unmapped 1.0} 1 {1 1.0}} (rows {lost 4.0})) "it was not recalled that it stays")
+        (is (= {0 0.125 1 1.0} (ctrl/diffuse-subgoal {1 1.0} some-of-it {:steps 3 :decay 0.5})))))))
 
 (defn- on-the-way-out
   "What is inferred in :d after :c with this working context. The agent is in

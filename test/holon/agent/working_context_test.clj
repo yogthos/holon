@@ -1,5 +1,7 @@
 (ns holon.agent.working-context-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.efe :as efe]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.working-context :as wc]
             [holon.region.belief :as belief]))
 
@@ -138,6 +140,30 @@
       (is (not (contains? stripped :context-transition-probs)))
       (is (not (contains? stripped :context-outcome-probs))))))
 
+
+(deftest what-is-recalled-of-a-place-without-a-state-is-not-lost
+  ;; It has seen that the first action leads from `here` to the food `there`. It recalls that
+  ;; the second one led to `lost` and `gone`, and that it got nothing. It has no state for them
+  (doseq [[domain [here there lost gone]] {"rooms" [:kitchen :pantry :cellar :attic] "algebra" [6 3 12 24]}
+          [unused some-of-it all-of-it] [[[:slot-2 :slot-3] [0.0 0.25 0.375 0.375] [0.0 0.0 0.5 0.5]]
+                                         ;; then what it knows itself has to do
+                                         [[] [0.375 0.625] [0.5 0.5]]]]
+    (testing (str domain " with " (count unused) " states not used yet")
+      (let [ids (into [here there] unused)
+            saw (fn [model [state action next-state outcome]]
+                  (belief/update-action-model model {:action action :state state :next-state next-state :outcome outcome}))
+            known (reduce saw (belief/make-action-model {:actions 2 :states (count ids) :outcomes 2 :prior 0.5 :forget 1.0
+                                                         :active-state-indices [0 1]})
+                          (take 18 (cycle [[0 0 1 0] [1 0 1 1] [1 1 0 0]])))
+            reminded #(wc/contextual-action-model known ids {:overlays {:transitions {[here 1] %} :outcomes {[here 1] {0 4.0}}}})
+            only-lost (reminded {lost 4.0})
+            in-doubt (wc/contextual-action-model known ids {:weight-scale 0.5 :overlays {:transitions {[here 0] {lost 2.0 there 1.0}}}})]
+        (is (= some-of-it (belief/transition-probs (reminded {lost 2.0 gone 1.0 there 1.0}) 1 0)))
+        (is (= all-of-it (belief/transition-probs only-lost 1 0)))
+        (is (= 1.0 (/ (Math/round (* 1.0e9 (reduce + (belief/transition-probs in-doubt 0 0)))) 1.0e9)))
+        (is (= 0 (:chosen (efe/select-action only-lost (merge efe-math/no-parameter-learning
+                                                              {:state 0 :horizon 4 :preferences [0.0 2.0] :costs 1.0}))))
+            "it goes to the food, and does not take it that nothing costs anything elsewhere")))))
 
 (deftest blend-weights-persist-and-scale-context-influence
   (let [entries [(entry "a" :s 1 [0])]

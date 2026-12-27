@@ -189,7 +189,8 @@
 
 (defn transition-rows-with-context
   "Normalized empirical transition rows with count-safe context pooling, as far
-  as the context is trusted. A state that nothing is known of leads to itself."
+  as the context is trusted. A state that nothing is known of leads to itself.
+  What was recalled of places that have no state leads to `:unmapped`."
   [am state-ids ctx]
   (let [actions (long (or (:actions am) 1))
         index (hmodel/index-map state-ids)]
@@ -211,13 +212,10 @@
                       episodic (episodic-transition-evidence ctx state)
                       pooled (wc/hydrate-distribution
                               (merge evidence episodic
-                                     {:weight-scale (wc/trust (:working-context ctx))}))
-                      row (into {}
-                                (keep (fn [[next-state p]]
-                                        (when-let [j (get index next-state)]
-                                          [j (double p)])))
-                                pooled)]]
-            [i (if (seq row) row {i 1.0})]))))
+                                     {:weight-scale (wc/trust (:working-context ctx))}))]]
+            [i (reduce-kv (fn [row next-state p]
+                            (update row (get index next-state :unmapped) (fnil + 0.0) p))
+                          {} pooled)]))))
 
 (defn- risk-penalty [risk]
   (let [observations (max 1.0 (double (:observations risk 0.0)))]

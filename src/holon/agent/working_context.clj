@@ -209,7 +209,11 @@
     gain))
 
 
-(defn- transition-view-row [model state-ids state action context]
+(defn- transition-view-row
+  "Where `action` leads from `state`, as learned and recalled together. What was
+  recalled of a place that has no state goes to the states not used yet, as all
+  that is not known. Is there none, what was learned has to do instead."
+  [model state-ids state action context]
   (let [S (long (:states model))
         sidx (get (zipmap state-ids (range)) state)
         base (when sidx (* (+ (* (long action) S) (long sidx)) S))
@@ -222,9 +226,14 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})
+            unmapped (reduce + 0.0 (vals (apply dissoc pooled state-ids)))
+            used (set (or (:active-state-indices model) (range S)))
+            unused (keep-indexed (fn [i id] (when-not (used i) id)) state-ids)
+            instead (if (seq unused) (zipmap unused (repeat (/ 1.0 (count unused)))) param)]
         (when (seq pooled)
-          (mapv #(double (get pooled % 0.0)) state-ids))))))
+          (mapv #(+ (double (get pooled % 0.0)) (* unmapped (double (get instead % 0.0))))
+                state-ids))))))
 
 (defn- outcome-view-row [model state-ids state action context]
   (let [S (long (:states model))
