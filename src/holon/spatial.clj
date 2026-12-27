@@ -906,16 +906,6 @@
     (bmu-scan-native proto f off m d)
     (bmu-scan-interpreted proto f off m d)))
 
-(defn- matvec ^doubles [^doubles m ^long d ^doubles v]
-  (let [out (double-array d)]
-    (dotimes [i d]
-      (let [s (loop [j 0 acc 0.0]
-                (if (< j d)
-                  (recur (inc j) (+ acc (* (aget m (+ (* i d) j)) (aget v j))))
-                  acc))]
-        (aset out i s)))
-    out))
-
 (defn- norm-row-matvec ^doubles [rows n ^doubles v]
   (let [out (double-array n)]
     (dotimes [i n]

@@ -314,47 +314,6 @@
       (throw (ex-info "feature at an unknown cell address"
                       {:id id :addr addr :L (:L tbl)}))))
 
-(defn- adjacent-or-same?
-  [tbl cur-cell raw-cell]
-  (if (= (long cur-cell) (long raw-cell))
-    true
-    (let [cidx (:cell-index tbl)
-          ci (get cidx (long cur-cell))
-          ri (get cidx (long raw-cell))]
-      (if (or (nil? ci) (nil? ri))
-        false
-        (let [^ints nbrs (get (:neighbors tbl) (long ci))
-              m (alength nbrs)]
-          (loop [k 0]
-            (if (< k m)
-              (if (= (long (aget nbrs k)) (long ri))
-                true
-                (recur (inc k)))
-              false)))))))
-
-(defn- hop-within? [tbl cur-cell raw-cell margin]
-  (cond
-    (= (long cur-cell) (long raw-cell)) true
-    (<= (long margin) 1) (adjacent-or-same? tbl cur-cell raw-cell)
-    :else
-    (let [cells ^longs (:cells tbl)
-          cidx (:cell-index tbl)
-          cur (long (get cidx (long cur-cell)))
-          goal (long (get cidx (long raw-cell)))]
-      (loop [frontier [cur] visited #{cur} d 0]
-        (if (or (>= d (long margin)) (empty? frontier))
-          false
-          (let [nxt (vec (distinct
-                          (for [idx frontier
-                                :let [^ints na (get (:neighbors tbl) (long idx))]
-                                k (range (alength na))
-                                :let [nb (long (aget na k))]
-                                :when (not (contains? visited nb))]
-                            nb)))]
-            (if (some #(= (long %) goal) nxt)
-              true
-              (recur nxt (into visited nxt) (inc d)))))))))
-
 (def ^:private assign-geometry-cache (atom {}))
 (def ^:private assign-thread-scratch (ThreadLocal.))
 
@@ -634,8 +593,6 @@
     (aset p (+ o 1) (double (nth v 1)))
     (aset p (+ o 2) (double (nth v 2)))))
 
-(defn- tracked-slot-count [state] (long (:n state)))
-
 (defn tracked-ids
   "Tracked feature ids sorted by pr-str."
   [state]
@@ -730,9 +687,6 @@
 
 (defn- normalize-exclude-pairs [pairs]
   (set (map (fn [[a b]] (canonical-pair a b)) (or pairs []))))
-
-(defn- exclude-pair-set [pairs]
-  (normalize-exclude-pairs pairs))
 
 (defn- skip-pair? [{:keys [rel groups roots]} id-a id-b]
   (or (contains? (get rel id-a #{}) id-b)
