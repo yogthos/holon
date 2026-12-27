@@ -104,7 +104,9 @@ other users.
 ## Remove
 
 A file goes once nobody is left for it in `legacy-dependents`. The tasks are
-those of the frame-core cleanup plan.
+those of the frame-core cleanup plan. By `fixplan.md`, which came after it,
+`sensorimotor.runtime` is not moved off the old core. It stays as the old side of
+the comparison, and goes in Phase 6 with all that it alone still uses.
 
 | File | Lines | Who has to move first | Goes with |
 |---|---|---|---|
@@ -138,8 +140,12 @@ With the files go their entries in `THIRD_PARTY_NOTICES.md` (Task 14).
 
 What stays and has to be moved to the new core:
 
-- `sensorimotor.runtime` and its tests, step by step as in
-  `docs/superpowers/specs/2026-12-27-runtime-on-places-map.md` (Task 10).
+- the tests of `sensorimotor.runtime`: what they ask is asked of
+  `sensorimotor.frame-runtime`, which takes its place, or goes with what it is
+  about. The design of that is in
+  `docs/superpowers/specs/2026-12-27-runtime-on-places-map.md`.
+- of `agent.grounding`, `encode-observation-outcome` and
+  `preferences-from-needs`, which the benches go on using.
 - `test/holon/sensorimotor/cutover_transitions.clj`, `cutover_folding.clj`,
   `cutover_goals.clj`, `cutover_places.clj` and
   `test/holon/agent/cutover_planning.clj`: the cases stay, their paths through
