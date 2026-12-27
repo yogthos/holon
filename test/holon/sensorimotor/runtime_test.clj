@@ -1140,7 +1140,7 @@
     (is (nil? (:habitual without)) "no habit is made up")
     (is (nil? (:habitual-pending without)))))
 
-(deftest an-action-without-a-number-leaves-only-the-habit-as-it-was
+(deftest all-that-learns-learns-the-same-from-an-action-given-per-group
   (doseq [learners [[:credit :curiosity :attention] (keys beside-the-habit)]
           action [[0 1] {:act 0 :gaze 1}]
           :let [start #(rt/make-runtime (two-groups-opts learners (repeat %)))
@@ -1152,8 +1152,35 @@
       (is (= learned (get (learned-beside-the-habit after) k))
           (str k " learns the same from " action)))
     (is (not= (:habitual (start {})) (:habitual numbered)))
-    (is (= (:habitual (start {})) (:habitual after)))
-    (is (nil? (:habitual-pending after)))))
+    (is (= (:habitual numbered) (:habitual after)))
+    (is (= (:habitual-pending numbered) (:habitual-pending after)))))
+
+(deftest an-action-given-per-group-is-the-joint-action-of-its-number
+  (let [;; the agent after some steps, and which actions its world was told of
+        run (fn [opts action]
+              (let [told (atom [])
+                    by-its-parts (fn [step]
+                                   (fn [env {:keys [action-vector] :as given}]
+                                     (swap! told conj (:action given))
+                                     (step env (assoc given :action (peek action-vector)))))
+                    r (-> opts
+                          (assoc :action-space
+                                 (sm/action-space [{:id :act :actions 2} {:id :gaze :actions 2}]
+                                                  {:bits-per-action 6})
+                                 :collaborators {:decision (constantly (assoc action :phi [0 1 2]))})
+                          (update-in [:env :step] by-its-parts)
+                          rt/make-runtime
+                          (rt/advance 3))]
+                [@told (dissoc (runtime-key r) :telemetry)]))]
+    (doseq [[label opts] {"plain" (synthetic-opts), "grounded" (integration-opts)}
+            :let [[told :as by-number] (run opts {:action 1 :action-vector [0 1]})]]
+      (is (= [1 1 1] told))
+      (doseq [action [[0 1] {:act 0 :gaze 1}]]
+        (is (= by-number (run opts {:action action})) (str label " " action)))))
+  (let [space (sm/action-space (map #(hash-map :id %1 :actions %2) [:act :gaze :grip] [2 3 2])
+                               {:bits-per-action 1})]
+    (is (= (range 12)
+           (map #(@#'rt/joint-action-number space (sm/decode-joint-action space %)) (range 12))))))
 
 (deftest what-an-action-was-worth-is-learned-whatever-is-done-next
   (let [run (fn [& actions]
@@ -1162,10 +1189,8 @@
                   (rt/advance (count actions))
                   :habitual))]
     (is (= [1] (keys (:weights (run 1 1)))))
-    (is (= (:weights (run 1 1)) (:weights (run 1 [0 1]))))
-    (is (= (:weights (run 1 1)) (:weights (run 1 [0 1] 1)))
-        "what an action without a number was worth is not known")
-    (is (empty? (:traces (run 1 [0 1]))) "nothing later is credited past it")))
+    (is (= (run 1 1) (run 1 [0 1])))
+    (is (= (run 1 1 1) (run 1 [0 1] 1)) "one that is given per group as well")))
 
 (deftest what-a-need-gained-is-learned-from-with-or-without-credit
   (let [learned-from (comp :reward :habitual-pending)]
