@@ -25,13 +25,16 @@
 (def ^:private tray (of-size [3 2] :tray))
 (def ^:private hall (of-size [7 5] :hall))
 (def ^:private stripes "Every other column is the same." (into {} (for [x (range 4) y (range 2)] [[x y] [:stripe (mod x 2) y]])))
+(def ^:private plain "Looks the same all over." (into {} (for [x (range 3)] [[x 0] [:plain]])))
 (def ^:private dots "The same look at six places." (into {[0 0] [:corner]} (for [x (range 1 4) y (range 2)] [[x y] [:dot]])))
 
 (def ^:private worlds
   "What the agent was in, and which others lie in the last of them where, {name [frames {other #{place}}]}.
-  The stripes go on as they are, so the ones at the edges may be of one that is half out of sight."
+  The stripes go on as they are, so the ones at the edges may be of one that is half out of sight. What
+  looks the same all over may lie in more ways on one another than are gone through for a price, which is told."
   {"one in one in one" [{:handle handle :door door :whole (put (of-size [6 5] :wall) door [2 1])} {:door #{[2 1]} :handle #{[3 2]}}]
    "one half on another" [{:table table :tray tray :whole (-> hall (put table [1 1]) (put tray [3 2]))} {:table #{[1 1]} :tray #{[3 2]}}]
+   "one that looks the same all over" [{:plain plain :whole (put hall plain [2 2])} {:plain #{[2 2]}}]
    "two alike side by side" [{:table table :whole (-> hall (put table [0 1]) (put table [4 1]))} {:table #{[0 1] [4 1]}}]
    "the same twice, alike where both lie" [{:stripes stripes :whole (-> hall (put stripes [0 1]) (put stripes [2 1]))} {:stripes #{[0 1] [2 1] [-2 1] [4 1]}}]
    "the same twice, one on the other" [{:table table :whole (-> hall (put table [1 0]) (put table [2 1]))} {:table #{[1 0] [2 1]}}]})
@@ -75,7 +78,7 @@
       (let [{:keys [state ids] :as agent} (known moves shows 100 stand) id (ids :whole) looks (shown agent :whole) these (may-lie state id looks) places (sort (keys looks))]
         (is (<= 2 (count these) 5))
         (doseq [n [(count places) 20 7 1] :let [now (take-last n places)]]
-          (is (near? (all-sets/saved these now) (saves state id (apply dissoc looks now) (select-keys looks now)) 0.002) (str n " of " (count places) " places after the others")))))))
+          (is (near? (all-sets/saved these now) (saves state id (apply dissoc looks now) (select-keys looks now)) (if (= plain (:plain shows)) 0.02 0.002)) (str n " of " (count places) " places after the others")))))))
 
 (deftest each-is-told-with-its-own-likelihood
   (doseq [[domain moves] domains [what [shows lie]] worlds]
