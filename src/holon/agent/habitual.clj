@@ -253,13 +253,17 @@
                   (when (seq row') [a row']))))
         traces))
 
-(defn- next-trace-value [old {:keys [mode max]}]
-  (let [nv (if (= mode :replace) 1.0 (+ (double old) 1.0))]
-    (if (some? max) (min (double max) nv) nv)))
+(defn- next-trace-value [old {:keys [mode max share]}]
+  (let [nv (if (= mode :replace) share (+ (double old) (double share)))]
+    (if (some? max) (min (* (double max) (double share)) nv) nv)))
 
-(defn- add-sparse-active-traces [traces phi selected settings]
+(defn- add-sparse-active-traces
+  "Every set of features enters with a trace of one in all, however many there
+  are, so that an error found later moves its value by the same part."
+  [traces phi selected settings]
   (let [active (q/distinct-features phi)
-        m (alength active)]
+        m (alength active)
+        settings (assoc settings :share (/ 1.0 (max 1.0 (double m))))]
     (loop [tr traces i 0]
       (if (< i m)
         (let [f (long (aget active i))
@@ -372,8 +376,6 @@
                              {:error :invalid-habitual :reward reward})))
          gamma (double (:gamma habitual))
          eta (* (double (:eta habitual)) (double (get opts :eta-scale 1.0)))
-         norm (max 1.0 (double (count phi)))
-         eta-eff (if (== norm 1.0) eta (/ eta norm))
          t (inc (long (:step habitual)))
          weights (sparse-map (:weights habitual) "weight")
          traces-in (sparse-map (:traces habitual) "trace")
@@ -393,7 +395,7 @@
                               (select-keys opts [:trace-update-mode :trace-max])))
          with-active (add-sparse-active-traces
                       base-traces phi selected {:mode tmode :max tmax})
-         step (* eta-eff td)
+         step (* eta td)
          weights' (apply-sparse-weight-delta weights with-active step)
          traces' (if done? {} (cap-and-prune-traces with-active cap prune n))]
      (-> habitual

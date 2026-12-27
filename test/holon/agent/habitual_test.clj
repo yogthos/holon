@@ -339,6 +339,37 @@
     (is (= learned (habitual/restore (habitual/snapshot learned))))))
 
 
+(deftest what-is-learned-does-not-depend-on-how-many-features-a-place-has
+  (let [values (fn [from to]
+                 (let [here (vec (range from)) there (vec (range 1000 (+ 1000 to)))
+                       walk (fn [m]
+                              (-> m
+                                  (habitual/learn here 0 0.0 there false)
+                                  (habitual/learn there 0 0.4 [] true)))]
+                   (for [m (take 60 (rest (iterate walk (habitual/make-habitual
+                                                         {:actions 2 :n-inputs 2000 :eta 0.2}))))
+                         place [here there]]
+                     (first (habitual/action-values m place)))))
+        near? (fn [xs ys] (every? #(< (Math/abs (double %)) 1.0e-9) (map - xs ys)))]
+    (is (near? (values 45 45) (values 325 45)) "a place of many features before one of few")
+    (is (near? (values 45 45) (values 45 325)) "and the other way round")
+    (is (every? #(<= 0.0 % 0.4) (values 325 45)) "nothing is worth more than what is gained")))
+
+(deftest what-gains-nothing-is-not-valued-more-and-more
+  ;; the cells of a place are all active if it comes as a surprise, and one in
+  ;; each column if it was predicted
+  (let [surprise (vec (range 320)) predicted (vec (range 0 320 8))
+        round (fn [m]
+                (-> m
+                    (habitual/learn surprise 0 0.0 predicted false)
+                    (habitual/learn predicted 1 0.0 surprise false)))
+        start (habitual/learn (habitual/make-habitual {:actions 2 :n-inputs 320 :eta 0.2})
+                              surprise 0 0.4 [] true)
+        values (fn [m] (mapcat #(habitual/action-values m %) [surprise predicted]))
+        most (apply max (values start))]
+    (doseq [[n m] (map-indexed vector (take 40 (iterate round start)))]
+      (is (every? #(<= (Math/abs (double %)) (+ most 1.0e-9)) (values m)) (str "round " n)))))
+
 (deftest habitual-trace-cut-modes-preserve-or-soften-off-policy-traces
   (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 1.0
                                       :lambda 1.0 :eta 1.0})
