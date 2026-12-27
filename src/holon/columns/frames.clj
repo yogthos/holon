@@ -1110,7 +1110,7 @@
         leading (fn [{:keys [signal to] :as rule}] (cond (vector? to) (assoc rule :to (subvec to 1)) (= :step to) (assoc rule :to [id (topology/leads (rules-of state id) at signal)]) :else rule))]
     (reduce (fn [all {:keys [of] :as rule}]
               (let [seen (filter #(did? rule (if of (into #{place} (map key) (stands of)) #{place}) %) @given) {:keys [rule-id] :as rule} (called-by rule called)]
-                (update all rule-id (fn [[_ told]] [(dissoc rule :weight :of) (merge-with (fn [a b] (if (set? a) (into a b) (+ (double a) (double b)))) told {:weight (* (double weight) (double @(:weight rule))) :place-ids (into #{} (map (comp peek called :place)) seen) :provenance (into #{} (map :moment) seen)})]))))
+                (update all rule-id (fn [[_ told]] [(dissoc rule :weight :of) (merge-with (fn [a b] (if (set? a) (into a b) (+ (double a) (double b)))) told {:weight (* (double weight) (double @(:weight rule))) :place-refs (into #{} (map (comp called :place)) seen) :provenance (into #{} (map :moment) seen)})]))))
             {} (map leading (filter some? (rules-there state guess place))))))
 
 (defn- rules-at
@@ -1131,7 +1131,7 @@
   all places where the same stands, those as well where the signal never came.
 
   Nobody knows for sure where the agent was when, and which of its senses tell of itself. So each
-  of the `:readings` has rules of its own, {reading {:weight :place-ids :provenance}}, the readings
+  of the `:readings` has rules of its own, {reading {:weight :place-refs :provenance}}, the readings
   being those of the `place-belief`: at which places it was seen, and at which moments. The
   `:weight` is how much of all that may come the rule tells of, if its guard holds: by a reading,
   and by all of them together. No two rules tell of the same part of that, so those whose guards

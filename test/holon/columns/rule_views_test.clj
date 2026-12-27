@@ -95,6 +95,19 @@
           (is (every? #(not= (look-of state (look {:at other :on #{other}})) (to-look %)) own) "what only the other one does is not told of it")
           (is (= (into #{} (comp (filter :place) (map :reading)) (frames/place-belief state)) (into #{} (mapcat (comp keys :readings)) own)) "wherever the agent is"))))))
 
+(deftest a-place-is-told-with-the-frame-it-is-in
+  ;; where it has been for two steps only is in the frame where it began by one reading, and in one of its own by another
+  (doseq [[name {:keys [alike change moves] [from] :alike :as world}] worlds [signal by] moves :let [w {:at from :on #{}} to ((:leads world) w signal)] :when (not= w to)]
+    (testing (str name " " signal)
+      (let [walk (reduce (fn [walk signal] (conj walk [signal ((:leads world) (second (peek walk)) signal)])) [[nil to]] [(some (fn [[back at]] (when (= w ((:leads world) to back)) back)) moves) change change])
+            state (lived world (knowing world) walk) belief (filter :place (frames/place-belief state)) rules (filter #(= change (:signal %)) (frames/feature-rules state 1))]
+        (is (= #{[0 1] [1 1]} (into #{} (comp (map :place) (filter #(= 1 (peek %)))) belief)) "the same moment names a place in two frames")
+        (is (seq rules))
+        (doseq [{:keys [readings]} rules [reading {:keys [place-refs provenance]}] readings]
+          (is (seq provenance))
+          (is (= (into #{} (map :from) (frames/steps state reading provenance)) place-refs) "it was seen where that reading has it"))
+        (is (= #{[0 1] [1 1]} (into #{} (comp (mapcat (comp vals :readings)) (mapcat :place-refs) (filter #(= 1 (peek %)))) rules)) "and the rules tell of both")))))
+
 (deftest what-is-the-agents-own-may-be-read-both-ways
   ;; after two steps nothing tells whether the signal changed the place or the agent
   (doseq [[name {:keys [change alike look leads]}] worlds]

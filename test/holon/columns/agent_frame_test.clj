@@ -174,7 +174,7 @@
           (is (< 0.9 (:weight told)))
           (is (= #{(look from)} (get-in told [:guard :agent :q])) "for who has this")
           (is (= (into #{} (map :reading) readings) (set (keys (:readings told)))) "whatever else is not sure")
-          (is (= [(given from) #{(peek ref)}] ((juxt :provenance :place-ids) (get-in told [:readings sure]))) "each time that it was done, and no other"))
+          (is (= [(given from) #{ref}] ((juxt :provenance :place-refs) (get-in told [:readings sure]))) "each time that it was done, and no other"))
         (is (every? #(= :feature (:kind %)) rules))
         (is (= (count rules) (count (set (map :rule-id rules)))) "each has a name of its own")
         (is (not-any? #(some #{signal} (concat (:left %) (:right %))) (mapcat topology/rules-of (vals (frames/rulesets state)))) "that it undoes itself is no way that leads back")))))
