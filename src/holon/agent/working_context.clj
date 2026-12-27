@@ -328,51 +328,54 @@
 
 ;; ------------------------------------------------- for the steps ahead in thought
 
-(defn- place-name?
-  "Whether it is formed as `frames/place-ref` calls places: [frame place], each by a
-  moment, a place where the agent never was by a moment and the way from there."
-  [name]
-  (and (vector? name) (= 2 (count name))
-       (let [[frame place] name
-             [moment way] (if (vector? place) place [place []])]
-         (and (integer? frame) (integer? moment) (vector? way)))))
-
-(defn- known? "Whether it was told and is known." [told]
-  (and (some? told) (not= :unknown told)))
+(defn- known? "Whether what an episode tells is known now." [told]
+  (not= :unknown told))
 
 (defn- as-looks
   "What all senses told, {:shows {sense sensed} :agent {sense sensed}}, as the looks that
-  `state` knows, {sense look}. `:unknown` if a sense is missing or told what is none of
-  them, nil if nothing was told."
+  `state` knows, {sense look}. Nil if a sense is missing or told what is none of them."
   [{:keys [senses]} {:keys [shows agent]}]
-  (when-let [told (seq (merge shows agent))]
-    (let [found (into {} (for [[sense sensed] told]
-                           [sense (if-let [known (senses sense)]
-                                    (looks/recognize known sensed)
-                                    :new)]))]
-      (if (and (= (count found) (count senses)) (not-any? #{:new} (vals found)))
-        found
-        :unknown))))
+  (let [found (into {} (for [[sense sensed] (merge shows agent)]
+                         [sense (if-let [known (senses sense)]
+                                  (looks/recognize known sensed)
+                                  :new)]))]
+    (when (and (= (count found) (count senses)) (not-any? #{:new} (vals found)))
+      found)))
 
 (defn- as-known
-  "What an episode tells, by what `state` knows now: that `signal` led `:from` a place `:to`
-  one, and which looks were sensed `:before` and `:after` it. What is not known any more is
-  `:unknown`, what was not told is nil. The :moment of the step tells the places. The names
-  that they got then go by what was believed then, so they count only without a moment.
-  Nothing else reads what was stored."
-  [{:keys [moments] :as state} {:keys [ep-id state-id action-or-option payload] :as entry}]
-  (let [{:keys [moment before]} payload
-        next-id (next-state entry)
-        place (fn [name moment]
-                (cond moment (or (frames/place-ref state moment) :unknown)
-                      (place-name? name) (or (frames/place-ref state name) :unknown)
-                      (some? name) :unknown))
-        from (place state-id (when moment (dec (long moment))))
-        to (place next-id moment)]
-    {:ep-id ep-id :weight (weight entry) :signal action-or-option
-     :from from :to to :names [[state-id from] [next-id to]]
-     :before (as-looks state before) :after (as-looks state payload)
-     :this-visit? (boolean (and moment (known? to) (<= (count moments) (long moment))))}))
+  "What each of some episodes tells, by what `state` knows now: that a `:signal` led `:from` a
+  place `:to` one, and which looks were sensed `:before` and `:after` it. What a place or a
+  signal was called then went by what was believed then. So the :moment of the step tells what
+  they are now, by the likeliest reading of all that was lived (`frames/steps`). If its raw
+  entry is gone, the row tells what was sensed, but nothing tells what the signal is called.
+  What is not known is `:unknown`. Nothing else reads what was stored."
+  [{:keys [moments] :as state} entries]
+  (let [moment-of (fn [{:keys [level payload]}]
+                    ;; what took more than one step is not told by one
+                    (when (zero? (long (or level 0))) (:moment payload)))
+        readings (filter :reading (frames/place-belief state))
+        steps (when (seq readings)
+                (frames/steps state (:reading (apply max-key :weight readings))
+                              (keep moment-of entries)))
+        steps (into {} (map (juxt :moment identity)) steps)]
+    (for [{:keys [ep-id action-or-option payload] :as entry} entries
+          :let [moment (moment-of entry)
+                step (steps moment)
+                sensed-at (fn [moment sensed]
+                            (when-let [place (frames/place-ref state moment)]
+                              [place (as-looks state sensed)]))
+                told (cond (nil? moment) nil
+                           (nil? step)
+                           (let [[from shown] (sensed-at (dec (long moment)) (:before payload))
+                                 [to shows] (sensed-at moment payload)]
+                             {:from from :shown shown :to to :shows shows})
+                           ;; else the row is not of that step, or that is not known
+                           (and (:from step) (= (:given step) action-or-option)) step)
+                [signal from to before after] (map #(or (get told %) :unknown)
+                                                   [:signal :from :to :shown :shows])]]
+      {:ep-id ep-id :weight (weight entry) :signal signal :from from :to to
+       :before before :after after
+       :this-visit? (and (known? to) (<= (count moments) (long moment)))})))
 
 (defn- sensed-last
   "What all senses told last at each place, and of the `:agent`, {place [looks #{ep-id}]}.
@@ -380,13 +383,8 @@
   [rows]
   (into {} (for [{:keys [from before to after ep-id]} rows
                  [what looks] [[from before] [:agent before] [to after] [:agent after]]
-                 :when (and (known? what) looks)]
+                 :when (known? what)]
              [what [looks #{ep-id}]])))
-
-(defn- unknown-places "The names that are not known any more, {name #{ep-id}}." [rows]
-  (reduce (fn [unknown [name id]] (update unknown name (fnil conj #{}) id)) {}
-          (for [{:keys [names ep-id]} rows [name place] names :when (= :unknown place)]
-            [name ep-id])))
 
 (defn hydrate-generative
   "What the episodes of a working context tell for the steps ahead in thought, by the
@@ -397,37 +395,36 @@
   :feature-overlay  {:places {place {sense look}} :agent {sense look}}, what places
                     showed when that was last sensed, and what the agent did
   :link-priors      {[from {sense look} signal to] p}, where a signal led `from` a place
-                    while all senses told that
+                    while all senses told that. It is called as in the frame of that place
   :trust            how much all of it counts, by the blend weights
   :provenance       from which episodes each of these is, {.. #{ep-id}}, and which are
-                    left out: :unknown-places, {name #{ep-id}}, is what they called by a
-                    name that is not known any more, in :unknown-looks something was
-                    sensed that is not, and :this-visit is not over, so the belief has
-                    all of that already
+                    left out: of :unknown-places, :unknown-looks and :unknown-signals
+                    that is not known any more, and :this-visit is not over, so the
+                    belief has all of that already
 
   What came so often of n times is as likely as if it had been n + 1 times, and the rest
-  is left open. An episode tells in its :payload what was sensed and when, {:moment m
-  :before {:shows {sense sensed} :agent {sense sensed}} :to-micro place :shows .. :agent
-  ..}. It has to be of the agent whose state it is, as another one's moments are some here
-  as well. That agent has learned from it when it was lived, so nothing is learned here."
+  is left open. An episode tells in its :payload when the step came and what was sensed,
+  {:moment m :before {:shows {sense sensed} :agent {sense sensed}} :shows .. :agent ..}. It
+  has to be of the agent whose state it is, as another one's moments are some here as well.
+  That agent has learned from it when it was lived, so nothing is learned here."
   [{:keys [its-own] :as state} {:keys [entries blend-log-weights]}]
-  (let [all (mapv #(as-known state %) (sort-by (juxt :end-tick (comp str :ep-id)) entries))
+  (let [all (vec (as-known state (sort-by (juxt :end-tick (comp str :ep-id)) entries)))
         told (remove :this-visit? all)
         ids (fn [rows] (into #{} (map :ep-id) rows))
+        unknown (fn [& ks] (ids (remove #(every? known? (map % ks)) told)))
         total (fn [rows] (double (reduce + 0.0 (map :weight rows))))
         share (fn [rows of] (* (total rows) (double (context-weight (total of) 1.0))))
-        by (fn [f rows] (dissoc (group-by f rows) nil :unknown))
+        by (fn [f rows] (dissoc (group-by f rows) :unknown))
         places (by :from told)
-        given (by (fn [{:keys [from before signal to]}]
-                    (when (and (known? from) (known? before) (some? signal) (some? to))
-                      [from before signal]))
+        given (by (fn [{:keys [from before signal]}]
+                    (if (every? known? [from before signal]) [from before signal] :unknown))
                   told)
         links (into {} (for [[link rows] given [to led] (by :to rows)]
                          [(conj link to) [led rows]]))
         {[had had-ids] :agent :as sensed} (sensed-last told)
         shown (into {} (filter (comp known? first val)) (dissoc sensed :agent))
         had (if (known? had) (select-keys had its-own) {})]
-    {:place-priors (update-vals places #(share % (filter :from told)))
+    {:place-priors (update-vals places #(share % told))
      :feature-overlay {:places (update-vals shown (fn [[looks]] (reduce dissoc looks its-own)))
                        :agent had}
      :link-priors (update-vals links (partial apply share))
@@ -436,8 +433,9 @@
                   :feature-overlay {:places (update-vals shown second)
                                     :agent (if (seq had) had-ids #{})}
                   :link-priors (update-vals links (comp ids first))
-                  :unknown-places (unknown-places told)
-                  :unknown-looks (ids (filter #(some #{:unknown} [(:before %) (:after %)]) told))
+                  :unknown-places (unknown :from :to)
+                  :unknown-looks (unknown :before :after)
+                  :unknown-signals (unknown :signal)
                   :this-visit (ids (filter :this-visit? all))}}))
 
 (defn hydrate-belief

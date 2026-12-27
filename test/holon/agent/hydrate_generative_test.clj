@@ -9,6 +9,7 @@
             [holon.columns.frames :as frames]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
+            [holon.columns.turned-test :as turned]
             [holon.columns.walks :as walks]
             [holon.rng :as rng]
             [holon.store.sqlite :as sqlite]))
@@ -422,54 +423,42 @@
   (doseq [[name {:keys [lift use] :as world}] worlds]
     (testing name
       (let [state (begun world lift)
-            kept (rows world any?)
-            row (update (peek kept) :payload dissoc :moment)
-            there (get-in row [:payload :to-micro])
-            ids (fn [rows] (into #{} (map :ep-id) rows))]
-        (testing "a name, but not one that was not told"
-          (let [gone [[0 5000] [5000 5000] [0 [0 [:nowhere]]] [0 [:nowhere]] 7 ["basin" 3]
-                      :room nil]
-                named (fn [what path]
-                        (map-indexed #(assoc-in (assoc row :ep-id (str what %1)) path %2) gone))
-                all (concat (take-last 14 kept) (named "from" [:state-id])
-                            (named "to" [:payload :to-micro]))
-                {:keys [place-priors feature-overlay link-priors provenance] :as told}
-                (recalled state all)
-                called (fn [name] (try (frames/place-ref state name) (catch Exception _ nil)))]
-            (is (= (into {} (map-indexed (fn [i name] [name #{(str "from" i) (str "to" i)}])
-                                         (butlast gone)))
-                   (:unknown-places provenance)))
-            (is (every? #(= % (called %))
-                        (concat (keys place-priors) (keys (:places feature-overlay))
-                                (mapcat (juxt first peek) (keys link-priors)))))
-            (is (close? (/ 22.0 30.0) (reduce + (vals place-priors)))
-                "what they had is left open")
-            (is (= [(/ 1.0 9.0)]
-                   (vals (:link-priors
-                          (recalled state (cons row (named "to" [:payload :to-micro]))))))
-                "also of a signal: it led to a place that is known once in eight times")
-            (is (close? 1.0 (weight (ahead state (believed state told) [use]))))))
-        (testing "a moment that the state does not have"
-          (let [later (assoc-in (assoc row :ep-id "later") [:payload :moment] 5000)]
-            (is (= {(:state-id row) #{"later"} there #{"later"}}
-                   (:unknown-places (:provenance (recalled state [later])))))))
-        (testing "what looks like nothing that is known"
-          (let [new (-> (assoc row :ep-id "new" :end-tick 1000)
-                        (assoc-in [:payload :shows :look] (walks/pattern :never-met)))
-                before (recalled state (take-last 14 kept))
-                after (recalled state (concat (take-last 14 kept) [new]))]
-            (is (= #{"new"} (:unknown-looks (:provenance after))))
-            (is (contains? (:places (:feature-overlay before)) there))
-            (is (not (contains? (:places (:feature-overlay after)) there))
-                "what it showed before that is not what it showed last")))
+            kept (take-last 14 (rows world any?))
+            ids (fn [rows] (into #{} (map :ep-id) rows))
+            also (fn [change] (map #(change (update % :ep-id str " again")) kept))
+            unknown (fn [told]
+                      (map (:provenance told) [:unknown-places :unknown-looks :unknown-signals]))
+            told (recalled state kept)
+            open (fn [told] (- 1.0 (reduce + (vals (:place-priors told)))))]
+        (is (= [#{} #{} #{}] (unknown told)))
+        (is (close? (/ 1.0 15.0) (open told)))
+        (testing "a step that the state does not have, or that has no moment"
+          (doseq [change [#(update-in % [:payload :moment] + 5000)
+                          #(update % :payload dissoc :moment)]
+                  :let [others (also change) with (recalled state (concat kept others))]]
+            (is (= (repeat 3 (ids others)) (unknown with)))
+            (is (= (map keys (map told [:place-priors :link-priors]))
+                   (map keys (map with [:place-priors :link-priors]))))
+            (is (= (:places (:feature-overlay told)) (:places (:feature-overlay with))))
+            (is (close? (/ 15.0 29.0) (open with)) "what they had is left open")
+            (is (close? 1.0 (weight (ahead state (believed state with) [use]))))))
+        (testing "what looks like nothing that is known, if that is all that is left of it"
+          (let [{:keys [ep-id] {:keys [moment]} :payload :as row} (peek (vec kept))
+                [there other] (map #(frames/place-ref state %) [moment (dec moment)])
+                cut (assoc-in state [:log moment] nil)
+                new (assoc-in row [:payload :shows :look] (walks/pattern :never-met))
+                looks (fn [row] (:places (:feature-overlay (recalled cut [row]))))]
+            (is (not= there other))
+            (is (= #{there other} (set (keys (looks row)))))
+            (is (= #{other} (set (keys (looks new)))))
+            (is (= [#{} #{ep-id} #{ep-id}] (unknown (recalled cut [new]))))))
         (testing "all of it, if the agent has lived nothing yet"
-          (let [kept (take-last 32 kept)
-                {:keys [provenance] :as told} (recalled frames/nothing kept)
-                belief (frames/place-belief frames/nothing)]
+          (let [kept (take-last 32 (rows world any?))
+                belief (frames/place-belief frames/nothing)
+                told (recalled frames/nothing kept)]
             (is (= [{} {:places {} :agent {}} {}]
                    (map told [:place-priors :feature-overlay :link-priors])))
-            (is (= (ids kept) (:unknown-looks provenance)
-                   (reduce into #{} (vals (:unknown-places provenance)))))
+            (is (= (repeat 3 (ids kept)) (unknown told)))
             (is (identical? belief (wc/hydrate-belief belief told)))))))))
 
 (deftest each-item-tells-which-episodes-it-is-from
@@ -491,8 +480,9 @@
         (is (= used (get-in provenance [:link-priors [here (looks world {:at lift}) use one]])))
         (is (every? #(= 1 (count %)) (vals (:places (:feature-overlay provenance))))
             "what a place showed last is told by one")
-        (is (= [{} #{} #{}]
-               (map provenance [:unknown-places :unknown-looks :this-visit])))))))
+        (is (= [#{} #{} #{} #{}]
+               (map provenance [:unknown-places :unknown-looks :unknown-signals
+                                :this-visit])))))))
 
 (deftest the-order-of-the-episodes-does-not-matter
   (doseq [[name {:keys [alike] :as world}] both]
@@ -510,6 +500,63 @@
           (is (not= kept in-another))
           (is (= told other))
           (is (= (believed state told) (believed state other))))))))
+
+;; ---- what a signal is called ----
+
+(deftest a-signal-is-told-by-what-it-is-called-where-it-was-given
+  ;; in the second visit all lies otherwise than in the first, so the agent has other signals
+  ;; for the same ways then. In the third visit all lies as at first
+  (doseq [[name [moves names]] @#'turned/domains]
+    (testing name
+      (let [{:keys [with walk]} (@#'turned/met-again moves names)
+            [state steps]
+            (reduce (fn [[state steps] [signal at]]
+                      (let [now {:shows {:look (walks/pattern at)}}
+                            {:keys [state evidence]}
+                            (frames/observe-transition state (assoc now :signal signal) {})
+                            moment (:moment evidence)
+                            {was :at before :now} (peek steps)
+                            row {:ep-id (str "e" moment) :end-tick moment :action-or-option signal
+                                 :payload (assoc now :moment moment :before before)}]
+                        [state (conj steps (cond-> {:at at :now now :moment moment}
+                                             was (assoc :was was :signal signal :row row)))]))
+                    [with []] (take 31 walk))
+            state (walks/lived state (walks/wandered (@#'turned/world moves [1 1]) 7 10))
+            called (into {} (map (juxt :at #(frames/place-ref state (:moment %)))) steps)
+            led (fn [by] (into #{} (for [{:keys [was signal at]} (rest steps)]
+                                     [(called was) (by signal) (called at)])))
+            {:keys [link-priors provenance]} (recalled state (keep :row steps))]
+        (is (not= (led identity) (led names)) "it did something else then")
+        (is (= (led names) (into #{} (map (fn [[from _ signal to]] [from signal to]))
+                                 (keys link-priors))))
+        (is (= #{} (:unknown-signals provenance)))))))
+
+(deftest a-signal-is-unknown-if-its-step-is
+  ;; then nothing tells what it is called now, and it makes no link
+  (doseq [[name {:keys [lift floors use] :as world}] worlds]
+    (testing name
+      (let [state (begun world lift)
+            [here there] (map (partial place world) [lift (first floors)])
+            {:keys [ep-id] :as row} (first (rows world (led lift (first floors))))
+            moment (get-in row [:payload :moment])
+            of (fn [state row]
+                 (let [{:keys [link-priors provenance]} (recalled state [row])]
+                   [link-priors (:unknown-signals provenance)]))]
+        (is (= [{[here (looks world {:at lift}) use there] 0.5} #{}] (of state row)))
+        (doseq [[why state row]
+                [["the state does not have that moment" state
+                  (assoc-in row [:payload :moment] 5000)]
+                 ["it is not told when that was" state (update row :payload dissoc :moment)]
+                 ["another one was given then" state (assoc row :action-or-option :another)]
+                 ["it took more than that step" state (assoc row :level 1)]
+                 ["what came then is gone" (assoc-in state [:log moment] nil) row]]]
+          (testing why
+            (is (= [{} #{ep-id}] (of state row)))))
+        (testing "nor what the engine can not tell"
+          (let [steps frames/steps]
+            (doseq [untold [{:signal :unknown} {:from nil}]]
+              (with-redefs [frames/steps (fn [& asked] (map #(merge % untold) (apply steps asked)))]
+                (is (= [{} #{ep-id}] (of state row)) untold)))))))))
 
 ;; ---- further ahead ----
 
@@ -553,29 +600,30 @@
       (let [state (begun world lift)
             here (place world lift)
             used? #(and (= lift (:at (:from %))) (= use (:signal %)))
-            {:keys [row w]} (first (filter used? (second (known world))))
-            by-name (update row :payload dissoc :moment)
-            links (fn [row] (:link-priors (recalled state [row])))
-            link (fn [to] {[here (looks world {:at lift}) use to] 0.5})]
+            {:keys [row w]} (first (filter used? (second (known world))))]
         (is (= [here here] (map #(frames/place-ref state %)
                                 [(:state-id row) (get-in row [:payload :to-micro])]))
             "it was said to lead from the lift to the lift")
-        (is (= (link (place world (:at w))) (links row)) "it led to that floor")
-        (is (= (link here) (links by-name)) "without its moment that would not be known")))))
+        (is (= {[here (looks world {:at lift}) use (place world (:at w))] 0.5}
+               (:link-priors (recalled state [row])))
+            "it led to that floor")))))
 
-(deftest names-tell-the-same-as-soon-as-they-are-right
+(deftest names-alone-tell-nothing
+  ;; if they are right they do not tell what the signal is called now, and that they are right
+  ;; is told by the moment
   (doseq [[name {:keys [alike] :as world}] both]
     (testing name
       (let [state (begun world (first alike))
-            kept (take-last 32 (rows world any?))
-            by-name (for [{{:keys [moment]} :payload :as row} kept
+            by-name (for [{{:keys [moment]} :payload :as row} (take-last 32 (rows world any?))
                           :let [[from to] (map #(frames/place-ref state %) [(dec moment) moment])]]
                       (-> (assoc row :state-id from)
                           (assoc-in [:payload :to-micro] to)
                           (update :payload dissoc :moment)))
-            told (recalled state kept)]
-        (is (every? seq (map told [:place-priors :link-priors])) "something was recalled")
-        (is (= told (recalled state by-name)))))))
+            {:keys [provenance] :as told} (recalled state by-name)]
+        (is (every? some? (mapcat (juxt :state-id (comp :to-micro :payload)) by-name)))
+        (is (= [{} {:places {} :agent {}} {}]
+               (map told [:place-priors :feature-overlay :link-priors])))
+        (is (= (into #{} (map :ep-id) by-name) (:unknown-places provenance)))))))
 
 (deftest what-came-in-this-visit-is-not-recalled-as-well
   ;; the belief has all of it. By the name of the best guess it would prove that guess
@@ -625,30 +673,32 @@
             [shut open] (for [open [false true]]
                           (looks world {:at gate :open open :has false} state))
             kept (map #(update % :end-tick + 1000) (keep :row steps))
-            by-name (map #(update % :payload dissoc :moment) kept)]
-        (doseq [[what rows often] [["by moment" kept [1 1 1 1 1]] ["by name" by-name [2 3]]]
-                :let [entries (stored kind rows here)
-                      told (recalled state entries)]]
-          (testing what
-            (is (= often (sort (map :repeat-count entries)))
-                "what was sensed is a part of a row, so one tells of one change")
-            (is (= {[here shut use here] 0.75 [here open use here] (/ 2.0 3.0)}
-                   (:link-priors told)))
-            (is (= {here (dissoc open :hand)} (:places (:feature-overlay told)))
-                "it was opened last")
-            (is (= (dissoc (recalled state rows) :provenance)
-                   (dissoc told :provenance)))))))))
+            entries (stored kind kept here)
+            told (recalled state entries)]
+        (is (= [1 1 1 1 1] (map :repeat-count entries))
+            "when it was is a part of a row, so each tells of one step")
+        (is (= {[here shut use here] 0.75 [here open use here] (/ 2.0 3.0)}
+               (:link-priors told)))
+        (is (= {here (dissoc open :hand)} (:places (:feature-overlay told)))
+            "it was opened last")
+        (is (= (dissoc (recalled state kept) :provenance)
+               (dissoc told :provenance)))))))
 
 (deftest what-more-than-one-step-did-is-not-taken-for-what-a-signal-did
-  ;; an option is stored with the place where it ended, and may be called like a signal
-  (doseq [[name {:keys [gate lift use] :as world}] worlds kind [:memory :sqlite]]
+  ;; an option may be called like a signal, also like the one that was given last in it
+  (doseq [[name {:keys [lift floors use] :as world}] worlds kind [:memory :sqlite]]
     (testing (str name " " kind)
       (let [state (begun world lift)
-            [here from] (map (partial place world) [lift gate])
+            here (place world lift)
+            {:keys [moment]} (:payload (first (rows world (led lift (first floors)))))
             option {:tick 1000 :level 1 :kind :option-terminated :option use :duration 4
-                    :from-micro from :to-micro here}
-            [{:keys [state-id action-or-option]} :as entries] (stored kind [option] here)
-            told (recalled state entries)]
-        (is (= [1 here use] [(count entries) state-id action-or-option]))
-        (is (= [{here 0.5} {:places {} :agent {}} {}]
-               (map told [:place-priors :feature-overlay :link-priors])))))))
+                    :to-micro here}]
+        (doseq [event [option (assoc option :payload {:moment moment})]
+                :let [[{:keys [ep-id state-id action-or-option]} :as entries]
+                      (stored kind [event] here)
+                      {:keys [provenance] :as told} (recalled state entries)]]
+          (is (= [1 here use] [(count entries) state-id action-or-option]))
+          (is (= [{} {:places {} :agent {}} {}]
+                 (map told [:place-priors :feature-overlay :link-priors])))
+          (is (= [#{ep-id} #{ep-id}]
+                 (map provenance [:unknown-places :unknown-signals]))))))))
