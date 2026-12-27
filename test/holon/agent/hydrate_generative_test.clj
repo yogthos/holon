@@ -573,7 +573,7 @@
         (testing "nor what the engine can not tell"
           (let [steps frames/steps]
             (doseq [untold [{:signal :unknown} {:from nil}]]
-              (with-redefs [frames/steps (fn [& asked] (map #(merge % untold) (apply steps asked)))]
+              (with-redefs [frames/steps (fn [& of] (map #(merge % untold) (apply steps of)))]
                 (is (= [{} #{ep-id}] (of state row)) untold)))))))))
 
 ;; ---- further ahead ----
@@ -667,18 +667,30 @@
 
 ;; ---- from the store ----
 
-(defn- stored
-  "What the store gives back of some events for a place, from memory or from a file."
-  [kind events place]
+(defn- asked
+  "What the store gives back of some events, from memory or from a file, if it is asked for
+  one belief after the other, or a place if that is certain: [entries ..]."
+  [kind events beliefs]
   (let [db (when (= :sqlite kind) (sqlite/open ":memory:"))
-        store (if db (episodic/sqlite-episodic-store db) (episodic/memory-episodic-store))
-        request {:tick 2000 :state-id place :regime-epoch 0}]
+        store (if db (episodic/sqlite-episodic-store db) (episodic/memory-episodic-store))]
     (try
       (doseq [event events]
         (episodic/append-event! store (merge {:level 0 :first-attempt? true} event)
                                 {:named-by 0}))
-      (vec (:entries (retrieval/retrieve-context store nil request)))
+      (loop [context nil answers [] [now & beliefs] beliefs]
+        (if-not now
+          answers
+          (let [request (if (:place (first now))
+                          {:state-id (:place (best now)) :belief now}
+                          {:state-id now})
+                {:keys [state entries]}
+                (retrieval/retrieve-context store context
+                                            (assoc request :tick 2000 :regime-epoch 0))]
+            (recur state (conj answers entries) beliefs))))
       (finally (when db (sqlite/close db))))))
+
+(defn- stored "What the store gives back of some events for a place." [kind events place]
+  (peek (asked kind events [place])))
 
 (deftest a-step-that-was-stored-tells-the-same
   ;; at the gate, that is opened and shut five times
@@ -701,6 +713,45 @@
             "it was opened last")
         (is (= (dissoc (recalled state kept) :provenance)
                (dissoc told :provenance)))))))
+
+(deftest each-place-where-the-agent-may-be-is-recalled
+  ;; Two places look the same, and nothing tells yet at which the agent is. If only one was
+  ;; asked for, all that is recalled would say that it is there
+  (doseq [[name {:keys [alike] :as world}] worlds kind [:memory :sqlite]]
+    (testing (str name " " kind)
+      (let [state (begun world (first alike))
+            belief (frames/place-belief state)
+            [one other :as places] (map (partial place world) alike)
+            likelier (fn [place]
+                       (mapv #(cond-> % (= place (:place %)) (update :weight * 1.1)) belief))
+            kept (rows world any?)
+            share (quot 32 (count (distinct (keep :place belief))))
+            of (fn [rows] (update-vals (select-keys (group-by :state-id rows) places) count))
+            [entries again] (map #(peek (asked kind kept [(likelier %)])) places)
+            {:keys [place-priors feature-overlay]} (recalled state entries)]
+        (is (= places (map (comp :place best likelier) places)))
+        (is (= (update-vals (of kept) #(min share %)) (of entries))
+            "either has as much of it as there is, up to its share")
+        (is (= (set (map :ep-id entries)) (set (map :ep-id again)))
+            "whichever is thought to be likelier")
+        (is (every? pos? (map #(get place-priors % 0.0) places)))
+        (is (every? #(contains? (:places feature-overlay) %) places))))))
+
+(deftest no-place-is-crowded-out-by-another
+  ;; the agent was at one much more often, and lately
+  (doseq [[name {:keys [alike] :as world}] worlds kind [:memory :sqlite]]
+    (testing (str name " " kind)
+      (let [[one other] (map (partial place world) alike)
+            at (fn [place n since]
+                 (for [i (range n)]
+                   {:ep-id (str place i) :state-id place :action-or-option i :tick (+ since i)}))
+            kept (concat (at other 20 0) (at one 40 1000))
+            split [{:place one :weight 0.9} {:place other :weight 0.1}]
+            from (fn [rows] (frequencies (map :state-id rows)))
+            [certain unsure sure] (map from (asked kind kept [(take 1 split) split one]))]
+        (is (= {one 32} certain sure))
+        (is (= {one 16 other 16} unsure)
+            "also if the working context was full of the other before")))))
 
 (deftest what-more-than-one-step-did-is-not-taken-for-what-a-signal-did
   ;; an option may be called like a signal, also like the one that was given last in it

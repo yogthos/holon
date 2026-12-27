@@ -16,12 +16,26 @@
   (when frame
     (select-keys frame [:cell-id :cell-p1 :cell-p2 :layout-epoch :regime-epoch])))
 
+(defn- places-asked
+  "How many episodes of each place are asked for where the agent may be by the :belief of a
+  request, {place share}. Each has as many as any other, however likely it is, or what is
+  recalled would speak for the place that was asked for most. If there are too many places
+  the likeliest are asked for. Nil without a belief."
+  [{:keys [belief]}]
+  (let [likely (update-vals (dissoc (group-by :place belief) nil)
+                            #(reduce + 0.0 (map :weight %)))
+        places (take max-loaded (map key (sort-by (juxt (comp - val) (comp str key)) likely)))]
+    (when (seq places)
+      (zipmap places (repeat (quot max-loaded (count places)))))))
+
 (defn- request-signature [request]
-  {:frame (frame-signature (:frame request))
-   :goal-frames (mapv frame-signature (:goal-frames request []))
-   :active-basin (:active-basin request)
-   :active-option (:active-option request)
-   :regime-epoch (:regime-epoch request)})
+  (let [places (places-asked request)]
+    (cond-> {:frame (frame-signature (:frame request))
+             :goal-frames (mapv frame-signature (:goal-frames request []))
+             :active-basin (:active-basin request)
+             :active-option (:active-option request)
+             :regime-epoch (:regime-epoch request)}
+      places (assoc :places (set (keys places))))))
 
 (defn- frames-for-query [request]
   (vec (distinct (keep #(when % (merge (frame-signature %)
@@ -72,14 +86,18 @@
        (merge common {:level level :cell-id cell :since-tick since})))))
 
 (defn- state-descriptors
-  "What happened in the current state, wherever and whenever that was. States
-  of earlier runs had other names and are found by what they looked like."
+  "What happened in the current state, or in each that it may be, wherever and
+  whenever that was. States of earlier runs had other names and are found by what
+  they looked like."
   [request]
   (let [common {:until-tick (long (:tick request 0)) :limit max-loaded}]
     (concat
-     (when (some? (:state-id request))
-       (for [id (cons (:state-id request) (:folded-ids request))]
-         (assoc common :state-id id)))
+     (if-let [places (places-asked request)]
+       (for [[place share] places]
+         (assoc common :state-id place :limit share))
+       (when (some? (:state-id request))
+         (for [id (cons (:state-id request) (:folded-ids request))]
+           (assoc common :state-id id))))
      (when (and (:earlier-runs? request) (seq (:cue-bits request)))
        [(assoc common :cue-bits (:cue-bits request))]))))
 
@@ -208,6 +226,17 @@
                      {} rows)]
     (into [] (keep (fn [[k d row]] (when (= d (best k)) row))) rows)))
 
+(defn- by-share
+  "The rows in their order, but first those of the places that were asked for, and
+  of each no more than its share."
+  [request rows]
+  (if-let [places (places-asked request)]
+    (let [{asked true others false} (group-by #(contains? places (:state-id %)) rows)
+          kept (into #{} (mapcat (fn [[place rows]] (take (places place) rows)))
+                     (group-by :state-id asked))]
+      (concat (filter kept asked) others))
+    rows))
+
 (defn- trigger-type [state entries request]
   (let [tick (long (:tick request 0))
         signature (request-signature request)
@@ -272,8 +301,8 @@
                                                        (or (contains? candidate-by-id (:ep-id row))
                                                            (contains? pinned-set (:ep-id row))))
                                                      (:entries state))))))
-        entries (vec (take max-loaded (closest-evidence
-                                       request (concat pinned remaining))))
+        entries (vec (take max-loaded (by-share request (closest-evidence
+                                                         request (concat pinned remaining)))))
         entries (vec (remove #(expired? request pinned-ids %) entries))
         tick (long (:tick request 0))
         queried? (pos? (long (:queries retrieval 0)))
@@ -294,7 +323,9 @@
 
 (defn retrieve-context
   "Retrieve a bounded working set from `episodic-store` using pure `state`
-  and the current request. Returns {:state state' :entries [...] :counters ...}."
+  and the current request. Returns {:state state' :entries [...] :counters ...}.
+  If the request has a :belief, [{:place :weight ..} ..], where the agent may be
+  (`frames/place-belief`), each place of it is asked for instead of one :state-id."
   [episodic-store state request]
   (let [state (or state {})
         request (or request {})

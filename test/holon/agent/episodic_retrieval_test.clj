@@ -167,3 +167,14 @@
                                    (episode "other" cell-b 4 2 [0])])
     (is (= ["new"] (ask [])))
     (is (= #{"new" "old"} (set (ask [:state-old]))))))
+
+(deftest of-more-places-than-there-is-room-for-the-likeliest-are-asked-for
+  (let [inner (episodic/memory-episodic-store)
+        ;; the less likely it is, the later the agent was there
+        belief (reverse (for [i (range 40)] {:place [0 i] :weight (/ (- 40 i) 820.0)}))]
+    (store/append-episodes! inner (for [i (range 40)]
+                                    (assoc (episode (str i) cell-a i 1 [0]) :state-id [0 i])))
+    (is (= (set (for [i (range 32)] [0 i]))
+           (set (map :state-id (:entries (retrieval/retrieve-context
+                                          inner {} {:tick 100 :cue-bits [] :regime-epoch 1
+                                                    :belief belief}))))))))
