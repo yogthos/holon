@@ -103,7 +103,7 @@
         (is (= #{#{} #{:p} #{:q}} (into #{} (map (comp first peek :reading)) belief)) "none, the one or the other is of the agent")
         (is (close? 1.0 (reduce + (map :weight belief))))
         (is (every? (fn [[_ p]] (< 0.001 p 0.5)) (frames/carried state)) "what is told of what is there is of the place, to begin with")
-        (is (every? (fn [[sense p]] (close? p (reduce + 0.0 (map :weight (filter #((first (peek (:reading %))) sense) belief))))) (frames/carried state)) "that is how the guesses are divided")))))
+        (is (every? (fn [[sense p]] (close? p (reduce + 0.0 (map :weight (filter #(contains? (frames/own-senses state (:reading %)) sense) (filter :reading belief)))))) (frames/carried state)) "that is how the guesses are divided")))))
 
 (deftest each-of-them-has-as-many-guesses-as-it-is-likely
   ;; when all is gone through again they are asked roughly, and what is likely then is asked for good

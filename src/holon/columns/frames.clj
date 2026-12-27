@@ -1444,6 +1444,8 @@
   ([{:keys [guesses] :as state} name] (let [{:keys [first-at] :as state} (asking state) guess (first guesses)] (name-now state guess (first-at (when guess 0)) name)))
   ([state reading name] (let [[{:keys [first-at] :as state} guess k] (guess-of state reading)] (name-now state guess (first-at k) name))))
 
+(defn own-senses "Which senses tell of the agent itself and not of the place, by a `reading` of the `place-belief`." [state reading] (:its-own (first (guess-of state reading))))
+
 (defn explanations
   "The ways to explain what was sensed, the likeliest first, [{:own :ties :weight :asked} ..]: which
   senses tell of the agent itself, its `:own`, and which places have to do with each other, `:ties`
