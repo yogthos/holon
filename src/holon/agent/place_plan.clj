@@ -294,12 +294,12 @@
   (sum (map (fn [[p _ _ known]] (- (double p) (double known))) ways)))
 
 (defn- laid-out
-  "All rows and beliefs as arrays, with what every signal costs there, where it leads
-  and how likely. What was not opened is `unseen`, and a belief is what it consists
-  of. In `seen` those that are cut lead to `unseen`, too. Where an answer itself leads
-  to `unseen` it is not even known what arriving costs. That is `lost` at once, and
-  not `known`."
-  [{:keys [signals prices rows beliefs]}]
+  "All rows and beliefs as arrays. `:ahead` has what every signal costs there, where
+  it leads and how likely. What was not opened is `unseen`, and a belief is what it
+  consists of. `:missed` has how much of that was not looked at, as those that are cut
+  lead to `unseen` there. Where an answer itself leads to `unseen` it is not even known
+  what arriving costs, so that is missed at once."
+  [{:keys [signals prices discounts rows beliefs]}]
   (let [nodes (vec (concat [nowhere unseen] (sort (remove #{nowhere} (keys rows))) (keys beliefs)))
         at (zipmap nodes (range))
         lands (fn lands [[p to cut?]]
@@ -312,13 +312,13 @@
                       (when-let [{:keys [cost ways]} (nth (beliefs node) k)] [(+ (double price) (double cost)) (mapcat lands ways)])
                       (when-let [a (nth (rows (if (= unseen node) nowhere node)) k)] [(+ (double price) (double (:cost a))) (mapcat lands (as-told a))]))))
         ends (mapcat second ways)]
-    {:n (count nodes) :lands lands
-     :cost (double-array (map #(if % (first %) Double/POSITIVE_INFINITY) ways))
-     :lost (double-array (map (comp lost second) ways))
+    {:lands lands :nodes (count nodes) :signals (count signals)
      :from (long-array (reductions + 0 (map (comp count second) ways)))
-     :p (double-array (map first ends)) :to (long-array (map second ends))
-     :known (double-array (map peek ends)) :seen (long-array (map #(nth % 2) ends))
-     :signals (count signals)}))
+     :counts (double-array (for [_ nodes discount discounts] discount))
+     :ahead {:at-once (double-array (map #(if % (first %) Double/POSITIVE_INFINITY) ways))
+             :p (double-array (map first ends)) :to (long-array (map second ends))}
+     :missed {:at-once (double-array (map (comp lost second) ways)) :most? true
+              :p (double-array (map peek ends)) :to (long-array (map #(nth % 2) ends))}}))
 
 (defn- in-the-end
   "What it comes to to stay for ever where nothing is known, if it comes to anything."
@@ -327,47 +327,42 @@
     (double (reduce min (map (fn [a price d] (/ (+ (double (:cost a)) (double price)) (- 1.0 (double d)))) (rows nowhere) prices discounts)))
     0.0))
 
-(defn- along
-  "What the ways from `from` until `end` come to, by what there is where they lead."
-  ^double [^doubles p ^longs to ^doubles there from end]
-  (let [end (long end)]
-    (loop [e (long from) acc 0.0]
-      (if (< e end) (recur (inc e) (+ acc (* (aget p e) (aget there (aget to e))))) acc))))
-
 (defn- most-changed ^double [^doubles was ^doubles is]
   (let [n (alength is)]
     (loop [i 0 most 0.0]
       (if (< i n) (recur (inc i) (Math/max most (Math/abs (- (aget is i) (aget was i))))) most))))
+
+(defn- one-sweep
+  "What there is at each node by what there is where its ways lead, `there`: the least
+  that one of its signals comes to, or the `:most?`. That is what it does `:at-once`,
+  and what follows by how much that counts."
+  ^doubles [{:keys [nodes signals ^longs from ^doubles counts]} {:keys [^doubles at-once ^doubles p ^longs to most?]} ^doubles there]
+  (let [signals (long signals) found (double-array nodes (if most? 0.0 Double/POSITIVE_INFINITY))]
+    (dotimes [j (alength at-once)]
+      (let [i (quot j signals) best (aget found i) end (aget from (inc j))
+            follows (loop [way (aget from j) sum 0.0]
+                      (if (< way end) (recur (inc way) (+ sum (* (aget p way) (aget there (aget to way))))) sum))
+            comes-to (+ (aget at-once j) (* (aget counts j) (double follows)))]
+        (aset found i (if most? (Math/max best comes-to) (Math/min best comes-to)))))
+    found))
 
 (defn- swept
   "What is still to come at each node, once the first step is done, and how much of
   it was not looked at, whatever is done. Both discounted. If it is asked for ever it
   goes on until all sweeps to come would change less than the `:tolerance`. If it does
   not come to that, what comes after the last sweep was not looked at."
-  [{:keys [n signals ^doubles cost ^doubles lost ^longs from ^doubles p ^longs to ^doubles known ^longs seen]} {:keys [budget discounts] :as plan}]
-  (let [n (long n) A (long signals)
-        steps (some-> (:steps budget) long dec)
+  [{:keys [nodes ahead missed] :as laid} {:keys [budget discounts] :as plan}]
+  (let [steps (some-> (:steps budget) long dec)
+        sweeps (long (or steps (:sweeps defaults)))
         slowest (double (reduce max discounts))
-        enough (if steps 0.0 (* (double (:tolerance defaults)) (- 1.0 slowest)))
-        discounts (double-array discounts)]
-    (loop [h 0 values (double-array n (if steps 0.0 (in-the-end plan))) left (double-array n)]
-      (if (= h (long (or steps (:sweeps defaults))))
-        (let [after (if steps 0.0 (Math/pow slowest h))]
-          {:values values :left (double-array (map #(min 1.0 (+ after (double %))) left)) :sweeps h})
-        (let [values' (double-array n) left' (double-array n)]
-          (dotimes [i n]
-            (loop [k 0 best Double/POSITIVE_INFINITY most 0.0]
-              (let [j (+ (* i A) k)]
-                (cond (= k A) (do (aset values' i (double best)) (aset left' i (double most)))
-                      (= Double/POSITIVE_INFINITY (aget cost j)) (recur (inc k) best most)
-                      :else (let [d (aget discounts k) begin (aget from j) end (aget from (inc j))]
-                              (recur (inc k)
-                                     (Math/min best (+ (aget cost j) (* d (along p to values begin end))))
-                                     (Math/max most (+ (aget lost j) (* d (along known seen left begin end))))))))))
-          (aset left' (long unseen) 1.0)
-          (if (<= (Math/max (most-changed values values') (most-changed left left')) enough)
-            {:values values' :left left' :sweeps (inc h)}
-            (recur (inc h) values' left')))))))
+        enough (if steps 0.0 (* (double (:tolerance defaults)) (- 1.0 slowest)))]
+    (loop [h 0 changed Double/POSITIVE_INFINITY values (double-array nodes (if steps 0.0 (in-the-end plan))) left (double-array nodes)]
+      (cond (<= changed enough) {:values values :left left :sweeps h}
+            (= h sweeps) (let [after (if steps 0.0 (Math/pow slowest h))]
+                           {:values values :left (double-array (map #(min 1.0 (+ after (double %))) left)) :sweeps h})
+            :else (let [values' (one-sweep laid ahead values) left' (one-sweep laid missed left)]
+                    (aset left' (long unseen) 1.0)
+                    (recur (inc h) (Math/max (most-changed values values') (most-changed left left')) values' left'))))))
 
 ;; ---- scoring ----
 
