@@ -24,8 +24,10 @@
   functions.
 
   A frame may lie in another one at several of its places, as a table does in a
-  hall. That is not kept anywhere, it follows from what both show (`lying`), and
-  tells what to expect at places that were not seen yet.
+  hall, and more than one at the same place, as a tray that is half on the table.
+  That is not kept anywhere, it follows from what both show (`lying`), and tells
+  what to expect at places that were not seen yet. What several tell of a place
+  they tell together (`composition`).
 
   Where a signal leads into another frame, one piece ends and the next begins.
   The way there names the piece that began and where, not the frame, so it stays
@@ -35,7 +37,8 @@
   same comes later, when the right guess may be gone. So a visit is read again now
   and then by what followed (`read-again`). That is one more guess, for the same
   prices as all others."
-  (:require [holon.columns.frame-topology :as topology]
+  (:require [holon.columns.composition :as composition]
+            [holon.columns.frame-topology :as topology]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.readings :as readings]
@@ -79,7 +82,7 @@
   (if (zero? (long n)) 0.0
       (- (Math/log (double (reduce + 0.0 (map (fn [w new] (* (double w) (/ (double (or size new)) (+ (double n) (double new))))) (:news level) news)))))))
 
-(def ^:private shares "How much may hold of what is alike." [0.5 0.9 0.99 0.999])
+(def ^:private shares "How much may hold of what is alike." composition/shares)
 
 ;; ------------------------------------------------------------- one way to file
 
@@ -152,45 +155,41 @@
 
 (defn- lying
   "Which other frames may lie in one that shows `looks` at its places, {place
-  look}, and how: [[odds share id shift places] ..], best first and against that
-  none does. It has to be said that one begins there, which is as rare as that
-  something new stands at a place, which one, and at which of its places. Then
-  each of the `places` that both have is as the other one has it, or something
-  else is there. How much of it holds, the `share`, each tells for itself. Two
-  that look the same are the least to be asked. Both have the same `:rules`. `:but`
-  is a frame of the level that is left out."
-  [{:keys [rules] :as state} {:keys [frames size but] :as level} id looks]
-  (let [alike (frequencies (mapcat (:with level) (vals looks))) ; how many looks each has in common with it
-        others (when (next looks) (filterv (fn [[other frame]] (and (next (:looks frame)) (topology/same? rules (:rules frame)) (not= other id) (not= other but))) frames)) all (reduce + 0 (map (comp :met :size val) others))
+  look}, and how: [[odds share id shift places one] ..], best first, each against that
+  it does not lie there and as if there were no others. One look in common is enough,
+  and each way to lay it that explains one is told for itself. What has a single place
+  does not lie there, it stands there (`standing`). It has to be said that
+  one begins there, which is as rare as that something new stands at a place, which
+  one, and at which of its places. Then each place that both have is as the other
+  one has it, or something else is there, and how much of it holds is the `share`.
+  The `places` that correspond are {place place-there}, and of `one` the `composition`
+  tells what it makes of it with others. Both have the same `:rules`. `:but` is a frame
+  of the level that is left out."
+  [{:keys [rules] :as state} {:keys [frames size but with] :as level} id looks]
+  (let [alike (into #{} (mapcat with) (vals looks))
+        others (filterv (fn [[other frame]] (and (next (:looks frame)) (topology/same? rules (:rules frame)) (not= other id) (not= other but))) frames) all (reduce + 0 (map (comp :met :size val) others))
         begins (naming level (get size :stands 0) nil) looks' (update-vals looks vector)]
     (sort-by (comp - first)
-             (for [[other {:keys [table size] :as frame}] others :when (< 1 (long (alike other 0))) :let [odds (/ (Math/exp (- (+ begins (naming level all (:met size))))) (* (count shares) (count table)))]
-                   [shift alike] (agreeing rules (:looks frame) looks') :when (< 1 (long alike))
-                   :let [places (filterv #(contains? table (topology/on rules % shift)) (keys looks))
-                         by-share (reduce (fn [by-share at]
-                                            (let [look (looks at) more (/ (place/first-look state level (table (topology/on rules at shift)) look) (place/anywhere state [nil ::place/first] look))]
-                                              (mapv (fn [odds share] (* (double odds) (+ (- 1.0 (double share)) (* (double share) more)))) by-share shares)))
-                                          (mapv (constantly odds) shares) places)
-                         odds (double (reduce + by-share))]]
-               [odds (/ (double (reduce + (map * by-share shares))) odds) other shift places]))))
+             (for [[other {:keys [table size] :as frame}] others :when (alike other) :let [prior (/ (Math/exp (- (+ begins (naming level all (:met size))))) (count table))]
+                   shift (keys (agreeing rules (:looks frame) looks'))
+                   :let [places (into {} (keep (fn [at] (let [there (topology/on rules at shift)] (when (contains? table there) [at there])))) (keys looks))
+                         more (into {} (map (fn [[at there]] [at (/ (place/first-look state level (table there) (looks at)) (place/anywhere state [nil ::place/first] (looks at)))])) places)
+                         one {:prior prior :more more} [odds share] (composition/alone one)]]
+               [odds share other shift places one]))))
 
 (defn- remembering
   "The state with `:lying` as a function that asks only once what may lie in a
-  frame of a level."
+  frame of a level, and `:saved` as one that asks only once what that saves."
   [state]
-  (let [ask (memoize (fn [rules level id looks] (lying (assoc state :rules rules) level id looks)))] (assoc state :lying (fn [{:keys [rules]} level id looks] (ask rules (select-keys level [:frames :with :size :doubts :news :but]) id looks)))))
+  (let [ask (memoize (fn [rules level id looks] (lying (assoc state :rules rules) level id looks)))]
+    (assoc state :saved (memoize composition/saved) :lying (fn [{:keys [rules]} level id looks] (ask rules (select-keys level [:frames :with :size :doubts :news :but]) id looks)))))
 
 (defn- arranged
   "How much less surprising the places are that a frame shows for the first time,
-  `now` {place look}, as other frames may lie there, by what it showed before. Two
-  that lie at the same place exclude each other."
-  ^double [{:keys [lying] :as state} level id before now]
-  (let [all (fn [looks]
-              (loop [sum 0.0 [[odds _ _ _ places] & more] (lying state level id looks) taken #{}]
-                (cond (or (nil? odds) (< (double odds) 0.01)) sum
-                      (some taken places) (recur sum more taken)
-                      :else (recur (+ sum (Math/log (+ 1.0 (double odds)))) more (into taken places)))))]
-    (if (empty? now) 0.0 (- (double (all (merge before now))) (double (all before))))))
+  `now` {place look}, as other frames may lie there, by what it showed before. All
+  that lie there tell it together (`composition`)."
+  ^double [{:keys [lying saved] :as state} level id before now]
+  (if (empty? now) 0.0 (double (first (saved (map peek (lying state level id (merge before now))) (set (keys now)))))))
 
 (defn- alikes
   "The frames that a piece may belong to by what its places showed first, {id how
@@ -1316,14 +1315,18 @@
 (defn parts
   "Which frames lie in one another, and how: each as a `:frame`, the `:part` of it
   that is a frame as well, the place `:at` of the frame where the part has its
-  origin, and how `:likely` that is, if it is at all. Of those that would lie at
-  the same place only one can. If one lies in another, that one lies around it, so
-  this is told of both."
+  origin, and how `:likely` that is, give or take what is `:left-out`. Several may lie
+  at the same place, only what says otherwise of one excludes. `:places` tells which
+  places correspond and `:signals` what the signals are called, {of-the-frame
+  of-the-part}: the moments when the agent was there say so. If one lies in another, that
+  one lies around it, so this is told of both."
   [state]
   (let [{:keys [memory] :as state} (ended state)]
-    (vec (for [[id {:keys [table rules]}] (:frames memory) :let [all (lying (within state id) memory id (place/all-found table))] [odds _ other shift places] all
-               :let [here (set places) likely (/ (double odds) (double (reduce + 1.0 (map first (filter #(some here (peek %)) all)))))] :when (< 0.01 likely)]
-           {:frame id :part other :at (topology/off rules (topology/origin rules) shift) :likely likely}))))
+    (vec (for [[id {:keys [table rules]}] (:frames memory) :let [all (lying (within state id) memory id (place/all-found table))
+                                                                 says (fn [[_ _ other shift _ one]] (assoc one :says (into {} (keep (fn [[at look]] (when-let [here (topology/off rules at shift)] [here look]))) (place/all-found (get-in memory [:frames other :table])))))]
+               [[_ _ other shift places] [likely left-out]] (map vector all (composition/likelihoods (map says all)))]
+           {:frame id :part other :at (topology/off rules (topology/origin rules) shift) :likely likely :left-out left-out
+            :places places :signals (into {} (map (fn [signal] [signal (topology/called shift signal)])) (:names rules))}))))
 
 (defn ways
   "The map as it leads: where the agent is, `:here`, and `:ways` [[from signal to]

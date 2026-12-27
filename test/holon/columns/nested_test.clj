@@ -86,6 +86,23 @@
           (is (= [-2 -1] (first (lies grid state part whole))) "and so where the hall lies around it"))
         (is (not-any? #(< 0.5 (:likely %)) (frames/parts other)) "nothing is claimed of looks that only are the same")))))
 
+(deftest all-that-lie-at-a-place-are-told
+  ;; a door has a handle, and a tray stands half on a table. In the last hall there are such a door, a table and a tray, and all were seen alone before
+  (doseq [[name grid] domains]
+    (testing name
+      (let [pattern (patterns) handle (of-size [2 2] :handle) door (lying handle [1 1] (of-size [3 4] :door)) tray (of-size [3 2] :tray) hall (->> (of-size [9 5] :hall) (lying door [0 1]) (lying table [4 1]) (lying tray [6 2]))
+            walks [[handle 30] [door 100] [table 80] [tray 50] [hall 250]] states (rest (reductions (fn [state [seed [looks steps]]] (first (walked state grid (rng/make-rng (inc seed)) pattern looks [0 0] steps))) (moving grid) (map-indexed vector walks)))
+            state (@#'frames/ended (last states)) at-moment #(@#'frames/at-moment state nil %) [a-handle a-door a-table a-tray whole :as all] (map (comp first at-moment) (reductions + 0 (map (comp inc second) (butlast walks))))
+            in (fn [frame part] (let [[at likely] (lies grid state frame part)] (when (and likely (< 0.99 likely)) at)))]
+        (is (= (set all) (set (keys (been state)))) "each is a frame of its own")
+        (is (= [[1 2] [0 1] [4 1] [6 2]] (map #(in whole %) [a-handle a-door a-table a-tray])) "it is told of each where it lies, however many others lie there")
+        (is (= [1 1] (in a-door a-handle)) "and what lies in one that lies there")
+        (is (= (set (vals (been (nth states 3)))) (set (vals (dissoc (been state) whole)))) "they are only read: what they knew alone is all they know")
+        ;; which places correspond is told as well, and the agent was at both of them
+        (let [there? (set (map at-moment (range (count (:moments state)))))]
+          (doseq [{:keys [frame part places likely]} (frames/parts state) :when (and (= whole frame) (< 0.99 likely))]
+            (is (<= 4 (count places))) (is (every? (fn [[at to]] (and (there? [frame at]) (there? [part to]))) places))))))))
+
 (deftest which-one-it-is-stays-open-until-it-shows
   ;; two tables with the same first row. As long as only that is seen in the hall, it may be either
   (doseq [[name grid] domains]
@@ -97,7 +114,7 @@
             after (fn [& more] (first (led known grid pattern hall (concat way more)))) candidates (fn [state] (let [hall (showing state (pattern [:hall 1 1]))] (filter #(= hall (:frame %)) (frames/parts state))))
             both (fn [state step at] (mapv #(chance state (signal step) (pattern (into [%] at))) [:table :other]))]
         (is (= [9 9] (places known)) "they are two frames")
-        (is (empty? (candidates (first (led known grid pattern hall [[0 1] [1 1] [2 1] [1 1]])))) "one place that looks the same is no table yet")
+        (let [one-place (candidates (first (led known grid pattern hall [[0 1] [1 1] [2 1] [1 1]])))] (is (= 2 (count one-place))) (is (every? #(< 0.0 (:likely %) 0.2) one-place) "one place that looks the same is hardly a table yet"))
         (is (= [[0 0] [0 0]] (map (comp (in-world grid) :at) (candidates (after)))) "three of them are, and both lie there")
         (is (every? #(< 0.4 (:likely %) 0.5) (candidates (after))) "one as likely as the other")
         (is (every? #(< 0.25 % 0.5) (both (after) [1.0 0.0] [1 2])) "so what comes next is of one or of the other")
