@@ -67,8 +67,8 @@
             (is (every? #(= #{(ref at)} (get-in % [:guard :at])) mine))
             (is (every? (fn [[_ {:keys [provenance]}]] (and (seq provenance) (every? #(= [at change] [(:at (second (walk (dec %)))) (first (walk %))]) provenance))) (mapcat :readings mine)) "and by what was seen there")
             (is (< 0.1 (told mine) (reduce + (map :weight (by-place (ref at))))) "it is as likely as that the agent is there, at most")))
-        (let [links (filter #(= lead (:signal %)) (frames/guarded-links state now)) ends (fn [at] (ref (:at ((:leads world) {:at at :on #{}} lead))))]
-          (is (= (set (map ends alike)) (set (map :to links))) "it leads here or there")
+        (let [links (filter #(and (= lead (:signal %)) (< 0.01 (:weight %))) (frames/guarded-links state now)) ends (fn [at] (ref (:at ((:leads world) {:at at :on #{}} lead))))]
+          (is (= (set (map ends alike)) (set (map :to links))) "it leads here or there. That the first visit was something else is hardly likely")
           (doseq [at alike :let [mine (filter #(= #{(ref at)} (get-in % [:guard :at])) links)]]
             (is (= #{(ends at)} (set (map :to mine))))
             (is (= (into #{} (map :reading) (by-place (ref at))) (into #{} (mapcat (comp keys :readings)) mine)))

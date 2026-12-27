@@ -8,6 +8,7 @@
             [holon.columns.place-rules :as place]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
+            [holon.free-energy :as fe]
             [holon.rng :as rng]))
 
 ;; Two domains with the same to learn: halls with tables in them, and terms x^m y^n of which some are a part of others
@@ -57,9 +58,8 @@
 (defn- showing "The one that shows what is sensed." [state sensed] (let [look (second (looks/learn (:looks state) sensed))] (some (fn [[id table]] (when (some #(contains? (@#'place/shown %) look) (vals table)) id)) (been state))))
 (def ^:private in-world "Where a place of a frame is in the world, by how the signals move there." (memoize (fn [grid] (into {} (map (fn [[at place]] [place at])) (ruled/places grid 12)))))
 (defn- lies "Where one frame most likely lies in another one, [place likely]." [grid state frame part] (when-let [all (seq (filter #(= [frame part] [(:frame %) (:part %)]) (frames/parts state)))] ((juxt (comp (in-world grid) :at) :likely) (apply max-key :likely all))))
-(defn- paid "How surprising it was from one state to another." [before after] (- (double (:surprise after)) (double (:surprise before))))
-(defn- chance "How likely it is that the signal leads to what is sensed." [state signal sensed]
-  (let [[known look] (looks/learn (:looks state) sensed)] (Math/exp (- (double (:surprise state)) (double (:surprise (@#'frames/step (assoc state :looks known) signal look nil)))))))
+(defn- paid "How surprising it was from one state to another, by all ways to explain it." [before after] (let [in-all (fn [state] (fe/log-sum-exp (map (comp - @#'frames/in-all) (@#'frames/by-each state))))] (- (double (in-all before)) (double (in-all after)))))
+(defn- chance "How likely it is that the signal leads to what is sensed." [state signal sensed] (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look sensed}} {}))))
 (def ^:private no-frames (assoc frames/nothing :next-fit 1000000))
 (defn- moving "Nothing is known yet but how signals move." [grid] (assoc no-frames :rulesets [(ruled/by-moves grid)]))
 
@@ -104,11 +104,12 @@
             (is (<= 4 (count places))) (is (every? (fn [[at to]] (and (there? [frame at]) (there? [part to]))) places))))))))
 
 (deftest which-one-it-is-stays-open-until-it-shows
-  ;; two tables with the same first row. As long as only that is seen in the hall, it may be either
+  ;; two tables with the same first row. As long as only that is seen in the hall, it may be either. The agent was at each of
+  ;; them twice: had it been there once, it might as well be one table of which all but that row has changed
   (doseq [[name grid] domains]
     (testing name
       (let [pattern (patterns) one (of-size [3 3] :table) other (into one (for [x [1 2] y (range 3)] [[x y] [:other x y]])) hall (lying one [2 1] (of-size [6 5] :hall))
-            known (reduce (fn [state [seed looks]] (first (walked state grid (rng/make-rng seed) pattern looks [0 0] 80))) (moving grid) {1 one 2 other})
+            known (reduce (fn [state [seed looks steps]] (first (walked state grid (rng/make-rng seed) pattern looks [0 0] steps))) (moving grid) [[1 one 80] [2 other 80] [3 one 60] [4 other 60]])
             ;; to where there was nothing when the table was alone, and back, from each place of that row
             signal (fn [step] (some (fn [[signal by]] (when (= by step) signal)) grid)) way [[2 1] [1 1] [2 1] [2 2] [1 2] [2 2] [2 3] [1 3] [2 3]]
             after (fn [& more] (first (led known grid pattern hall (concat way more)))) candidates (fn [state] (let [hall (showing state (pattern [:hall 1 1]))] (filter #(= hall (:frame %)) (frames/parts state))))

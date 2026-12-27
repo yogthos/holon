@@ -74,7 +74,7 @@
 
 (defn- strange
   "All that a state holds and that is not allowed, [what, that]."
-  [{:keys [memory before rulesets held guesses best here its-own others given-up ties asked left-out log] :as state}]
+  [{:keys [memory before rulesets held guesses best here its-own others given-up ties asked left-out log visit moments shares filed against gone apart ways] :as state}]
   (let [before (:memory before) word? (fn [word] (and (vector? word) (every? some? word)))
         ;; rules only say of words of signals that they lead to the same place, and where that holds
         rules? (fn [known frame] (every? (fn [{:keys [frame-id guard left right provenance] :as rule}] (and (= #{:frame-id :guard :left :right :provenance} (set (keys rule))) (= frame frame-id) (or (= :all guard) (set? guard)) (word? left) (word? right) (set? provenance))) (topology/rules-of known)))
@@ -113,15 +113,23 @@
                                           :its-own :hints :told ; which senses tell of the agent itself
                                           :ties ; which places have to do with each other
                                           :others :given-up ; all this by other ways to explain what was sensed, and which are not followed any more
-                                          :asked :enough :left-out ; how much is asked for at a time, by how many guesses, and how much was not
+                                          :shares :filed :against :gone :apart ; what each visit that is over may have been, and what it is taken for here and by the others
+                                          :asked :ways :enough :left-out :unread ; how much is asked for at a time and followed, by how many guesses, and how much is not
                                           :senses :looks :log :moments :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
        ["not told of the memory" key])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
      (for [[kind given there :as tie] ties :when (not (and (vector? tie) (= 3 (count tie)) (#{:does :asks} kind) (moment? given) (moment? there)))] ["ties no places" tie])
-     (when-not (and (= #{:rules :ties} (set (keys asked))) (every? nat-int? (vals asked)) (every? (fn [[what n]] (and (#{:rules :ties} what) (nat-int? n))) left-out)) [["no numbers" asked left-out]])
+     (when-not (and (= #{:rules :ties :readings} (set (keys asked))) (every? #(or (= :all %) (nat-int? %)) (cons ways (vals asked))) (every? (fn [[what n]] (and (#{:rules :ties :readings} what) (nat-int? n))) left-out)) [["no numbers" asked ways left-out]])
+     ;; a visit that is over may have been at other places. Each reading of it tells where the agent was at each moment, by a frame and a place there, both named by a moment when it was at them, and all of them are as likely together as one
+     (let [spans (frequencies (map first (keys moments))) reading? (fn [visit reading] (and (vector? reading) (= (spans visit) (count reading)) (every? (fn [[frame at :as place]] (and (= 2 (count place)) (moment? frame) (moment? at) (<= frame at (dec (count log))))) reading)))]
+       (concat
+        (when-not (and (vector? shares) (= visit (count shares) (count spans)) (<= 0.0 apart)) [["not told of each visit once" visit (count shares) apart]])
+        (for [[visit [is may-be]] (map vector (range) shares) :when (not (and (contains? may-be is) (every? #(reading? visit %) (keys may-be)) (every? #(<= 0.0 %) (vals may-be)) (< (abs (- 1.0 (reduce + (map #(Math/exp (- (double %))) (vals may-be))))) 1.0e-6)))] ["not what a visit may have been" visit])
+        (for [[visit is] filed :when (not (and (reading? visit is) (= is (first (get shares visit)))))] ["is not taken for what is told" visit])
+        (for [[visit readings] (concat against gone) [reading x] readings :when (not (and (reading? visit reading) (not= reading (first (get shares visit))) (number? x) (<= 0 x)))] ["is no other reading of it" visit])))
      ;; each way to explain what was sensed is there once, and has no others in it. Of those that are not followed it is known how much dearer they were, and when
-     (let [ways (map (juxt :its-own :ties) (cons state others))]
-       (for [[what so?] {"a way is there twice" (apply distinct? ways) "a way is followed and given up" (not-any? #(contains? given-up %) ways) "others in others" (every? (comp empty? :others) others) "not all know the same" (apply = (map #(select-keys % [:most :asked :hints :next-fit :given-up]) (cons state others)))
+     (let [ways (map (juxt :its-own :ties (comp (partial mapv first) :shares)) (cons state others))]
+       (for [[what so?] {"a way is there twice" (apply distinct? ways) "a way is followed and given up" (not-any? #(contains? given-up (pop %)) ways) "others in others" (every? (comp empty? :others) others) "not all know the same" (apply = (map #(select-keys % [:most :asked :ways :hints :next-fit :given-up]) (cons state others)))
                          "not known what for" (every? (fn [[[own ties :as way] [nats moment]]] (and (= 2 (count way)) (set? own) (vector? ties) (<= 0.0 nats) (< -1 moment (count log)))) given-up)} :when (not so?)] [what ways given-up]))
      (for [{:keys [frames with where size] :as memory} [memory before]
            :let [places (by-now frames) leads? (leads? memory) place? (fn [id at] (place? (get-in frames [id :rules]) at))]

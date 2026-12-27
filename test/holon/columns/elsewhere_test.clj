@@ -505,7 +505,7 @@
 ;; ----------------------------------------------------------------- and it is found out
 
 (defn- looking "One that was told how signals lead on, and looks for what else there is to know." [world]
-  (let [{:keys [rulesets] :as state} (knowing world nil false)] (assoc state :held rulesets :next-fit (:next-fit frames/nothing) :asked {:rules 0 :ties 3})))
+  (let [{:keys [rulesets] :as state} (knowing world nil false)] (assoc state :held rulesets :next-fit (:next-fit frames/nothing) :asked {:rules 0 :ties 3 :readings 1})))
 
 (defn- as-told "Which places an agent takes to have to do with each other, as which signal it is, given where, and which other place." [{:keys [ties log] :as state}]
   (set (for [[kind given there] ties] [kind (first (log (inc given))) (frames/place-ref state given) (frames/place-ref state there)])))
@@ -598,7 +598,7 @@
         (is (every? (fn [{:keys [weight]}] (<= 0.0 weight (Math/exp -10.0))) gone))
         (is (<= (reduce + (map :weight gone)) (likely belief (comp nil? :place))) "nothing is known of what that would be")
         (is (close? 1.0 (reduce + (map :weight told))))
-        (is (= (set (map #(vector (:its-own %) (:ties %)) (cons state (:others state)))) (disj (set (map (comp peek :reading) belief)) nil)) "and what is believed is by those that are followed")))))
+        (is (= (set (map @#'frames/way (cons state (:others state)))) (disj (set (map (comp peek :reading) belief)) nil)) "and what is believed is by those that are followed")))))
 
 (deftest what-is-followed-is-asked-again
   ;; whenever all is gone through once more, though nothing new is asked for and nothing says that it would be a good idea.
@@ -606,16 +606,16 @@
   (doseq [[name [seed]] together]
     (testing name
       (let [world (worlds name) state (peek (lived world (looking world) (subvec (walked world seed 126) 0 65))) ways (fn [state] (sort-by @#'frames/in-all (@#'frames/by-each state))) [one other :as followed] (ways state)
-            nothing-new (assoc state :asked {:rules 0 :ties 0}) again (ways (@#'frames/again nothing-new)) read (@#'frames/as-read state)
+            nothing-new (assoc state :asked {:rules 0 :ties 0 :readings 0}) again (ways (@#'frames/again nothing-new)) read (@#'frames/as-read state)
             ;; the last time that the signal was given there
             otherwise (fn [[kind given there]] (let [of (fn [moment] [(:at (read moment)) (:signal (read (inc moment)))])] [kind (last (filter #(= (of given) (of %)) (range (dec (count read))))) there]))]
         (is (= (set (map :ties followed)) (set (map :ties again))))
         (is (< 1 (count followed)))
         (is (every? (fn [[a b]] (< (abs (- (@#'frames/in-all a) (@#'frames/in-all b))) 1.0)) (map vector (take 2 followed) (take 2 again))) "and it costs what it did")
         (is (< 4 (count (:guesses other)) (* 2 (count (:guesses one)))) "both are as likely")
-        (doseq [ties (map :ties [one other]) :let [called (mapv otherwise ties)]]
+        (doseq [ties (map :ties [one other]) :let [called (mapv otherwise ties) rivals (map (juxt @#'frames/says @#'frames/as) (map #(assoc nothing-new :ties %) [ties called]))]]
           (is (not= ties called))
-          (is (= 1 (count (filter #(= ties (proposals/named read (:ties %))) (@#'frames/tied nothing-new (:memory state) [ties called]))))))))))
+          (is (= 1 (count (filter #(= ties (proposals/named read (:ties %))) (@#'frames/tied nothing-new (:memory state) rivals))))))))))
 
 (deftest what-only-goes-along-with-it-is-given-up
   ;; for half of the walk another signal came whenever this one did, and explains all as well. Whoever holds
@@ -659,7 +659,7 @@
             few (through 1) all (through 1000) next (frames/observe-transition (:state few) {:signal given :shows {:look (sensed world from)}} {})]
         (is (= [false true] (map :all-asked? [few all])) "all was gone through again just now, and there were more rules to ask for than one")
         (is (< 0 (:rules (:left-out few))))
-        (is (= {:rules 0 :ties 0} (:left-out all)))
+        (is (= {:rules 0 :ties 0 :readings 0} (:left-out all)))
         (is (= [false (:left-out few)] ((juxt :all-asked? :left-out) next)) "that is so until all is gone through again"))
       ;; it changed once since the agent left, and twice it did not. Each signal that came only then may have done it
       (let [goes (fn [walk at & signals] (reduce (fn [walk signal] (conj walk [signal (leads (second (peek walk)) signal)])) walk (concat (route world (second (peek walk)) #(= at (:at %))) signals)))

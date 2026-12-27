@@ -109,7 +109,7 @@
   ;; when all is gone through again they are asked roughly, and what is likely then is asked for good
   (doseq [[name seed] {"rooms" 2 "algebra" 6}]
     (testing name
-      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'frames/in-all (@#'frames/by-each (@#'frames/again (assoc state :asked {:rules 0 :ties 0}))))]
+      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'frames/in-all (@#'frames/by-each (@#'frames/again (assoc state :asked {:rules 0 :ties 0 :readings 0}))))]
         (is (= #{#{:p} #{:q}} (set (map :its-own [one other]))))
         (is (<= 0.0 (- (@#'frames/in-all other) (@#'frames/in-all one)) 3.0))
         (is (= 4 (:enough other)) "so many it had at least")
