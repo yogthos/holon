@@ -1,0 +1,288 @@
+(ns holon.sensorimotor.frame-runtime
+  "An agent that knows its world as places. It has columns. Each has a patch of the senses, a
+  pooler and a sequence memory that make codes of what comes by that, and a map (`frames`) that
+  learns from the codes. What the columns believe of where they are is put to a vote. What the
+  agent does follows from what they agree on and from what it needs (`place-plan`).
+
+  `make-runtime` gives what never changes, and `start` an agent. That is data, but for the pooler
+  and the sequence memory of each column. These belong to the state that `step` gave last, and to
+  step an older one is an error once more was learned. `snapshot` and `restored` make copies.
+
+  A step goes through the stages below, and each takes the runtime and the state and gives the
+  state. All that was done is told by the end of it, so nothing is open between two steps:
+
+    decide         what to do, by what is agreed and by the needs
+    act            tells the world, and then each column what was done and what is agreed
+    perceive       runs the sensors
+    encode-htm     makes codes of what each column has in its patch
+    observe-local  tells each map what was done and what came of it
+    vote           asks what is agreed by now
+    record         writes down what the step came to
+
+  Only `observe-local` tells a map anything. What is agreed, and what a sequence memory expects,
+  is not told to it: that comes of what the maps know, and would count twice.
+
+  Nothing takes the attention elsewhere yet. What recalls goes between `vote` and `decide`,
+  and what proposes a signal in another way, as a habit does, goes to the policy."
+  (:require [holon.agent.inference-policy :as policy]
+            [holon.agent.place-plan :as plan]
+            [holon.columns.frames :as frames]
+            [holon.sensory :as sensory]))
+
+;; ---- the options ----
+
+(defn each-by-itself
+  "What is agreed if nobody knows how the columns go together: each goes on believing what it
+  does, and counts as much as any other. With one column that is what this believes."
+  [{:keys [heard links]}]
+  (let [share (/ 1.0 (count heard))]
+    {:agreed (update-vals heard (fn [{:keys [belief]}] (mapv #(update % :weight * share) belief))) :links links}))
+
+(def ^:private needed #{:env :sensors :columns :htm :signals})
+
+(def ^:private defaults
+  {:vote each-by-itself :outcomes (constantly {}) :preferences {}
+   :budget {:guesses 16 :ways 1 :asked {:rules 1 :ties 1 :readings 0}}
+   :plan {} :policy {} :learn? true :seed 42})
+
+(def ^:private functions "What it takes of what does the work elsewhere."
+  {:env [:observe :step] :htm [:make :begin :encode :expect :snapshot :restored :cell->sdr]})
+
+(defn- widths-of "Every width that columns say a sense has." [columns sense] (into #{} (keep #(get-in % [:senses sense])) (vals columns)))
+
+(defn make-runtime
+  "What an agent goes by, of these options. Any other is an error.
+
+    :env          {:initial :observe :step}. (observe env) tells the `:inputs` {sensor input}, and the
+                  `:need-values` if there are any. (step env {:action n :action-vector signal}) tells
+                  the `:env` after it, whether that is `:terminal?` or was `:truncated?`, and then may
+                  tell the `:final-observation`. The next episode begins with the `:env` it gave
+    :sensors      [{:id :adapter :opts} ..], see `sensory/make-pipeline`. A block is a sense, `:sensor/block`
+    :columns      {id {:senses {sense width} :own [sense ..]}}, the patch of each, and which of its senses
+                  are likely to tell of the agent itself. A sense may be in several patches
+    :htm          the functions of a column: `:make`, `:begin`, `:encode`, `:expect`, `:snapshot` and
+                  `:restored`, and `:cell->sdr`, that tells the code of a place
+    :signals      all that can be done, a signal being what the map and the world get, [2] or [1 0]
+    :vote         tells what the columns agree on, `each-by-itself` if not given. It is asked once in each
+                  step for {:agreed {column [hypothesis ..]} :links l}, the weights adding up to one, by
+                  {:heard {column {:belief :sensed?}} :links :attention :learn?}. What it learned
+                  is in the `:links`, and it gets those that it gave the last time
+    :outcomes     (outcomes needs answer) tells what a step brought, {what number}, by the needs before
+                  and what the world answered
+    :preferences  {what [nats ..]}, or a function of the needs that tells that
+    :budget       for the maps, see `frames/observe-transition`
+    :plan         more options for `place-plan/rollout`
+    :policy       for `inference-policy/policy-posterior`, what it calls `:combine`
+    :learn?       false for an agent that learns nothing more
+    :seed         for all that it draws by chance"
+  [options]
+  (let [{:keys [sensors columns signals] :as runtime} (merge defaults options)]
+    (when-let [unknown (seq (remove (into needed (keys defaults)) (keys options)))]
+      (sensory/fail! "The runtime has no such option" {:unknown (vec unknown)}))
+    (when-let [missing (seq (concat (remove options needed) (for [[option ks] functions k ks :when (not (fn? (get-in options [option k])))] [option k])))]
+      (sensory/fail! "The runtime needs these options" {:missing (vec missing)}))
+    (when-not (and (seq signals) (apply distinct? signals))
+      (sensory/fail! "There have to be signals, and no two alike" {:signals signals}))
+    (doseq [[id {:keys [senses own]}] columns]
+      (when-not (and (seq senses) (every? senses own))
+        (sensory/fail! "A column needs senses, and only those can be its own" {:column id :senses senses :own own})))
+    (assoc runtime
+           :signals (vec signals)
+           :sensors (into {} (map (juxt :id :instance)) (:sensors (sensory/make-pipeline sensors)))
+           :widths (into {} (map (juxt identity (partial widths-of columns))) (mapcat (comp keys :senses) (vals columns))))))
+
+;; ---- names ----
+
+;; Side by side the beliefs of several columns have to say whose they are. So each name in them, of a
+;; place, a sense or a reading, is [column name] there. `f` puts the column to a name, or takes it off.
+
+(defn- looks-called [f looks] (update-keys looks f))
+(defn- places-called [f places] (into {} (map (fn [[place looks]] [(f place) (looks-called f looks)])) places))
+
+(defn- guard-called [f guard]
+  (cond-> guard
+    (:at guard) (update :at #(into #{} (map f) %))
+    (:shows guard) (update :shows (partial looks-called f))
+    (:agent guard) (update :agent (partial looks-called f))
+    (:there guard) (update :there (partial places-called f))))
+
+(defn- called "A hypothesis with all its names by `f`." [f {:keys [place reading overlay applied-rules] :as hypothesis}]
+  (cond-> (update hypothesis :features (partial looks-called f))
+    place (update :place f)
+    reading (update :reading f)
+    (:places overlay) (update-in [:overlay :places] (partial places-called f))
+    (:unseen overlay) (update-in [:overlay :unseen] #(into #{} (map f) %))
+    (:agent overlay) (update-in [:overlay :agent] (partial looks-called f))
+    applied-rules (assoc :applied-rules (into #{} (map (fn [rule-id] (update rule-id 1 (partial guard-called f)))) applied-rules))))
+
+(defn- as-one "What several columns answered, each counting the same." [answers]
+  (let [share (/ 1.0 (count answers)) mean (fn [k] (* share (double (reduce + 0.0 (map #(double (get % k 0.0)) answers)))))]
+    (if-not (next answers) (first answers)
+            {:hypotheses (vec (for [{:keys [hypotheses]} answers h hypotheses] (update h :weight * share)))
+             :untold (mean :untold) :transition-novelty (mean :transition-novelty) :complete? (every? :complete? answers)})))
+
+(defn- foretold
+  "What comes of a signal in one situation, as the column tells it whose it is. Where nothing is
+  known all are asked."
+  [maps [{[column] :place :as here}] signal budget]
+  (as-one (for [column (if column [column] (keys maps))]
+            (update (frames/generative-step (maps column) [(called peek here)] signal budget)
+                    :hypotheses (partial mapv (partial called (partial vector column)))))))
+
+(defn- links-from "How signals lead on from a place, as its column tells it." [maps [column place]]
+  (let [f (partial vector column)]
+    (for [link (frames/guarded-links (maps column) place)] (cond-> (update link :guard (partial guard-called f)) (:to link) (update :to f)))))
+
+;; ---- the stages ----
+
+(defn- in-order "The columns in an order that does not change, as the first of several that are as good is taken." [columns]
+  (sort-by (comp str key) columns))
+
+(defn- decide
+  "Takes the signal that the policy draws by how good each is by the plan."
+  [{:keys [signals preferences plan policy]} {:keys [columns agreed needs random] :as state}]
+  (let [belief (vec (for [[column belief] (in-order agreed) h belief] (called (partial vector column) h)))
+        {:keys [scores uncertainty focus] :as planned}
+        (plan/rollout (update-vals columns (comp frames/in-thought :map)) belief signals
+                      (assoc plan :step foretold :links links-from :preferences (if (fn? preferences) (preferences needs) preferences)))
+        by-number (into {} (keep-indexed (fn [n signal] (when-let [score (scores signal)] [n score]))) signals)
+        {:keys [action rng-state] likely :scores}
+        (policy/policy-posterior {:efe {:scores by-number :uncertainty uncertainty} :combine (assoc policy :rng-state random)})]
+    (assoc state :random (or rng-state random)
+           :decision (assoc (select-keys planned [:chosen :efes :left-out :stopped])
+                            :signal (signals action) :likely (update-keys likely signals) :way focus))))
+
+(defn- likeliest "The place where it most likely is, nil if nothing is known of that." [belief]
+  (let [places (reduce (fn [places {:keys [place weight]}] (update places place (fnil + 0.0) weight)) {} (filter :place belief))]
+    (when (seq places) (key (apply max-key val places)))))
+
+(defn- act
+  "Gives the signal to the world, and keeps what that answers until it is told. A column only gets
+  to know of it once it was done: where it was then by itself, and by all of them."
+  [{:keys [env signals outcomes htm learn?]} {:keys [decision needs agreed] :as state}]
+  (let [{:keys [signal]} decision {:keys [expect cell->sdr]} htm
+        answer ((:step env) (:env state) {:action (.indexOf signals signal) :action-vector signal})
+        expecting (fn [[id {known :map :as column}]]
+                    (let [code #(some->> (likeliest %) (cell->sdr known))]
+                      [id (update column :htm expect signal {:place (code (frames/place-belief known)) :agreed (code (agreed id))} {:learn? learn?})]))]
+    (when-not (contains? answer :env)
+      (sensory/fail! "The step of the :env has to tell the :env after it" {:answer answer}))
+    (-> state
+        (assoc :env (:env answer) :needs (:need-values answer needs)
+               :now {:signal signal :outcome (outcomes needs answer) :ends (first (filter answer [:terminal? :truncated?])) :look (:final-observation answer)})
+        (update :columns #(into {} (map expecting) %)))))
+
+(defn- sensed
+  "What the sensors make of the `inputs`: how far each is by now, and what is there by all of them,
+  {sense block}. A sensor without an input stays as it was."
+  [{:keys [sensors widths]} so-far inputs]
+  (when-let [unknown (seq (remove sensors (keys inputs)))]
+    (sensory/fail! "There is an input, but no such sensor" {:unknown (vec unknown)}))
+  (let [ran (for [[id input] inputs :when (some? input)] (into [id] (sensory/observe (merge (sensors id) (so-far id)) input)))
+        blocks (into {} (remove (comp :change? val)) (:blocks (sensory/fuse-observations (into {} (map (fn [[id _ observation]] [id observation])) ran))))]
+    (when-let [others (seq (for [[sense {:keys [width]}] blocks :when (not= #{width} (widths sense))] {:sense sense :width width :told (widths sense)}))]
+      (sensory/fail! "Each sense has to be in a patch, with its width" {:senses (vec others)}))
+    [(into so-far (map (fn [[id instance]] [id (select-keys instance [:state :step])])) ran) blocks]))
+
+(defn- perceive
+  "Runs the sensors, on the last look if the episode is over and there was one. What is covered is
+  left out, as that does not tell that nothing is there: a sensor without an input, and a block that
+  is not `:visible?`."
+  [{:keys [env] :as runtime} {:keys [now needs sensors] :as state}]
+  (let [{:keys [inputs need-values] :as look} (if (:ends now) (:look now) ((:observe env) (:env state)))
+        _ (when-not (or (contains? look :inputs) (and (:ends now) (nil? look)))
+            (sensory/fail! "A look has to tell the :inputs, {} if there are none" {:look look}))
+        [sensors blocks] (sensed runtime sensors inputs)
+        told (into {} (for [[sense {:keys [sdr visible?] :or {visible? true}}] blocks :when visible?] [sense (vec sdr)]))]
+    (assoc state :sensors sensors :needs (or need-values needs) :now (assoc (dissoc now :look) :sensed told))))
+
+(defn- encode-htm
+  "Has each column make codes of what there is of its patch, and keeps which of its senses were `:covered`."
+  [{:keys [columns htm learn?]} {:keys [now] :as state}]
+  (reduce (fn [state [id {:keys [senses]}]]
+            (let [patch (select-keys (:sensed now) (keys senses))
+                  [column codes] ((:encode htm) (get-in state [:columns id :htm]) patch {:learn? learn?})]
+              (-> state
+                  (assoc-in [:columns id :htm] column)
+                  (assoc-in [:now :columns id] (assoc codes :covered (into #{} (remove patch) (keys senses)))))))
+          state columns))
+
+(defn- observe-local
+  "Tells each map what was done and the codes of what its column sensed then. Without a signal an
+  episode begins."
+  [{:keys [columns budget learn?]} {:keys [now] :as state}]
+  (reduce (fn [state [id {:keys [own]}]]
+            (let [{agent true place false} (group-by (comp boolean (set own) key) (get-in now [:columns id :shows]))
+                  told (cond-> (select-keys now [:signal]) place (assoc :shows (into {} place)) agent (assoc :agent (into {} agent)))
+                  {learned :state :as came} (frames/observe-transition (get-in state [:columns id :map]) told (assoc budget :learn? learn?))]
+              (-> state
+                  (assoc-in [:columns id :map] learned)
+                  (update-in [:now :columns id] merge (select-keys came [:log-likelihood :left-out])))))
+          state columns))
+
+(defn- vote
+  "Asks what is agreed. A column that sensed nothing says so, and what it believes all the same."
+  [{agree :vote :keys [learn?]} {:keys [columns links attention now] :as state}]
+  (let [heard (fn [[id {known :map}]] [id {:belief (frames/place-belief known) :sensed? (boolean (seq (get-in now [:columns id :shows])))}])]
+    (merge state (select-keys (agree {:heard (into {} (map heard) columns) :links links :attention attention :learn? learn?}) [:agreed :links]))))
+
+(defn- record
+  "Writes down what the look or the step came to, and whether another episode begins now."
+  [_ {{:keys [signal ends] :as now} :now :as state}]
+  (cond-> (-> state (dissoc :now) (assoc :last (dissoc now :sensed)))
+    signal (update :steps inc)
+    ends (-> (assoc :begins? true) (update :episodes inc))))
+
+(defn- looked "What an agent makes of what there is to be sensed." [runtime state]
+  (reduce (fn [state stage] (stage runtime state)) state [perceive encode-htm observe-local vote record]))
+
+;; ---- the agent ----
+
+(defn start
+  "An agent that has learned nothing and has not looked yet:
+
+    :columns    {id {:htm :map}}, a handle and a state of `frames`
+    :agreed     where the agent is by the last vote, {column [hypothesis ..]}, and what that has learned
+                of how the columns go together, `:links`
+    :attention  where the focus is
+    :sensors    how far each sensor is, {id {:state :step}}
+    :needs      what was told of them last
+    :random     where its random numbers are
+    :steps      how many it took, and in how many `:episodes` that are over
+    :begins?    whether the next look is the first one of an episode
+    :decision   what it did last and why: the `:signal`, how `:likely` each was, which one was `:chosen` by the
+                plan alone, the `:efes`, how much of what may come was `:left-out` and why it `:stopped`, and
+                the `:way` that is meant (the `:focus` of `rollout`). The names in that are [column name]
+    :last       what came of it: `:signal`, `:outcome`, how it `:ends` the episode, and for each of the `:columns`
+                which senses were `:covered`, the codes, and what the map made of them
+    :env        where the world is"
+  [{:keys [env columns htm signals seed]}]
+  {:columns (into {} (map-indexed (fn [n [id {:keys [senses]}]]
+                                    [id {:htm ((:make htm) {:senses senses :signals signals :seed (+ (long seed) (inc (long n)))}) :map frames/nothing}])
+                                  (in-order columns)))
+   :agreed {} :links nil :attention nil :sensors {} :needs nil :random seed :steps 0 :episodes 0 :begins? true :env (:initial env)})
+
+(defn begin
+  "The agent once it has looked for the first time in an episode. `step` does that where it was not
+  done. The sensors and the sequence memories begin anew."
+  [{:keys [sensors htm] :as runtime} {:keys [begins?] :as state}]
+  (if-not begins? state
+          (looked runtime (-> state
+                              (assoc :begins? false :sensors (update-vals sensors #(select-keys (sensory/reset %) [:state :step])))
+                              (update :columns update-vals #(update % :htm (:begin htm)))))))
+
+(defn step "The agent one step later." [runtime state]
+  (->> (begin runtime state) (decide runtime) (act runtime) (looked runtime)))
+
+(defn snapshot
+  "The agent as data, also what its columns have learned. What the way that is meant asks for is looked
+  up by that, if nobody did before."
+  [{:keys [htm]} {:keys [decision] :as state}]
+  (cond-> (update state :columns update-vals #(update % :htm (:snapshot htm)))
+    decision (update-in [:decision :way :way] vec)))
+
+(defn restored
+  "An agent from a `snapshot`, that goes on as the one that this was taken of. There may be any number
+  of them, and a runtime that says so makes one that learns nothing more."
+  [{:keys [htm]} data]
+  (update data :columns update-vals #(update % :htm (:restored htm))))
