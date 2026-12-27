@@ -879,34 +879,6 @@
                            (:src node) (long (:k node)) C sc w l1))))
     model))
 
-(defn- own-rate!
-  "Fill :lam-own of one node from its baseline and its sources' histories;
-  scratch h-flat must hold all node histories."
-  [model node]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        sc (* (count (:decays cfg)) C)
-        hf (:h-flat (:scratch model))]
-    (k/own-rate! (:lam-own node) (:mu node) (:alpha node) hf
-                 (:src node) (long (:k node)) C sc)
-    node))
-
-(defn- blend-node!
-  "Fill :chsum, :lam-ch and :lam for one node from its own rate and its
-  children's already-computed blended rates (scratch lam-flat holds rates by
-  node index)."
-  [model node idx]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        max-growth (double (:max-growth cfg))
-        lamflat (:lam-flat (:scratch model))]
-    (k/blend! (:lam node) (:lam-ch node) (:chsum node) (:lam-own node)
-              (:kappa node) (:loss-own node) (:loss-ch node) (:ybar node)
-              lamflat (:child-idx node) (:child-ones (:scratch model))
-              (long (alength ^longs (:child-idx node)))
-              (long idx) C max-growth)
-    node))
-
 (defn- predict-all!
   "Fill :lam-own, :chsum, :lam-ch and :lam for every node, or only the
   active node indices in `active-idxs` (already sorted children-before-parents
@@ -1012,12 +984,6 @@
                 (- 1.0 (Math/exp (- (* r (Math/log phi))))))
               (- 1.0 (Math/exp (- lam))))]
       (Math/min 1.0 (Math/max 0.0 p)))))
-
-(defn- edge-bin ^long [edges ^long k ^double p]
-  (loop [i 0]
-    (if (< i k)
-      (if (<= p (double (nth edges i))) i (recur (inc i)))
-      (dec k))))
 
 (defn- calibrated-p-any
   "Outcome-calibrated P(y>0) for one node/channel under its online
@@ -1794,72 +1760,6 @@
         (mark-mode-nodes model active-idxs update-slots perceptual?)
         {:bin bin :unit unit :se se :n-upd n-upd :C C})))))
 
-(defn- project-node
-  "Projected [mu-copy alpha-copy] for one node: excitation capped at
-  max-branching, excess moved into the baseline."
-  [model node]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        S (count (:decays cfg))
-        sc (* S C)
-        nodes (:nodes model)
-        k (long (:k node))
-        ^longs src (:src node)
-        ^doubles alpha (:alpha node)
-        ^doubles ybar (:ybar node)
-        cap (double (:max-branching cfg))
-        mu-c (double-array C)
-        alpha-c (double-array alpha)]
-    (System/arraycopy ^doubles (:mu node) 0 mu-c 0 C)
-    (dotimes [c C]
-      (let [total (loop [j 0 acc 0.0]
-                    (if (< j k)
-                      (let [^doubles sybar (:ybar (nodes (aget src j)))
-                            base (+ (* (long c) k sc) (* (long j) sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (recur (inc q)
-                                          (+ acc (* (aget alpha (+ base q))
-                                                    (aget sybar (mod q C)))))
-                                   acc))))
-                      acc))
-            share (/ total (Math/max 1e-9 (aget ybar c)))]
-        (when (> share cap)
-          (let [f (/ cap share)
-                row (* (long c) k sc)]
-            (dotimes [i (* k sc)]
-              (aset alpha-c (+ row i) (* f (aget alpha-c (+ row i)))))
-            (aset mu-c c (+ (aget mu-c c) (* (- share cap) (aget ybar c))))))))
-    [mu-c alpha-c]))
-
-(defn- own-rate-projected
-  "Projected own rate of one node for the next bin, from projected [mu alpha]
-  and current source histories, clipped at max-growth times its typical rate."
-  [model node pair ^long C ^long sc ^double max-growth]
-  (let [^doubles mu-c (nth pair 0)
-        ^doubles alpha-c (nth pair 1)
-        k (long (:k node))
-        ^longs src (:src node)
-        nodes (:nodes model)
-        ^doubles ybar (:ybar node)
-        out (double-array C)]
-    (dotimes [c C]
-      (let [base (* (long c) k sc)
-            v (loop [j 0 acc (aget mu-c c)]
-                (if (< j k)
-                  (let [^doubles sh (:h (nth nodes (aget src j)))
-                        off (+ base (* (long j) sc))]
-                    (recur (inc j)
-                           (loop [q 0 acc acc]
-                             (if (< q sc)
-                               (recur (inc q) (+ acc (* (aget alpha-c (+ off q)) (aget sh q))))
-                               acc))))
-                  acc))]
-        (aset out c (Math/min (Math/max 0.0 v)
-                              (* max-growth (+ 1.0 (aget ybar c)))))))
-    out))
-
 (defn- fill-issued!
   "Write projected one-step rates for `idxs` (children-before-parents order,
   including each node's children) into node :calib-pred arrays and
@@ -2551,72 +2451,6 @@
                          (recur st acc))))
                    acc))]
     (filterv #(contains? needed (long %)) (:order model))))
-
-(defn- sim-node-rate!
-  "Projected one-step rate for node `idx` under simulated histories `hs`
-  into `rates[idx]`, matching predict-rates projection and bottom-up blend."
-  [model idx ^objects hs ^objects rates ^long C ^long sc
-   ^double max-growth ^double max-branching]
-  (let [nodes (:nodes model)
-        node (nth nodes idx)
-        ^doubles own-out (aget rates idx)
-        k (long (:k node))
-        ^longs src (:src node)
-        ^doubles alpha (:alpha node)
-        ^doubles mu (:mu node)
-        ^doubles ybar (:ybar node)
-        ^longs ch (:child-idx node)
-        nch (alength ch)]
-    (dotimes [c C]
-      (let [total (loop [j 0 acc 0.0]
-                    (if (< j k)
-                      (let [^doubles sybar (:ybar (nth nodes (aget src j)))
-                            base (+ (* (long c) k sc) (* (long j) sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (recur (inc q)
-                                          (+ acc (* (aget alpha (+ base q))
-                                                    (aget sybar (mod q C)))))
-                                   acc))))
-                      acc))
-            share (/ total (Math/max 1e-9 (aget ybar c)))
-            over? (> share max-branching)
-            f (if over? (/ max-branching share) 1.0)
-            mu-c (if over?
-                   (+ (aget mu c) (* (- share max-branching) (aget ybar c)))
-                   (aget mu c))
-            own0 (loop [j 0 acc mu-c]
-                   (if (< j k)
-                     (let [^doubles sh (aget hs (aget src j))
-                           off (+ (* (long c) k sc) (* (long j) sc))]
-                       (recur (inc j)
-                              (loop [q 0 acc acc]
-                                (if (< q sc)
-                                  (let [fa (* f (aget alpha (+ off q)))]
-                                    (recur (inc q)
-                                           (+ acc (* fa (aget sh q)))))
-                                  acc))))
-                     acc))
-            growth-cap (* max-growth (+ 1.0 (aget ybar c)))
-            own (Math/min (Math/max 0.0 own0) growth-cap)]
-        (aset own-out c
-              (if (zero? nch)
-                own
-                (let [cs (loop [j 0 acc 0.0]
-                           (if (< j nch)
-                             (let [^doubles cr (aget rates (aget ch j))]
-                               (recur (inc j) (+ acc (aget cr c))))
-                             acc))
-                      ^doubles lo (:loss-own node)
-                      ^doubles lc (:loss-ch node)
-                      ^doubles kp (:kappa node)
-                      l1 (aget lo c)
-                      l2 (aget lc c)
-                      widx (/ l2 (+ l1 l2 1e-12))
-                      b (* (aget kp c) cs)
-                      v (+ (* widx own) (* (- 1.0 widx) b))]
-                  (Math/min (Math/max 0.0 v) growth-cap))))))))
 
 (defn- draw-sim-count
   "One simulated count for node/channel at effective `rate` `lam-c`; the

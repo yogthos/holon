@@ -18,7 +18,6 @@
 (set! *unchecked-math* true)
 
 (def ^:private long-array-class (Class/forName "[J"))
-(def ^:private double-array-class (Class/forName "[D"))
 
 (defn- normalize-bits
   "Canonical sorted distinct long-array of active bits. Sorted unique inputs
