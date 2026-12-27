@@ -1,12 +1,14 @@
 (ns holon.agent.episodic-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing]]
             [holon.agent.episodic :as episodic]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-test]
             [holon.agent.working-context :as context]
             [holon.rng :as rng]
             [holon.store :as store]
-            [holon.store.sqlite :as sqlite]))
+            [holon.store.sqlite :as sqlite]
+            [jdbc.core :as jdbc]))
 
 (defn- sample [overrides]
   (merge {:ep-id "ep-a"
@@ -75,6 +77,55 @@
            (store/update-episode-stats! s [{:ep-id "ep-a" :recall-delta 1}]))
          (is (= 2 (count (store/query-episodes s {}))))
          (is (= 1 (:recall-count (first (store/query-episodes s {:ep-id "ep-a"}))))))))))
+
+(defn- scans
+  "The statements run by `f` for which SQLite looks at every row of a table."
+  [conn f]
+  (let [run (atom {})
+        watched (fn [run-statement]
+                  (fn [conn statement & opts]
+                    (when (vector? statement)
+                      (swap! run assoc (first statement) (rest statement)))
+                    (apply run-statement conn statement opts)))]
+    (with-redefs [jdbc/fetch (watched jdbc/fetch)
+                  jdbc/execute! (watched jdbc/execute!)]
+      (f))
+    (vec (for [[sql params] @run
+               :let [plan (jdbc/fetch conn (into [(str "explain query plan " sql)]
+                                                 params))]
+               :when (some #(re-find #"SCAN" (:detail %)) plan)]
+           sql))))
+
+(deftest no-table-is-scanned-to-write-an-episode
+  (let [path (str (System/getProperty "java.io.tmpdir")
+                  "/holon-episodic-index-test.db")
+        clear #(doseq [suffix ["" "-wal" "-shm"]]
+                 (io/delete-file (str path suffix) true))
+        opened (fn [f]
+                 (let [{:keys [conn] :as db} (sqlite/open path)]
+                   (close-after db #(f conn (episodic/sqlite-episodic-store db)))))
+        write! (fn [s]
+                 (store/append-episodes! s [(sample {:ep-id "ep-b" :outcome 2})])
+                 (store/update-episode-stats! s [{:ep-id "ep-a" :recall-delta 1}]))]
+    (clear)
+    (try
+      (opened
+       (fn [conn s]
+         (store/append-episodes! s [(sample {})])
+         (is (= [] (scans conn #(write! s))) "in a new database")
+         (testing "one that was made before there was an index for it"
+           (doseq [{:keys [name]}
+                   (jdbc/fetch conn ["select name from sqlite_master where type = 'index' and tbl_name = 'episodic_cue_bits' and sql is not null"])]
+             (jdbc/execute! conn (str "drop index " name)))
+           (is (= ["delete from episodic_cue_bits where ep_id = ?"]
+                  (scans conn #(write! s)))))))
+      (opened
+       (fn [conn s]
+         (is (= [] (scans conn #(write! s))) "has it when it was opened again")
+         (is (= #{"ep-a" "ep-b"}
+                (set (map :ep-id (store/query-episodes s {:cue-bits [0 63]}))))
+             "and what was in it")))
+      (finally (clear)))))
 
 (deftest near-identical-events-fold-without-losing-evidence
   (let [s (episodic/memory-episodic-store)]
