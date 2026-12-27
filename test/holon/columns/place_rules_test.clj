@@ -10,22 +10,6 @@
 
 (defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-12))
 
-(deftest all-that-may-come-of-a-signal-is-as-likely-as-one-together
-  (let [looks [:p :q :r]
-        ;; :a and :b lead on and back by the rules, :c is a link, and three places are known that a link may lead to
-        state {:looks {:looks (zipmap looks looks)} :rules (ruled/by-moves {:a [1] :b [-1]})
-               :usual {:a {:step 7 :same 2 :link 1} [:c] {:link 2 :same 3 :other 1}} :memory {:alike 0.8 :doubts [0.1 0.2 0.3 0.4]}}
-        places {[:to 1 []] 0.6 [:to 2 []] 0.3 [:to 3 []] 0.1}
-        rows {[:p :a] {:step 3 :q 1} [:p :b] {:p 2} [:p :c] {[:to 1 []] 2 :p 1} [:q nil] {:q 2 :r 1} [nil ::place/first] {:p 4 :q 1}}
-        stands [[{[:p :a] {:out 2} [:p :c] {:r 1 :p 1} [:q nil] {:q 5}} 0.7] [{} 0.3]]]
-    (doseq [rows [rows {}] stands [stands []] row [[:p :a] [:p :b] [:p :c] [:q nil] [nil ::place/first] [:r :a]]
-            :let [all (map #(place/chance state (fn [_ out] (places out)) rows stands row %)
-                           (concat looks [:never-met] (when (keyword? (first row)) (when (second row) (cons :step (keys places))))))]
-            ;; what stands there is some frame, known or not, so these add up to one, or there is nothing to ask
-            :when (or (seq stands) (contains? rows row))]
-      (if (seq stands) (is (close? 1.0 (reduce + all)) [row rows])
-          (is (< (reduce + all) 1.0) [row "with less than one where nothing is said of what stands there"])))))
-
 (deftest what-came-costs-the-same-in-any-order
   (testing "worked out by hand"
     ;; only the doubt of 1 is likely, and of two outcomes each is as likely if nothing is known.

@@ -16,8 +16,8 @@
 
   A row is not a rule that holds or does not. How sure it is what comes of a signal is
   told by how often it came. What a place does not tell yet, the frame that stands there
-  does, and what that does not tell, all frames together do (`chance`). Nothing is kept
-  here: who files what was sensed has the rows (`frames`)."
+  does, and what that does not tell, what the signal does anywhere (`anywhere`). Nothing
+  is kept here: who files what was sensed has the rows (`frames`)."
   (:require [holon.columns.frame-topology :as topology]
             [holon.free-energy :as fe]))
 
@@ -33,7 +33,7 @@
 
 (defn- total ^double [outs] (double (reduce-kv (fn [sum _ n] (+ (long sum) (long n))) 0 (or outs {}))))
 
-(defn- gone? "Whether the agent was at another place then." [out] (or (= out :step) (= out :out) (vector? out)))
+(defn gone? "Whether the agent was at another place then." [out] (or (= out :step) (= out :out) (vector? out)))
 
 (defn kind
   "What an outcome is, whatever the look."
@@ -138,18 +138,6 @@
                          (mapv (constantly 0.0) doubts) runs))))
 
 (defn first-look "How likely a place of a frame shows the look when the agent comes for the first time." ^double [state level rows look] (Math/exp (- (run-cost level (get rows [nil ::first]) {look 1} #(anywhere state [nil ::first] %)))))
-
-(defn chance
-  "How likely an outcome is at a place that tells `rows`. `to` tells how likely a
-  way leads to a place."
-  ^double [state to rows stands row out]
-  (let [any (anywhere state row out) alike (double (get-in state [:memory :alike])) left (if (gone? out) (way state to row out) 1.0) told (if (gone? out) :out out)
-        ;; the doubts as likely as they are by what came of the row
-        of (fn [outs out base usual] (let [n (total outs) ws (map #(* (double %1) (double %2)) (get-in state [:memory :doubts]) (runs-of nil (or outs {}) usual)) all (double (reduce + 0.0 ws))]
-                                       (reduce + 0.0 (map (fn [d w] (* (/ (double w) all) (/ (+ (double (get outs out 0)) (* (double d) (double base))) (+ n (double d))))) doubts ws))))]
-    (of (get rows row) out
-        (* left (double (reduce (fn [sum [table w]] (+ (double sum) (* (double w) (+ (* alike (double (of (get table row) told any #(anywhere state row %)))) (* (- 1.0 alike) any))))) 0.0 stands)))
-        #(usually state to row %))))
 
 ;; ------------------------------------------------------------ what a place costs
 

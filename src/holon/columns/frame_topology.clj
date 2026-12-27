@@ -153,6 +153,9 @@
                     (when-let [from (when way (reduce (fn [at signal] (or (leads source at (signals signal)) (reduced nil))) (holon.columns.frame-topology/origin source) way))] {:source known :origin from :signals signals}))
         :else (off known (origin known) by)))
 
+(defn way-from "A word that leads from one place to another, nil if none is told: the way to the first one may be one that can not be undone." [known from to]
+  (when-let [at (off known to from)] (way known at)))
+
 (defn then "How something lies in a frame if it lies like that in what lies there." [known by there]
   (cond (nil? by) there (nil? there) by
         (or (map? by) (map? there)) {:source (rules-in (rules-in known there) by) :origin (on known (if (map? by) (:origin by) by) there)

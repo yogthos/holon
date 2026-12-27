@@ -79,7 +79,7 @@
      (for [key (keys state) :when (not (#{:memory ; frames, each with its links and its rules
                                           :rulesets :held ; which rules a new one may begin with, and which of them some frame has
                                           :guesses :best :here :before :usual ; where the agent is, as far as that is known
-                                          :looks :log :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed, and clocks
+                                          :looks :log :moments :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
        ["not told of the memory" key])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
      (for [{:keys [frames with where size] :as memory} [memory before] 
