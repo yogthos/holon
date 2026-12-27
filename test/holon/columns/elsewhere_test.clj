@@ -259,7 +259,7 @@
   (let [state (@#'frames/in-each state {:next-fit 1000000 :again 1000000 :enough 64}) belief (frames/place-belief state) all (keys (get-in state [:senses :look :looks]))]
     (for [signal signals :let [{:keys [hypotheses]} (frames/generative-step state belief signal {})] look all
           :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (get-in state [:senses :look]) look)}} {}))) [named open] (walks/likely hypotheses all look)]]
-      {:signal signal :look look :foretold named :costs comes :open open :unseen? (boolean (some (comp seq :places :overlay) belief))})))
+      {:signal signal :look look :foretold named :costs comes :open open :all (reduce + (map :weight hypotheses)) :unseen? (boolean (some (comp seq :places :overlay) belief))})))
 (defn- otherwise "What costs something else than was foretold." [asked] (vec (take 3 (remove (fn [{:keys [foretold costs open]}] (<= (- foretold 1e-6) costs (+ foretold open 1e-6))) asked))))
 
 (deftest what-is-foretold-is-what-it-costs
@@ -267,6 +267,7 @@
   (doseq [worlds [worlds levers chains] name (keys worlds)]
     (let [world (worlds name) walk (walked world 1 70) states (lived world (knowing world walk true) walk) asked (mapcat #(asked-for world (states %)) (range 40 71 3))]
       (is (= (not= levers worlds) (boolean (some :unseen? asked))))
+      (is (= [] (take 3 (remove #(< (abs (- 1.0 (:all %))) 1e-9) asked))) "all that may come adds up to one, also what was never met there")
       (is (= [] (otherwise asked)) name))))
 
 (defn- lived-with "What `lived` gives for one that shows what it has as well." [world state walk]

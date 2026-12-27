@@ -8,6 +8,7 @@
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
+            [holon.columns.senses :as senses]
             [holon.columns.walks :as walks]))
 
 ;; ---------------------------------------------------------------- two domains
@@ -233,6 +234,19 @@
         (is (every? (fn [[_ each]] (< (reduce + (map #(nth % 4) each)) 1.000001)) asked) "what was ever sensed is no more than all there is")
         (is (< (reduce max (map (comp :weight peek first) (take-last (count signals) asked))) 0.1) "in the end little is left open")
         (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal looks foretold costs left-open]")))))
+
+(deftest what-the-agent-never-showed-may-come-as-well
+  ;; in thought that is as likely as it costs once it comes. It is one of those that nothing tells of, where it is known that this sense is the agent's own
+  (doseq [[name {:keys [signals] :as world}] worlds of [{:p :place :q :has} {:p :place :q :sound}]]
+    (testing (str name " " of)
+      (with-redefs [senses/views (fn [& _] [[0.0 #{:q}]])]
+        (let [states (lived world of (knowing world) (walks/wandered world 3 31)) sum #(reduce + 0.0 %)
+              asked (for [moment [4 17 30] signal signals :let [{:keys [senses] :as state} (states moment) {:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {}) looks (update-vals senses (comp keys :looks)) there (group-by (juxt :place :reading) (filter :place hypotheses))
+                          ;; what is told of none of the others at the same place by the same reading they share with it
+                          foretold (sum (for [some (vals there)] (/ (sum (map #(* (:weight %) (get-in % [:features :q :other] 0.0)) some)) (inc (count (remove (into #{} (mapcat (comp keys :q :features)) some) (:q looks)))))))
+                          costs (sum (for [p (cons (walks/pattern :never-met) (map #(looks/pattern (:p senses) %) (:p looks)))] (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:p p :q (walks/pattern :nor-this)}} {})))))]]
+                      [moment signal foretold costs (sum (map :weight (remove :place hypotheses)))])]
+          (is (= [] (take 3 (remove (fn [[_ _ foretold costs open]] (<= (- foretold 1.0e-6) costs (+ foretold open 1.0e-6))) asked))) "[moment signal foretold costs left-open]"))))))
 
 (deftest what-senses-are-called-says-nothing
   ;; it only tells in which order they are gone through
