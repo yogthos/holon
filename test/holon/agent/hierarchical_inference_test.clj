@@ -770,6 +770,33 @@
              (:log-G model))
           (str "tick " (inc tick))))))
 
+(deftest a-level-that-is-new-to-the-inference-has-no-belief-yet
+  ;; Nobody says where a step led, so when a round ends the hierarchy takes in
+  ;; two steps at once, and after the first it may have a level more.
+  (doseq [end [:terminal? :truncated?]]
+    (let [opts (-> (hierarchical-opts)
+                   (assoc-in [:config :learn?] false)
+                   (assoc-in [:env :step]
+                             (fn [{:keys [micro] :as env} _]
+                               (let [to (mod (inc micro) 4)]
+                                 (cond-> {:env (assoc env :micro to)
+                                          :reward 0.0 :outcome 0
+                                          :transition {:action 0 :outcome 0
+                                                       :reward 0.0}}
+                                   (zero? to) (assoc end true))))))
+          step hr/step-coordinator
+          levels (atom #{})]
+      (with-redefs [hr/step-coordinator
+                    (fn [state ctx]
+                      (swap! levels conj
+                             [(count (:levels state))
+                              (count (get-in ctx [:inference :level-ids]))])
+                      (step state ctx))]
+        (is (= 12 (try (:step (rt/advance (rt/make-runtime opts) 12))
+                       (catch Exception e (class e))))
+            (str end)))
+      (is (contains? @levels [2 1]) "a level was found in between"))))
+
 (deftest free-energy-growth-routing-ablation
   (let [on (rt/advance (rt/make-runtime (no-spawn-opts {})) 5)
         off (rt/advance (rt/make-runtime
