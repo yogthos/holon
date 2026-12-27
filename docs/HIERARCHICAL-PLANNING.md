@@ -864,10 +864,11 @@ When enabled, hierarchy is part of the single loop:
   state indices.
 - **Event clock/sojourn:** `hierarchy-stage` accumulates primitive reward,
   need-deltas, events and damage per level, bubbles lower-level sojourn
-  summaries on boundary crossings only (higher levels are not touched on
-  routine frames), records option-termination events with elapsed primitive tick
-  duration, encoded shared-schema outcome, portal exit microstate and failure/
-  relabel metadata, and keeps bounded deterministic event logs/clock counters.
+  summaries on boundary crossings and interrupts only (higher levels are not
+  touched on routine frames), records option-termination events with elapsed
+  primitive tick duration, encoded shared-schema outcome, portal exit
+  microstate and failure/relabel metadata, and keeps bounded deterministic
+  event logs/clock counters.
   Dormant ticks are counted without planning/update work. Terminal frames
   reset episode-transient level current/confidence/cache/active/top-down
   state while preserving learned semi-Markov models/options/durations/

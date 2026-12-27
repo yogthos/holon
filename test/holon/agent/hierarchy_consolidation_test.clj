@@ -643,6 +643,33 @@
                  :surprise 0.0 :gate 1.0}
    :updated-tick 3})
 
+(deftest what-an-interrupted-option-gathered-counts-for-the-level-above-too
+  (let [A [:basin :a] near [:basin :near] far [:basin :far]
+        arrived (-> (h/attach-partition
+                     (fork-coord nil)
+                     (partition-from {near [A] far [[:basin :b] [:basin :c]]}
+                                     {near #{far} far #{near}})
+                     {:current-micro A})
+                    (h/step (step-data :a :a 0.0 {} [])))
+        ;; every step from there does some good and some harm
+        ended (fn [& steps]
+                (->> (reduce (fn [c facts]
+                               (h/step c (merge (step-data :a :a 1.0 {:health 0.25} [])
+                                                {:damage 0.5} facts)))
+                             arrived steps)
+                     :events
+                     (filter #(#{:option-terminated :option-interrupted} (:kind %)))
+                     (map (juxt :tick :level :cause :reward :damage
+                                (comp :health :need-deltas)))))]
+    (testing "a shock breaks off the options of both"
+      (is (= [[4 1 :shock 3.0 1.5 0.75] [4 2 :shock 3.0 1.5 0.75]]
+             (ended {} {} {:shock? true}))))
+    (testing "only the lower one takes too long, and the upper one goes on"
+      (is (= [[6 1 :timeout 5.0 2.5 1.25]
+              [8 1 :boundary-crossing 2.0 1.0 0.5]
+              [8 2 :boundary-crossing 7.0 3.5 1.75]]
+             (ended {} {} {} {} {} {} {:next-state-id :b}))))))
+
 (deftest hierarchy-level1-split-resyncs-level2-and-clears-caches
   (let [AB [:basin :ab] C [:basin :c] D [:basin :d]
         A [:basin :a] B [:basin :b]

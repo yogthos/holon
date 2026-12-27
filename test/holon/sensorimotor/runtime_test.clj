@@ -2758,12 +2758,14 @@
                         [:env :step]
                         (fn [act] (fn [env action]
                                     (cond-> (act env action)
-                                      (= 9 (:step action)) (assoc :shock? true)))))]
+                                      (= 9 (:step action))
+                                      (assoc :shock? true :need-deltas {:health -0.5})))))]
     (walk-rooms opts 12)
-    (is (= [[9 9 1.0 :shock]]
-           (for [{:keys [level start-tick end-tick duration payload]} (store/query-episodes store {})
+    (is (= [[9 9 1.0 :shock {:health -0.5}]]
+           (for [{:keys [level start-tick end-tick duration need-deltas payload]}
+                 (store/query-episodes store {})
                  :when (and (pos? level) (= 9 start-tick))]
-             [start-tick end-tick duration (:cause payload)])))))
+             [start-tick end-tick duration (:cause payload) need-deltas])))))
 
 (deftest an-option-is-recalled-under-the-names-that-its-ends-have-now
   (let [ends (juxt :state-id #(get-in % [:payload :to-micro]))

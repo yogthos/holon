@@ -327,13 +327,22 @@
          (some? (:option cur))
          (pos? (- (long tick) start)))))
 
+(defn- bubble-interrupt
+  "The visit of the level above goes on, with what was gathered below."
+  [coord idx summary]
+  (let [above (inc (long idx))]
+    (cond-> coord
+      (some? (get-in coord [:levels above :current :basin]))
+      (update-in [:levels above] accum-summary summary))))
+
 (defn- check-interrupts [coord ctx]
   (let [tick (long (:tick ctx))
         [coord1 affected]
         (reduce (fn [[c acc] idx]
                   (if-let [r (and (interruptible-level? c idx tick)
                                   (interrupts/interrupt-one c idx ctx))]
-                    [(:coord r) (conj acc (:level-index r))]
+                    [(bubble-interrupt (:coord r) idx (get-in c [:levels idx :current :accum]))
+                     (conj acc (:level-index r))]
                     [c acc]))
                 [coord []] (range 1 (count (:levels coord))))]
     (reduce (fn [c idx]
