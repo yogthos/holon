@@ -354,13 +354,23 @@
     (partial frames/steps state (:reading (apply max-key :weight readings)))
     (constantly nil)))
 
+(defn- as-kept
+  "What the :payload of a row tells of the step at a moment whose raw entry is gone, in the
+  form of `frames/steps`. Nothing tells what the signal is called."
+  [state moment {:keys [before] :as payload}]
+  (let [sensed-at (fn [moment sensed]
+                    (when-let [place (frames/place-ref state moment)]
+                      [place (as-looks state sensed)]))
+        [from shown] (sensed-at (dec (long moment)) before)
+        [to shows] (sensed-at moment payload)]
+    {:from from :shown shown :to to :shows shows}))
+
 (defn- as-known
   "What each of some episodes tells, by what `state` knows now: that a `:signal` led `:from` a
   place `:to` one, and which looks were sensed `:before` and `:after` it. What a place or a
   signal was called then went by what was believed then, so the :moment of the step tells what
-  they are now (`steps-of`). If its raw entry is gone, the row tells what was sensed, but
-  nothing tells what the signal is called. What is not known is `:unknown`. Nothing else reads
-  what was stored."
+  they are now (`steps-of`), or what was sensed if its raw entry is gone (`as-kept`). What is
+  not known is `:unknown`. Nothing else reads what was stored."
   [{:keys [moments] :as state} steps entries]
   (let [moment-of (fn [{:keys [level payload]}]
                     ;; what took more than one step is not told by one
@@ -369,14 +379,8 @@
     (for [{:keys [ep-id action-or-option payload] :as entry} entries
           :let [moment (moment-of entry)
                 step (steps moment)
-                sensed-at (fn [moment sensed]
-                            (when-let [place (frames/place-ref state moment)]
-                              [place (as-looks state sensed)]))
                 told (cond (nil? moment) nil
-                           (nil? step)
-                           (let [[from shown] (sensed-at (dec (long moment)) (:before payload))
-                                 [to shows] (sensed-at moment payload)]
-                             {:from from :shown shown :to to :shows shows})
+                           (nil? step) (as-kept state moment payload)
                            ;; else the row is not of that step, or that is not known
                            (and (:from step) (= (:given step) action-or-option)) step)
                 [signal from to before after] (map #(or (get told %) :unknown)
