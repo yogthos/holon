@@ -149,7 +149,8 @@
                (:habitual props)
                (assoc :habitual (proposal-score-map :habitual (:habitual props)))
                (:arbiter props)
-               (assoc :arbiter (proposal-score-map :arbiter (:arbiter props)))
+               (assoc :arbiter (proposal-score-map
+                                :arbiter (fusion/arbiter-score-source (:arbiter props))))
                (:skill props)
                (assoc :skill (proposal-score-map :skill (:skill props))))
         scores (merge base (extra-slot-scores props))]
@@ -293,9 +294,10 @@
   habitual prior scaled by the EFE precision, with resulting
   KL(combined||habit) reported as :policy-complexity. All proposals are
   normalized first (bare maps/vectors, :scores/:means/:values/:probs);
-  arbiter and skill terms read those normalized maps, preferring arbiter
-  Thompson :scores over :means and weighting by absolute posterior precision
-  so overall precision scale is preserved. Supports :selection-mode :sample
+  arbiter and skill terms read those normalized maps, an arbiter's :means
+  before its Thompson :scores, and its lead over the average counts in units of
+  the spread the arbiter sees, which is never less than the one it began with.
+  Supports :selection-mode :sample
   with :rng-state/:seed or :rng, and attaches shared :action-vector/:action-sdr
   when :action-space matches the candidate count."
   [efe-selection props]
@@ -324,20 +326,10 @@
                       {:error :invalid-decision})))
     (habitual/arbiter-proposal arbiter arbiter-features)))
 
-(defn- relative-arbiter
-  "An arbiter proposal with its precisions relative to its prior, which one that
-  is :normalized? has already."
-  [proposal]
-  (if (or (nil? proposal) (:normalized? proposal))
-    proposal
-    (let [scores (proposal-score-map :arbiter proposal)]
-      {:scores scores
-       :precisions (fusion/relative-precisions proposal (keys scores) (:prior-var proposal))})))
-
 (defn- combine-decide-opts
   [{:keys [opts sel proposals hab-state]}]
   (let [base {:habitual (:habitual proposals)
-              :arbiter (relative-arbiter (:arbiter proposals))
+              :arbiter (:arbiter proposals)
               :skill (:skill proposals)
               :habitual-step (long (or (:step hab-state) 0))
               :planning-uncertainty (:uncertainty sel)

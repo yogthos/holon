@@ -98,66 +98,74 @@
          (+ prior-total-var eps))
       (and (map? vars) (number? (get vars action)))
       (/ (+ prior-total-var eps)
-         (+ (double (checked-number "arbiter variance" (get vars action) nil (partial <= 0.0))) eps))
-      :else 1.0)))
+         (+ (double (checked-number "arbiter variance" (get vars action) nil (partial <= 0.0))) eps)))))
 
 (defn relative-precisions
   "How sure an arbiter is of each of `actions`, relative to how sure it was
   before it learned: `prior-var` for each active feature over the variance that
   is left. It is 1 to begin with, whatever the prior and the number of
-  features, and where the proposal does not say."
+  features. Actions the proposal does not say it of are left out."
   [proposal actions prior-var]
   (let [prior-var (checked-number "arbiter prior variance" prior-var 0.01 (partial <= 0.0))]
     (into {}
-          (for [a actions]
-            [a (relative-precision proposal a prior-var)]))))
+          (for [a actions
+                :let [precision (relative-precision proposal a prior-var)]
+                :when precision]
+            [a precision]))))
 
-(defn- arbiter-action-precision [arbiter action]
-  (let [precs (when (map? arbiter) (:precisions arbiter))
-        var (when (map? arbiter) (get-in arbiter [:vars action]))]
-    (double (cond
-              (and (map? precs) (contains? precs action)) (get precs action)
-              (number? var) (/ 1.0 (+ (double var) 1.0e-12))
-              :else 1.0))))
+(defn- arbiter-weight
+  "What a difference in payoff counts for `action`: one over the spread an
+  arbiter sees in it, from the variance that is left and the one there was before
+  it learned. That one stays, so the weight has a limit however sure the arbiter
+  gets. It is 1 where the proposal does not say how sure it is."
+  [arbiter action]
+  (let [prior-var (checked-number "arbiter prior variance" (:prior-var arbiter) 0.01 (partial <= 0.0))
+        precision (if (:normalized? arbiter)
+                    (get-in arbiter [:precisions action])
+                    (relative-precision arbiter action prior-var))
+        eps 1.0e-12]
+    (if precision
+      (let [before (* (double (arbiter-feature-count arbiter action)) prior-var)
+            left (/ before (+ (double precision) eps))]
+        (/ 1.0 (Math/sqrt (+ before left eps))))
+      1.0)))
 
-(defn- arbiter-score-source [arbiter]
+(defn arbiter-score-source
+  "What an arbiter expects each action to pay: its posterior `:means`. Without
+  them its `:scores`, `:values` or `:probs`, or the proposal itself as a map or a
+  vector."
+  [arbiter]
   (cond
     (not (map? arbiter)) (if (sequential? arbiter)
                            (zipmap (range (count arbiter)) arbiter)
                            {})
-    (map? (:scores arbiter)) (:scores arbiter)
     (map? (:means arbiter)) (:means arbiter)
+    (map? (:scores arbiter)) (:scores arbiter)
     (map? (:values arbiter)) (:values arbiter)
     (map? (:probs arbiter)) (:probs arbiter)
     :else arbiter))
-
-(defn arbiter-precision-term
-  "Centered raw-precision-weighted arbiter vote. Uses normalized input
-  `arbiter-scores` when supplied, else prefers Thompson `:scores` over
-  posterior `:means` (then :values/:probs/bare maps/vectors). Per-action
-  posterior precision is absolute (from :precisions, else 1/(var+eps), else
-  1.0) and is not divided by the action mean, so overall arbiter precision
-  scale remains visible; `:pi-arb` scales the centered result."
-  ([settings actions arbiter]
-   (arbiter-precision-term settings actions nil arbiter))
-  ([settings actions arbiter-scores arbiter]
-   (if-not (or arbiter arbiter-scores)
-     (zipmap actions (repeat 0.0))
-     (let [score-map (or (when (map? arbiter-scores) arbiter-scores)
-                         (arbiter-score-source arbiter))
-           ps (mapv #(arbiter-action-precision arbiter %) actions)
-           raw (mapv (fn [a p] (* (double p) (double (get score-map a 0.0))))
-                     actions ps)
-           center (/ (reduce + 0.0 raw) (double (max 1 (count raw))))
-           coef (:pi-arb settings)]
-       (into {} (map (fn [a rv] [a (* coef (- (double rv) center))])
-                     actions raw))))))
 
 (defn centered-term [weight score-map actions]
   (let [vals (mapv #(double (get score-map % 0.0)) actions)
         center (/ (reduce + 0.0 vals) (double (max 1 (count vals))))]
     (into {} (map (fn [a v] [a (* (double weight) (- v center))])
                   actions vals))))
+
+(defn arbiter-precision-term
+  "The vote of an arbiter: how far it expects each action to pay more than all of
+  them do on average, times its `arbiter-weight` and `:pi-arb`. The expected
+  payoffs count and not a Thompson draw, whose noise the weight would carry into
+  the decision. What is still open is tried out by sampling the posterior, and by
+  what the planner expects to learn. An action the arbiter does not know gets 0."
+  ([settings actions arbiter]
+   (arbiter-precision-term settings actions nil arbiter))
+  ([settings actions arbiter-scores arbiter]
+   (if-not (or arbiter arbiter-scores)
+     (zipmap actions (repeat 0.0))
+     (let [payoffs (if (map? arbiter-scores) arbiter-scores (arbiter-score-source arbiter))
+           ahead (centered-term (:pi-arb settings) payoffs (filter #(contains? payoffs %) actions))]
+       (into {} (for [a actions]
+                  [a (* (arbiter-weight arbiter a) (double (get ahead a 0.0)))]))))))
 
 (defn- extra-log-term [props actions scores]
   (let [wmap (checked-nonneg-map "log-extra-weights"

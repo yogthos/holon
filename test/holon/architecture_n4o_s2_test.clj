@@ -156,8 +156,8 @@
       (is (= 0 (:action equal-prec)))
       (is (> (get-in skewed [:scores 0])
              (get-in equal-prec [:scores 0])))
-      (is (= 0 (:action high-prec-lower-mean))
-          "precision-weighted arbiter trusts the high-precision estimate"))))
+      (is (= 1 (:action high-prec-lower-mean))
+          "to be surer of the lower mean does not make it the higher one"))))
 
 (deftest log-linear-normalizes-bare-arbiter-and-skill-proposals
   (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
@@ -183,19 +183,19 @@
             (str "log-linear skill " label " proposal should not zero out"))
         (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))))
 
-(deftest log-linear-arbiter-uses-thompson-scores-and-absolute-precision
+(deftest log-linear-arbiter-uses-means-and-absolute-precision
   (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
         props (ll-props {:habitual nil :log-efe-precision 0.0
                          :log-arbiter-precision 1.0
                          :log-skill-weight 0.0})]
-    (testing "Thompson :scores take precedence over posterior :means"
+    (testing "posterior :means take precedence over Thompson :scores"
       (let [res (decision/combine-proposals
                  efe (assoc props :arbiter
                             {:means {0 2.0 1 0.0}
                              :scores {0 0.0 1 1.0}
                              :precisions {0 1.0 1 1.0}}))]
-        (is (= 1 (:action res)))
-        (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))
+        (is (= 0 (:action res)))
+        (is (> (get-in res [:scores 0]) (get-in res [:scores 1])))))
     (testing "overall arbiter precision scale affects influence"
       (let [gap (fn [prec]
                   (let [res (decision/combine-proposals

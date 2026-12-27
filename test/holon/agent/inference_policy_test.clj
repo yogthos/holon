@@ -8,6 +8,7 @@
             [holon.agent.inference-policy :as policy]
             [holon.columns.temporal-memory :as tm]
             [holon.region.belief :as belief]
+            [holon.rng :as rng]
             [holon.sensorimotor :as sm]))
 
 (defn- approx? [a b tol]
@@ -53,8 +54,8 @@
         hab (habit)
         phe [0]
         arb (policy/arbiter-term-proposal
-             {:scores {0 0.1 1 0.4}
-              :means {0 0.2 1 0.2}
+             {:scores {0 0.2 1 0.2}
+              :means {0 0.1 1 0.4}
               :precisions {0 30.0 1 30.0}}
              0.04)
         skill (policy/skill-term-proposal {:scores {0 0.0 1 1.0}
@@ -116,7 +117,7 @@
                                              {:efe {:uncertainty 0.9}}))
                  1e-12))))
 
-(deftest arbiter-raw-precision-relative-to-prior-var-and-thompson
+(deftest arbiter-raw-precision-relative-to-prior-var-and-means
   (let [props {:scores {0 0.0 1 1.0}
                :means {0 2.0 1 0.0}
                :precisions {0 100.0 1 25.0}}
@@ -124,22 +125,23 @@
         p01 (policy/arbiter-term-proposal props 0.01)
         v04 (policy/arbiter-term-proposal
              {:means {0 0.0 1 1.0} :vars {0 0.01 1 0.04}} 0.04)]
-    (is (= {0 0.0 1 1.0} (:scores p04))
-        "Thompson :scores preferred over :means")
+    (is (= {0 2.0 1 0.0} (:scores p04))
+        ":means preferred over Thompson :scores")
     (is (approx? 4.0 (get-in p04 [:precisions 0]) 1e-9))
     (is (approx? 1.0 (get-in p04 [:precisions 1]) 1e-9))
     (is (approx? 1.0 (get-in p01 [:precisions 0]) 1e-9))
     (is (approx? 0.25 (get-in p01 [:precisions 1]) 1e-9))
     (is (approx? 4.0 (get-in v04 [:precisions 0]) 1e-9))
     (is (approx? 1.0 (get-in v04 [:precisions 1]) 1e-9))
-    (testing "arbiter uses Thompson scores in the unified posterior"
+    (testing "arbiter uses its means in the unified posterior"
       (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
             base {:efe efe :arbiter (policy/arbiter-term-proposal props 0.04)
                   :combine {:log-habitual-weight 0.0
                             :log-efe-precision 0.0
                             :log-arbiter-precision 1.0
-                            :log-skill-weight 0.0}}]
-        (is (= 1 (long (:action (policy/policy-posterior base)))))))
+                            :log-skill-weight 0.0
+                            :selection-mode :argmax}}]
+        (is (= 0 (long (:action (policy/policy-posterior base)))))))
     (testing "raw precision-weighted score is not mean-normalized"
       (let [post (fn [scale]
                    (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
@@ -261,17 +263,20 @@
 (deftest an-arbiter-counts-the-same-in-both-ways-to-decide
   ;; Action 0 has two features and was rewarded once, with 1. Of that each
   ;; feature takes 0.04 / (2 * 0.04 + 0.02) = 0.4, so the mean is 0.8, and the
-  ;; variance goes from 2 * 0.04 to 0.08 * (1 - 0.4) = 0.048. The arbiter is
-  ;; 0.08 / 0.048 = 5/3 times as sure as before, and 5/3 * 0.8 = 4/3. Action 1 is
-  ;; at 0, which leaves 1 / (1 + exp (-4/3)) = 0.7913914727 for action 0.
-  ;; With a quarter of both the prior variance and the noise all is the same.
+  ;; variance goes from 2 * 0.04 to 0.08 * (1 - 0.4) = 0.048. Action 1 is at 0 and
+  ;; keeps 0.08. So action 0 is 0.4 above the middle, with a spread of
+  ;; sqrt (0.08 + 0.048), and action 1 is 0.4 below, with one of sqrt (0.08 + 0.08):
+  ;; 0.4 / 0.3577708764 + 0.4 / 0.4 = 2.1180339887, which leaves
+  ;; 1 / (1 + exp (-2.1180339887)) = 0.8926436702 for action 0.
+  ;; Rewards counted in units twice as big are half as much, and their variances a
+  ;; quarter. That is the same arbiter, and all stays as it is.
   (let [features {0 [0 1] 1 [2 3]}
-        rewarded (fn [prior-var sigma2]
+        rewarded (fn [reward prior-var sigma2]
                    (-> (reduce arbiter/add-candidate
                                (arbiter/make-arbiter {:feature-width 4 :prior-var prior-var :sigma2 sigma2
                                                       :forget 1.0 :explore :greedy})
                                [0 1])
-                       (arbiter/observe 0 [0 1] 1.0)))
+                       (arbiter/observe 0 [0 1] reward)))
         combine {:log-habitual-weight 0.0 :log-efe-precision 0.0 :selection-mode :argmax}
         decide #(decision/decide
                  (merge {:action-model (belief/make-action-model {:actions 2 :states 1 :outcomes 1})
@@ -279,12 +284,12 @@
                          :combine combine}
                         %))
         chances #(get-in (decide %) [:selection :scores])]
-    (doseq [[prior-var sigma2] [[0.04 0.02] [0.01 0.005]]
-            :let [arb (rewarded prior-var sigma2)
+    (doseq [[reward prior-var sigma2] [[1.0 0.04 0.02] [0.5 0.01 0.005]]
+            :let [arb (rewarded reward prior-var sigma2)
                   proposal (second (habitual/arbiter-proposal arb features))
                   direct (chances {:arbiter arb :arbiter-features features})]]
-      (testing (str "prior variance " prior-var)
-        (is (approx? 0.7913914727 (get direct 0) 1e-9))
+      (testing (str "reward " reward ", prior variance " prior-var)
+        (is (approx? 0.8926436702 (get direct 0) 1e-9))
         (is (= direct (:scores (policy/policy-posterior
                                 {:efe {:scores {0 0.0 1 0.0}} :arbiter proposal :combine combine})))
             "the policy posterior says the same")
@@ -296,8 +301,107 @@
             "what is relative already is taken as it is")))
     (testing "without a word on how sure it is, scores count as they are"
       ;; 1 / (1 + exp (-1))
-      (doseq [proposal [{0 1.0 1 0.0} [1.0 0.0] {:scores {0 1.0 1 0.0}}]]
+      (doseq [proposal [{0 1.0 1 0.0} [1.0 0.0] {:scores {0 1.0 1 0.0}}
+                        (policy/arbiter-term-proposal {:scores {0 1.0 1 0.0}})]]
         (is (approx? 0.7310585786 (get (chances {:arbiter-proposal proposal}) 0) 1e-9))))))
+
+(defn- vote
+  "The chances of the actions by nothing but what an arbiter says."
+  [proposal]
+  (:scores (decision/combine-proposals nil {:arbiter proposal :selection-mode :argmax})))
+
+(defn- ahead
+  "How far the logit of action `a` is above the one of action `b`."
+  [chances a b]
+  (- (Math/log (get chances a)) (Math/log (get chances b))))
+
+(defn- leaning
+  "How far the vote of an arbiter leans to action 0 rather than 1."
+  [proposal]
+  (ahead (vote proposal) 0 1))
+
+(deftest an-arbiter-leans-less-the-surer-it-is
+  ;; Both actions pay 0.5. The variance of a payoff was 0.09 before anything was
+  ;; learned, and v of it is left. The mean of action 0 is off by as much as it
+  ;; may well be, sqrt v, and the vote leans to it by sqrt (v / (0.09 + v)):
+  ;;   v 0.09     sqrt (0.09 / 0.18)     = 0.7071067812
+  ;;   v 0.01     sqrt (0.01 / 0.10)     = 0.3162277660
+  ;;   v 0.0001   sqrt (0.0001 / 0.0901) = 0.0333148302
+  ;; What was drawn does not count, or the vote would be another each time.
+  (doseq [[v expected] [[0.09 0.7071067812] [0.01 0.3162277660] [0.0001 0.0333148302]]
+          drawn [0.0 0.5 3.0]]
+    (is (approx? expected
+                 (leaning {:means {0 (+ 0.5 (Math/sqrt v)) 1 0.5}
+                           :scores {0 0.5 1 drawn}
+                           :vars {0 v 1 v} :prior-var 0.09})
+                 1e-9)
+        (str "variance " v ", drawn " drawn))))
+
+(def ^:private known-by
+  "The features each of two actions goes by. In rooms: the hall, and the door on
+  the left or on the right. In algebra: a sum, one unknown, and to take away from
+  both sides or to divide them."
+  {"rooms" {0 [0 1] 1 [0 2]}
+   "algebra" {0 [0 1 2] 1 [0 1 3]}})
+
+(defn- leanings
+  "How far the vote leans in each of 40 runs, after both actions were tried `n`
+  times and paid 1 or nothing by the same coin."
+  [features n]
+  (mapv (fn [run]
+          (let [coin (rng/make-rng (inc run))
+                arb (reduce arbiter/add-candidate
+                            (arbiter/make-arbiter {:feature-width 4 :prior-var 0.04 :sigma2 0.25
+                                                   :forget 1.0 :seed (inc run)})
+                            [0 1])
+                arb (reduce #(arbiter/observe %1 %2 (features %2)
+                                              (if (< (rng/next-double! coin) 0.5) 1.0 0.0))
+                            arb (take (* 2 n) (cycle [0 1])))]
+            (leaning (second (habitual/arbiter-proposal arb features)))))
+        (range 40)))
+
+(deftest chance-moves-the-vote-of-an-arbiter-less-the-more-it-has-seen
+  ;; Both actions pay the same, so wherever the vote leans, it is by chance.
+  (doseq [[world features] known-by
+          :let [spreads (mapv #(let [xs (leanings features %)]
+                                 (Math/sqrt (/ (reduce + (map * xs xs)) (count xs))))
+                              [4 32 256])]]
+    (is (apply > spreads) (str world " " spreads))
+    (is (< (peek spreads) (* 0.5 (first spreads))) (str world " " spreads))))
+
+(deftest a-constant-on-all-rewards-does-not-move-the-vote-of-an-arbiter
+  ;; The means are 0.1 apart and so 0.05 from the middle. The variances with the
+  ;; one from before are 0.04 + 0.01 and 0.04 + 0.04:
+  ;;   0.05 / sqrt 0.05 + 0.05 / sqrt 0.08 = 0.2236067977 + 0.1767766953
+  (doseq [more [0.0 1.0 10.0 -10.0]]
+    (is (approx? 0.4003834930
+                 (leaning {:means {0 (+ more 0.6) 1 (+ more 0.5)}
+                           :vars {0 0.01 1 0.04} :prior-var 0.04})
+                 1e-9)
+        (str more " more"))
+    ;; The same with an action the habit knows of and the arbiter does not. That
+    ;; one is left where it is, so the logits are 0.2236067977, -0.1767766953, 0.
+    (let [chances (:scores (decision/combine-proposals
+                            nil {:habitual {0 0.0 1 0.0 2 0.0} :selection-mode :argmax
+                                 :arbiter {:means {0 (+ more 0.6) 1 (+ more 0.5)}
+                                           :vars {0 0.01 1 0.04} :prior-var 0.04}}))]
+      (is (approx? 0.2236067977 (ahead chances 0 2) 1e-9) (str more " more"))
+      (is (approx? -0.1767766953 (ahead chances 1 2) 1e-9) (str more " more")))))
+
+(deftest a-sure-arbiter-does-not-get-louder-without-end
+  ;; Payoffs 0.2 apart, where 0.2 = sqrt 0.04 was common before anything was
+  ;; learned. That is 1 at most, however little is left open.
+  (doseq [v [1.0e-3 1.0e-6 1.0e-12]
+          :let [lean (leaning {:means {0 0.7 1 0.5} :vars {0 v 1 v} :prior-var 0.04})]]
+    (is (<= 0.98 lean 1.0) (str "variance " v " leans by " lean))))
+
+(deftest to-be-surer-of-the-lesser-action-does-not-make-it-the-better-one
+  ;; Means 0.8, 0.5 and 0, on average 0.4333. Of the second one the arbiter is
+  ;; ten times as sure. 0.3667 / sqrt 0.08 = 1.296 for the first, and
+  ;; 0.0667 / sqrt 0.044 = 0.318 for the second.
+  (let [chances (vote {:means {0 0.8 1 0.5 2 0.0} :vars {0 0.04 1 0.004 2 0.04} :prior-var 0.04})]
+    (is (> (get chances 0) (get chances 1) (get chances 2)))
+    (is (approx? (- 1.2963624 0.3178209) (ahead chances 0 1) 1e-6))))
 
 (deftest policy-posterior-carries-action-space-and-tm-extra-weights
   (let [aspace (sm/action-space [{:id :act :actions 2}])

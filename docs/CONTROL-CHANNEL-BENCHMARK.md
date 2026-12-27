@@ -38,8 +38,8 @@ properties, ablation ordering and bootstrap contrasts.
   `efe-goal-opts` plus anti-dwell/sojourn options.
 - **Unified policy posterior (`holon.agent.inference-policy`):** one
   `decision_fusion` log-linear step combines habitual warmup prior, EFE,
-  arbiter raw precision relative to `prior-var` (Thompson `:scores` preferred,
-  never mean-normalized), spread-scaled skill scores and counterfactual
+  the lead of an arbiter's `:means` over the spread it sees, spread-scaled skill
+  scores and counterfactual
   temporal-memory scores (`score-action-sdrs`, pred-denominator). Confident
   posteriors distill into habitual weights; `tm-close` sends the chosen action
   SDR and apical prediction to `tm/depolarize-step`.
