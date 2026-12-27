@@ -526,25 +526,33 @@
 
 ;; ---- what a signal is called ----
 
+(def ^:private met-otherwise
+  "The state after three visits to one frame, and the steps of the second. All lay otherwise
+  then than at first, so the agent had other signals for the same ways. At last it did
+  something that no rule names. In the third visit all lies as at first."
+  (memoize
+   (fn [[moves names]]
+     (let [{:keys [with walk]} (@#'turned/met-again moves names)
+           walk (vec (take 31 walk))
+           [state steps]
+           (reduce (fn [[state steps] [signal at]]
+                     (let [now {:shows {:look (walks/pattern at)}}
+                           {:keys [state evidence]}
+                           (frames/observe-transition state (assoc now :signal signal) {})
+                           moment (:moment evidence)
+                           {was :at before :now} (peek steps)
+                           row {:ep-id (str "e" moment) :end-tick moment :action-or-option signal
+                                :payload (assoc now :moment moment :before before)}]
+                       [state (conj steps (cond-> {:at at :now now :moment moment}
+                                            was (assoc :was was :signal signal :row row)))]))
+                   [with []] (conj walk [:other (second (peek walk))]))]
+       [(walks/lived state (walks/wandered (@#'turned/world moves [1 1]) 7 10)) steps]))))
+
 (deftest a-signal-is-told-by-what-it-is-called-where-it-was-given
-  ;; in the second visit all lies otherwise than in the first, so the agent has other signals
-  ;; for the same ways then. In the third visit all lies as at first
-  (doseq [[name [moves names]] @#'turned/domains]
+  (doseq [[name [_ names :as domain]] @#'turned/domains]
     (testing name
-      (let [{:keys [with walk]} (@#'turned/met-again moves names)
-            [state steps]
-            (reduce (fn [[state steps] [signal at]]
-                      (let [now {:shows {:look (walks/pattern at)}}
-                            {:keys [state evidence]}
-                            (frames/observe-transition state (assoc now :signal signal) {})
-                            moment (:moment evidence)
-                            {was :at before :now} (peek steps)
-                            row {:ep-id (str "e" moment) :end-tick moment :action-or-option signal
-                                 :payload (assoc now :moment moment :before before)}]
-                        [state (conj steps (cond-> {:at at :now now :moment moment}
-                                             was (assoc :was was :signal signal :row row)))]))
-                    [with []] (take 31 walk))
-            state (walks/lived state (walks/wandered (@#'turned/world moves [1 1]) 7 10))
+      (let [[state steps] (met-otherwise domain)
+            steps (pop steps)
             called (into {} (map (juxt :at #(frames/place-ref state (:moment %)))) steps)
             led (fn [by] (into #{} (for [{:keys [was signal at]} (rest steps)]
                                      [(called was) (by signal) (called at)])))
@@ -553,6 +561,18 @@
         (is (= (led names) (into #{} (map (fn [[from _ signal to]] [from signal to]))
                                  (keys link-priors))))
         (is (= #{} (:unknown-signals provenance)))))))
+
+(deftest an-act-that-has-no-name-there-makes-no-link
+  ;; the others are called otherwise where it was given, so it may be called anything there
+  (doseq [[name domain] @#'turned/domains]
+    (testing name
+      (let [[state steps] (met-otherwise domain)
+            {:keys [signal moment] {:keys [ep-id] :as row} :row} (peek steps)
+            {:keys [place-priors link-priors provenance]} (recalled state [row])]
+        (is (= [:other :other] [signal (:action-or-option row)]))
+        (is (= {(frames/place-ref state (dec moment)) 0.5} place-priors)
+            "it is known where that was")
+        (is (= [{} #{ep-id}] [link-priors (:unknown-signals provenance)]))))))
 
 (deftest a-signal-is-unknown-if-its-step-is
   ;; then nothing tells what it is called now, and it makes no link
