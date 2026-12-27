@@ -62,6 +62,20 @@
         (is (apply < (drop 2 vals))
             "potential decreases monotonically with distance from the goal")))))
 
+(deftest of-several-rows-of-a-state-the-best-counts
+  (doseq [[where rows goal right]
+          [["a cellar, a hall and a garden with nothing to do in it"
+            {:cellar [{:cellar 1.0} {:hall 0.5 :cellar 0.5}] :hall [{:garden 1.0} {:cellar 1.0}] :garden []}
+            ;; .85 * .5 * .85 = .36125
+            :garden {:cellar 0.36125 :hall 0.85 :garden 1.0}]
+           ["halving a number or taking one from it, down to one"
+            {4 [{3 1.0} {2 1.0}] 3 [{2 1.0}] 2 {1 1.0} 1 []}
+            1 {4 0.7225 3 0.7225 2 0.85 1 1.0}]]
+          :let [worth (graph/diffuse-potential rows {goal 1.0} {:steps 2 :decay 0.85})]]
+    (is (= (set (keys right)) (set (keys worth))) where)
+    (doseq [[state x] right]
+      (is (approx= x (get worth state)) [where state]))))
+
 (deftest diffuse-potential-bellman-max-bounded-and-target-dominant
   (testing "self-looping portal cannot grow above target potential"
     (let [rows {:portal {:portal 1.0} :target {}}

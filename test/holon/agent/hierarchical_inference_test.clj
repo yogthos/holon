@@ -945,10 +945,12 @@
     (let [am (update (:action-model ctx0) :transition-counts
                      #(assoc % 0 0.0 1 0.0 2 0.0 3 0.0 4 0.0 6 0.0 7 0.0))
           rows (hcontrol/transition-rows-with-context am [:s0 :s1] ctx)]
-      (is (= {1 1.0} (get rows 0))
+      (is (= {1 1.0} (get-in rows [0 1]))
           "matching hot transitions remain unchanged")
-      (is (= {0 1.0} (get rows 1))
-          "cold transition rows hydrate from context"))
+      (is (= {0 1.0} (get-in rows [1 1]))
+          "cold transition rows hydrate from context")
+      (is (= [{0 1.0} {1 1.0}] [(get-in rows [0 0]) (get-in rows [1 0])])
+          "nothing was seen or recalled of the other action"))
     (let [opts (hcontrol/context-efe-options ctx :s0 0)
           forwarded (hr/decision-efe-opts
                      {} {:inference-decision opts} {:costs [0.25 0.5]})]
@@ -1048,6 +1050,72 @@
         "the more often it tried the action here, the less it goes by what it recalls")
     (is (= [5.0 1.0] (of-the-action (decision :steps {[0 :d :d] 9.0})))
         "what came of another action says nothing of this one")))
+
+(defn- worth
+  "What each number below `n` is worth, to eight digits, to an agent that wants to get
+  to 0. `tried` is how often it has seen what an action does, as {[action from to]
+  times}, and `recalled` what it recalls of that, as {[from action] {to times}}."
+  [n actions tried recalled]
+  (let [others (vec (range 1 n))
+        registry (reduce #(first (grounding/ensure-state %1 %2))
+                         (grounding/make-state-registry {:max-active n}) (range n))
+        known (assoc (belief/make-action-model {:actions actions :states n :outcomes 2})
+                     :transition-counts
+                     (into {} (for [[[action from to] times] tried]
+                                [(+ (* n (+ (* n action) from)) to) times])))
+        hierarchy {:levels [{} {:basin-map {:micro->basin (into {0 :there} (map #(vector % :here)) others)
+                                            :basin->micros {:there [0] :here others}}
+                                :semimarkov (-> (semimarkov/make-model {:outcomes 2 :states [:here :there]})
+                                                (semimarkov/set-local-options :here [:there]))
+                                :current {:basin :here :option (semimarkov/reach-option-id :here :there)}
+                                :confidence {:alternatives 1 :planning-uncertainty 0.0}}]
+                   :active {:top-level 1}}
+        {{:keys [goal-potential]} :decision}
+        (hinf/step (hinf/make-state {:runtime-config {} :action-model known :width 8
+                                     :registry registry :hierarchy hierarchy})
+                   (-> (inference-ctx known {} registry)
+                       (assoc :hierarchy hierarchy :working-context {:overlays {:transitions recalled}})
+                       (assoc-in [:env-observation :state-id] (peek others))))]
+    (mapv #(/ (Math/round (* 1.0e8 (double (get goal-potential % 0.0)))) 1.0e8) (range n))))
+
+;; Each step to the goal takes .15 of the worth, and it is the shortest way that counts:
+;; .85, .7225, .614125, .52200625 and .4437053125.
+(deftest a-goal-is-as-near-as-the-best-way-to-it
+  (doseq [[where acts right [near by]]
+          [["six rooms in a row: west, east, and two walls"
+            [#(max 0 (dec %)) #(min 5 (inc %)) identity identity]
+            [1.0 0.85 0.7225 0.614125 0.52200625 0.44370531] [1 0]]
+           ["numbers below eight, where eight is nothing again: one more, twice as many, as it is"
+            [#(mod (inc %) 8) #(mod (* 2 %) 8) identity]
+            ;; 4 x 2 and 7 + 1 are there, 1 goes by 2 and 4
+            [1.0 0.614125 0.7225 0.7225 0.85 0.614125 0.7225 0.85] [4 1]]]
+          :let [n (count right)
+                each (for [[a act] (map-indexed vector acts) s (range n)] [a s (act s)])
+                worth (partial worth n (count acts))
+                still (dec (count acts))]]
+    (testing where
+      (is (= right (worth (zipmap each (repeat 1.0)) {})))
+      (is (= right (worth (into {} (for [[_ from to :as step] each] [step (if (= from to) 9.0 1.0)])) {}))
+          "however often it tried what gets it nowhere")
+      (is (= 0.85 (nth (worth {[still near near] 9.0} {[near by] {0 1.0}}) near))
+          "nor does that take anything from what it recalls of another action")
+      (is (= [0.0 0.0] (map #(nth (worth {[still near near] 9.0} %) near) [{} {[near still] {near 1.0}}]))
+          "if it knows no way there it is worth nothing"))))
+
+;; One action gets there three times in four, else it stays. Another one gets there every
+;; second time, else it is lost for good. One step before the goal the first is worth
+;; .85 * .75 = .6375, two steps before .85 * (.75 + .25 * .6375) = .77296875 and so on up
+;; to .6375 / (1 - .2125) = .8095238095.
+(deftest a-way-counts-by-how-likely-it-gets-there
+  (doseq [[where [near lost] [slips risky]] [["ice in front of the door, and a ledge" [1 2] [0 1]]
+                                             ["two taken from two, one forgets it and one halves instead" [2 1] [1 0]]]
+          :let [seen {[slips near 0] 3.0 [slips near near] 1.0
+                      [risky near 0] 5.0 [risky near lost] 5.0
+                      [slips lost lost] 1.0 [risky lost lost] 1.0}
+                of (worth 3 2 seen {})]]
+    (is (< 0.80952 (nth of near) 0.80953) where)
+    (is (= 0.425 (nth (worth 3 2 (dissoc seen [slips near 0] [slips near near]) {}) near)) where)
+    (is (= 0.0 (nth of lost)) where)))
 
 (deftest attach-inference-does-not-rerun-identical-context
   (let [ctx0 (two-state-context)

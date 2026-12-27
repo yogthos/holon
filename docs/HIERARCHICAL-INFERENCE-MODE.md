@@ -112,7 +112,8 @@ model and a single precision-weighted policy posterior:
 - **Control channel.** The active hierarchy option defines `G_l(c|p)` and a
   subgoal seed `V0` (stay uses `G_l`; reach blends target prior and empirical
   portal exit probabilities). `V0` diffuses backward with bounded Bellman-max
-  backup over action-model transition rows. Control precision is
+  backup over action-model transition rows, by the best action of each state:
+  `V_{k+1}(s) = max(V0(s), decay * max_a sum_t P(t|s,a) V_k(t))`. Control precision is
   `Pi_ctrl = Pi_l (1-u_plan) g_safe`, where `g_safe` combines shock attenuation,
   negative-recovery-velocity penalty, and the canonical
   `goals/attenuate-top-down-precision` drive/floor/urgency/surprise/escape gate.
