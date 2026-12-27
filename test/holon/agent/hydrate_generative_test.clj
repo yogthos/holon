@@ -277,16 +277,21 @@
 
 ;; ---- what a place shows ----
 
-(deftest a-gate-is-in-thought-as-it-was-when-last-recalled
+(deftest a-gate-is-in-thought-as-it-was-when-last-seen
+  ;; also if what is recalled of it is from when it was the other way
   (doseq [[name {:keys [use lift floors gate past-gate to-gate round] :as world}] worlds
           open [true false]]
     (testing (str name ", open: " open)
       (let [[found other] (for [open [open (not open)]]
                             (:look (looks world {:at gate :open open})))
-            here (place world gate)
-            row (peek (rows world (came world open)))
-            start {:at lift :open (not open) :floor (first floors)}
-            state (visit world start)
+            [seen] (gone world (first (known world))
+                         {:at gate :open open :floor (first floors)} [])
+            go (fn [signals]
+                 (first (gone world seen {:at lift :open (not open) :floor (first floors)}
+                              signals)))
+            row (peek (rows world (came world (not open))))
+            state (go [])
+            here (frames/place-ref state (get-in row [:payload :moment]))
             told (recalled state [row])
             in-thought (fn [signals] (ahead state (believed state told) signals))]
         (is (= {:look found} (get-in told [:feature-overlay :places here])))
@@ -299,30 +304,29 @@
         (testing "what is changed in thought is so from then on"
           (is (< 0.9 (shown (in-thought (into (conj to-gate use) round)) here other))))
         (testing "what is seen in this visit counts instead"
-          (let [there (apply visit world start to-gate)
-                away (apply visit world start (conj to-gate (first round)))]
-            (doseq [[state signals] [[there round] [away (rest round)]]
-                    :let [belief (believed state (recalled state [row]))]]
-              (is (< 0.95 (shown (ahead state belief signals) here other))))))))))
+          (doseq [[state signals] [[(go to-gate) round]
+                                   [(go (conj to-gate (first round))) (rest round)]]
+                  :let [belief (believed state (recalled state [row]))]]
+            (is (< 0.95 (shown (ahead state belief signals) here other)))))))))
 
-(deftest what-is-recalled-of-a-place-is-what-was-sensed-last
-  ;; also if that was before a signal: the one that led on tells that the gate was open
-  (doseq [[name {:keys [gate past-gate lift] :as world}] worlds]
+(deftest a-place-shows-what-was-really-seen-there-last
+  ;; whichever episode tells of the place. Not each step is kept, and those that are recalled
+  ;; are asked for by where they began, so they do not tell what came there later
+  (doseq [[name {:keys [lift] :as world}] both]
     (testing name
       (let [state (begun world lift)
-            here (place world gate)
-            told (fn [rows]
-                   (let [{:keys [feature-overlay provenance]} (recalled state rows)]
-                     [(get-in feature-overlay [:places here])
-                      (get-in provenance [:feature-overlay :places here])]))
-            shut (first (rows world (came world false)))
-            through (first (rows world (led gate (second past-gate))))
-            later (assoc shut :end-tick (inc (:end-tick through)))]
-        (is (< (:end-tick shut) (:end-tick through)))
-        (is (= [(looks world {:at gate :open true}) #{(:ep-id through)}]
-               (told [shut through])))
-        (is (= [(looks world {:at gate :open false}) #{(:ep-id shut)}]
-               (told [later through])))))))
+            called #(frames/place-ref state %)
+            last-there (fn [what]
+                         (into {} (map (juxt (comp called :moment) what)) (second (known world))))
+            wrong (fn [truth path]
+                    (for [{:keys [ep-id] {:keys [moment]} :payload :as row} (rows world any?)
+                          :when (not= (select-keys truth (map called [(dec moment) moment]))
+                                      (get-in (recalled state [row]) path))]
+                      ep-id))]
+        (is (= [] (wrong (last-there #(dissoc (looks world (:w %)) :hand))
+                         [:feature-overlay :places])))
+        (is (= [] (wrong (last-there :moment) [:provenance :feature-overlay :places]))
+            "and when that was")))))
 
 ;; ---- where signals lead ----
 
@@ -457,16 +461,14 @@
             (is (= (:places (:feature-overlay told)) (:places (:feature-overlay with))))
             (is (close? (/ 15.0 29.0) (open with)) "what they had is left open")
             (is (close? 1.0 (weight (ahead state (believed state with) [use]))))))
-        (testing "what looks like nothing that is known, if that is all that is left of it"
-          (let [{:keys [ep-id] {:keys [moment]} :payload :as row} (peek (vec kept))
-                [there other] (map #(frames/place-ref state %) [moment (dec moment)])
-                cut (assoc-in state [:log moment] nil)
-                new (assoc-in row [:payload :shows :look] (walks/pattern :never-met))
-                looks (fn [row] (:places (:feature-overlay (recalled cut [row]))))]
-            (is (not= there other))
-            (is (= #{there other} (set (keys (looks row)))))
-            (is (= #{other} (set (keys (looks new)))))
-            (is (= [#{} #{ep-id} #{ep-id}] (unknown (recalled cut [new]))))))
+        (testing "what came at a moment of which the raw entry is gone"
+          (let [cut (update state :log #(into (vec (repeat (- (count %) 1) nil)) (take-last 1 %)))
+                {:keys [place-priors link-priors feature-overlay]} (recalled cut kept)]
+            (is (= (:place-priors told) place-priors) "it is known where that was")
+            (is (= {} link-priors))
+            (is (= {} (:places feature-overlay))
+                "a place may have shown something else since")
+            (is (= [#{} #{} (ids kept)] (unknown (recalled cut kept))))))
         (testing "all of it, if the agent has lived nothing yet"
           (let [kept (take-last 32 (rows world any?))
                 belief (frames/place-belief frames/nothing)
@@ -493,8 +495,9 @@
         (is (= (ids #(= lift (:at (:from %)))) (get-in provenance [:place-priors here])))
         (is (seq used))
         (is (= used (get-in provenance [:link-priors [here (looks world {:at lift}) use one]])))
-        (is (every? #(= 1 (count %)) (vals (:places (:feature-overlay provenance))))
-            "what a place showed last is told by one")
+        (is (= (into {} (map (juxt #(place world (:at (:w %))) :moment)) (second (known world)))
+               (:places (:feature-overlay provenance)))
+            "what a place showed last is told by when that was")
         (is (= [#{} #{} #{} #{}]
                (map provenance [:unknown-places :unknown-looks :unknown-signals
                                 :this-visit])))))))
