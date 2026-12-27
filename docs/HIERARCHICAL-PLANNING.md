@@ -897,6 +897,10 @@ When enabled, hierarchy is part of the single loop:
   resync archives retired Level2+ option goals and clears stale goal SDRs; `hierarchy-transfer` routes counts, outcomes,
   failures/damage, durations, portals and options through metastable split/
   merge/birth descriptors preserving unaffected rows and stable survivor IDs.
+  The visit under way goes on in the repartitioned level: its start tick, what
+  was accumulated, and the option with its confidence if that leads from the
+  basin the agent is in now. A spawned level counts its first visit from when
+  the agent came to the basin below.
   `hierarchy-interrupts` advances the shared two-sided CUSUM detector from
   explicit shock flags/residuals (runtime also detects new region-shock state),
   checks the Gamma-Poisson duration upper bound, records failed self-transition/

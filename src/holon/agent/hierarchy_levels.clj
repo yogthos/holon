@@ -101,17 +101,19 @@
                 (first (grounding/ensure-state r b))))
             reg0 (canon/sort-canonical (keys (:basin->micros partition))))))
 
-(defn- relational-current [partition model micro]
+(defn- relational-current [partition model {micro :current-micro since :since}]
   (let [basin (when (some? micro) (get-in partition [:micro->basin micro]))
         stay (when basin (sm/stay-option-id basin))]
     (assoc (empty-current)
            :basin basin :micro micro
            :option (when (contains? (:options model) stay) stay)
            :target (when stay basin) :kind (when stay :stay)
+           :sojourn-start-tick (long (or since 0))
            :start-micro micro :last-micro micro)))
 
 (defn make-relational-level
-  "Build a relational DecisionLevel from a validated metastable partition."
+  "Build a relational DecisionLevel from a validated metastable partition. The
+  agent has been at `:current-micro`, if that is given, `:since` this tick."
   [level-index partition opts]
   (metastable/validate-partition partition)
   (let [cfg (or (:config opts) (hv/merge-config {}))
@@ -123,7 +125,7 @@
      :kind :relational :outcome-schema schema :registry registry
      :basin-map partition :semimarkov model
      :options (planner/option-records model)
-     :current (relational-current partition model (:current-micro opts))
+     :current (relational-current partition model opts)
      :confidence (empty-confidence)
      :consolidation {:last-tick 0 :next-due interval :evidence-count 0
                      :partition-history [] :pending-transfer nil}

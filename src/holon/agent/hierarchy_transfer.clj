@@ -261,11 +261,12 @@
     (transferred-model base-model acc2 old-model)))
 
 (defn- transfer-base-level [old-level new-partition opts]
-  (levels/make-relational-level
-   (long (:level old-level)) new-partition
-   (merge opts {:outcome-schema (:outcome-schema old-level)
-                :current-micro (or (:current-micro opts)
-                                   (get-in old-level [:current :micro]))})))
+  (let [{:keys [micro sojourn-start-tick]} (:current old-level)]
+    (levels/make-relational-level
+     (long (:level old-level)) new-partition
+     (merge opts {:outcome-schema (:outcome-schema old-level)
+                  :current-micro (or (:current-micro opts) micro)
+                  :since sojourn-start-tick}))))
 
 (defn- transferred-level-model [old-level base-level new-partition opts]
   (let [old-part (:basin-map old-level)
@@ -292,13 +293,30 @@
          :consolidation (:consolidation old-level)
          :cache {:efe nil}))
 
+(defn- on-the-same-visit
+  "`level` goes on where `old-level` was. The agent has not moved, so what has
+  gone by of its visit still counts. So does the option, with the confidence in
+  it, if it leads from the basin that the agent is in now. Otherwise the level
+  stays there, which nobody chose, so there is no confidence in it."
+  [level old-level]
+  (let [old-current (:current old-level)
+        level (update level :current merge
+                      (select-keys old-current [:sojourn :accum]))
+        {:keys [id source target kind]}
+        (get-in level [:semimarkov :options (:option old-current)])]
+    (if (and id (= source (get-in level [:current :basin])))
+      (-> level
+          (update :current assoc :option id :target target :kind kind)
+          (assoc :confidence (:confidence old-level)))
+      level)))
+
 (defn transfer-level
   "Build a repartitioned level transferring learned model data from old-level;
-  preserves stats/consolidation metadata, the number of choices and the current
-  microstate. The level stays where it is, which nobody chose, so there is no
-  confidence in it."
+  preserves stats/consolidation metadata, the number of choices, the current
+  microstate and the visit that the agent is on."
   [old-level new-partition opts]
   (metastable/validate-partition new-partition)
   (let [base-level (transfer-base-level old-level new-partition opts)
         model (transferred-level-model old-level base-level new-partition opts)]
-    (finalize-transferred-level old-level base-level model)))
+    (-> (finalize-transferred-level old-level base-level model)
+        (on-the-same-visit old-level))))

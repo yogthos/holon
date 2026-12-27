@@ -1105,6 +1105,59 @@
         (is (= (goal before :f) (goal after :f)))
         (is (= (concern before) (concern after)))))))
 
+(defn- endings
+  "How the options that were begun in one of `basins` ended, and what was counted
+  of them."
+  [coord basins]
+  (for [event (:events coord)
+        :when (and (#{:option-terminated :option-interrupted} (:kind event))
+                   (contains? basins (:from-basin event)))]
+    ((juxt :level :kind :option :duration :reward) event)))
+
+(deftest a-visit-goes-on-when-its-level-is-divided-anew
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SD [:basin :super-d]
+        ways {A #{C} C #{A D} D #{C}}
+        stay (fn [coord ticks]
+               (nth (iterate #(h/step % (step-data :f :f 1.0 {} [])) coord) ticks))
+        leave (fn [coord] (h/step coord (step-data :f :c 1.0 {} [])))
+        anew (fn [coord basins ways]
+               (assoc-in coord [:consolidation :partitioner :partition]
+                         (partition-from basins ways)))
+        arrived (put-at (first (divided (partition-from {A [:a :b] C [:c] D [:d :e :f]} ways)
+                                        (partition-from {SA [A C] SD [D]}
+                                                        {SA #{SD} SD #{SA}})))
+                        :f)
+        above [2 :option-terminated (sm/reach-option-id SD SA) 6 7.0]]
+    (is (= [[1 :option-terminated (sm/reach-option-id D C) 6 7.0] above]
+           (endings (leave (stay arrived 6)) #{D SD})
+           (endings (-> (stay arrived 3) (anew {A [:a] C [:b :c] D [:d :e :f]} ways)
+                        (stay 3) leave)
+                    #{D SD}))
+        "nothing changes where the agent is or wants to go")
+    (is (= [[1 :option-terminated (sm/stay-option-id E) 6 7.0] above]
+           (endings (-> (stay arrived 3)
+                        (anew {A [:a :b] C [:c] D [:d] E [:e :f]}
+                              {A #{C} C #{A D E} D #{C E} E #{C D}})
+                        (stay 3) leave)
+                    #{D E SD}))
+        "where it is has another name now, and its option was of the old one")))
+
+(deftest a-visit-has-begun-when-a-level-is-made-in-the-middle-of-it
+  ;; four ticks in :a, and then :b from the fifth on
+  (let [goes (fn [coord from to]
+               (h/step coord (assoc (step-data from to 0.0 {} []) :drive-residual 1.0)))
+        coord (-> (spawn-ready-coord) (goes :a :b) (goes :b :b) (goes :b :b))
+        begun #(mapv (comp :sojourn-start-tick :current) (rest (:levels %)))
+        attached (h/attach-partition
+                  coord (partition-from {[:basin :l] [[:basin :a] [:basin :b]]
+                                         [:basin :r] [[:basin :c] [:basin :d]]} {})
+                  {:current-micro [:basin :b]})]
+    (is (= [5 5] (begun (h/consolidate coord)))
+        "the agent is in the new basin at least since it came to the one below")
+    (is (= [5 7] (begun attached))
+        "what is attached knows only that the agent is there now")))
+
 (deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once
   (let [A [:basin :a] B [:basin :b] A2 [:basin :a2]
         SA [:basin :super-a] SB [:basin :super-b]

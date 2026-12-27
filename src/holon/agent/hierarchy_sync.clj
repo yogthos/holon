@@ -2,7 +2,7 @@
   "Resynchronizes higher hierarchy levels above a repartitioned Level1:
   projects Level1 basin membership into higher-level partitions, transfers
   higher-level sparse models with explicit basin mappings, remaps portal exit
-  microstates and clears stale caches/current references."
+  microstates and refreshes the active level."
   (:require [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-transfer :as transfer]
@@ -196,27 +196,6 @@
         (first (filter #(contains? micro->basin %) cands))
         (first (canon/sort-canonical (keys micro->basin))))))
 
-(defn- current-option-id [old-cur new-model new-basin]
-  (let [old-oid (:option old-cur)
-        opt (get-in new-model [:options old-oid])]
-    (if (and opt (= new-basin (:source opt)))
-      old-oid
-      (let [stay (sm/stay-option-id new-basin)]
-        (if (contains? (:options new-model) stay)
-          stay
-          nil)))))
-
-(defn- set-higher-current [level {:keys [old-lvl micro basin model]}]
-  (let [old-cur (:current old-lvl)
-        oid (current-option-id old-cur model basin)
-        opt (get-in model [:options oid])
-        base (or (get-in level [:current]) old-cur)]
-    (cond-> (assoc level :current
-                   (assoc base :basin basin :micro micro
-                          :option oid :target (:target opt) :kind (:kind opt)
-                          :start-micro micro :last-micro micro))
-      (= oid (:option old-cur)) (assoc :confidence (:confidence old-lvl)))))
-
 (defn archive-level-goals
   "Archive option goal IDs retired by replacing `old-level` with `lvl`."
   [coord old-level lvl]
@@ -249,18 +228,6 @@
               (remap-model-portals (:portals model0) lower-transfer)
               (:portals model0))))))
 
-(defn- resynced-level
-  [{:keys [old-lvl new-part micro lower-transfer base]}]
-  (let [model (validated-higher-model base old-lvl lower-transfer)
-        lvl0 (assoc base :semimarkov model
-                    :options (vec (sort-by (comp canon/canonical-key :id)
-                                           (vals (:options model))))
-                    :cache {:efe nil})]
-    (set-higher-current
-     lvl0 {:old-lvl old-lvl :micro micro
-           :basin (get-in new-part [:micro->basin micro])
-           :model model})))
-
 (defn- resync-base
   [{:keys [old-lvl new-part micro btransfer cfg]}]
   (transfer/transfer-level
@@ -286,9 +253,8 @@
                 :micro->basin (:micro->basin new-part)})
         base (resync-base {:old-lvl old-lvl :new-part new-part
                            :micro micro :btransfer btransfer :cfg cfg})
-        lvl (resynced-level
-             {:old-lvl old-lvl :new-part new-part :micro micro
-              :lower-transfer lower-transfer :base base})
+        lvl (assoc base :semimarkov
+                   (validated-higher-model base old-lvl lower-transfer))
         coord1 (-> coord
                    (assoc-in [:levels idx] lvl)
                    (archive-level-goals old-lvl lvl)
