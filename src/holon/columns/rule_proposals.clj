@@ -240,6 +240,16 @@
         there (distinct (mapcat (comp keys second) came)) :when (and (not= there place) (next (distinct (map #(get (second %) there) came))))]
     [(- (surprising (map (fn [[out]] [nil out]) came) n) (surprising (map (fn [[out shown]] [(get shown there) out]) came) n)) [place signal] there]))
 
+(defn- first-moments "When each of some was there first, {key moment}." [keyed] (reduce (fn [m [i key]] (if (or (nil? key) (contains? m key)) m (assoc m key i))) {} (map-indexed vector keyed)))
+(defn- given-at "Where and which signal came after each moment, [[place signal] ..]." [reading] (map (fn [[{:keys [at]} {:keys [signal]}]] (when signal [at signal])) (partition 2 1 reading)))
+(defn- by-place "A tie, told by moments, as [kind [place signal] there]." [reading [kind given there]] [kind [(:at (reading given)) (:signal (reading (inc (long given))))] (:at (reading there))])
+
+(defn named
+  "Ties by the first moments of all at which that signal was given there, and the agent was there, in
+  order. By a `reading` two that say the same are the same then."
+  [reading ties]
+  (let [given (first-moments (given-at reading)) at (first-moments (map :at reading))] (vec (sort (distinct (map (fn [tie] (let [[kind here there] (by-place reading tie)] [kind (given here) (at there)])) ties))))))
+
 (defn tied
   "Which places may have to do with each other, [[kind given there] ..], told by moments as the
   `:ties` of the frames are: the signal that came after a moment `:does` something where the agent
@@ -247,9 +257,7 @@
   `reading` has for each moment the :signal that led there, where that was, :at, or should have
   been, :due (`returns`), what it :shows and what the agent :had."
   [reading held]
-  (let [firsts (fn [keyed] (reduce (fn [m [i key]] (if (or (nil? key) (contains? m key)) m (assoc m key i))) {} (map-indexed vector keyed))) first-at (firsts (map :at reading))
-        first-given (firsts (map (fn [[{:keys [at]} {:keys [signal]}]] (when signal [at signal])) (partition 2 1 reading)))
-        held (into #{} (map (fn [[kind given there]] [kind [(:at (reading given)) (:signal (reading (inc (long given))))] (:at (reading there))])) held)]
+  (let [first-at (first-moments (map :at reading)) first-given (first-moments (given-at reading)) held (into #{} (map (partial by-place reading)) held)]
     (map peek (sort-by (juxt (comp - first) peek)
                        (for [[kind all] [[:does (doing reading)] [:asks (asking reading)]] [saves given there] all :when (and (pos? (double saves)) (not (held [kind given there])))]
                          [saves [kind (first-given given) (first-at there)]])))))

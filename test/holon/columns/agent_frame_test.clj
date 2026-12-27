@@ -100,10 +100,20 @@
   (doseq [[name world] worlds]
     (testing name
       (let [state (peek (lived world {:p :place :q :has} frames/nothing (walks/wandered world 1 3))) belief (frames/place-belief state)]
-        (is (= #{#{} #{:p} #{:q}} (into #{} (map (comp peek :reading)) belief)) "none, the one or the other is of the agent")
+        (is (= #{#{} #{:p} #{:q}} (into #{} (map (comp first peek :reading)) belief)) "none, the one or the other is of the agent")
         (is (close? 1.0 (reduce + (map :weight belief))))
         (is (every? (fn [[_ p]] (< 0.001 p 0.5)) (frames/carried state)) "what is told of what is there is of the place, to begin with")
-        (is (every? (fn [[sense p]] (close? p (reduce + 0.0 (map :weight (filter #((peek (:reading %)) sense) belief))))) (frames/carried state)) "that is how the guesses are divided")))))
+        (is (every? (fn [[sense p]] (close? p (reduce + 0.0 (map :weight (filter #((first (peek (:reading %))) sense) belief))))) (frames/carried state)) "that is how the guesses are divided")))))
+
+(deftest each-of-them-has-as-many-guesses-as-it-is-likely
+  ;; when all is gone through again they are asked roughly, and what is likely then is asked for good
+  (doseq [[name seed] {"rooms" 2 "algebra" 6}]
+    (testing name
+      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'frames/in-all (@#'frames/by-each (@#'frames/again (assoc state :asked {:rules 0 :ties 0}))))]
+        (is (= #{#{:p} #{:q}} (set (map :its-own [one other]))))
+        (is (<= 0.0 (- (@#'frames/in-all other) (@#'frames/in-all one)) 3.0))
+        (is (= 4 (:enough other)) "so many it had at least")
+        (is (< 4 (count (:guesses other))))))))
 
 (deftest a-wrong-word-about-it-is-given-up
   ;; one is told of the place as if it were of the agent, and the other way round
@@ -173,7 +183,7 @@
           (is (= #{ref} (get-in told [:guard :at])) "of the only place where it came")
           (is (< 0.9 (:weight told)))
           (is (= #{(look from)} (get-in told [:guard :agent :q])) "for who has this")
-          (is (= (into #{} (map :reading) readings) (set (keys (:readings told)))) "whatever else is not sure")
+          (is (= (into #{} (keep :reading) readings) (set (keys (:readings told)))) "whatever else is not sure")
           (is (= [(given from) #{ref}] ((juxt :provenance :place-refs) (get-in told [:readings sure]))) "each time that it was done, and no other"))
         (is (every? #(= :feature (:kind %)) rules))
         (is (= (count rules) (count (set (map :rule-id rules)))) "each has a name of its own")

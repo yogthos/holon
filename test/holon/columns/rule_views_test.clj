@@ -115,7 +115,7 @@
       (let [w {:at (first alike) :on #{}} sensed (fn [w] {:p (walks/pattern [:there (:at w)]) :q (walks/pattern (look w))}) step (fn [state signal w] (:state (frames/observe-transition state {:signal signal :shows (sensed w)} {})))
             state (-> frames/nothing (step nil w) (step change (leads w change))) rules (filter #(= change (:signal %)) (frames/feature-rules state 0)) by (group-by (comp :target first :effects) rules)]
         (is (= #{:agent :current-place} (set (keys by))))
-        (doseq [[target rules] by [_ own] (mapcat (comp keys :readings) (map #(update % :readings update-keys (juxt first peek)) rules))] (is (= (= :agent target) (contains? own :q)) "each by those who take it like that"))
+        (doseq [[target rules] by [own] (map peek (mapcat (comp keys :readings) rules))] (is (= (= :agent target) (contains? own :q)) "each by those who take it like that"))
         (is (< (told (by :agent)) (told (by :current-place))) "it was told as something of the place")
         (is (< (told rules) 1.0))))))
 
