@@ -237,10 +237,12 @@ glue fixes:
   proposal scores over all candidate actions through the unified log-linear
   precision-weighted posterior (`:combination-mode :log-linear` is the only
   path since Stage 5b; the former linear `:weights-high`/`:weights-low` and
-  `:planning-uncertainty-threshold` mixture was removed). Continuous planning
-  precision `floor + (1-floor)*(1-planning-uncertainty)` scales the EFE
-  log-likelihood; habitual warmup, absolute-precision arbiter and skill/extra
-  terms are configured with `:log-*` keys and `KL(combined||habitual)` is
+  `:planning-uncertainty-threshold` mixture was removed). `:log-efe-precision`
+  over `:log-efe-temperature` scales the EFE log-likelihood. The entropy of the
+  plan does not discount it: how sure the planner is already shows in the
+  differences between its EFE values. Habitual warmup, absolute-precision
+  arbiter and skill/extra terms are configured with `:log-*` keys and
+  `KL(combined||habitual)` is
   `:policy-complexity`. Canonical selection defaults to
   `:selection-mode :sample`, drawing once from the final EFE-plus-habit
   posterior with persistent RNG state. Explicit `:selection-mode :argmax`
@@ -282,8 +284,9 @@ birth/archive/merge, dynamic needs flipping EFE choices, unseen/checkpoint
 EDN safety. The unified runtime wires all of these into one loop: drive
 features populate observation blocks/agenda/EFE preferences; agenda ranks need
 concerns and curiosity for attention focus; curiosity novelty/learning-progress
-enters EFE as a bounded intrinsic term and credit as a separate channel,
-gated below critical total drive; grounded outcome preferences/state registry
+enters credit as a separate channel, gated below critical total drive, and is
+no input of EFE, which explores by parameter novelty and information gain
+alone; grounded outcome preferences/state registry
 drive EFE and action-model transitions; skill tables observe shared cues/action
 indices and enter decision combination as a scored proposal; env reward,
 drive reduction, feedback and curiosity are logged as separate credit channels
@@ -688,7 +691,7 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   ticks skip fallback attribution; explicit env `:prediction-error` keeps
   current-tick key semantics and `:credit-channels :prediction-error` matches
   the resolved error.
-- **Soft episode reset** (`770.5`): terminal env steps call `tm/reset`
+- **Soft episode reset** (`770.5`): env steps that end an episode call `tm/reset`
   (clears active/winner/predicted/prev-action/prev-apical activity while
   preserving learned connections/RNG), `attention/reset-episode!` (clears
   prev-focus/observed salience while keeping learned salience/associations),
@@ -811,8 +814,7 @@ v5/Doom/hierarchy artifacts remain unchanged.
   `decision/combine-proposals` normalizes every proposal first (bare
   maps/vectors, `:scores`/`:means`/`:values`/`:probs` including arbiter and
   skill) and uses explicit keys `:log-habitual-weight` (ramped by
-  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision` times
-  continuous planning precision `floor+(1-floor)*(1-planning-uncertainty)`,
+  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision`,
   `:log-efe-temperature`, `:log-arbiter-precision` on
   absolute-precision-weighted centered arbiter scores (Thompson `:scores`
   preferred over `:means`, overall precision scale preserved rather than

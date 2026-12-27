@@ -145,28 +145,6 @@
     :stored {}}
    episodes))
 
-(defn- matches? [row query]
-  (let [fallback? (and (:epoch-fallback? query)
-                       (or (contains? query :state-id)
-                           (contains? query :action-or-option)))
-        exact-or (fn [k] (if (contains? query k)
-                           (= (get row k) (get query k))
-                           true))]
-    (and (every? #(not (false? %))
-                 [(when-let [v (:ep-id query)] (= v (:ep-id row)))
-                  (when-let [v (:level query)] (= (long v) (long (:level row))))
-                  (exact-or :cell-id) (exact-or :cell-p2) (exact-or :cell-p1)
-                  (when (and (contains? query :layout-epoch) (not fallback?))
-                    (= (:layout-epoch query) (:layout-epoch row)))
-                  (when (contains? query :regime-epoch)
-                    (= (:regime-epoch query) (:regime-epoch row)))
-                  (exact-or :state-id) (exact-or :action-or-option)
-                  (when-let [v (:since-tick query)] (>= (long (:end-tick row)) (long v)))
-                  (when-let [v (:until-tick query)] (<= (long (:end-tick row)) (long v)))
-                  (when-let [v (:min-salience query)]
-                    (>= (double (:salience row)) (double v)))])
-         (every? (set (:cue-sdr row)) (:cue-bits query [])))))
-
 (defn- query-limit [query]
   (min max-query-rows
        (integer-at-least (:limit query default-query-rows) 1 :limit)))
@@ -207,44 +185,78 @@
     (min max-query-rows
          (integer-at-least (:scan-limit query) 1 :scan-limit))))
 
-(defn- query-index-fields [query]
-  (let [fallback? (and (:epoch-fallback? query)
-                       (or (contains? query :state-id)
-                           (contains? query :action-or-option)))]
-    (cond-> []
-      (:ep-id query) (conj :ep-id)
-      (some? (:level query)) (conj :level)
-      (contains? query :cell-id) (conj :cell-id)
-      (contains? query :cell-p2) (conj :cell-p2)
-      (contains? query :cell-p1) (conj :cell-p1)
-      (and (contains? query :layout-epoch) (not fallback?)) (conj :layout-epoch)
-      (contains? query :regime-epoch) (conj :regime-epoch)
-      (contains? query :state-id) (conj :state-id)
-      (contains? query :action-or-option) (conj :action-or-option))))
+(defn- query-with-fallback
+  "What `ask` finds for `query`, as {:rows :scanned}. Only if there is nothing
+  from the :layout-epoch asked for does :epoch-fallback? let any other do, within
+  what is left of the :scan-limit."
+  [ask query]
+  (let [{:keys [rows scanned] :as exact} (ask query)
+        left (when-let [limit (scan-limit query)] (- limit (long scanned)))]
+    (if (and (empty? rows) (:epoch-fallback? query)
+             (contains? query :layout-epoch) (not= 0 left))
+      (update (ask (cond-> (dissoc query :layout-epoch) left (assoc :scan-limit left)))
+              :scanned + scanned)
+      exact)))
 
-(defn- query-candidates [state query]
+(defn- query-index-fields
+  "The fields in which a row has to equal `query`. Without :ep-id or :level any
+  will do, but nil in one of the others asks for the rows that have none."
+  [query]
+  (cond-> []
+    (:ep-id query) (conj :ep-id)
+    (some? (:level query)) (conj :level)
+    (contains? query :cell-id) (conj :cell-id)
+    (contains? query :cell-p2) (conj :cell-p2)
+    (contains? query :cell-p1) (conj :cell-p1)
+    (contains? query :layout-epoch) (conj :layout-epoch)
+    (contains? query :regime-epoch) (conj :regime-epoch)
+    (contains? query :state-id) (conj :state-id)
+    (contains? query :action-or-option) (conj :action-or-option)))
+
+(defn- query-candidates
+  "The rows with the fields and cue bits of `query` that are no later than its
+  :until-tick, newest first."
+  [state query]
   (let [fields (query-index-fields query)
+        bits (canonical-cue (:cue-bits query))
+        until-tick (:until-tick query)
         order (if (seq fields)
                 (->> fields
                      (map #(get-in state [:indexes % (get query %)] (sorted-map)))
                      (apply min-key count))
-                (:order state))]
-    (keep (:rows state) (vals order))))
+                (:order state))
+        candidate? (fn [row]
+                     (and (every? #(= (get query %) (get row %)) fields)
+                          (every? (fn [bit] (some #(= bit %) (:cue-sdr row))) bits)))]
+    (filter candidate? (keep (:rows state)
+                             (if until-tick
+                               (map val (subseq order >= [(- (long until-tick)) ""]))
+                               (vals order))))))
 
-(defn- query-rows [state query]
+(defn- query-rows
+  "Looks at `candidates`, newest first, until there are :limit rows, the
+  :scan-limit is reached or they are older than :since-tick. Returns the :rows
+  that also have :min-salience, and as :scanned how many were looked at."
+  [candidates query]
   (let [limit (query-limit query)
         scan-limit (scan-limit query)
-        since (:since-tick query)]
-    (loop [candidates (seq (query-candidates state query)) rows [] scanned 0]
-      (if (or (empty? candidates)
-              (= limit (count rows))
-              (and scan-limit (= scan-limit scanned)))
+        {:keys [since-tick min-salience]} query]
+    (loop [candidates candidates rows [] scanned 0]
+      (if (or (= limit (count rows))
+              (and scan-limit (= scan-limit scanned))
+              (empty? candidates))
         {:rows rows :scanned scanned}
-        (let [row (first candidates)]
-          (if (and since (< (long (:end-tick row)) (long since)))
+        (let [row (first candidates)
+              tick (long (:end-tick row))]
+          (if (and since-tick (< tick (long since-tick)))
             {:rows rows :scanned (inc scanned)}
-            (let [rows (if (matches? row query) (conj rows row) rows)]
-              (recur (next candidates) rows (inc scanned)))))))))
+            (let [fits? (or (nil? min-salience)
+                            (>= (double (:salience row)) (double min-salience)))]
+              (recur (rest candidates) (if fits? (conj rows row) rows)
+                     (inc scanned)))))))))
+
+(defn- query-memory [state query]
+  (query-with-fallback #(query-rows (query-candidates state %) %) (or query {})))
 
 (defn- nonneg-delta [update k]
   (integer-at-least (get update k 0) 0 k))
@@ -383,7 +395,7 @@
                      (reduce replace-memory-row current (vals (:stored r))))))
           (vec (vals @result))))
       (query-episodes [_ query]
-        (:rows (query-rows @state (or query {}))))
+        (:rows (query-memory @state query)))
       (update-episode-stats! [_ updates]
         (let [result (atom nil)]
           (swap! state
@@ -402,7 +414,7 @@
           (select-keys @result [:deleted :rolled-up])))
       store/EpisodicQueryAccounting
       (query-episodes-accounted [_ query]
-        (query-rows @state (or query {}))))))
+        (query-memory @state query)))))
 
 (defn- salient-level0? [event opts]
   (let [threshold (fn [k default] (double (get opts k default)))]
@@ -419,9 +431,10 @@
 
 (defn event->episode
   "Canonical compact episode from an event. Level 0 admits only salient
-  exceptions; cues contain realized SP/interoceptive bits only. With
-  :tick-offset the event was timed by a clock that lags by that much.
-  :named-by tells in which run the states got their names."
+  exceptions; cues contain realized SP/interoceptive bits only. :state-id is
+  where it began, which is also what the cue is about, and :to-micro in the
+  payload where it led. With :tick-offset the event was timed by a clock that
+  lags by that much. :named-by tells in which run the states got their names."
   [event opts]
   (let [level (long (:level event 0))
         kind (:kind event)]
@@ -447,7 +460,7 @@
           :regime-epoch (or (:regime-epoch event) (:regime-epoch frame) 0)
           :episode-number (or (:episode-number event) (:episode event) 0)
           :start-tick start :end-tick tick
-          :state-id (or (:state-id event) (:to-micro event) (:next-state-id event))
+          :state-id (:state-id event)
           :action-or-option (or (:action-or-option event) (:option event)
                                 (:action event))
           :outcome (:outcome event)
@@ -460,7 +473,7 @@
                            (Math/abs (double (:damage event 0.0)))
                            (if (:first-attempt? event) 1.0 0.0)))
           :cue-sdr cue
-          :payload (merge (select-keys event [:kind :cause :portal-exit :from-micro :to-micro])
+          :payload (merge (select-keys event [:kind :cause :portal-exit :to-micro])
                           (select-keys opts [:named-by])
                           (:payload event {}))
           :landmark? (:landmark? event)})))))
@@ -473,18 +486,24 @@
    "reward" "damage" "failure_p" "surprise" "salience" "repeat_count"
    "recall_count" "last_recalled_tick" "cue_sdr" "payload" "landmark_p"])
 
+(defn- value->text
+  "Text for a value that is compared in the database. Equal maps and sets have the
+  same, whatever the order they were put together in."
+  [value]
+  (some-> value canon/canonical-edn))
+
 (defn- episode-params [row]
   [(:ep-id row) (long (:level row)) (:cell-id row) (:cell-p2 row) (:cell-p1 row)
    (long (:layout-epoch row)) (long (:regime-epoch row))
    (long (:episode-number row)) (long (:start-tick row)) (long (:end-tick row))
-   (long (:time-bucket row)) (some-> (:state-id row) store/->text)
-   (some-> (:action-or-option row) store/->text)
-   (some-> (:outcome row) store/->text) (store/->text (:need-deltas row))
+   (long (:time-bucket row)) (value->text (:state-id row))
+   (value->text (:action-or-option row))
+   (value->text (:outcome row)) (value->text (:need-deltas row))
    (double (:duration row)) (double (:reward row)) (double (:damage row))
    (if (:failure? row) 1 0) (double (:surprise row)) (double (:salience row))
    (long (:repeat-count row)) (long (:recall-count row))
    (:last-recalled-tick row) (store/->text (:cue-sdr row))
-   (store/->text (:payload row)) (if (:landmark? row) 1 0)])
+   (value->text (:payload row)) (if (:landmark? row) 1 0)])
 
 (defn- sql-row->episode [row]
   {:ep-id (:ep_id row) :level (long (:level row))
@@ -522,7 +541,7 @@
                              (long (:level row)) (long bit) (:ep-id row)])))))
 
 (defn- all-sql-rows [conn]
-  (mapv sql-row->episode (jdbc/fetch conn ["select * from episodes"])))
+  (mapv sql-row->episode (jdbc/fetch conn ["select * from episodes order by ep_id"])))
 
 (defn- sql-episodes-by-ids [conn ids]
   (let [ids (vec (distinct ids))]
@@ -546,11 +565,11 @@
            [sql (long (:level row)) (:cell-id row) (:cell-p2 row) (:cell-p1 row)
             (long (:layout-epoch row)) (long (:regime-epoch row))
             (long (:episode-number row)) (long (:time-bucket row))
-            (some-> (:state-id row) store/->text)
-            (some-> (:action-or-option row) store/->text)
-            (some-> (:outcome row) store/->text)
-            (store/->text (:need-deltas row)) (if (:failure? row) 1 0)
-            (store/->text (:payload row)) (if (:landmark? row) 1 0)]))))
+            (value->text (:state-id row))
+            (value->text (:action-or-option row))
+            (value->text (:outcome row))
+            (value->text (:need-deltas row)) (if (:failure? row) 1 0)
+            (value->text (:payload row)) (if (:landmark? row) 1 0)]))))
 
 (defn- append-sql-candidates [conn episodes]
   (let [rows (mapv normalize-episode episodes)
@@ -558,53 +577,45 @@
         by-fold (mapcat #(sql-fold-candidates conn %) rows)]
     (vec (vals (into {} (map (juxt :ep-id identity) (concat by-id by-fold)))))))
 
-(defn- sql-filter [query]
-  (let [fallback? (and (:epoch-fallback? query)
-                       (or (contains? query :state-id)
-                           (contains? query :action-or-option)))
-        entries (cond-> []
-                  (:ep-id query) (conj ["ep_id = ?" (:ep-id query)])
-                  (some? (:level query)) (conj ["level = ?" (long (:level query))])
-                  (contains? query :cell-id) (conj ["cell_id = ?" (:cell-id query)])
-                  (contains? query :cell-p2) (conj ["cell_p2 = ?" (:cell-p2 query)])
-                  (contains? query :cell-p1) (conj ["cell_p1 = ?" (:cell-p1 query)])
-                  (and (contains? query :layout-epoch) (not fallback?))
-                  (conj ["layout_epoch = ?" (long (:layout-epoch query))])
-                  (contains? query :regime-epoch)
-                  (conj ["regime_epoch = ?" (long (:regime-epoch query))])
-                  (contains? query :state-id)
-                  (conj ["state_id = ?" (store/->text (:state-id query))])
-                  (contains? query :action-or-option)
-                  (conj ["action_or_option = ?"
-                         (store/->text (:action-or-option query))])
-                  (some? (:since-tick query))
-                  (conj ["end_tick >= ?" (long (:since-tick query))])
-                  (some? (:until-tick query))
-                  (conj ["end_tick <= ?" (long (:until-tick query))])
-                  (some? (:min-salience query))
-                  (conj ["salience >= ?" (double (:min-salience query))]))
-        entries (reduce (fn [es bit]
-                          (conj es [(str "exists (select 1 from episodic_cue_bits cb "
-                                         "where cb.ep_id = episodes.ep_id and "
-                                         "cb.level = episodes.level and cb.bit_id = ?)")
-                                    (long bit)]))
-                        entries (sort (distinct (:cue-bits query []))))]
-    {:clauses (mapv first entries) :params (mapv second entries)}))
+(defn- sql-filter
+  "Where clauses for the fields, the :until-tick and the cue bits of `query`,
+  and their parameters."
+  [query]
+  (let [fields (query-index-fields query)
+        bits (canonical-cue (:cue-bits query))
+        until-tick (:until-tick query)]
+    {:clauses (concat (map #(str (str/replace (name %) "-" "_") " is ?") fields)
+                      (when until-tick ["end_tick <= ?"])
+                      (repeat (count bits)
+                              (str "exists (select 1 from episodic_cue_bits cb "
+                                   "where cb.ep_id = episodes.ep_id and "
+                                   "cb.level = episodes.level and cb.bit_id = ?)")))
+     :params (concat (map #(cond-> (get query %)
+                             (#{:state-id :action-or-option} %) value->text)
+                          fields)
+                     (when until-tick [(long until-tick)])
+                     (map long bits))}))
 
-(defn- query-sql [conn query]
+(defn- sql-candidates
+  "As `query-candidates`, with only what `query-rows` looks at. They are fetched
+  as it goes on, since it seldom needs them all."
+  [conn query]
   (let [{:keys [clauses params]} (sql-filter query)
-        limit (min (query-limit query) (or (scan-limit query) max-query-rows))
-        sql (str "select * from episodes"
+        sql (str "select ep_id as \"ep-id\", end_tick as \"end-tick\", salience from episodes"
                  (when (seq clauses) (str " where " (str/join " and " clauses)))
-                 " order by end_tick desc, ep_id asc limit " limit)]
-    (mapv sql-row->episode (jdbc/fetch conn (into [sql] params)))))
+                 " order by end_tick desc, ep_id asc limit ? offset ?")
+        pages (fn pages [offset size]
+                (lazy-seq
+                 (let [rows (jdbc/fetch conn (-> [sql] (into params) (conj size offset)))]
+                   (concat rows (when (= size (count rows))
+                                  (pages (+ offset size) (* 2 size)))))))]
+    (pages 0 64)))
 
-(defn- query-sql-with-fallback [conn query]
-  (let [rows (query-sql conn query)]
-    (if (and (empty? rows) (:epoch-fallback? query)
-             (contains? query :layout-epoch))
-      (query-sql conn (dissoc query :layout-epoch))
-      rows)))
+(defn- query-database [conn query]
+  (let [found (query-with-fallback #(query-rows (sql-candidates conn %) %) (or query {}))
+        by-id (into {} (map (juxt :ep-id identity))
+                    (sql-episodes-by-ids conn (map :ep-id (:rows found))))]
+    (update found :rows #(mapv (comp by-id :ep-id) %))))
 
 (defn sqlite-episodic-store
   "EpisodicStore over an open holon.store.sqlite database map."
@@ -618,7 +629,7 @@
           stored)))
     (query-episodes [_ query]
       (locking lock
-        (query-sql-with-fallback conn (or query {}))))
+        (:rows (query-database conn query))))
     (update-episode-stats! [_ updates]
       (locking lock
         (let [result (update-rows (into (sorted-map)
@@ -639,8 +650,7 @@
       store/EpisodicQueryAccounting
       (query-episodes-accounted [_ query]
         (locking lock
-          (let [rows (query-sql-with-fallback conn (or query {}))]
-            {:rows rows :scanned (count rows)})))))
+          (query-database conn query)))))
 
 
 (defn append-event!

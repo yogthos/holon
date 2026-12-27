@@ -262,6 +262,38 @@
     (is (= {:n 4 :mean 4.5} (select-keys (get-in st [:wing-statistics [:global :reach]])
                                          [:n :mean])))))
 
+(deftest consolidation-with-nothing-pending-changes-nothing
+  (let [action-model #(belief/make-action-model
+                       {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
+        state (:state (consolidation/consolidate!
+                       {:state (reduce consolidation/enqueue-realized!
+                                       (consolidation/make-state {:enabled? true})
+                                       (map wing-trajectory (range 100 106)))
+                        :action-model (action-model) :replay-fn (fn [tm _ _] tm)}))
+        ;; models that do not know yet what was saved, and precisions that wait
+        before {:state (reduce consolidation/record-pi0-sample! state (repeat 6 2.0))
+                :tm :tm :habitual (habitual/make-habitual {:n-inputs 8 :actions 2})
+                :action-model (action-model)
+                :semimarkov (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
+                :inference-model (inf/make-model {:sizes [1 1] :G [[[1.0]]]
+                                                  :coupling-counts [{}] :pi0 4.0})
+                :replay-fn (fn [tm _ _] tm)}]
+    (is (empty? (:pending state)))
+    (is (= [6 105 1] [(count (:baseline state)) (:last-quiet-tick state)
+                      (get-in state [:counters :consolidations])])
+        "there is something to lose")
+    (doseq [options [{} {:replay? false} {:shock? false :keep-activity? true}]
+            :let [before (merge before options)
+                  after (consolidation/consolidate! before)]]
+      (is (= before after) (pr-str options))
+      (is (identical? (:action-model before) (:action-model after))
+          "nor is what was prepared from the model thrown away, which = does not see"))
+    (testing "a shock is not a save: what it makes doubtful goes, waiting or not"
+      (let [after (consolidation/consolidate! (assoc before :shock? true :regime-epoch 1))]
+        (is (= 2.0 (get-in after [:inference-model :pi0])))
+        (is (empty? (get-in after [:state :prior-evidence])))
+        (is (= (:counters state) (get-in after [:state :counters])))))))
+
 (deftest shock-sweep-rejects-stale-evidence-and-discounts-affected-models
   (let [action-model (belief/action-model-update
                       (belief/make-action-model

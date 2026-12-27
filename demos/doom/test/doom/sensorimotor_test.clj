@@ -153,6 +153,16 @@
     (is (= 6 (get-in ro [:config :efe-opts :beam-width])))
     (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))))
 
+(deftest an-episode-reports-how-many-columns-it-used
+  (let [scenario (sc/load-scenario :basic)
+        r0 (sm/make-runtime scenario (toy-session scenario) {:seed 1})
+        steps (vec (take 5 (rest (iterate rt/step r0))))
+        used (into #{} (mapcat #(get-in % [:stage-info :spatial-pooler :active-columns])) steps)
+        report (rfn/episode-diagnostics (reduce rfn/accumulate-step (rfn/empty-step-acc) steps)
+                                        (peek steps))]
+    (is (< 4 (count used) 16) "more than in a single step, and not all")
+    (is (= (count used) (:sp-used-columns report)))))
+
 (deftest rfn-summary-and-frozen-comparison
   (let [rows [{:scenario :basic :seed 1 :episode 0 :reward 10.0 :steps 5
                :reached? true :block 0 :diagnostics {:steps 5 :mean-total-drive 1.0}}

@@ -18,7 +18,6 @@
 (set! *unchecked-math* true)
 
 (def ^:private long-array-class (Class/forName "[J"))
-(def ^:private double-array-class (Class/forName "[D"))
 
 (defn- normalize-bits
   "Canonical sorted distinct long-array of active bits. Sorted unique inputs
@@ -75,35 +74,30 @@
    :observations 0})
 
 (defn- scan-region
-  "Find the newest centroid most similar to the input over the flat bit-major
-  centroid array: shared mass over the larger of input size and centroid mass.
-  Writes best similarity into out[0] and returns its id."
-  ^long [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles mass ^doubles sims ^doubles out]
-  (native [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles mass ^doubles sims ^doubles out]
-    (let [w (alength bits)]
+  "Find the newest centroid most similar to an input of `size` valid bits over
+  the flat bit-major centroid array: shared mass over the larger of input size
+  and centroid mass, and 1.0 if both are empty. Writes best similarity into
+  out[0] and returns its id."
+  ^long [^doubles flat ^long cap ^long count ^long n ^longs bits ^double size ^doubles mass ^doubles sims ^doubles out]
+  (native [^doubles flat ^long cap ^long count ^long n ^longs bits ^double size ^doubles mass ^doubles sims ^doubles out]
+    (do
       (dotimes [i count] (aset sims i 0.0))
-      (if (zero? w)
-        (loop [i 0 bi -1]
-          (if (< i count)
-            (recur (inc i) i)
-            (do (aset out 0 0.0) bi)))
-        (do
-          (dotimes [k w]
-            (let [b (aget bits k)]
-              (if (and (>= b 0) (< b n))
-                (let [base (* b cap)]
-                  (dotimes [i count]
-                    (aset sims i (+ (aget sims i) (aget flat (+ base i))))))
-                nil)))
-          (let [dw (double w)]
-            (loop [i 0 bi -1 bs -1.0]
-              (if (< i count)
-                (let [m (aget mass i)
-                      s (/ (aget sims i) (if (> m dw) m dw))]
-                  (if (>= s bs)
-                    (recur (inc i) i s)
-                    (recur (inc i) bi bs)))
-                (do (aset out 0 bs) bi)))))))))
+      (dotimes [k (alength bits)]
+        (let [b (aget bits k)]
+          (if (and (>= b 0) (< b n))
+            (let [base (* b cap)]
+              (dotimes [i count]
+                (aset sims i (+ (aget sims i) (aget flat (+ base i))))))
+            nil)))
+      (loop [i 0 bi -1 bs -1.0]
+        (if (< i count)
+          (let [m (aget mass i)
+                larger (if (> m size) m size)
+                s (if (> larger 0.0) (/ (aget sims i) larger) 1.0)]
+            (if (>= s bs)
+              (recur (inc i) i s)
+              (recur (inc i) bi bs)))
+          (do (aset out 0 bs) bi))))))
 
 (defn- update-region
   [^doubles flat ^long cap ^long n ^long id ^longs bits ^double alpha ^doubles c]
@@ -162,9 +156,9 @@
     (update-region flat (long (:cap level)) n (long id) bits
                    (double (:alpha level)) c)
     (let [^doubles mass (:mass level)
-          alpha (double (:alpha level))]
-      (aset mass id (+ (* (- 1.0 alpha) (aget mass id))
-                       (* alpha (double (valid-bit-count n bits))))))
+          m (aget mass id)]
+      (aset mass id (+ m (* (double (:alpha level))
+                            (- (double (valid-bit-count n bits)) m)))))
     level))
 
 (defn- new-centroid-array ^doubles [^long n ^longs bits]
@@ -210,7 +204,8 @@
         cap (long (:cap level))
         sims (double-array (max 1 nc))
         out (double-array 1)
-        best-id (scan-region flat cap nc (long n) bits (:mass level) sims out)
+        best-id (scan-region flat cap nc (long n) bits (double (valid-bit-count n bits))
+                             (:mass level) sims out)
         best-sim (aget out 0)
         max-n (when-let [m (:max level)] (long m))
         clamped (if (neg? best-sim) 0.0 best-sim)]
@@ -246,37 +241,29 @@
        {:id id :similarity similarity :created? true}])))
 
 (defn- split-replace-centroid
-  "Overwrite freshly added centroid `id` with an alpha-scaled clone of
-  centroid `src` in both :centroids and :flat."
-  [level id src opts]
-  (let [^doubles source (nth (:centroids level) (long src))
-        ^doubles dst (nth (:centroids level) (long id))
-        ^doubles flat (:flat level)
-        cap (long (:cap level))
-        n (long (:n level))
-        alpha (growth/split-scale (double (or (:scale-base opts) 1.0))
-                                  (long (or (:k opts) 1))
-                                  (max 1 (dec (long (:count level)))))]
-    (dotimes [b n]
-      (let [v (* alpha (aget source b))]
-        (aset dst b v)
-        (aset flat (+ (* b cap) (long id)) v)))
-    (let [^doubles mass (:mass level)]
-      (aset mass (long id) (* alpha (aget mass (long src)))))
-    [level alpha]))
+  "Overwrite freshly added centroid `id` with a clone of centroid `src` that has
+  also seen `bits`. Its weights and mass stay at the scale of the patterns they
+  are matched with."
+  [level id src bits]
+  (let [^doubles mass (:mass level)]
+    (store-centroid-region (:flat level) (long (:cap level)) (long (:n level))
+                           (long id) (nth (:centroids level) (long src)))
+    (aset mass (long id) (aget mass (long src)))
+    (update-centroid! level (long id) bits)))
 
 (defn- force-level
   "Allocate a new centroid for `bits` regardless of threshold (unless at
   capacity, in which case fold into the nearest). Used on persistent surprise
-  growth. With opts :growth-mode :scale-preserving, replace the fresh centroid
-  with a scaled clone of the nearest existing centroid."
-  [{:keys [^long n :alpha :centroids :max] :as level} ^longs bits opts]
+  growth. With opts :growth-mode :scale-preserving, a level that knows the
+  pattern gets a clone of the centroid nearest to it instead of a fresh one."
+  [{:keys [^long n :threshold :alpha :centroids :max] :as level} ^longs bits opts]
   (let [nc (long (:count level))
         ^doubles flat (:flat level)
         cap (long (:cap level))
         ^doubles sims (:sims level)
         ^doubles out (:out level)
-        best-id (scan-region flat cap nc (long n) bits (:mass level) sims out)
+        best-id (scan-region flat cap nc (long n) bits (double (valid-bit-count n bits))
+                             (:mass level) sims out)
         best-sim (aget out 0)
         max-n (when max (long max))]
     (cond
@@ -291,10 +278,12 @@
             info {:id nc :similarity (if (neg? best-sim) 0.0 best-sim)
                   :created? true :capped? false}]
         (if (and (= :scale-preserving (:growth-mode opts))
-                 (pos? nc) (>= best-id 0))
-          (let [[level'' alpha] (split-replace-centroid level' nc best-id opts)]
-            [level'' (assoc info :growth-mode :scale-preserving
-                            :split-alpha alpha :cloned-from best-id)])
+                 (>= best-id 0) (>= best-sim (double threshold)))
+          [(split-replace-centroid level' nc best-id bits)
+           (assoc info :growth-mode :scale-preserving :cloned-from best-id
+                  :split-alpha (growth/split-scale
+                                (double (or (:scale-base opts) 1.0))
+                                (long (or (:k opts) 1)) nc))]
           [level' info])))))
 
 (defn- finish-observe
@@ -313,9 +302,12 @@
 (defn force-observe!
   "Like observe!, but allocates fresh fine and coarse centroids on surprise
   growth even if the SDR is above the similarity threshold. Returns
-  [scope' result] with the same shape as observe!. Optional opts
-  :growth-mode :scale-preserving clones and rescales the nearest existing
-  centroid instead of initializing from bits."
+  [scope' result] with the same shape as observe!. With opts :growth-mode
+  :scale-preserving a level that knows the pattern starts the new centroid as a
+  clone of the nearest one, which then learns the pattern. The result has the
+  scale for what the clones put out (growth/split-scale) under :split-alpha
+  (fine) and :split-alphas; it is nil for a level that did not know the pattern
+  and took the bits as they are."
   ([scope bits] (force-observe! scope bits nil))
   ([{:keys [fine coarse] :as scope} bits opts]
    (let [^longs bits (normalize-bits bits)

@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.state :as state]
+            [holon.rng :as rng]
             [holon.spatial :as spatial]
             [holon.store :as store]))
 
@@ -48,6 +49,38 @@
       (is (not-any? #(= % c) nbrs))
       (is (every? #(= 1 (spatial/hop-distance c %)) nbrs))
       (is (every? #(= 1 (spatial/hop-distance % c)) (take 2 nbrs))))))
+
+(deftest hops-from-a-cell-are-the-distances-to-each-one
+  (testing "on any graph, also where no way leads"
+    (let [r (rng/make-rng 11)
+          told (for [_ (range 20)]
+                 (let [n 30
+                       cells (long-array (map #(* 7 (inc (long %))) (range n)))
+                       index (zipmap cells (range))
+                       near (reduce (fn [m [a b]]
+                                      (if (= a b) m
+                                          (-> m (update a (fnil conj (sorted-set)) b)
+                                              (update b (fnil conj (sorted-set)) a))))
+                                    {} (repeatedly n #(vector (rng/next-int! r n) (rng/next-int! r n))))
+                       table {:cells cells :cell-index index :neighbors (mapv #(int-array (near % [])) (range n))}]
+                   (with-redefs [spatial/cell-neighbors (fn [cell] (map #(aget cells %) (near (index cell) [])))]
+                     (doall (for [a cells :let [hops (#'spatial/hops-in table a)] b cells]
+                              [(spatial/hop-distance a b) (hops b)])))))]
+      (is (every? (fn [[one all]] (= one all)) (apply concat told)))
+      (is (some (comp nil? first) (apply concat told)))
+      (is (< 5 (reduce max (keep first (apply concat told)))))))
+  (testing "on the cells of a sphere"
+    (doseq [L [0 1 2 3]
+            :let [cells (spatial/all-cells L) one (nth cells 5) hops (spatial/hops-from one)
+                  finer (first (spatial/cell-neighbors (spatial/lon-lat->cell [0.0 0.0] (inc L))))
+                  others (cons finer (take-nth (max 1 (quot (count cells) 20)) cells))]]
+      (is (= (map #(spatial/hop-distance one %) others) (map hops others)))
+      (is (= (map #(spatial/hop-distance % one) others) (map hops others)) "the way back is as long")
+      (is (= [0 nil] (map hops [one finer])) "none leads to a cell of another size")))
+  (testing "where there are too many cells for a table"
+    (let [one (spatial/lon-lat->cell [-0.1276 51.5074] 9) [next-one] (spatial/cell-neighbors one)]
+      (with-redefs [spatial/all-cells (fn [L] (throw (ex-info "all cells are asked for" {:L L})))]
+        (is (= [0 1] (map (spatial/hops-from one) [one next-one])))))))
 
 (deftest hint-parsing-and-validation
   (testing "nil hints parse to empty map"
@@ -526,6 +559,42 @@
       (is (= 16 (count (distinct (vec (:addresses l))))))
       (is (= (vec (:addresses l)) (vec (:addresses l2))))
       (is (= (vec (:addresses l)) (vec (:addresses li)))))))
+
+(deftest spectral-directions-are-those-of-the-dense-matrix-and-no-more
+  (let [dot (fn [a b] (reduce + (map * a b)))
+        near? (fn [a b] (every? #(< (Math/abs (double %)) 1.0e-9) (map - a b)))]
+    (doseq [weights [[[0.0]]
+                     [[0.0 2.0] [2.0 0.0]]
+                     [[0.0 1.0 0.5] [1.0 0.0 0.2] [0.5 0.2 0.0]]
+                     [[0.0 1.0 0.5 0.1] [1.0 0.0 0.2 0.3] [0.5 0.2 0.0 0.9] [0.1 0.3 0.9 0.0]]]
+            :let [n (count weights)
+                  A {:n n :rows (mapv (fn [row] (into {} (filter (comp pos? val)) (zipmap (range) row)))
+                                      weights)}
+                  degrees (mapv #(reduce + %) weights)
+                  weighted (fn [a b] (dot (map * degrees a) b))
+                  passed-on (fn [v] (mapv #(/ (dot %1 v) %2) weights degrees))
+                  directions (mapv vec (@#'spatial/spectral-right-eigenvectors A))
+                  eigenvalues (mapv #(/ (weighted % (passed-on %)) (weighted % %)) directions)]]
+      (testing (str n " nodes")
+        (is (= (min 3 (dec n)) (count directions)))
+        (doseq [[v eigenvalue] (map vector directions eigenvalues)]
+          (is (near? (map #(* eigenvalue %) v) (passed-on v)))
+          (is (near? [0.0 (* eigenvalue eigenvalue)] [(reduce + (map * degrees v)) (weighted v v)])))
+        (is (every? #(near? [0.0] [%]) (for [i (range (count directions)) j (range i)]
+                                         (weighted (directions i) (directions j)))))
+        (when (< 1 n)
+          (is (near? [0.0] [(reduce + 1.0 eigenvalues)]) "with that of the even vector they are the trace"))
+        (doseq [[i u] (map-indexed vector (spatial/spectral-unit-vectors A))
+                :let [found (mapv #(% i) directions) size (Math/sqrt (dot found found))]]
+          (is (near? (if (pos? size) (map #(/ % size) found) [1.0]) u))
+          (is (every? zero? (drop (max 1 (dec n)) u)) "a direction that is not there has no coordinate")))))
+  (testing "the start of the SOM"
+    (let [spectral-vector @#'spatial/spectral-vector
+          rows [{0 0.3 1 1.0} {0 1.0 1 0.1}]
+          even (double-array 2 (Math/sqrt 0.5))
+          only (spectral-vector rows 2 (double-array [0.3 -0.7]) [even] 60)]
+      (is (< (Math/abs (+ (aget only 0) (aget only 1))) 1.0e-12))
+      (is (= [0.0 0.0] (vec (spectral-vector rows 2 (double-array [0.9 0.4]) [even only] 60)))))))
 
 (deftest coordinate-abstract-centroid-precompute-parity
   (let [ids [:a :b :c :d :e]

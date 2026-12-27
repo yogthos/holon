@@ -22,9 +22,9 @@ default configs remain byte-identical.
   active/specialist metrics.
 - **Scale-preserving upcycling/growth** (`holon.growth`,
   `holon.scope.runtime`, `holon.model.unified`): `:growth-mode
-  :scale-preserving` clones and rescales centroids/expert copies by
-  `alpha = (S + k/N)^(-1/3)`; default `:fresh` growth is unchanged. See
-  `docs/UPCYCLING.md`.
+  :scale-preserving` clones the centroids that know the pattern; copies of
+  experts are rescaled by `alpha = (S + k/N)^(-1/3)`; default `:fresh` growth is
+  unchanged. See `docs/UPCYCLING.md`.
 - **Adaptive-threshold sparse encoder** (`holon.encoders.adaptive`): opt-in
   drift-tolerant encoder over `adaptive-threshold` with deterministic rate
   regulation, sparse counts/bit output, reconstruction bounds and diagnostics.

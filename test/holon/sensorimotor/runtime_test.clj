@@ -4,6 +4,7 @@
             [clojure.walk :as walk]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
+            [holon.agent.consolidation :as consolidation]
             [holon.agent.credit :as credit]
             [holon.agent.decision :as decision]
             [holon.agent.episodic :as episodic]
@@ -23,7 +24,6 @@
             [holon.columns.checkpoint :as ck]
             [holon.columns.models :as models]
             [holon.columns.spatial-pooler :as sp]
-            [holon.columns.frame-tracker :as frame-tracker]
             [holon.rng :as rng]
             [holon.columns.temporal-memory :as tm]
             [holon.region.checkpoint :as rcp]
@@ -34,6 +34,9 @@
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
+            [holon.sensory.audio :as audio]
+            [holon.sensory.binaural :as binaural]
+            [holon.sensory.network :as network]
             [holon.sensory.visual :as visual]
             [holon.spatial.online :as online]
             [holon.store :as store]))
@@ -582,7 +585,7 @@
     (is (sm/validate-state (dissoc r0 :holon.sensorimotor.runtime/config
                                    :holon.sensorimotor.runtime/collaborators)))
     (is (= 1 (:step r1)))
-    (is (= 2 (long (get-in r1 [:pipeline :step]))))
+    (is (= 1 (long (get-in r1 [:pipeline :step]))))
     (is (= 1 (long (get-in r1 [:spatial-pooler :timestep]))))
     (is (pos? (long (get-in r1 [:htm :lru-step]))))
     (is (= 1 (long (get-in r1 [:scope :scope :observations])))
@@ -764,8 +767,8 @@
     (is (= 0 (long (get-in reset0 [:decision :head :visits]))))
     (is (= 0 (long (get-in reset0 [:habitual :step]))))
     (is (= {} (:weights (:habitual reset0))))
-    (is (= 1 (long (get-in reset0 [:pipeline :step])))
-        "reset rebuilds fresh adapters and initial observation")
+    (is (= 0 (long (get-in reset0 [:pipeline :step])))
+        "reset rebuilds fresh adapters, which take in the first frame with the first step")
     (is (= (runtime-key r1) (runtime-key reset1)))
     (testing "reset does not share mutable state with prior runtime"
       (is (not (identical? (:htm reset0) (:htm r3a))))
@@ -1134,6 +1137,155 @@
     (is (some? (:action-sdr @final)) "the frame is seen as the action's result")
     (is (= (:step plain) (:step seen)))
     (is (empty? (vec (:active-cells (:htm seen)))) "activity is still reset")))
+
+(deftest a-reward-is-heard-with-the-look-that-it-led-to
+  (doseq [end [:terminal? :truncated?]
+          final? [false true]
+          [how frozen? next-step] [["learning" false rt/step]
+                                   ["frozen" true rt/step]
+                                   ["restored" false #(rt/step (rt/restore (rt/snapshot %)))]]]
+    (testing (str end (when final? " with the final frame") ", " how)
+      (let [heard (atom [])
+            look (fn [t] {:inputs {:cam (slice-frame (if (even? t) :a :b))} :decision-state 0 :at t})
+            reward (fn [t action] (+ t (* 10.0 action)))
+            opts (-> (synthetic-opts)
+                     (assoc :env
+                            {:initial {:t 0 :got []}
+                             :observe (comp look :t)
+                             :step (fn [{:keys [t got]} {:keys [action]}]
+                                     (let [t (inc t) over? (= 3 t) reward (reward t action)]
+                                       (cond-> {:env {:t (if over? 0 t) :got (conj got reward)}
+                                                :reward reward
+                                                :transition {:action action :state 0 :next-state 0
+                                                             :outcome 0 :reward reward}}
+                                         over? (assoc end true)
+                                         (and over? final?) (assoc :final-observation (look t)))))})
+                     (assoc-in [:config :scope-observation-fn]
+                               (fn [{:keys [env-observation prev-action last-reward]}]
+                                 (swap! heard conj [(:at env-observation) (first prev-action) last-reward])
+                                 (double-array [last-reward]))))
+            states (take 10 (iterate next-step (cond-> (rt/make-runtime opts) frozen? rt/freeze)))]
+        (is (= (:got (:env (last states))) (map :last-reward (rest states))))
+        (is (= (flatten (repeat 3 (range (if final? 4 3)))) (map first @heard)))
+        (is (= (for [[at action] @heard] (if (zero? at) 0.0 (reward at action)))
+               (map peek @heard)))
+        (is (every? (fn [[at action]] (= (zero? at) (nil? action))) @heard))
+        (is (= (if frozen? 0 (count @heard))
+               (get-in (last states) [:scope :scope :observations])))))))
+
+(def ^:private senses-with-a-memory
+  "Senses that go by what came before, each with the frames of an episode. The
+  last one is what it ends on. Clocks start over with every episode."
+  (let [hum (fn [at]
+              {:samples (binaural/hear (mapv #(* 0.4 (Math/sin (* 0.7 (+ (long at) (long %)))))
+                                             (range 40))
+                                       16000.0 1.2 {})})]
+    {:cam [(visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                            :event-threshold 0.1})
+           (mapv slice-frame [:a :b :b :a])]
+     :ears [(audio/adapter {:channels 2 :binaural {:directions 12}
+                            :frame-size 64 :hop 64 :bands 4 :buckets 4})
+            (mapv hum [0 40 80 120])]
+     :load [(network/sample-adapter {:buckets 4}) [[0.1] [0.4] [0.8] [0.9]]]
+     :calls [(network/event-adapter {:buckets 4})
+             [[{:time 1 :bytes 10}] [{:time 3 :bytes 10} {:time 4 :bytes 90}]
+              [{:time 9 :bytes 20}] [{:time 10 :bytes 20}]]]}))
+
+(defn- sensed-alone
+  "What a new sense takes in, frame by frame."
+  [[adapter frames]]
+  (->> (reductions (fn [[pipeline _] frame]
+                     (sensory/pipeline-observe pipeline {:sense frame}))
+                   [(sensory/make-pipeline [{:id :sense :adapter adapter}])] frames)
+       rest (map second) agent-state/encode))
+
+(defn- sensed-by-agent
+  "What an agent with this sense takes in, frame by frame, during three
+  episodes. It is told of the last frame of each only if `final?`."
+  [[adapter frames] {:keys [end final? frozen? next-step]}]
+  (let [looks (atom [])
+        adapters [{:id :sense :adapter adapter}]
+        blocks (sensory/observation->feature-blocks
+                (second (sensory/pipeline-observe (sensory/make-pipeline adapters)
+                                                  {:sense (first frames)})))
+        steps (dec (count frames))
+        opts (-> (synthetic-opts)
+                 (assoc :adapters adapters
+                        :feature-space (holon.agent.features/make-space blocks)
+                        :collaborators {:spatial-pooler
+                                        (fn [state ctx]
+                                          (swap! looks conj (:sensory-observation ctx))
+                                          [state {:active-columns []}])}
+                        :env {:initial {:t 0}
+                              :observe (fn [{:keys [t]}]
+                                         {:inputs {:sense (frames t)} :decision-state 0})
+                              :step (fn [{:keys [t]} {:keys [action]}]
+                                      (let [t (inc t) over? (= t steps)]
+                                        (cond-> {:env {:t (if over? 0 t)} :reward 0.0 :outcome 0
+                                                 :transition {:action action :state 0 :next-state 0
+                                                              :outcome 0 :reward 0.0}}
+                                          over? (assoc end true)
+                                          (and over? final?)
+                                          (assoc :final-observation
+                                                 {:inputs {:sense (frames t)}}))))})
+                 (assoc-in [:config :regions-event-fn] (constantly {})))]
+    (nth (iterate next-step (cond-> (rt/make-runtime opts) frozen? rt/freeze)) (* 3 steps))
+    (agent-state/encode @looks)))
+
+(deftest an-episode-is-sensed-as-if-none-came-before
+  (doseq [[id sense] senses-with-a-memory
+          end [:terminal? :truncated?]
+          final? [false true]
+          [how frozen? next-step] [["learning" false rt/step]
+                                   ["frozen" true rt/step]
+                                   ["restored" false #(rt/step (rt/restore (rt/snapshot %)))]]
+          :let [alone (cond-> (sensed-alone sense) (not final?) butlast)]]
+    (testing (str id " " end (when final? " with the final frame") ", " how)
+      (is (= (repeat 2 alone)
+             (rest (partition (count alone)
+                              (sensed-by-agent sense {:end end :final? final? :frozen? frozen?
+                                                      :next-step next-step}))))))))
+
+(defn- starting-over
+  "An episode ends after every three steps, and the world is as it was at first."
+  [opts end]
+  (let [start (get-in opts [:env :initial])]
+    (update-in opts [:env :step]
+               (fn [act]
+                 (fn [env action]
+                   (cond-> (act env action)
+                     (= 2 (mod (:step action) 3)) (assoc end true :env start)))))))
+
+(deftest an-episode-starts-without-the-focus-of-the-one-before
+  (doseq [end [:terminal? :truncated?]
+          [how next-step] [["learning" rt/step]
+                           ["restored" #(rt/step (rt/restore (rt/snapshot %)))]
+                           ["frozen on the way" #(rt/step (cond-> % (= 2 (:step %)) rt/freeze))]]]
+    (testing (str end ", " how)
+      (let [seen (atom [])
+            opts (-> (starting-over (synthetic-opts) end)
+                     (assoc-in [:config :attention] {})
+                     (assoc-in [:config :focus-gating?] true))
+            hear (:regions (::rt/collaborators (rt/make-runtime opts)))
+            opts (assoc opts :collaborators
+                        {:regions (fn [state ctx]
+                                    (swap! seen conj {:features (vec (:features ctx))
+                                                      :precisions (:observation-precisions ctx)
+                                                      :focus (get-in ctx [:observation :attention :focus])
+                                                      :kept (vec (get-in ctx [:attention :prev-focus]))})
+                                    (hear state ctx))})
+            _ (nth (iterate next-step (rt/make-runtime opts)) 9)
+            episodes (partition 3 @seen)]
+        (is (= [[] []] ((juxt :focus :kept) (ffirst episodes))))
+        (is (= (repeat 2 (ffirst episodes)) (map first (rest episodes))))
+        (is (every? (comp seq :focus) (mapcat rest episodes)) "within an episode it lasts")))))
+
+(deftest the-first-frame-is-taken-in-once
+  (doseq [[id sense] (update-in senses-with-a-memory [:calls 1 0] conj {:time 2 :bytes 10})
+          :let [alone (butlast (sensed-alone sense))]]
+    (testing id
+      (is (= alone (take (count alone)
+                         (sensed-by-agent sense {:end :terminal? :next-step rt/step})))))))
 
 (defn- learned-state [runtime]
   (let [snapshot (rt/snapshot runtime)]
@@ -2655,6 +2807,17 @@
                                            :next-state-id (nth walk (inc t))}})})
         (assoc-in [:config :consolidation] {:enabled? true}))))
 
+(deftest a-state-that-was-folded-away-keeps-no-place-from-others
+  (let [runs (vec (take 30 (iterate rt/step (rt/make-runtime
+                                             (assoc (walk-opts) :spatial-layout (online/make-map {:n-max 4}))))))
+        registry (get-in (peek runs) [:grounding :registry])]
+    (is (seq (:redirects registry)))
+    (is (= (set (:active registry)) (set (online/tracked-ids (:spatial-layout (peek runs))))))
+    (doseq [[before after] (partition 2 1 runs)
+            :let [seen (grounding/canonical-id (get-in after [:grounding :registry])
+                                               (:state-id ((get-in (walk-opts) [:env :observe]) (:env before))))]]
+      (is (online/feature-state (:spatial-layout after) seen) "what is seen has a place"))))
+
 (deftest what-waits-to-be-saved-follows-merged-states
   (doseq [r (take-nth 5 (take 30 (iterate rt/step (rt/make-runtime (walk-opts)))))
           :let [registry (get-in r [:grounding :registry])
@@ -2702,27 +2865,52 @@
           (rt/advance (rt/freeze r) 5)
           (is (= before (count (store/query-episodes store {}))))))
       (testing "for a later run it is the past"
-        (let [r2 (rt/step (rt/make-runtime opts))
-              recalled (get-in r2 [:working-context :entries])]
+        (let [r2 (rt/step (rt/make-runtime opts))]
           (is (= 0 (dec (:step r2))))
-          (is (some #(= [:a :b] [(:state-id %) (get-in % [:payload :to-micro])]) recalled))
-          (is (every? #(< (:end-tick %) 12) recalled))
+          (is (= [] (get-in r2 [:working-context :entries]))
+              "all places look the same, so nothing tells which of them it was")
           (is (<= 11 (:memory-offset r2) 12)))))))
 
-(deftest another-run-is-recalled-by-looks-not-by-name
-  (let [recall (var-get #'rt/recognized-entries)
-        entry (fn [id name by cue act]
-                {:ep-id id :state-id name :action-or-option act :cue-sdr cue
-                 :payload {:to-micro :next :named-by by}})
-        ctx {:named-by 50 :features [1 2 3] :scope-fine-id 7}
-        told (fn [entries] (map (juxt :ep-id :state-id #(get-in % [:payload :to-micro]))
-                                (recall ctx entries)))]
-    (is (= [["own" 7 :next] ["alike" 7 nil]]
-           (told [(entry "own" 7 50 [9] 0)
-                  (entry "alike" 3 0 [1 2] 1)
-                  (entry "same name" 7 0 [8 9] 1)])))
-    (is (= [["own" 7 :next]] (told [(entry "own" 7 50 [1] 0) (entry "alike" 3 0 [1 2] 0)]))
-        "own experience counts instead")))
+(deftest a-step-with-a-shock-is-kept-as-an-episode
+  (doseq [deferred? [false true]]
+    (let [store (episodic/memory-episodic-store)
+          shock (fn [step now] (when (= step now) {:shock? true}))
+          opts (-> (hierarchy-runtime-opts)
+                   (assoc-in [:config :episodic-store] store)
+                   (assoc-in [:config :regions-event-fn] (constantly {}))
+                   ;; one action, which is soon nothing new
+                   (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+                   (update-in [:env :step]
+                              (fn [act] (fn [env action]
+                                          (merge (act env action) (shock 12 (:step action))))))
+                   (update-in [:env :observe]
+                              (fn [look] (fn [env] (merge (look env) (shock 15 (:tick env))))))
+                   (cond-> deferred? (update :env update :step drop-next-state-id)))
+          learn (:regions (::rt/collaborators (rt/make-runtime opts)))
+          opts (assoc opts :collaborators
+                      {:regions (fn [state ctx]
+                                  (cond-> (learn state ctx)
+                                    (= 18 (:step ctx))
+                                    (assoc-in [:channel-calibration :c] {:regime :shock})))})
+          r (rt/advance (rt/make-runtime opts) 24)
+          kept (sort (map :end-tick (store/query-episodes store {:level 0})))]
+      (is (= 3 (get-in r [:hierarchy :shock :shock-count])))
+      (is (= [12 15 18] (drop-while #(< % 10) kept))
+          "whether it came with the result, with the look, or in a region"))))
+
+(deftest a-step-is-dated-by-the-clock-of-the-store-it-is-kept-in
+  (doseq [deferred? [false true]]
+    (let [store (episodic/memory-episodic-store)
+          opts (-> (hierarchy-runtime-opts)
+                   (update-in [:env :step]
+                              (fn [act] (fn [env action] (assoc (act env action) :damage 0.5))))
+                   (cond-> deferred? (update :env update :step drop-next-state-id)))
+          r (rt/advance (rt/make-runtime opts) 5)]
+      (episodic/append-event! store {:level 0 :state-id 0 :action 0 :damage 0.5 :tick 500})
+      (rt/advance (rt/attach-episodic-store r store) 3)
+      (is (= (if deferred? [500 500 501 502] [500 501 502 503])
+             (sort (map :end-tick (store/query-episodes store {:level 0}))))
+          "also the step that waited for the next look when the store was attached"))))
 
 (deftest options-are-kept-as-episodes-too
   (let [store (episodic/memory-episodic-store)]
@@ -2731,6 +2919,291 @@
     (let [rows (store/query-episodes store {:level 1})]
       (is (seq rows))
       (is (every? #(<= 0 (:start-tick %) (:end-tick %) 30) rows)))))
+
+(defn- room-look [room]
+  (vec (for [y (range 4) x (range 4)]
+         (if (= room (+ (quot x 2) (* 2 (quot y 2)))) 0.9 0.1))))
+
+(defn- rooms-opts
+  "The walk of `hierarchy-runtime-opts` through rooms that look different and are
+  called what `room-name` says. If `ending` is :terminal? or :truncated?, episodes
+  of `length` steps end with a reward. Only with `named?` does the environment say
+  where a step led, and without `look-named?` it doesn't say in which room the
+  agent looks around. There is a slot for each room and for the end, unless there
+  are fewer `slots`."
+  [{:keys [room-name ending length named? look-named? store slots]
+    :or {length 9 slots 5 look-named? true}}]
+  (-> (hierarchy-runtime-opts)
+      (assoc :spatial-layout (online/make-map {:n-max 8 :L 2}))
+      (assoc-in [:config :episodic-store] store)
+      (assoc-in [:config :grounding :max-active] slots)
+      (assoc-in [:initial :regions :action-model]
+                (belief/make-action-model {:actions 2 :states slots :outcomes 2 :prior 1.0 :forget 0.99}))
+      ;; one action
+      (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+      (update-in [:env :observe]
+                 (fn [observe]
+                   (fn [{:keys [micro] :as env}]
+                     (let [id (when look-named? (room-name micro))]
+                       (assoc (observe env) :state-id id :decision-state id
+                              :inputs {:cam (room-look micro)})))))
+      (update-in [:env :step]
+                 (fn [act]
+                   (fn [{:keys [micro] :as env} action]
+                     (let [{next-env :env :as result} (act env action)
+                           ends? (and ending (zero? (mod (inc (:step action)) length)))]
+                       (cond-> (assoc result :transition
+                                      (cond-> {:action 0 :outcome 0 :reward 0.0 :state-id (room-name micro)}
+                                        named? (assoc :next-state-id (room-name (:micro next-env)))))
+                         ends? (assoc ending true :reward 1.0))))))))
+
+(deftest what-is-recalled-of-a-room-is-scored-alike-whatever-it-is-called
+  (let [scores (fn [names]
+                 (->> (rooms-opts {:room-name names :named? true :store (episodic/memory-episodic-store)})
+                      rt/make-runtime
+                      (iterate rt/step)
+                      (take 21)
+                      (keep #(get-in % [:working-context :prequential-scores]))
+                      vec))
+        expected (scores [:d :c :b :a])]
+    (is (< 10 (count expected)))
+    (doseq [numbers [[3 2 1 0] [13 12 11 10]]]
+      (is (= expected (scores numbers)) (str "called " numbers)))))
+
+(deftest what-was-done-last-says-nothing-of-where-the-next-episode-starts
+  (doseq [end [:terminal? :truncated?]]
+    (let [;; it knows well that either action leads to a room of its own
+          known (for [action [0 1] room (range 4) _ (range 9)]
+                  {:action action :state room :next-state (inc action) :outcome 0})
+          opts (-> (starting-over (rooms-opts {:room-name identity :named? true}) end)
+                   (update-in [:env :step]
+                              (fn [act]
+                                (fn [env action]
+                                  (assoc-in (act env action) [:transition :action] (:action action)))))
+                   (update-in [:initial :regions :action-model]
+                              #(reduce belief/update-action-model % known)))
+          decide (:decision (::rt/collaborators (rt/make-runtime opts)))
+          believed-after (fn [last-action]
+                           (let [believed (atom nil)
+                                 decide (fn [ctx]
+                                          (reset! believed (first (get-in ctx [:inference :learner :last-result :marginals])))
+                                          (cond-> (decide ctx)
+                                            (= 5 (:step ctx)) (assoc :action last-action)))
+                                 agent (rt/make-runtime (assoc opts :collaborators {:decision decide}))]
+                             (rt/advance (rt/freeze (rt/advance agent 3)) 4)
+                             @believed))]
+      (is (= (believed-after 0) (believed-after 1)) (str end)))))
+
+(deftest an-agent-can-be-frozen-when-its-hierarchy-has-just-grown
+  (let [levels #(count (get-in % [:hierarchy :levels]))
+        inferred (fn [{:keys [inference]}]
+                   (map #(count (get-in inference %))
+                        [[:level-ids] [:learner :model :sizes] [:learner :last-result :marginals]]))
+        grown (->> (rt/make-runtime (rooms-opts {:room-name identity :named? true}))
+                   (iterate rt/step) (drop-while #(= 1 (levels %))) first)
+        frozen (rest (take 4 (iterate rt/step (rt/freeze grown))))]
+    (is (= [2 [1 1 1]] ((juxt levels inferred) grown)) "the inference follows in the next step")
+    (is (= (repeat 3 [2 [2 2 2]]) (map (juxt levels inferred) frozen)))))
+
+(deftest a-frozen-agent-keeps-the-levels-that-it-has
+  (let [trained (rt/advance (rt/make-runtime (rooms-opts {:room-name identity :named? true})) 12)
+        ;; now the rooms 0 and 2 belong together, and the rooms 1 and 3
+        elsewhere (update-in trained [::rt/config :env :step]
+                             (fn [act]
+                               (fn [env action]
+                                 (let [next-room (nth [2 0 2 0 1 3 1 3] (mod (:tick env) 8))]
+                                   (-> (act env action)
+                                       (assoc-in [:env :micro] next-room)
+                                       (assoc-in [:transition :next-state] next-room)
+                                       (assoc-in [:transition :next-state-id] next-room))))))
+        divided #(map (comp :micro->basin :basin-map) (rest (get-in % [:hierarchy :levels])))
+        at-home? (fn [{:keys [basin-map current semimarkov]}]
+                   (and (contains? (set (vals (:micro->basin basin-map))) (:basin current))
+                        (contains? (:options semimarkov) (:option current))))
+        walk #(take 41 (iterate rt/step %))
+        frozen (walk (rt/freeze (rt/restore (rt/snapshot elsewhere))))]
+    (is (= 1 (count (set (map divided frozen)))))
+    (is (= 1 (count (set (map #(get-in % [:hierarchy :consolidation :partitioner]) frozen)))))
+    (is (every? at-home? (mapcat #(rest (get-in % [:hierarchy :levels])) frozen)))
+    (is (< 1 (count (set (map divided (walk elsewhere))))) "it divides them anew if it may learn")))
+
+(defn- options-kept [store]
+  (store/query-episodes store {:level 1 :limit 256}))
+
+(defn- walk-rooms
+  "Runs `steps` steps and tells of each in which room it began, what was sensed
+  there and what was recalled there: the episodes and the tables made of them.
+  The names in :retired were given up until it was over."
+  [opts steps]
+  (let [seen (atom [])
+        hear (:regions (::rt/collaborators (rt/make-runtime opts)))
+        opts (assoc opts :collaborators
+                    {:regions (fn [state ctx]
+                                (swap! seen conj {:room (get-in ctx [:env :micro])
+                                                  :look (vec (sort (:features ctx)))
+                                                  :retired (set (keys (get-in ctx [:grounding :registry :redirects])))
+                                                  :tables (get-in ctx [:working-context :overlays])})
+                                (hear state ctx))})
+        recalled (atom []) rebuild working-context/rebuild-overlay]
+    (with-redefs [working-context/rebuild-overlay (fn [entries opts]
+                                                    (swap! recalled conj entries)
+                                                    (rebuild entries opts))]
+      (rt/advance (rt/make-runtime opts) steps))
+    (mapv #(assoc %1 :recalled %2) @seen @recalled)))
+
+(deftest an-option-is-kept-under-the-place-where-it-began
+  (doseq [ending [nil :terminal? :truncated?]
+          [look-named? named?] [[true true] [true false] [false true]]]
+    (testing (str "ending " ending " look named " look-named? " next named " named?)
+      (let [store (episodic/memory-episodic-store)
+            steps (walk-rooms (rooms-opts {:room-name identity :ending ending :look-named? look-named?
+                                           :named? named? :store store})
+                              40)
+            room #(get-in steps [% :room])
+            led-to (fn [tick]
+                     (if (and ending (not named?) (= 8 (mod tick 9)))
+                       ;; nobody saw where a time limit left the agent
+                       (when (= :terminal? ending) grounding/terminal-state-id)
+                       (room (inc tick))))
+            options (options-kept store)
+            to #(get-in % [:payload :to-micro])]
+        (is (< 8 (count options)))
+        (is (= (if ending #{:boundary-crossing :shock :terminal-episode-end} #{:boundary-crossing :shock})
+               (set (map #(get-in % [:payload :cause]) options))))
+        (doseq [{:keys [start-tick end-tick duration reward repeat-count state-id cue-sdr] :as option} options]
+          (when (= 1 repeat-count)
+            (is (= (inc (- end-tick start-tick)) (long duration)) "both steps count")
+            (is (= (if (and ending (= 8 (mod end-tick 9))) 1.0 0.0) reward)))
+          (is (= (room start-tick) state-id))
+          (is (= (get-in steps [start-tick :look]) cue-sdr))
+          (is (= (led-to end-tick) (to option))))
+        (is (some #(not= (:state-id %) (to %)) options))
+        (testing "and is recalled so"
+          (let [truth (set (map (juxt :state-id :action-or-option to) options))
+                recalled (for [{:keys [tables]} steps
+                               [[state act] row] (:transitions tables)
+                               :when (vector? act) to (keys row)]
+                           [state act to])]
+            (is (< 20 (count recalled)))
+            (is (empty? (remove truth recalled)))))))))
+
+(deftest a-shock-in-its-first-step-breaks-off-the-option-an-episode-starts-with
+  (let [store (episodic/memory-episodic-store)
+        opts (update-in (rooms-opts {:room-name identity :ending :terminal? :named? true :store store})
+                        [:env :step]
+                        (fn [act] (fn [env action]
+                                    (cond-> (act env action)
+                                      (= 9 (:step action))
+                                      (assoc :shock? true :need-deltas {:health -0.5})))))]
+    (walk-rooms opts 12)
+    (is (= [[9 9 1.0 :shock {:health -0.5}]]
+           (for [{:keys [start-tick end-tick duration need-deltas payload]} (options-kept store)
+                 :when (= 9 start-tick)]
+             [start-tick end-tick duration (:cause payload) need-deltas])))))
+
+(deftest an-option-is-recalled-under-the-names-that-its-ends-have-now
+  (let [ends (juxt :state-id #(get-in % [:payload :to-micro]))
+        ;; no slot is left for the end, so with the first one two rooms become one
+        recalled (vec (for [length [9 18]
+                            :let [store (episodic/memory-episodic-store)
+                                  steps (walk-rooms (rooms-opts {:room-name [:a :b :c :d] :ending :terminal?
+                                                                 :length length :store store :slots 4})
+                                                    40)
+                                  kept (into {} (map (juxt :ep-id ends)) (options-kept store))]
+                            [{:keys [retired]} {:keys [recalled]}] (partition 2 1 steps)
+                            {:keys [ep-id action-or-option] :as entry} recalled :when (vector? action-or-option)]
+                        {:retired retired :before (kept ep-id) :now (ends entry)}))]
+    (doseq [end [first second]]
+      (is (some (fn [{:keys [retired before]}] (retired (end before))) recalled)
+          "it was kept under a name that was given up since"))
+    (is (not-any? (fn [{:keys [retired now]}] (some retired now)) recalled))))
+
+(deftest another-run-recalls-an-option-by-the-look-of-where-it-began
+  (doseq [ending [nil :terminal? :truncated?] named? [true false]]
+    (testing (str "ending " ending " named " named?)
+      (let [store (episodic/memory-episodic-store)
+            opts {:ending ending :named? named? :store store}
+            _ (walk-rooms (rooms-opts (assoc opts :room-name identity)) 40)
+            before (into {} (map (juxt :ep-id identity)) (options-kept store))
+            about (juxt :state-id :action-or-option)
+            ;; it walks the same way, but there all rooms have other names
+            steps (walk-rooms (rooms-opts (assoc opts :room-name [:a :b :c :d])) 20)
+            recalled (for [{:keys [recalled] :as step} steps, entry recalled
+                           :let [kept (before (:ep-id entry))] :when kept]
+                       (assoc step :entry entry :kept kept))
+            seen (set (map :look steps))
+            known (set (for [{:keys [cue-sdr] :as option} (vals before) :when (seen cue-sdr)]
+                         (about option)))]
+        (is (< 3 (count known)))
+        (is (empty? (remove (set (map (comp about :kept) recalled)) known)))
+        (doseq [{:keys [room look entry kept]} recalled]
+          (is (= room (:state-id kept)))
+          (is (every? (set look) (:cue-sdr entry)))
+          (is (= ([:a :b :c :d] room) (:state-id entry)))
+          (is (nil? (get-in entry [:payload :to-micro])) "what it led to has no name here"))
+        (when ending
+          (is (some #(and (= :terminal-episode-end (get-in % [:payload :cause]))
+                          (= 1.0 (:reward %)))
+                    (map :entry recalled))
+              "also the one that the reward came with"))))))
+
+(deftest a-look-that-was-several-places-does-not-tell-another-run-which-it-is
+  (let [store (episodic/memory-episodic-store)
+        ;; the last room looks like the second, and from where it came is not seen
+        eye (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                             :event-threshold 1.0 :change-threshold 1.0})
+        opts (fn [room-name]
+               (-> (rooms-opts {:room-name room-name :named? true :store store})
+                   (assoc :adapters [{:id :cam :adapter eye}])
+                   (update-in [:env :observe]
+                              (fn [observe]
+                                (fn [{:keys [micro] :as env}]
+                                  (cond-> (observe env)
+                                    (= 3 micro) (assoc-in [:inputs :cam] (room-look 1))))))))
+        _ (walk-rooms (opts identity) 40)
+        before (set (map :ep-id (store/query-episodes store {:limit 256})))
+        steps (walk-rooms (opts [:a :b :c :d]) 20)
+        told-in (set (for [{:keys [room recalled]} steps :when (some (comp before :ep-id) recalled)]
+                       room))]
+    (is (= [1 1 1 1] (for [room (range 4)]
+                       (count (set (map :look (filter #(= room (:room %)) steps)))))))
+    (is (= #{0 2} told-in))))
+
+(deftest another-run-does-not-hide-what-this-one-found
+  (let [opts (fn [store room-name]
+               (update-in (rooms-opts {:room-name room-name :named? true :store store}) [:env :step]
+                          (fn [act] (fn [env action]
+                                      (cond-> (act env action)
+                                        (= 9 (:step action)) (assoc :shock? true))))))
+        own (fn [store]
+              (let [others (set (map :ep-id (store/query-episodes store {:limit 256})))
+                    began (inc (reduce max -1 (map :end-tick (store/query-episodes store {:limit 256}))))]
+                (for [{:keys [room recalled]} (walk-rooms (opts store identity) 24)]
+                  [room (set (for [{:keys [ep-id state-id action-or-option end-tick]} recalled
+                                   :when (not (others ep-id))]
+                               [state-id action-or-option (- end-tick began)]))])))
+        alone (own (episodic/memory-episodic-store))
+        ;; there the same names meant other rooms
+        shared (episodic/memory-episodic-store)
+        _ (walk-rooms (opts shared [1 2 3 0]) 40)]
+    (is (some (comp seq second) alone))
+    (is (= alone (own shared)))))
+
+(deftest another-run-knows-a-look-by-what-is-kept-of-it
+  (doseq [most [64 12 10]]
+    (testing (str "at most " most " features")
+      (let [store (episodic/memory-episodic-store)
+            opts (fn [room-name]
+                   (-> (rooms-opts {:room-name room-name :named? true :store store})
+                       (dissoc :spatial-layout)
+                       (assoc-in [:config :hierarchical-inference :max-observe-bits] most)))
+            _ (walk-rooms (opts identity) 24)
+            before (into {} (map (juxt :ep-id :state-id)) (store/query-episodes store {:limit 256}))
+            recalled (for [{:keys [room look recalled]} (walk-rooms (opts [:a :b :c :d]) 12)
+                           {:keys [ep-id state-id cue-sdr]} recalled :when (before ep-id)]
+                       {:rooms [room (before ep-id) state-id] :all? (= look cue-sdr)})]
+        (is (= #{[0 0 :a] [1 1 :b] [2 2 :c] [3 3 :d]} (set (map :rooms recalled))))
+        (is (every? #(= (= 64 most) (:all? %)) recalled))))))
 
 (deftest episodes-of-merged-states-are-asked-for
   (let [asked (atom []) inner (episodic/memory-episodic-store)
@@ -3279,18 +3752,229 @@
                      (take 31 (iterate rt/step (rt/make-runtime opts))))]
     (is (= 10 (count (filter #{:frame-change} reasons))))))
 
+(defn- route-opts
+  "An agent that is led along `route` again and again, whatever it does. `end`,
+  if any, is how each round ends, and nobody tells where that led. With
+  :deferred? no other step tells it either: the agent sees it when it looks."
+  [route {:keys [deferred? end consolidation]}]
+  (-> (hierarchy-runtime-opts)
+      (update :config dissoc :hierarchy)
+      ;; one action, and nothing that comes as a shock
+      (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+      (assoc-in [:config :regions-event-fn] (constantly {}))
+      (assoc-in [:config :consolidation] (merge {:enabled? true} consolidation))
+      (assoc :env {:initial {:t 0}
+                   :observe (fn [{:keys [t]}]
+                              {:inputs {:cam (slice-frame :a)}
+                               :state-id (route t) :decision-state (route t)
+                               :needs {:energy 0.5} :drives {:drive 0.8}
+                               :attention {:focus []}})
+                   :step (fn [{:keys [t]} _]
+                           (let [to (mod (inc t) (count route))
+                                 over? (and (some? end) (zero? to))]
+                             (cond-> {:env {:t to} :reward 0.0 :outcome 0
+                                      :transition {:action 0 :outcome 0 :reward 0.0}}
+                               over? (assoc end true)
+                               (not (or over? deferred?))
+                               (assoc-in [:transition :next-state-id] (route to)))))})))
+
+(deftest a-step-is-the-same-evidence-if-it-shows-later-where-it-led
+  (let [learned (fn [runtime]
+                  {:evidence (select-keys (:consolidation runtime) [:prior-evidence :wing-statistics])
+                   :model (get-in runtime [:beliefs :action-model])
+                   :habits (get-in runtime [:habitual :weights])})
+        ;; how often each room was left alone, and how often left
+        rooms {:a [2.0 2.0] :b [4.0 2.0] :c [0.0 2.0]}]
+    (doseq [[route end stays] [[[:a :a :b :b :b :c :a] :truncated? rooms]
+                               [[:a :a :b :b :b :c :a] :terminal? (assoc rooms :a [2.0 4.0])]
+                               ;; more rooms than the agent has states for
+                               [[:a :b :c :d :e :f :b :a] :truncated? nil]]
+            consolidation [{} {:min-interval 1 :idle-interval 3}]
+            :let [rounds (* 2 (count route))
+                  start (fn [deferred?]
+                          (rt/make-runtime (route-opts route {:deferred? deferred? :end end
+                                                              :consolidation consolidation})))
+                  told (rt/advance (start false) rounds)
+                  seen (rt/advance (start true) rounds)
+                  again (nth (iterate #(rt/step (rt/restore (rt/snapshot %))) (start true)) rounds)
+                  stay-counts (get-in seen [:consolidation :prior-evidence :stay-counts])]]
+      (testing (str route " " end " " consolidation)
+        (if stays
+          (is (= {[:global 0] stays} stay-counts))
+          (is (= (double (- rounds 2)) (reduce + 0.0 (mapcat val (stay-counts [:global 0]))))))
+        (is (= (learned told) (learned seen)))
+        (is (= (:consolidation seen) (:consolidation again)))
+        (is (= (learned seen) (learned again)))))))
+
+(deftest a-step-is-saved-once-it-shows-where-it-led
+  (let [steps (fn [r k] (mapcat #(or (:steps %) [%]) (get-in r [:consolidation k])))
+        runs (vec (take 13 (iterate rt/step (rt/make-runtime
+                                             (route-opts [:a :b :c :d :e :f :b :a]
+                                                         {:deferred? true
+                                                          :consolidation {:idle-interval 3}})))))]
+    (is (< 2 (get-in (peek runs) [:consolidation :counters :consolidations])))
+    (is (seq (get-in (peek runs) [:grounding :registry :redirects])))
+    (doseq [r (rest runs)
+            :let [open (last (steps r :pending))]]
+      (is (= (dec (:step r)) (:tick open)))
+      (is (nil? (:next-state-id open)))
+      (doseq [step (concat (steps r :baseline) (butlast (steps r :pending)))
+              [id slot] [[:state-id :state-index] [:next-state-id :next-state-index]]]
+        (is (some? (get step id)))
+        (is (= (get step slot) (grounding/state-index (get-in r [:grounding :registry]) (get step id))))))))
+
+(deftest an-option-ends-with-the-step-that-led-out-of-it
+  (doseq [deferred? [false true]
+          :let [opts (cond-> (assoc-in (hierarchy-runtime-opts) [:config :consolidation]
+                                       {:enabled? true :min-interval 10})
+                       deferred? (update :env update :step drop-next-state-id))
+                ;; after each step and at each saving, as a step can be closed,
+                ;; saved and forgotten all in one
+                states (atom [])
+                save consolidation/consolidate!
+                runs (with-redefs [consolidation/consolidate! (fn [components]
+                                                                (swap! states conj (:state components))
+                                                                (save components))]
+                       (vec (take 41 (iterate #(let [r (rt/step %)]
+                                                 (swap! states conj (:consolidation r))
+                                                 r)
+                                              (rt/make-runtime opts)))))
+                ;; as they were seen last, before they were saved or forgotten
+                steps (into {} (for [{:keys [baseline pending]} @states
+                                     waiting (concat baseline pending)
+                                     step (or (:steps waiting) [waiting])]
+                                 [(:tick step) step]))
+                ;; the hierarchy counts from one
+                ended (into {} (for [{:keys [kind tick duration option-kind]} (get-in (peek runs) [:hierarchy :events])
+                                     :when (#{:option-terminated :option-interrupted} kind)]
+                                 [(dec tick) [option-kind (when (= :option-terminated kind) duration)]]))]]
+    (testing (if deferred? "deferred" "immediate")
+      (is (= (range 40) (sort (keys steps))))
+      (is (< 5 (count (filter second (vals ended)))))
+      (is (some (comp nil? second) (vals ended)) "one was cut short")
+      (is (= ended (into {} (for [[tick {:keys [kind duration]}] steps :when (or duration (ended tick))]
+                              [tick [kind duration]]))))
+      (is (= (frequencies (map first (filter second (vals ended))))
+             (into {} (for [[[_ kind] {:keys [n]}] (get-in (peek runs) [:consolidation :wing-statistics])]
+                        [kind n])))))))
+
+(deftest an-option-is-saved-before-the-surprise-that-follows-it
+  (let [run (fn [deferred?]
+              (let [opts (-> (hierarchy-runtime-opts)
+                             (assoc-in [:config :regions-event-fn] (constantly {}))
+                             (update-in [:env :step]
+                                        (fn [step-fn]
+                                          (fn [env action]
+                                            ;; the first option ends with step 6
+                                            (cond-> (step-fn env action)
+                                              (= 7 (:step action)) (assoc :shock? true)))))
+                             (assoc-in [:config :consolidation] {:enabled? true :min-interval 1}))]
+                (vec (take 11 (iterate rt/step (rt/make-runtime
+                                                (cond-> opts
+                                                  deferred? (update :env update :step drop-next-state-id))))))))
+        bias (fn [r] (get-in r [:beliefs :action-model :prior-table :stay-bias]))
+        [told seen] (map run [false true])]
+    (is (some? (bias (told 7))))
+    (is (nil? (bias (seen 7))) "it shows only now that the option ended")
+    (doseq [i [8 9 10]]
+      (is (= (bias (told 7)) (bias (told i)) (bias (seen i))) i)
+      (is (empty? (get-in (seen i) [:consolidation :prior-evidence])) i)
+      (is (= 1 (get-in (seen i) [:consolidation :counters :consolidations])) i))))
+
+(deftest a-shock-is-handled-in-the-regime-of-the-present-step
+  ;; the agent sees a shock at step 3, and with that step the regime changes
+  (doseq [[quiet deferred? after] [[:idle true 5] [:frame-change false 4] [:frame-change true 5]]
+          :let [opts (-> (route-opts [:a :b :c :a :b :c :a :b]
+                                     {:deferred? deferred?
+                                      :consolidation (when (= :idle quiet) {:min-interval 1 :idle-interval 4})})
+                         (assoc-in [:config :hierarchy] (get-in (hierarchy-runtime-opts) [:config :hierarchy]))
+                         (cond-> (= :frame-change quiet)
+                           (assoc-in [:config :reference-frames-fn]
+                                     (fn [{:keys [step]}] [(if (< step after) :here :there)])))
+                         (update-in [:env :observe]
+                                    (fn [observe]
+                                      (fn [{:keys [t] :as env}]
+                                        (cond-> (observe env) (= 3 t) (assoc :shock? true))))))
+                {:keys [quiet-reason baseline pending]}
+                (:consolidation (rt/advance (rt/make-runtime opts) (inc after)))]]
+    (testing (str quiet (when deferred? " deferred"))
+      (is (= quiet quiet-reason))
+      (is (= [[after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
+          "nothing is left of what was before"))))
+
+(deftest a-deferred-step-tells-the-hierarchy-what-an-ordinary-one-does
+  (let [;; by step: what came of the action, the alarm of the scope, and the look.
+        ;; Now and then a channel of the regions has a shock as well
+        results {2 {:reward 0.5 :damage 0.25 :shock-residual 0.9 :drive-residual 1.5}
+                 6 {:shock? true} 18 {:shock-residual 0.3} 20 {:shock? true} 21 {:terminal? true}}
+        alarms {15 0.85 16 0.72 17 0.61 18 0.52 19 0.44}
+        looks {4 {:uncertainty 0.2 :shock-residual 0.7 :drive-residual 0.8
+                  :critic-residual 2.5 :td-residual 3.5}
+               11 {:shock? true} 19 {:shock-residual 0.1}}
+        run (fn [deferred?]
+              (let [opts (-> (hierarchy-runtime-opts)
+                             (assoc :spatial-layout (online/make-map {:n-max 8 :L 2}))
+                             ;; one action
+                             (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+                             (update-in [:env :observe]
+                                        (fn [look] (fn [{:keys [micro tick] :as env}]
+                                                     (-> (merge (look env) (looks tick))
+                                                         (assoc-in [:inputs :cam] (room-look micro))))))
+                             (update-in [:env :step]
+                                        (fn [act] (fn [env action]
+                                                    (merge (act env action) (results (:step action))))))
+                             (cond-> deferred? (update :env update :step drop-next-state-id)))
+                    steps (atom -1)
+                    told (atom [])
+                    hear h/step]
+                (with-redefs [srt/regime-alarms
+                              (fn [_]
+                                (when-let [strength (alarms (swap! steps inc))]
+                                  [{:id "scope/f0" :strength strength}]))
+                              h/step
+                              (fn [state data]
+                                (let [state (hear state data)]
+                                  (swap! told conj (assoc data :detector (:shock state)))
+                                  state))]
+                  (let [runs (vec (take 23 (iterate rt/step (rt/make-runtime opts))))]
+                    {:told @told
+                     :surprise (map #(get-in % [:inference :last-metrics :tree-free-energy])
+                                    (rest runs))}))))
+        [ordinary deferred] (map run [false true])
+        shocks (fn [{:keys [told]}] (keep-indexed #(when (:shock? %2) %1) told))]
+    (is (= [0.85 0.72 0.61 0.3 0.44] (map :shock-residual (subvec (:told ordinary) 15 20))))
+    (is (seq (remove #{6 11 20} (shocks ordinary))) "a region had one")
+    (is (= (shocks ordinary) (shocks deferred)))
+    (is (= 22 (count (:told ordinary)) (count (:told deferred))))
+    (doseq [[step a b] (map vector (range) (:told ordinary) (:told deferred))
+            fact [:shock? :shock-residual :drive-residual :critic-residual :td-residual :detector
+                  :prev-state-id :action :next-state-id :reward :need-deltas :damage :uncertainty
+                  :terminal? :tick-offset :spacetime-frame :active-columns]]
+      (is (= (fact a) (fact b)) (str fact " of step " step)))
+    ;; the models differ, as one of the agents learns a step later
+    (doseq [{:keys [told surprise]} [ordinary deferred]]
+      (is (= surprise (map :tree-free-energy told)) "how surprising each look was, once"))))
+
 (deftest the-agent-notices-by-itself-that-it-is-in-another-frame
   (let [r (rng/make-rng 11)
         width (:n (:feature-space (two-room-opts {})))
         looks (vec (repeatedly 15 #(vec (sort (rng/sample-indices r width 10)))))
         halls (vec (repeatedly 2 (fn [] (vec (repeatedly 30 #(looks (rng/next-int! r 15)))))))
         move {[0] 1 [1] -1}
-        walk (fn [tracker hall start steps]
-               (loop [i 0 at start t (frame-tracker/observe tracker nil (get-in halls [hall start]))]
-                 (if (= i steps) t
-                     (let [a [(rng/next-int! r 2)] to (max 0 (min 29 (+ at (move a))))]
-                       (recur (inc i) to (frame-tracker/observe t a (get-in halls [hall to])))))))
-        trained (-> (frame-tracker/make-tracker {:minicolumns width}) (walk 0 5 900) (walk 0 20 700) (walk 1 5 700) (walk 1 20 700))
+        ;; to one end, to the other one, and half of the way back
+        walk (fn [tracker hall]
+               (first (reduce (fn [[t at] a]
+                                (let [to (max 0 (min 29 (+ at (move a))))]
+                                  [(models/observe t a (get-in halls [hall to])) to]))
+                              [(models/observe tracker nil (get-in halls [hall 5])) 5]
+                              (concat (repeat 30 [0]) (repeat 30 [1]) (repeat 15 [0])))))
+        began (System/nanoTime)
+        after-one (walk models/nothing 0)
+        trained (walk after-one 1)
+        _ (println "learned the halls in" (count (:log trained)) "steps and"
+                   (quot (- (System/nanoTime) began) 1000000) "ms")
+        first-hall (atlas/whereabouts after-one)
+        second-hall (atlas/whereabouts trained)
         opts (-> (two-room-opts {})
                  (update :config dissoc :reference-frames-fn)
                  (assoc-in [:initial :frame-tracker] trained)
@@ -3328,21 +4012,29 @@
                                           (update ctx :spatial-columns
                                                   (fn [cols] (vec (sort (distinct (map #(mod % 16) cols))))))))])))))))
         steps (vec (take 26 (iterate rt/step (rt/make-runtime opts))))
-        frames (mapv #(get-in % [:frame-tracker :frame]) steps)
+        frames (mapv :reference-frames steps)
         saved (keep-indexed (fn [i s] (when (= :frame-change (get-in s [:consolidation :quiet-reason])) i)) steps)]
     (println "runtime frames" frames "saved at" (vec saved))
-    (is (some? (frames 11)))
-    (is (some? (peek frames)))
-    (is (not= (frames 11) (peek frames)))
-    (is (= 1 (count saved)) "the first hall was saved once, when the second was recognized")
+    (is (some? first-hall))
+    (is (some? second-hall))
+    (is (not= first-hall second-hall))
+    (is (= [first-hall nil second-hall] (take 3 (dedupe (subvec frames 11))))
+        "sure of the first hall, then not sure, then sure of the other")
+    (is (= second-hall (peek frames)))
+    (is (= [(.indexOf frames second-hall)] saved) "the first hall was saved once, when the second was recognized")
     (testing "decisions look ahead on the map, also while the agent finds out where it is"
       (let [method #(get-in % [:decision :efe :method])]
         (is (= :frame-efe-sweep (method (steps 11))))
         (is (= :frame-efe-sweep
                (method (first (filter #(and (:decision %) (pos? (:step %))
-                                            (nil? (get-in % [:frame-tracker :frame])))
+                                            (nil? (:reference-frames %)))
                                       steps)))))
         (is (seq (get-in (steps 11) [:frame-outcomes :looks])))))
     (testing "a snapshot goes on the same"
-      (let [copy (rt/restore (rt/snapshot (steps 25)))]
-        (is (= (get-in (rt/step copy) [:frame-tracker :frame]) (peek frames)))))))
+      (let [copy (rt/restore (rt/snapshot (steps 25)))
+            ahead (fn [runtime]
+                    (mapv (juxt :reference-frames :frame-tracker :env #(get-in % [:decision :action]))
+                          (take 4 (iterate rt/step runtime))))
+            of-copy (ahead copy)]
+        (is (= second-hall (first (second of-copy))))
+        (is (= of-copy (ahead (steps 25))))))))

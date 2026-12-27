@@ -64,7 +64,9 @@
       level integer not null,
       bit_id integer not null,
       ep_id text not null,
-      primary key (level, bit_id, ep_id))"])
+      primary key (level, bit_id, ep_id))"
+   "create index if not exists episodic_cue_bits_ep
+    on episodic_cue_bits (ep_id)"])
 
 (def schema (into model-schema episodic-schema))
 

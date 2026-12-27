@@ -462,6 +462,9 @@
            :inference-model inference-model)))
 
 (defn consolidate!
+  "Save what is waiting into the models and the sequence memory. If nothing
+  waits, `components` come back as they were. A shock saves nothing: it drops
+  what it makes doubtful, waiting or saved before."
   [components]
   (let [state (:state components)
         cfg (merge defaults (:config state) (:options components))]
@@ -471,6 +474,9 @@
 
       (:shock? components)
       (shock-sweep components cfg)
+
+      (empty? (:pending state))
+      components
 
       :else
       (let [[action-model state] (consolidate-action-priors
@@ -486,7 +492,7 @@
                                        (distill-trajectory h trajectory cfg))
                                      (:habitual components) (:pending state)))
             replay-fn (or (:replay-fn components) tm/replay-trajectory)
-            replayed (if (and (seq (:pending state)) (not= false (:replay? components)))
+            replayed (if (not= false (:replay? components))
                        (update (replay-consolidation (:tm components) state replay-fn)
                                :tm #(cond-> %
                                       (:keep-activity? components)

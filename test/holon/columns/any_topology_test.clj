@@ -178,4 +178,4 @@
         (is (contains? (@#'frames/in-use (@#'frames/lived state [ruled/links-only known] true)) (:shape known)))
         (is (= [] (:held dropped)))
         (is (= (by-value never) (by-value dropped)))
-        (is (= [known] (:held (again [known] {:rules 0 :ties 3}))) "unless nobody is to ask")))))
+        (is (= [known] (:held (again [known] {:rules 0 :ties 3 :readings 0}))) "unless nobody is to ask")))))

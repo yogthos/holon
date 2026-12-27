@@ -129,6 +129,17 @@
   [log-weights]
   (min 1.0 (max 0.0 (* 2.0 (context-share log-weights)))))
 
+(defn trust
+  "How far what was recalled is trusted, from 0 to 1. That follows from how well
+  it did before."
+  [context]
+  (double (:weight-scale context 1.0)))
+
+(defn trusted-overlays
+  "What was recalled, or nothing if it is not trusted at all."
+  [context]
+  (when (pos? (trust context)) (:overlays context)))
+
 (defn- normalized [probs]
   (let [entries (sort-by (comp canon/canonical-key first)
                          (keep (fn [[k v]]
@@ -217,7 +228,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) state-ids))))))
 
@@ -235,7 +246,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range O)))))))
 
@@ -270,7 +281,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 param-counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range K)))))))
 
@@ -305,7 +316,7 @@
   "Build a transient action-model view whose transition/outcome probabilities
   are normalized parametric+context pools. Prepared matrices are invalidated."
   [model state-ids context]
-  (if-not (and model (seq (:overlays context)))
+  (if-not (and model (seq (trusted-overlays context)))
     model
     (belief/reset-prepared-cache
      (merge model (context-view-rows model state-ids context)))))
