@@ -206,7 +206,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) state-ids))))))
 
@@ -224,7 +224,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range O)))))))
 
@@ -259,7 +259,7 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 param-counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range K)))))))
 
