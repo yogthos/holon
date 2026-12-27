@@ -97,17 +97,13 @@
            sql))))
 
 (deftest no-table-is-scanned-to-write-an-episode
-  (let [path (str (System/getProperty "java.io.tmpdir")
-                  "/holon-episodic-index-test.db")
-        clear #(doseq [suffix ["" "-wal" "-shm"]]
-                 (io/delete-file (str path suffix) true))
+  (let [path (str (java.io.File/createTempFile "holon-episodic-index-test" ".db"))
         opened (fn [f]
                  (let [{:keys [conn] :as db} (sqlite/open path)]
                    (close-after db #(f conn (episodic/sqlite-episodic-store db)))))
         write! (fn [s]
                  (store/append-episodes! s [(sample {:ep-id "ep-b" :outcome 2})])
                  (store/update-episode-stats! s [{:ep-id "ep-a" :recall-delta 1}]))]
-    (clear)
     (try
       (opened
        (fn [conn s]
@@ -125,7 +121,9 @@
          (is (= #{"ep-a" "ep-b"}
                 (set (map :ep-id (store/query-episodes s {:cue-bits [0 63]}))))
              "and what was in it")))
-      (finally (clear)))))
+      (finally
+        (doseq [suffix ["" "-wal" "-shm"]]
+          (io/delete-file (str path suffix) true))))))
 
 (deftest near-identical-events-fold-without-losing-evidence
   (let [s (episodic/memory-episodic-store)]
