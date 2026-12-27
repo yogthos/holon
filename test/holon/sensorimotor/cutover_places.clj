@@ -60,8 +60,10 @@
 ;; :acts     what the agent does at each step, nil where it may do what it likes
 ;; :actions  all that can be done, [0 1] if nothing is said. An action has its
 ;;           place there for a number
-;; :looks    {place look} for places that share one. All others look like themselves
+;; :looks    {place look} for places that share one. All others look like themselves.
+;;           If there are several senses a look is {sense what}, nil for nothing there
 ;; :spoiled  #{step ..} before which it sees badly, and nothing that it saw before
+;; :missing  {step sense} before which one of its senses tells it nothing at all
 ;; :instead  {step led} where a step leads for once, as :leads has it
 ;; :cut      #{step ..} after which a time limit ends the episode
 ;; :within   {place [frame ..]} which frames a place is in, the smallest first
@@ -79,8 +81,9 @@
     (assoc led :ends ends
            :then (if ends (begun world (inc episode) (inc step)) (assoc now :at to :step (inc step))))))
 
-(defn- look [{:keys [looks spoiled]} {:keys [at step]}]
-  (if (contains? spoiled step) :spoiled (get looks at at)))
+(defn- look [{:keys [looks spoiled missing]} {:keys [at step]}]
+  (cond-> (if (contains? spoiled step) :spoiled (get looks at at))
+    (contains? missing step) (dissoc (missing step))))
 
 (defn lived
   "The steps of an agent that does these `actions`: {:n step, :from place, :sees look,
@@ -208,18 +211,35 @@
                        [:times [:product :sum :line]] [:plus-again [:sum :line]]
                        [:equals [:check :line]] [:eleven [:check :line]]])}))
 
+(defn- round
+  "Places that come round again and again, until the agent is once more where it was
+  before step `last-one`."
+  [places last-one]
+  {:starts [(first places)] :acts (repeat (+ last-one (count places)) 0)
+   :leads (into {} (map (fn [at to] [[at 0] {:to to}]) places (rest (cycle places))))})
+
 (def ^:private murky
-  "Places that come round again and again. Once the agent knows them it sees badly at
-  every fifth step."
-  (let [last-one 85
-        world (fn [places]
-                {:starts [(first places)] :spoiled (set (range 25 (inc last-one) 5))
-                 :leads (into {} (map (fn [at to] [[at 0] {:to to}]) places (rest (cycle places))))
-                 ;; until it is once more where it was before it saw badly for the last time
-                 :acts (repeat (+ last-one (count places)) 0)})]
+  "Once the agent knows its way round it sees badly at every fifth step."
+  (let [world (fn [places] (assoc (round places 85) :spoiled (set (range 25 86 5))))]
     {"rooms" (world [:cellar :hall :kitchen :landing])
      ;; to double, where 7 is 0 again
      "algebra" (world [1 2 4])}))
+
+(def ^:private half-seen
+  "It takes two senses to tell these places apart, and to either there is nothing at some
+  of them. Once the agent knows its way round one of the two is missing at every fifth
+  step, at each place first the one and later the other."
+  (let [world (fn [looks senses]
+                (assoc (round (vec (keys looks)) 60) :looks looks
+                       :missing (zipmap (range 25 61 5) (mapcat #(repeat 4 %) senses))))]
+    {"rooms" (world (array-map :cellar {:light nil :sound :drip} :hall {:light :lamp :sound nil}
+                               :kitchen {:light :lamp :sound :hum} :landing {:light nil :sound :hum})
+                    [:light :sound])
+     ;; to count, where 4 is 0 again. Of a number it comes to know whether it is odd and
+     ;; whether it is above one
+     "algebra" (world (array-map 0 {:odd nil :above nil} 1 {:odd :yes :above nil}
+                                 2 {:odd nil :above :yes} 3 {:odd :yes :above :yes})
+                      [:odd :above])}))
 
 (def ^:private grids
   "Four signals each, of which much can be told by a few rules. In a room with walls two
@@ -344,6 +364,25 @@
       (is (< (sure badly) (sure well)))
       (doseq [[{:keys [n shows]} agent] badly :when (and (<= 60 n) (contains? spoiled n))]
         (testing (str "step " n)
+          (is (= shows (likeliest (foretells agent 0)))))))))
+
+(defn what-is-missing-is-not-what-is-there
+  "If one of two senses is missing for a step, that is no new look, nor that of a place
+  where there is nothing to it. Who knows the way still knows where it is and foretells
+  what comes next. It knows no less than before of what comes there, and no more than who
+  missed nothing. Takes :foretells."
+  [{:keys [foretells] :as path}]
+  (doseq [[domain {:keys [missing] :as world}] half-seen
+          :let [last-one (apply max (keys missing))
+                walk (walked path world {})
+                [{:keys [shows]}] (last walk)
+                sure (fn [[_ agent]] (get (foretells agent 0) shows 0))
+                ;; more may be known by then that makes even this one less sure
+                missed-nothing (sure (last (walked path (update world :missing dissoc last-one) {})))]]
+    (testing domain
+      (is (<= (min (sure (nth walk (dec last-one))) missed-nothing) (sure (last walk)) missed-nothing))
+      (doseq [[{:keys [n shows]} agent] walk :when (contains? missing n)]
+        (testing (str "step " n ", without " (name (missing n)))
           (is (= shows (likeliest (foretells agent 0)))))))))
 
 (defn restored-it-goes-on-as-it-was
@@ -482,6 +521,8 @@
 ;; Three of these fail. Once the map calls a place otherwise the habit has nothing for it
 ;; any more, and what was kept there is not recalled when the agent comes back to it for
 ;; the first time. And what was filled in for a bad look counts as seen.
+;; `what-is-missing-is-not-what-is-there` is not asked of it, as it stops with an error if
+;; a sensor has no input.
 
 (deftest what-is-right-is-done-at-each-place-now (what-is-right-is-done-at-each-place runtime-now))
 

@@ -13,7 +13,8 @@
 ;; it saw, each time it is asked. What it does not see, as the names that the world
 ;; has for its places, it does not use.
 
-(defn- times-each [xs] (frequencies (remove #{:spoiled} xs)))
+(defn- unclear? "Whether it saw this badly, or only a :part of it." [look] (or (= :spoiled look) (some? (:part look))))
+(defn- times-each [looks] (frequencies (remove unclear? looks)))
 (defn- likeliest [times] (when (seq times) (key (apply max-key val times))))
 
 (defn- came
@@ -21,14 +22,17 @@
   [steps at action]
   (times-each (map :shows (filter #(and (:known? %) (= [at action] [(:at %) (:action %)])) steps))))
 
+(defn- filled-in "What it saw, and where it did not see what was there `before`." [sees before]
+  (cond (= :spoiled sees) before (:part sees) (merge before (:part sees)) :else sees))
+
 (defn- placed
   "The steps, each with the place :at which it was. A look is a place, but one of those
   that look `alike` is told by the way there. What was seen badly is taken for what
-  came there before."
+  came there before, and so is the part of it that was not seen."
   [steps alike]
   (reduce (fn [done {:keys [sees] :as step}]
             (let [{:keys [at action ends]} (peek done)
-                  look (if (= :spoiled sees) (likeliest (came done at action)) sees)]
+                  look (filled-in sees (likeliest (came done at action)))]
               (conj done (assoc step :look look
                                 :at (if (and at (not ends) (alike look)) [at action look] look)))))
           [] steps))
@@ -37,7 +41,7 @@
   "The same with as few places as will do: those look alike where one action brought
   now this and now that."
   [steps]
-  (let [what-came (fn [{:keys [shows brings]}] (if (= :spoiled shows) :spoiled [shows brings]))]
+  (let [what-came (fn [{:keys [shows brings]}] (if (unclear? shows) shows [shows brings]))]
     (loop [alike #{}]
       (let [steps (placed steps alike)
             torn (for [[_ there] (group-by (juxt :at :action) (filter :known? steps))
@@ -48,12 +52,19 @@
 (defn- knew
   "All its steps with their places. The last one is what it did last, and of that and of
   what came after it was frozen it knows nothing. `wrong` is what it gets wrong, if
-  it does: it goes by the :look alone, takes the places of each :visit for others, or
-  takes what it :filled in for seen."
+  it does: it goes by the :look alone, takes the places of each :visit for others,
+  takes what it :filled in for seen, takes it that there is :nothing to a sense that is
+  missing, or takes :half a look for a whole one."
   [{:keys [world did frozen wrong]}]
-  (let [last-one (dec (count did))
-        steps (mapv #(-> (dissoc % :from :to) (assoc :known? (< (:n %) (min last-one (or frozen last-one)))))
-                    (cases/lived world did))]
+  (let [last-one (dec (count did)) lived (cases/lived world did)
+        senses (:sees (first lived))
+        seen (fn [look]
+               (cond (or (= :half wrong) (not (map? look)) (= (count senses) (count look))) look
+                     (= :nothing wrong) (merge (update-vals senses (constantly nil)) look)
+                     :else {:part look}))
+        steps (mapv #(-> (dissoc % :from :to) (update :sees seen) (update :shows seen)
+                         (assoc :known? (< (:n %) (min last-one (or frozen last-one)))))
+                    lived)]
     (case wrong
       :look (placed steps #{})
       :visit (mapv (fn [step visit] (update step :at (partial vector visit))) (told-apart steps)
@@ -137,6 +148,7 @@
   (cases/what-misleads-is-trusted-less counting)
   (cases/each-step-is-gone-through-once counting)
   (cases/a-bad-look-is-not-learned-as-seen counting)
+  (cases/what-is-missing-is-not-what-is-there counting)
   (cases/restored-it-goes-on-as-it-was counting))
 
 (defn- missed
@@ -158,6 +170,8 @@
              ["is not reminded of what it lived there in another visit"
               cases/what-was-kept-at-a-place-is-recalled-there (getting :visit)]
              ["takes what it filled in for seen" cases/a-bad-look-is-not-learned-as-seen (getting :filled)]
+             ["takes what is missing for nothing" cases/what-is-missing-is-not-what-is-there (getting :nothing)]
+             ["takes half a look for a new one" cases/what-is-missing-is-not-what-is-there (getting :half)]
              ["plans an action and does another" cases/what-is-planned-learned-and-done-is-one-action
               (update counting :planned #(comp crossed %))]
              ["does an action and learns another" cases/what-is-planned-learned-and-done-is-one-action
