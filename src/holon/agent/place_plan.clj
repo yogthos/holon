@@ -548,6 +548,8 @@
               it as well.
     :certain  how sure the agent has to be of its situation to count as knowing it.
     :step     what tells what comes of a signal, `frames/generative-step` if not given.
+              Then what may have changed out of sight is weighed once for all that is asked
+              (`frames/in-thought`). Who gives a step that asks for that does so before.
               It is asked for what comes next with the `frames/belief-keys` of what it gave,
               for one situation at a time. A signal without any hypotheses can not be given
               there. A hypothesis, also the one without a place, may tell the outcomes with
@@ -557,8 +559,9 @@
               where the signal leads.
     :by       :sweep, as if the agent always knew its situation, or :search, on beliefs
               only. That is for comparing the two ways to work it out."
-  [state place-belief signals {:keys [step] :or {step frames/generative-step} :as opts}]
-  (let [signals (checked :signals (vec (distinct signals)) seq)
+  [state place-belief signals {:keys [step] :as opts}]
+  (let [[state step] (if step [state step] [(frames/in-thought state) frames/generative-step])
+        signals (checked :signals (vec (distinct signals)) seq)
         place-belief (checked :place-belief place-belief #(pos? (sum (map :weight %))))
         {:keys [budget gamma temperature] :as opts} (prepared opts place-belief)
         plan (planned state place-belief signals step opts)

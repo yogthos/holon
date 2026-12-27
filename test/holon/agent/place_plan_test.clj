@@ -925,3 +925,15 @@
           (is (= (= 5 n) (= given chosen)) efes)
           (is (< (in-steps n) (efes chosen) (in-steps (inc n))) efes)
           (is (= [n (if (= 4 n) 0 1)] [(count path) (count (filter #{given} path))]) path))))))
+
+(deftest what-may-have-changed-out-of-sight-is-weighed-once-for-a-plan
+  ;; That takes long and is the same for all that a plan asks. Who gives a step sees to it, as only that tells what it asks for
+  (doseq [[name {:keys [given signals] :as one}] @opened-elsewhere :when (not= "at a third place" (second name))]
+    (testing name
+      (let [{:keys [state]} (going one [given]) belief (frames/place-belief state) opts (merge wanted {:parameter-novelty-weight 1.0 :budget {:nodes 8 :steps 3}})
+            times (atom 0) in-thought frames/in-thought
+            plan (fn [more] (reset! times 0) (with-redefs [frames/in-thought (fn [state] (swap! times inc) (in-thought state))] [(plan/rollout state belief signals (merge opts more)) @times]))
+            [by-itself once] (plan {}) [with-a-step never] (plan {:step frames/generative-step})]
+        (is (= [1 0] [once never]))
+        (is (same-scores? (:efes with-a-step) by-itself) "and it comes to the same")
+        (is (= (map with-a-step [:chosen :evaluated-steps]) (map by-itself [:chosen :evaluated-steps])))))))
