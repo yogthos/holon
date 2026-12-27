@@ -2865,11 +2865,10 @@
           (rt/advance (rt/freeze r) 5)
           (is (= before (count (store/query-episodes store {}))))))
       (testing "for a later run it is the past"
-        (let [r2 (rt/step (rt/make-runtime opts))
-              recalled (get-in r2 [:working-context :entries])]
+        (let [r2 (rt/step (rt/make-runtime opts))]
           (is (= 0 (dec (:step r2))))
-          (is (some #(= [:a :b] [(:state-id %) (get-in % [:payload :to-micro])]) recalled))
-          (is (every? #(< (:end-tick %) 12) recalled))
+          (is (= [] (get-in r2 [:working-context :entries]))
+              "all places look the same, so nothing tells which of them it was")
           (is (<= 11 (:memory-offset r2) 12)))))))
 
 (deftest a-step-with-a-shock-is-kept-as-an-episode
@@ -2912,21 +2911,6 @@
       (is (= (if deferred? [500 500 501 502] [500 501 502 503])
              (sort (map :end-tick (store/query-episodes store {:level 0}))))
           "also the step that waited for the next look when the store was attached"))))
-
-(deftest another-run-is-recalled-by-looks-not-by-name
-  (let [recall (var-get #'rt/recognized-entries)
-        entry (fn [id name by cue act]
-                {:ep-id id :state-id name :action-or-option act :cue-sdr cue
-                 :payload {:to-micro :next :named-by by}})
-        ctx {:named-by 50 :features [1 2 3] :scope-fine-id 7}
-        told (fn [entries] (map (juxt :ep-id :state-id #(get-in % [:payload :to-micro]))
-                                (recall ctx entries)))]
-    (is (= [["own" 7 :next] ["alike" 7 nil]]
-           (told [(entry "own" 7 50 [9] 0)
-                  (entry "alike" 3 0 [1 2] 1)
-                  (entry "same name" 7 0 [8 9] 1)])))
-    (is (= [["own" 7 :next]] (told [(entry "own" 7 50 [1] 0) (entry "alike" 3 0 [1 2] 0)]))
-        "own experience counts instead")))
 
 (deftest options-are-kept-as-episodes-too
   (let [store (episodic/memory-episodic-store)]
@@ -3162,6 +3146,48 @@
                           (= 1.0 (:reward %)))
                     (map :entry recalled))
               "also the one that the reward came with"))))))
+
+(deftest a-look-that-was-several-places-does-not-tell-another-run-which-it-is
+  (let [store (episodic/memory-episodic-store)
+        ;; the last room looks like the second, and from where it came is not seen
+        eye (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                             :event-threshold 1.0 :change-threshold 1.0})
+        opts (fn [room-name]
+               (-> (rooms-opts {:room-name room-name :named? true :store store})
+                   (assoc :adapters [{:id :cam :adapter eye}])
+                   (update-in [:env :observe]
+                              (fn [observe]
+                                (fn [{:keys [micro] :as env}]
+                                  (cond-> (observe env)
+                                    (= 3 micro) (assoc-in [:inputs :cam] (room-look 1))))))))
+        _ (walk-rooms (opts identity) 40)
+        before (set (map :ep-id (store/query-episodes store {:limit 256})))
+        steps (walk-rooms (opts [:a :b :c :d]) 20)
+        told-in (set (for [{:keys [room recalled]} steps :when (some (comp before :ep-id) recalled)]
+                       room))]
+    (is (= [1 1 1 1] (for [room (range 4)]
+                       (count (set (map :look (filter #(= room (:room %)) steps)))))))
+    (is (= #{0 2} told-in))))
+
+(deftest another-run-does-not-hide-what-this-one-found
+  (let [opts (fn [store room-name]
+               (update-in (rooms-opts {:room-name room-name :named? true :store store}) [:env :step]
+                          (fn [act] (fn [env action]
+                                      (cond-> (act env action)
+                                        (= 9 (:step action)) (assoc :shock? true))))))
+        own (fn [store]
+              (let [others (set (map :ep-id (store/query-episodes store {:limit 256})))
+                    began (inc (reduce max -1 (map :end-tick (store/query-episodes store {:limit 256}))))]
+                (for [{:keys [room recalled]} (walk-rooms (opts store identity) 24)]
+                  [room (set (for [{:keys [ep-id state-id action-or-option end-tick]} recalled
+                                   :when (not (others ep-id))]
+                               [state-id action-or-option (- end-tick began)]))])))
+        alone (own (episodic/memory-episodic-store))
+        ;; there the same names meant other rooms
+        shared (episodic/memory-episodic-store)
+        _ (walk-rooms (opts shared [1 2 3 0]) 40)]
+    (is (some (comp seq second) alone))
+    (is (= alone (own shared)))))
 
 (deftest another-run-knows-a-look-by-what-is-kept-of-it
   (doseq [most [64 12 10]]

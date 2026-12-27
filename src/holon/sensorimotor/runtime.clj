@@ -1601,7 +1601,8 @@
    :active-option (get-in ctx [:hierarchy :active :option])
    ;; episodes keep no more of a look than this
    :cue-bits (get-in ctx [:observation-packet :emission-bits])
-   :earlier-runs? (pos? (long (:named-by ctx 0)))
+   :features (:features ctx)
+   :named-by (long (:named-by ctx 0))
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
    :surprise (double (or (:prediction-error ctx) 0.0))
    :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
@@ -1626,34 +1627,10 @@
                                       (rename-in :next-state-id)))))
             entries))))
 
-(defn- recognized-entries
-  "Entries of other runs, told in the names of this one. The place they are
-  about is the present one if it looked the same, and is unknown otherwise, as
-  is where they led to. What the agent did here itself counts instead: places
-  that look the same need not be."
-  [ctx entries]
-  (let [own (long (:named-by ctx 0))
-        own? #(= own (long (get-in % [:payload :named-by] own)))
-        done (into #{} (comp (filter own?) (map (juxt :state-id :action-or-option))) entries)
-        seen (set (:features ctx))
-        state-id (hierarchy-runtime/observation-state-id ctx)]
-    (into []
-          (keep (fn [entry]
-                  (let [cue (:cue-sdr entry)]
-                    (cond (own? entry) entry
-                          (and (seq cue) (every? seen cue)
-                               (not (done [state-id (:action-or-option entry)])))
-                          (-> entry
-                              (assoc :state-id state-id)
-                              (update :payload dissoc :to-micro :next-state-id
-                                      :to-basin :portal-exit))
-                          :else nil))))
-          entries)))
-
 (defn- told-entries
   "Recalled entries as they are to be understood here and now."
   [ctx entries]
-  (canonical-entries (get-in ctx [:grounding :registry]) (recognized-entries ctx entries)))
+  (canonical-entries (get-in ctx [:grounding :registry]) entries))
 
 (defn- attach-working-context [runtime ecfg ctx step-no]
   (if-let [episodic-store (:episodic-store ecfg)]
