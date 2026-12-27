@@ -20,8 +20,12 @@
                what a signal does besides, `where` being a place, :agent or
                :here. Without :at it does so wherever it is given.
     :outcomes  {place {modality {value p}}}, what comes of arriving there, also
-               by a signal that leads nowhere.
-    :teaches   {place {modality nats}}, how much there is to learn from that.
+               by a signal that leads nowhere. What comes where nothing is known of
+               goes by nil.
+    :teaches   {place {signal {modality [nats ..]}}}, how much there is to learn of what
+               comes of giving the signal there, by the next try, the one after it and
+               so on. Those that are not named teach nothing.
+    :leaving   {place {signal [nats ..]}}, the same of where the signal leads.
     :untold    {place {signal p}}, how likely something else may come of a signal
                there than what is told of it.
 
@@ -74,7 +78,7 @@
 
 (defn- ends
   "What comes of a signal at `place` while that shows `here`, [[p hypothesis] ..],
-  the hypothesis being nil if nothing is known of it. nil if it can not be given."
+  the hypothesis having no place if nothing is known of it. nil if it can not be given."
   [world {:keys [place reading overlay]} here signal]
   (let [version (world reading)
         about (merge (:agent version) (:agent overlay))
@@ -96,7 +100,8 @@
             :let [on (or on reading) then (world on) stays? (= to place)]
             :when (pos? (double q))]
         [(* (double p) (double q))
-         (when to
+         (if-not to
+           {:place nil :outcome-dist (get-in version [:outcomes nil] {}) :parameter-novelty (get-in version [:teaches place signal] {})}
            {:place to :reading on
             ;; what is left behind stays as it is, and what is shown here is in :features
             :overlay (holon.agent.table-world/overlay then (cond-> (dissoc places to) (not stays?) (assoc place here)) about)
@@ -105,7 +110,7 @@
                                (into {} (for [[channel look] (get-in then [:shows to])] [channel (chances (get-in places [to channel] look))])))
                              (update-vals about chances))
             :outcome-dist (get-in then [:outcomes to] {})
-            :parameter-novelty (get-in then [:teaches to] {})
+            :parameter-novelty (get-in version [:teaches place signal] {})
             :applied-rules (into #{} (map rule-id) applied)})]))))
 
 (defn- mixed
@@ -115,33 +120,47 @@
     (apply merge-with (partial merge-with +)
            (for [[w m] weighted] (update-vals m (fn [ps] (update-vals ps #(/ (* (double w) (double %)) all))))))))
 
+(defn- lessons
+  "How much so many `tries` teach on average, [nats ..], given several of [weight nats] and what these weigh `all` in all."
+  [tries all weighted]
+  (mapv (fn [n] (/ (double (reduce + 0.0 (for [[w nats] weighted] (* (double w) (double (nth nats n 0.0)))))) (double all))) (range tries)))
+
+(defn- of-each "`lessons` for each thing that any of [weight {what nats}] tells of." [tries all weighted]
+  (into {} (for [what (distinct (mapcat (comp keys second) weighted))] [what (lessons tries all (for [[w novelty] weighted] [w (get novelty what)]))])))
+
 (defn- as-one
   "Hypotheses that are at one place, by one reading, with the same changed."
-  [weighted]
+  [tries weighted]
   (let [mix (fn [k] (mixed (for [[w h] weighted] [w (k h)])))
         all (double (reduce + 0.0 (map first weighted)))
         [_ {:keys [place reading overlay]}] (first weighted)]
     {:place place :reading reading :overlay overlay :weight all
      :features (mix :features) :outcome-dist (mix :outcome-dist)
-     :parameter-novelty (apply merge-with + (for [[w h] weighted] (update-vals (:parameter-novelty h) #(/ (* (double w) (double %)) all))))
+     :parameter-novelty (of-each tries all (for [[w h] weighted] [w (:parameter-novelty h)]))
      :applied-rules (into #{} (mapcat (comp :applied-rules second)) weighted)}))
 
 (defn step
   "`frames/generative-step` for a world that is written down. A signal that can
   not be given anywhere that the agent may be has no hypotheses."
-  [world belief signal {:keys [hypotheses]}]
+  [world belief signal {:keys [hypotheses tries] :or {tries 1}}]
   (let [all (double (reduce + 0.0 (map :weight belief)))
         somewhere (filter :place belief)
         came (for [{:keys [weight features] :as h} somewhere
                    [p here] (every-way features)
-                   [q end] (ends world h here signal) :when end]
+                   [q end] (ends world h here signal)]
                [(/ (* (double weight) (double p) (double q)) all) end])
-        same (sort-by (comp - :weight) (map as-one (vals (group-by (comp (juxt :place :reading :overlay) second) came))))
-        kept (vec (cond->> same hypotheses (take hypotheses)))
+        same (sort-by (comp - :weight) (map (partial as-one tries) (vals (group-by (comp (juxt :place :reading :overlay) second) (filter (comp :place second) came)))))
+        kept (vec (cond->> same hypotheses (take hypotheses))) left (max 0.0 (- 1.0 (double (reduce + 0.0 (map :weight kept)))))
+        ;; what is learned by a signal is so wherever it leads
+        lost (remove (comp :place second) came) others (concat lost (map (juxt :weight identity) (drop (count kept) same)))
+        nowhere (if (pos? left)
+                  {:parameter-novelty (of-each tries left (for [[w h] others] [w (:parameter-novelty h)]))
+                   :outcome-dist (apply merge-with (partial merge-with +) {} (for [[w h] lost] (update-vals (:outcome-dist h) (fn [ps] (update-vals ps #(/ (* (double w) (double %)) left))))))} {})
         untold (/ (double (reduce + 0.0 (for [{:keys [weight place reading]} somewhere] (* (double weight) (double (get-in world [reading :untold place signal] 0.0)))))) all)]
     (if (and (seq somewhere) (not-any? #(get-in world [(:reading %) :leads (:place %) signal]) somewhere))
       {:hypotheses [] :untold 0.0 :complete? true}
-      {:hypotheses (conj kept {:place nil :weight (max 0.0 (- 1.0 (double (reduce + 0.0 (map :weight kept))))) :features {} :overlay {}})
+      {:hypotheses (conj kept (merge {:place nil :weight left :features {} :overlay {}} nowhere))
+       :transition-novelty (lessons tries all (for [{:keys [weight place reading]} somewhere] [weight (get-in world [reading :leaving place signal])]))
        :untold untold :complete? (and (= (count kept) (count same)) (zero? untold))})))
 
 (defn- otherwise
@@ -211,4 +230,4 @@
     {nil {:shows (update-vals places (fn [{:keys [sensed]}] {:look sensed}))
           :leads (update-vals places (fn [{:keys [next]}] (update-vals next #(if (= :unmapped %) [[1.0 nil]] %))))
           :outcomes (update-vals alphas #(update-vals % share))
-          :teaches (update-vals alphas #(update-vals % efe-math/dirichlet-novelty))}}))
+          :teaches (update-vals places (fn [{:keys [next]}] (into {} (for [[action to] next :when (alphas to)] [action (update-vals (alphas to) (comp vector efe-math/dirichlet-novelty))]))))}}))
