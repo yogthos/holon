@@ -459,8 +459,8 @@ distinct. Checkpoints validate and preserve the optional new integer params.
 
 `holon-eow.4` fixes credit-assignment seams: habitual learning defaults to a
 bounded replacing trace with soft trace-cut on suboptimal EFE/arbiter
-overrides (`:habitual-trace-cut :soft`, `:habitual-trace-update-mode
-:replace`, `:habitual-trace-max 1.0`; `:accumulate`/`:watkins` remain opt-in),
+overrides (`:trace-cut-mode :soft`, `:trace-update-mode :replace`,
+`:trace-max 1.0`; `:accumulate`/`:watkins` remain opt-in),
 the arbiter trains on bootstrapped TD targets by default
 (`:arbiter-bootstrap? false` opt-out, `:arbiter-gamma`,
 `:arbiter-features-fn`), and habitual RNG state persists across steps.
@@ -566,21 +566,20 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   `:prev-action` stores the selected action vector for the next tick.
 - **Deferred habitual TD** (`7cl.2`): the runtime defers the habitual TD
   update one tick through `:habitual-pending`
-  (`{:phi :action :reward :greedy-action :cut-traces?
-  :trace-cut-mode :trace-cut-decay :arbiter-features}`) so bootstrapping uses
+  (`{:phi :action :reward :greedy-action :eta-scale}`) so bootstrapping uses
   the freshly built next joint SDR. Terminal steps and explicit `:next-phi`
-  overrides flush immediately; `habitual/learn` accepts an opts map, clears
-  traces on terminal transitions, and shares primitive sparse trace/weight
-  update helpers with `agent.q`. Default trace handling is soft decay
+  overrides flush immediately; `habitual/learn` accepts an opts map and clears
+  traces on terminal transitions. Default trace handling is soft decay
   (`:trace-cut-mode :soft`, decay 0.5) on strictly suboptimal selections so
-  EFE/arbiter overrides do not wipe all other-action traces; opt in to the
-  legacy wipe with `:trace-cut-mode :watkins` (or `:habitual-trace-cut` in
-  runtime config). Eligibility traces default to bounded replacing updates
+  EFE/arbiter overrides do not wipe all other-action traces; callers of
+  `habitual/learn` opt in to the legacy wipe with `:trace-cut-mode :watkins`.
+  Eligibility traces default to bounded replacing updates
   (`:trace-update-mode :replace` with `:trace-max 1.0`) so static visual
   background features cannot accumulate unbounded traces; `:accumulate` with
   a configurable/nil `:trace-max` restores legacy accumulation. Both settings
-  are EDN-safe on the learner and runtime config keys
-  `:habitual-trace-update-mode`/`:habitual-trace-max` override them.
+  are options of `make-habitual` and stay with the learner. A trace is one for
+  each feature that is active now. The features of one step share every
+  learning step evenly, however many they are (`:trace-shares`).
 - **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime returns
   the arbiter's Thompson-advanced RNG state from `decision/decide`, persists it
   in runtime state across snapshots, and trains the arbiter on bootstrapped
