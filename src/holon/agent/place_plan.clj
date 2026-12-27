@@ -32,6 +32,10 @@
   learned does not count. So who learns may find a way better than it is told to be,
   never worse, and how much that is at the most is told.
 
+  Where an outcome ends it all, as `:ending` tells, what that step brought counts
+  once more for each step that would have followed. Otherwise it would be best to end
+  it as soon as possible, as every step costs something.
+
   What nothing is known of, the hypothesis without a place, is a row like the
   others: one stays there, and any outcome is as likely as any other if the step
   does not tell what is usual. What there may be to learn there does not count, as nobody
@@ -113,26 +117,48 @@
         each (/ (max 0.0 (- 1.0 (sum (map told named)))) (double (max 1 (- (long size) (count named)))))]
     (mapv #(double (get told % each)) (range size))))
 
+(defn- parted
+  "What comes of a step, {what {value p}}, once as far as that ends it all and once as far as it goes on
+  from there, [[p over? outcomes] ..]. The `ending` tells which values of what do, {what #{value ..}}. As the
+  step tells of each modality by itself, all others are as likely either way."
+  [ending outcomes]
+  (loop [[[what values] & more] (seq ending) left 1.0 outcomes outcomes parts []]
+    (if (or (nil? what) (zero? left))
+      (cond-> parts (pos? left) (conj [left false outcomes]))
+      (let [{lasts true others false} (group-by #(contains? values (key %)) (get outcomes what))
+            q (sum (map val lasts)) q (if (< (- 1.0 q) 1.0e-12) 1.0 q) of (fn [each p] (map (fn [[value x]] [value (/ (double x) (double p))]) each))]
+        (if (< q 1.0e-12)
+          (recur more left outcomes parts)
+          (recur more (* left (- 1.0 q))
+                 (if (= 1.0 q) outcomes (assoc outcomes what (into (update-vals (into {} lasts) (constantly 0.0)) (of others (- 1.0 q)))))
+                 (conj parts [(* left q) true (assoc outcomes what (into {} (of lasts q)))])))))))
+
 (defn- arrival
-  "What comes of being led somewhere: a distribution for each modality as its `:rows`, and what these cost, `:cost`.
-  What there are no preferences for is told `:besides`, {what {value p}}. And it tells what is left to learn of all
-  that, by the next try and by those after it: as the step `:teaches` it, {what [nats ..]}, and of all together, the
-  `:lessons`. That is not about what is preferred, so nothing weighs it."
-  [{:keys [modalities rw tries]} outcomes novelty]
-  (let [ids (set (map :id modalities)) rows (mapv #(likely % (of-modality % outcomes)) modalities)]
-    {:rows rows :besides (if (ids ::only) {} (apply dissoc outcomes ids)) :teaches novelty
-     :lessons (mapv (fn [n] (sum (map #(nats % n) (vals novelty)))) (range tries))
-     :cost (* (double rw) (sum (map (fn [{:keys [weight surprise]} row] (* (double weight) (sum (map * row surprise)))) modalities rows)))}))
+  "What comes of being led somewhere, [[p over? came] ..], as `parted`. What `came` has a distribution for
+  each modality as its `:rows`, and tells what these cost, `:cost`. What there are no preferences for is told
+  `:besides`, {what {value p}}. And it tells what is left to learn of all that, by the next try and by those after it:
+  as the step `:teaches` it, {what [nats ..]}, and of all together, the `:lessons`. That is not about what is preferred, so nothing weighs it."
+  [{:keys [modalities rw ending tries]} outcomes novelty]
+  (let [ids (set (map :id modalities)) by-name? (not (ids ::only)) lessons (mapv (fn [n] (sum (map #(nats % n) (vals novelty)))) (range tries))
+        ;; what is preferred ends it as well if it does not tell of that, by how likely it may be
+        outcomes (into (or outcomes {}) (for [{:keys [id] :as modality} modalities :when (contains? ending id)] [id (into {} (map-indexed vector) (likely modality (get outcomes id)))]))]
+    (when (and (not by-name?) (seq outcomes) (every? (partial contains? ending) (keys outcomes)))
+      (throw (ex-info "What ends it all needs preferences for each modality" {:error :invalid-efe-input :ending ending :modalities (keys outcomes)})))
+    (vec (for [[p over? outcomes] (parted ending outcomes)
+               :let [valued (if by-name? (select-keys outcomes ids) (apply dissoc outcomes (keys ending))) rows (mapv #(likely % (of-modality % valued)) modalities)]]
+           [p over? {:rows rows :besides (apply dissoc outcomes (keys valued)) :teaches novelty :lessons lessons
+                     :cost (* (double rw) (sum (map (fn [{:keys [weight surprise]} row] (* (double weight) (sum (map * row surprise)))) modalities rows)))}]))))
 
 ;; ---- the table ----
 
 (def ^:private unknown "Where nothing is known of." {:place nil :features {} :overlay {}})
 
-;; Situations go by number, and three are always there. The agent can not tell those from each
+;; Situations go by number, and four are always there. The agent can not tell those from each
 ;; other that are none, that is only for telling what was left out
 (def ^:private nowhere "The number of `unknown`." 0)
 (def ^:private unseen "The number of all that is there if it looks at more." 1)
-(def ^:private hidden "The number of what is not told however much it looks at." 2)
+(def ^:private over "The number of what comes after the end." 2)
+(def ^:private hidden "The number of what is not told however much it looks at." 3)
 
 (defn- as-sensed
   "A hypothesis as situations, one for each way in which what is shown there may
@@ -163,9 +189,14 @@
   ;; the agent also senses what it has about it, but not what others show
   (numbered plan situation situation [features (:agent overlay)] nil))
 
+(defn- last-of
+  "The number of a situation in which it is all over, by what it `cost` to come there. That is sensed as well."
+  [plan {:keys [features overlay] :as situation} cost]
+  (numbered plan [situation cost] situation [features (:agent overlay) over] [over cost]))
+
 (defn- itself "What a situation is if it makes no difference how it was come to, by number." [{:keys [histories]} n] (first (nth @histories n)))
 (defn- none? "Whether nothing is known of where that is." [plan n] (contains? #{nowhere unseen hidden} (itself plan n)))
-(defn- goes-on? "Whether it is known where that is." [plan n] (not (none? plan n)))
+(defn- goes-on? "Whether it is known where that is, and that there is more to come." [plan n] (not (contains? #{nowhere unseen hidden over} (itself plan n))))
 
 (defn- grouped
   "`ends` by where they lead, [[p to] ..], the likeliest first."
@@ -191,8 +222,8 @@
   `:told?` if that is enough to know which it was. Something else may come of it, `:untold` is how
   likely that is. What the next try teaches and those after it, `:lessons`, is not in the `:cost`. It is `:leaving` that
   teaches where it leads."
-  [{:keys [sensed certain pw tw tries]} ends novelty untold]
-  (let [groups (mapv grouped (vals (group-by (fn [[_ to]] (nth @sensed to)) ends))) told? (all-told? groups certain)
+  [{:keys [sensed certain pw tw tries] :as plan} ends novelty untold]
+  (let [groups (mapv grouped (vals (group-by (fn [[_ to]] (if (= over (itself plan to)) [to] (nth @sensed to))) ends))) told? (all-told? groups certain)
         mean (fn [f] (sum (map (fn [[_ _ p came]] (* (double p) (double (f came)))) ends)))]
     {:ends ends :ways (as-told groups told?) :told? told? :untold (double (or untold 0.0)) :cost (mean :cost) :leaving novelty
      :lessons (mapv (fn [n] (max 0.0 (+ (* (double tw) (nats novelty n)) (* (double pw) (mean #(nats (:lessons %) n)))))) (range tries))}))
@@ -205,9 +236,9 @@
         left (if complete? nowhere hidden)
         ends (vec (for [{:keys [place weight outcome-dist parameter-novelty applied-rules] :as h} hypotheses
                         :when (pos? (double weight))
-                        :let [came (arrive outcome-dist parameter-novelty)]
+                        [q over? {:keys [cost] :as came}] (arrive outcome-dist parameter-novelty)
                         [p to] (as-sensed h)]
-                    [n (if place (number-of plan to) left) (* (double weight) (double p)) came applied-rules]))]
+                    [n (cond over? (last-of plan to cost) place (number-of plan to) :else left) (* (double weight) (double q) (double p)) came applied-rules]))]
     (when (seq hypotheses)
       (answered plan ends transition-novelty untold))))
 
@@ -216,8 +247,8 @@
   leads: the same as where nothing is known. It leads `to` one of those that are none, and
   nobody knows what that teaches."
   [{:keys [arrive asked] :as plan} n k to]
-  (let [usual (for [[_ _ p came] (get-in @asked [nowhere k :ends])] [n to p came])
-        usual (if (seq usual) usual [[n to 1.0 (arrive nil nil)]])]
+  (let [usual (for [[_ there p came] (get-in @asked [nowhere k :ends])] [n (if (= over (itself plan there)) there to) p came])
+        usual (if (seq usual) usual (for [[p over? {:keys [cost] :as came}] (arrive nil nil)] [n (if over? (last-of plan unknown cost) to) p came]))]
     (answered plan (mapv (fn [end] (update end 3 dissoc :teaches :lessons)) usual) nil 0.0)))
 
 (defn- row
@@ -356,7 +387,7 @@
   `tells`, only what makes a difference later is told apart."
   [{:keys [modalities sensed] :as plan} ends tells?]
   (let [unsure (fn [groups] (if tells? (sum (map doubt groups)) 0.0))
-        ;; what was left out goes its own way, though nothing tells it from the unknown
+        ;; what was left out goes its own way, though nothing tells it from the unknown, and nothing is left to be told after the end
         kept-apart (fn [[[_ to] :as group]] (if (goes-on? plan to) [group] (vals (group-by second group))))
         shown (vals (group-by (fn [[_ to]] (nth @sensed to)) ends))]
     (loop [[likely & more] (concat (for [m (range (count modalities))] (partial map (fn [[_ _ _ came]] (nth (:rows came) m))))
@@ -424,25 +455,28 @@
   same ways: how much of a signal is `:lost` at once, and how much of each way is `:known`
   and to where, `:seen`, as those that are cut lead to `unseen` there. Where an answer
   itself leads to what was not looked at it is not even known what arriving costs, so that
-  is lost at once. If something may teach more than what counts, `:at-least` is what signals cost if it
-  does. `:now` are the answers to what may be given now, by the same nodes, and `:at` tells which node a
-  row or a belief is."
-  [{:keys [signals slots prices discounts rows beliefs now exact?] :as plan}]
-  (let [nodes (vec (concat [nowhere unseen] (sort (remove #{nowhere} (keys rows))) (keys beliefs)))
+  is lost at once. What it cost to come to the end counts for each step after it. If something may teach
+  more than what counts, `:at-least` is what signals cost if it does. `:now` are the answers to what may
+  be given now, by the same nodes, and `:at` tells which node a row or a belief is."
+  [{:keys [signals slots prices discounts rows beliefs now histories exact?] {:keys [gamma]} :opts :as plan}]
+  (let [nodes (vec (concat [nowhere unseen over] (sort (remove #{nowhere} (keys rows))) (keys beliefs)))
         at (zipmap nodes (range)) signal (fn [slot] (mod (long slot) (count signals)))
         lands (fn lands [[p to cut?]]
                 (cond (= hidden to) [[p nowhere unseen 0.0]]
                       (= unseen to) [[p unseen unseen 0.0]]
                       (vector? to) (if-let [i (at to)] [[p i i p]] (mapcat (fn [[n q]] (lands [(* (double p) (double q)) n true])) to))
-                      :else (let [i (at (stand-in plan to))] [[p i (if cut? unseen i) p]])))
+                      :else (let [[as-it-is cost] (nth @histories to)]
+                              (if (= over as-it-is)
+                                [[(* (double p) (double cost)) over over p]]
+                                (let [i (at (stand-in plan to))] [[p i (if cut? unseen i) p]])))))
         answers (vec (for [node nodes slot (range slots)
-                           :let [price (nth prices (signal slot)) answer (cond (vector? node) (nth (beliefs node) slot) (= unseen node) (nth (rows nowhere) slot nil) :else (nth (rows node) slot nil))]]
-                       (if answer
-                         (assoc (in-table lands answer) :cost (+ (double price) (double (:cost answer))) :spare (spare answer))
-                         {:cost Double/POSITIVE_INFINITY :spare 0.0 :lost 0.0 :ways []})))
+                           :let [price (nth prices (signal slot)) answer (cond (= over node) nil (vector? node) (nth (beliefs node) slot) (= unseen node) (nth (rows nowhere) slot nil) :else (nth (rows node) slot nil))]]
+                       (cond (= over node) {:cost 1.0 :spare 0.0 :lost 0.0 :ways [[1.0 over over 1.0]]}
+                             answer (assoc (in-table lands answer) :cost (+ (double price) (double (:cost answer))) :spare (spare answer))
+                             :else {:cost Double/POSITIVE_INFINITY :spare 0.0 :lost 0.0 :ways []})))
         ways (vec (mapcat :ways answers)) share (fn [k] (double-array (map #(nth % k) ways))) node (fn [k] (long-array (map #(nth % k) ways)))]
     {:nodes (count nodes) :at at :signals slots
-     :counts (double-array (for [_ nodes slot (range slots)] (nth discounts (signal slot))))
+     :counts (double-array (for [node nodes slot (range slots)] (if (= over node) gamma (nth discounts (signal slot)))))
      :from (long-array (reductions + 0 (map (comp count :ways) answers)))
      :cost (double-array (map :cost answers)) :p (share 0) :to (node 1)
      :lost (double-array (map :lost answers)) :known (share 3) :seen (node 2)
@@ -532,11 +566,12 @@
   of it was not looked at, whatever is done, `:left`. Both discounted. If it is asked for ever
   it goes on until all sweeps to come would change less than the `:tolerance`. If it does
   not come to that, what comes `:after` the last sweep was not looked at."
-  [{:keys [nodes] :as laid} {:keys [budget discounts]}]
+  [{:keys [nodes] :as laid} {:keys [budget discounts] {:keys [gamma]} :opts}]
   (let [steps (some-> (:steps budget) long dec)
         sweeps (long (or steps (:sweeps defaults))) rows (max 1 (long (or steps 1)))
         slowest (double (reduce max discounts)) enough (if steps 0.0 (* (double (:tolerance defaults)) (- 1.0 slowest)))
         values (double-array nodes (if steps 0.0 (in-the-end laid))) left (double-array nodes) best (long-array (* (long nodes) rows))
+        _ (when-not (or steps (= 1.0 (double gamma))) (aset values over (/ 1.0 (- 1.0 (double gamma)))))
         done (sweep laid sweeps enough values left best)
         after (if (or steps (< done sweeps)) 0.0 (Math/pow slowest sweeps))]
     {:values values :left (double-array (map #(min 1.0 (+ after (double %))) left)) :after after
@@ -712,6 +747,7 @@
   [{:keys [certain] :as plan} {:keys [to came sure asks]} left before? answers]
   (cond (none? plan to) :unknown
         (wanted? plan came) :goal
+        (not (goes-on? plan to)) :over
         (< (double sure) (double certain)) :unsure
         asks :guard
         (and (nil? left) before?) :nothing-better
@@ -836,6 +872,7 @@
                            :cost-weight :costs :root-costs :intrinsic-weight :intrinsic-bonus
                            :action-durations :root-action-durations :duration-discount-mode :duration-cost-mode :duration-cost-weight])
         (assoc :budget budget
+               :ending (checked :ending (or (:ending opts) {}) #(and (map? %) (every? set? (vals %))))
                :gamma gamma
                :preferences (preferred opts {:depth 0 :state-belief place-belief :gamma gamma :horizon (:steps budget)})
                :beta (or (:beta opts) efe-math/default-beta)
@@ -847,18 +884,18 @@
 
 (defn- planned
   "What a rollout goes by, and the numbers that situations get on the way."
-  [state place-belief signals step links {:keys [budget certain gamma info-gain-weight] :as opts}]
+  [state place-belief signals step links {:keys [budget certain gamma info-gain-weight ending] :as opts}]
   (let [{:keys [rw pw tw]} (efe-math/term-weights opts) learns? (or (pos? (double pw)) (pos? (double tw))) tries (if learns? (:tries budget) 0)
         each (fn [opts signal] [(efe-math/action-price opts signal) (double (or (get-in (efe-math/step-cost-duration opts signal) [:dp :duration-discount]) gamma))])
         priced (mapv #(each opts %) signals)
         plan {:state state :believed place-belief :signals signals :step step :links (or links frames/guarded-links)
-              :opts opts :budget budget :certain certain
+              :opts opts :budget budget :certain certain :ending ending
               ;; who does not learn has no use for what a try teaches
               :learns? learns? :tries tries :asks (assoc budget :tries tries) :slots (count signals) :exact? true
               :modalities (modalities opts) :rw rw :pw pw :tw tw :iw info-gain-weight
               :prices (mapv first priced) :discounts (mapv second priced) :at-first (mapv #(each (efe-math/root-options opts %) %) signals)
-              :numbers (volatile! {unknown nowhere}) :situations (volatile! [unknown unknown unknown]) :sensed (volatile! [nowhere nowhere nowhere])
-              :histories (volatile! [[nowhere] [unseen] [hidden]]) :spots (volatile! {}) :asked (volatile! {})}]
+              :numbers (volatile! {unknown nowhere}) :situations (volatile! [unknown unknown unknown unknown]) :sensed (volatile! [nowhere nowhere nowhere nowhere])
+              :histories (volatile! [[nowhere] [unseen] [over 1.0] [hidden]]) :spots (volatile! {}) :asked (volatile! {})}]
     (assoc plan :arrive (memoize (partial arrival plan)))))
 
 (defn- as-now
@@ -995,7 +1032,7 @@
              link is known that may hold, as where nobody went that way yet. It is looked up
              once the step is read, which takes longer than to tell the rest.
     :ended   why it goes no further. `:goal`, what is preferred the most comes then, more likely
-             than not. `:unknown`, nothing is known of what
+             than not. `:over`, the last step ends it all. `:unknown`, nothing is known of what
              comes. `:unsure`, the agent would not know where it is. `:guard`, most likely the last
              step leads nowhere, and there it is not known that what it asks for is so.
              `:nothing-better`, what follows is no better than to be where it was before, or than
@@ -1019,6 +1056,8 @@
               if there are. For who learns there is also how often it may teach anything to
               try the same on one way, and how many situations are told apart at the most by what
               was tried on the way there, besides those where nothing was. The step gets it as well.
+    :ending   {modality #{outcome ..}}, the outcomes that end it all. If one of these modalities is
+              preferred as well `:preferences` have to be for each modality, not only a vector.
     :certain  how sure the agent has to be of its situation to count as knowing it.
     :step     what tells what comes of a signal, `frames/generative-step` if not given.
               Then what may have changed out of sight is weighed once for all that is asked
