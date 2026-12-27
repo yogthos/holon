@@ -325,6 +325,55 @@
     (is (= 0.5 (get-in result [:semimarkov :outcome-counts [:a stay] 1])))))
 
 
+(deftest a-shock-is-asked-of-each-step-that-waits
+  ;; The steps of a way wait in one trajectory, and what that says of itself is
+  ;; so of the last of them. Each step is in a state of its own here.
+  (let [states (range 5)
+        models {:action-model (reduce #(belief/action-model-update %1 0 %2 %2 0)
+                                      (belief/make-action-model
+                                       {:actions 1 :states 5 :outcomes 2 :prior 1.0 :forget 1.0}) states)
+                :semimarkov (reduce #(-> (sm/set-local-options %1 %2 [])
+                                         (sm/observe-option %2 (sm/stay-option-id %2) %2 0 2))
+                                    (sm/make-model {:outcomes 2 :states (vec states) :forget 1.0}) states)}
+        in-one (fn [steps] [(assoc (peek steps) :steps steps)])
+        ticks (fn [t] (mapv :tick (or (:steps t) [t])))
+        shock (fn [epoch saved waiting]
+                (let [add (partial reduce consolidation/enqueue-realized!)
+                      {:keys [state action-model semimarkov]}
+                      (consolidation/consolidate!
+                       (assoc models :shock? true :regime-epoch epoch
+                              :state (-> (consolidation/make-state {:enabled? true})
+                                         (add saved) (consolidation/mark-consolidated! 0) (add waiting))))]
+                  {:left (concat (:baseline state) (:pending state))
+                   :doubted (for [counts [#(get-in action-model [:transition-counts (* 6 %)])
+                                          #(get-in semimarkov [:transition-counts [% (sm/stay-option-id %)] %])]]
+                              (set (filter #(= 0.5 (counts %)) states)))}))]
+    (doseq [[what epoch saved waiting doubted left]
+            [["in the wing with the shock" 0 [] [[:a 0] [:a 0] [:a 0 :shock]] #{0 1 2} []]
+             ["not in others" 0 [] [[:a 0] [:b 0] [:c 0 :shock]] #{2} [[0 1]]]
+             ["what is left did not follow each other" 0 []
+              [[:a 0] [:b 0] [:a 0] [:b 0] [:a 0 :shock]] #{0 2 4} [[1] [3]]]
+             ["without wings all from before the regime" 1 [] [[nil 0] [nil 0] [nil 1 :shock]] #{0 1} [[2]]]
+             ["but not in one" 1 [] [[:a 0] [:b 1 :shock]] #{1} [[0]]]
+             ["also if the agent went on after the shock" 0 [] [[:a 0] [:a 0 :shock] [:b 0]] #{0 1} [[2]]]
+             ["and of what was saved" 0 [[:a 0] [:b 0] [:c 0]] [[:a 0] [:a 0 :shock]] #{0 3 4} [[1 2]]]
+             ["a shock that was saved is over" 0 [[:a 0 :shock] [:a 0]] [[:b 0 :shock]] #{2} [[0 1]]]]
+            :let [step (fn [i [wing epoch shock?]]
+                         (assoc (realized i) :wing wing :regime-epoch epoch :shock? (some? shock?)
+                                :state-index i :next-state-index i :state-id i :next-state-id i))
+                  steps (vec (map-indexed step (concat saved waiting)))
+                  [saved waiting] (split-at (count saved) steps)
+                  bundled (shock epoch (when (seq saved) (in-one (vec saved))) (in-one (vec waiting)))
+                  single (shock epoch saved waiting)]]
+      (testing what
+        (is (= [doubted doubted] (:doubted bundled)))
+        (is (= left (map ticks (:left bundled))))
+        (is (= (:doubted single) (:doubted bundled)) "as if each waited by itself")
+        (is (= (mapcat ticks (:left single)) (mapcat ticks (:left bundled))))
+        (is (= (count left) (count (set (map :trajectory-id (:left bundled))))) "each piece is a trajectory")
+        (is (= (map (comp steps peek) left) (map #(select-keys % (keys (steps 0))) (:left bundled)))
+            "and says of itself what is so of its last step")))))
+
 (deftest realized-durations-feed-wing-pooled-semimarkov-starts
   (let [state (reduce consolidation/enqueue-realized!
                       (consolidation/make-state {:enabled? true})

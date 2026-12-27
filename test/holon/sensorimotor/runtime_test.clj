@@ -3900,6 +3900,31 @@
       (is (= [[after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
           "nothing is left of what was before"))))
 
+(deftest a-shock-does-the-same-to-steps-however-they-wait
+  ;; In one trajectory, as they do, or each by itself. With a layout each was in a
+  ;; wing, and without one in a regime, that changes in the step after the shock,
+  ;; or one later if that is still open
+  (doseq [[wings? deferred? left] [[true false [7]] [true true [7]] [false false [6 7]] [false true [7]]]
+          :let [run (fn [at-most]
+                      (rt/advance
+                       (rt/make-runtime
+                        (-> (route-opts [:a :b :c :a :b :c :a :b]
+                                        {:deferred? deferred? :consolidation {:max-replay-steps at-most}})
+                            (cond-> wings? (assoc :spatial-layout (online/make-map {:n-max 4}))
+                                    (not wings?) (assoc-in [:config :hierarchy]
+                                                           (get-in (hierarchy-runtime-opts) [:config :hierarchy])))
+                            (update-in [:env :step]
+                                       (fn [act] (fn [env action]
+                                                   (cond-> (act env action)
+                                                     (= 5 (:step action)) (assoc :shock? true)))))))
+                       8))
+                waiting (fn [r] (for [t (get-in r [:consolidation :pending]) step (or (:steps t) [t])] (:tick step)))
+                model (fn [r] (get-in r [:beliefs :action-model]))
+                [single in-one] (map run [0 64])]]
+    (testing (str (if wings? "wings" "regimes") (when deferred? ", deferred"))
+      (is (= left (waiting single) (waiting in-one)))
+      (is (= (model single) (model in-one))))))
+
 (deftest a-deferred-step-tells-the-hierarchy-what-an-ordinary-one-does
   (let [;; by step: what came of the action, the alarm of the scope, and the look.
         ;; Now and then a channel of the regions has a shock as well

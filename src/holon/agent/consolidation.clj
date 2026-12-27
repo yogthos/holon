@@ -420,28 +420,45 @@
                   (mapv update-edge pi0)
                   (update-edge pi0)))))))
 
-(defn- shock-affected? [shock-wings current-epoch trajectory]
-  (or (contains? shock-wings (:wing trajectory))
-      (and (nil? (:wing trajectory))
-           (< (long (:regime-epoch trajectory 0)) (long current-epoch)))))
+(defn- shock-affected? [shock-wings current-epoch step]
+  (or (contains? shock-wings (:wing step))
+      (and (nil? (:wing step))
+           (< (long (:regime-epoch step 0)) (long current-epoch)))))
 
-(defn- shock-sweep [components cfg]
+(defn- without
+  "What is left of `trajectory` without the steps that are `affected?`, in pieces:
+  what came before such a step and what came after it did not follow each other."
+  [affected? trajectory]
+  (let [steps (trajectory-steps trajectory)]
+    (if (not-any? affected? steps)
+      [trajectory]
+      (map-indexed (fn [i piece]
+                     (assoc (last piece) :trajectory-id [(:trajectory-id trajectory) i]
+                            :steps (vec piece)))
+                   (remove (comp affected? first) (partition-by affected? steps))))))
+
+(defn- shock-sweep
+  "Each step is asked by itself: what a trajectory says of itself is only so of
+  the last one."
+  [components cfg]
   (let [state (:state components)
         current-epoch (long (:regime-epoch components 0))
-        shock-wings (into #{} (keep #(when (:shock? %) (:wing %))) (:pending state))
+        steps (fn [trajectories] (mapcat trajectory-steps trajectories))
+        shock-wings (into #{} (keep #(when (:shock? %) (:wing %))) (steps (:pending state)))
         affected? #(shock-affected? shock-wings current-epoch %)
-        removed (filter affected? (concat (:pending state) (:baseline state)))
+        removed (filter affected? (steps (concat (:pending state) (:baseline state))))
+        left (fn [trajectories] (vec (mapcat #(without affected? %) trajectories)))
         state' (-> state
-                   (update :pending #(vec (remove affected? %)))
-                   (update :baseline #(vec (remove affected? %)))
+                   (update :pending left)
+                   (update :baseline left)
                    (assoc :pi0-samples [] :quiet-reason :shock
                           :prior-evidence {} :seen-at {} :priors-consolidated? false))
         factor (double (:shock-factor cfg))
         action-rows (distinct
-                     (keep (fn [trajectory]
-                             (when (and (integer? (:action trajectory))
-                                        (integer? (:state-index trajectory)))
-                               [(:action trajectory) (:state-index trajectory)]))
+                     (keep (fn [step]
+                             (when (and (integer? (:action step))
+                                        (integer? (:state-index step)))
+                               [(:action step) (:state-index step)]))
                            removed))
         semimarkov-states (distinct (keep :state-id removed))
         action-model (reduce (fn [model [action state]]
