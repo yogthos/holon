@@ -2870,6 +2870,8 @@
         [gain counted :as as-usual] (judged {} identity)]
     (is (pos? gain))
     (is (= 1 (count counted)))
+    (testing "but not by what nobody knows what was done for"
+      (is (= [nil #{}] (judged {:action-or-option :unknown} identity))))
     (testing "by a name that stands for another one by now"
       (is (= as-usual
              (judged {:state-id :scope/before}

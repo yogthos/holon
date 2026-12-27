@@ -230,12 +230,15 @@
                       {action {:mean (+ 1.0 (* w (- (double (:mean duration)) 1.0)))}})
       risk (assoc :costs {action (* w (risk-penalty risk))}))))
 
-(defn- context-action-options [ctx]
+(defn- context-action-options
+  "What was recalled of each action that was taken here. One of which nobody
+  knows what it was is none to choose from."
+  [ctx]
   (let [state (hmodel/observation-state-id ctx)
         overlays (get-in ctx [:working-context :overlays])
         actions (distinct (for [table [:durations :risks]
                                 [[s action] _] (get overlays table {})
-                                :when (= s state)]
+                                :when (and (= s state) (not= :unknown action))]
                             action))]
     (reduce (fn [opts action]
               (let [o (context-efe-options ctx state action)]

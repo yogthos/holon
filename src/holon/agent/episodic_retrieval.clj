@@ -104,7 +104,8 @@
 (defn- fallback-descriptors [request]
   (let [common {:until-tick (long (:tick request 0)) :limit max-scanned}
         state-id (or (:state-id request) (:active-basin request))
-        action (or (:action-or-option request) (:active-option request))
+        action (some #(when (not= :unknown %) %)
+                     [(:action-or-option request) (:active-option request)])
         state-query (when (or (some? state-id) (some? action))
                       (cond-> common
                         (some? state-id) (assoc :state-id state-id)
@@ -214,11 +215,14 @@
   "Of what is known about the same act in the same state, only what fits the
   present best. A shock means that things may have changed: what was known
   before it holds until something is seen since. And what happened here counts
-  more than what happened elsewhere under the same name."
+  more than what happened elsewhere under the same name. Acts that are not
+  known need not be the same."
   [request rows]
   (let [frames (frames-for-query request)
         regime (:regime-epoch request)
-        about (juxt :state-id :action-or-option)
+        about (fn [{:keys [state-id action-or-option ep-id]}]
+                (cond-> [state-id action-or-option]
+                  (= :unknown action-or-option) (conj ep-id)))
         far (fn [row] [(if (or (nil? regime) (= regime (:regime-epoch row))) 0 1)
                        (spatial-distance row frames)])
         rows (mapv (juxt about far identity) rows)
