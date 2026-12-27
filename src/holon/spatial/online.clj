@@ -2090,6 +2090,46 @@
                 :address-changes (vec (:address-changes cp))}]
      (if (:skip-masks state) (rebuild-skip-masks state) state))))
 
+;; --- ids that are one --------------------------------------------------------
+
+(defn- rename-affinity
+  "What was seen together with an id counts for the one that it is now."
+  [aff canonical]
+  (->> (for [[a row] aff [b w] row :when (= [a b] (canonical-pair a b))]
+         [(canonical-pair (canonical a) (canonical b)) w])
+       (reduce (fn [m [pair w]] (update m pair (fnil + 0.0) w)) {})
+       (sort-by (comp pair-key key))
+       (reduce (fn [aff [[a b] w]] (add-affinity aff a b w)) {})))
+
+(defn rename-ids
+  "The map once ids were folded into others: `canonical` gives the id that each
+  one is now. Ids that are one now have one place, that of the id itself, or
+  else of the first that was folded into it, unless its coordinates are known.
+  The other places are free again."
+  [state canonical]
+  (if (every? #(= % (canonical %)) (:slot-ids state))
+    state
+    (let [cp (snapshot state)
+          ids (:slot-ids cp)
+          kept (reduce (fn [m id] (if (m (canonical id)) m (assoc m (canonical id) id)))
+                       {} (concat (filter #(= % (canonical %)) ids) ids))
+          now (set/map-invert kept)
+          renamed (restore
+                   (-> cp
+                       (assoc :slot-ids (vec (keep now ids))
+                              :features (update-vals kept (:features cp)))
+                       (update :affinity rename-affinity canonical)
+                       (update :recent-steps
+                               (partial mapv #(vec (sort-by pr-str (distinct (map canonical %))))))
+                       (update :address-changes
+                               (partial into [] (comp (filter (comp now :id)) (map #(update % :id now)))))
+                       ;; there may be room now where none was for a move
+                       (update :occ-version inc)))
+          [renamed dirty force] (tracked-anchor-changes! renamed)]
+      (if (seq dirty)
+        (commit-with-births! renamed [] dirty {:reason :hint :force force})
+        renamed))))
+
 ;; --- metrics -----------------------------------------------------------------
 
 (defn churn-per-1000

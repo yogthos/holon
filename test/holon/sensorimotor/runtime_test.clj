@@ -2452,6 +2452,17 @@
                                            :next-state-id (nth walk (inc t))}})})
         (assoc-in [:config :consolidation] {:enabled? true}))))
 
+(deftest a-state-that-was-folded-away-keeps-no-place-from-others
+  (let [runs (vec (take 30 (iterate rt/step (rt/make-runtime
+                                             (assoc (walk-opts) :spatial-layout (online/make-map {:n-max 4}))))))
+        registry (get-in (peek runs) [:grounding :registry])]
+    (is (seq (:redirects registry)))
+    (is (= (set (:active registry)) (set (online/tracked-ids (:spatial-layout (peek runs))))))
+    (doseq [[before after] (partition 2 1 runs)
+            :let [seen (grounding/canonical-id (get-in after [:grounding :registry])
+                                               (:state-id ((get-in (walk-opts) [:env :observe]) (:env before))))]]
+      (is (online/feature-state (:spatial-layout after) seen) "what is seen has a place"))))
+
 (deftest what-waits-to-be-saved-follows-merged-states
   (doseq [r (take-nth 5 (take 30 (iterate rt/step (rt/make-runtime (walk-opts)))))
           :let [registry (get-in r [:grounding :registry])

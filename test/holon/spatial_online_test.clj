@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [dodeca.utils.unsigned :as u]
+            [holon.rng :as rng]
             [holon.spatial :as spatial]
             [holon.spatial.online :as online]))
 
@@ -639,6 +640,79 @@
                 cell (long (spatial/lon-lat->cell [lon lat] 3))]
             (is (true? (#'online/cell-in-caps? sc ci ux uy uz)))
             (is (= (aget cells ci) cell))))))))
+
+(deftest ids-that-are-one-now-have-one-place
+  (let [full (reduce online/step (online/make-map {:n-max 4}) [[:a] [:b] [:c] [:d] [:b] [:a :b]])
+        before (online/snapshot full)
+        as (fn [names m] (online/rename-ids m #(get names % %)))
+        place (fn [m id] (dissoc (online/feature-state m id) :id :slot))
+        one (as {:a :b} full)]
+    (testing "that of the id itself, and all others stay where they are"
+      (is (= [:b :c :d] (online/tracked-ids one)))
+      (is (= (map #(place full %) [:b :c :d]) (map #(place one %) [:b :c :d])))
+      (is (not-any? #{:a} (tree-seq coll? seq (online/snapshot one))))
+      (is (= before (online/snapshot full)))
+      (is (identical? full (as {:x :b} full))))
+    (testing "what was seen together with the other counts for it"
+      (let [aff (:affinity before)]
+        (is (= (merge-with + (dissoc (aff :a) :b) (dissoc (aff :b) :a))
+               (get-in (online/snapshot one) [:affinity :b])))
+        (is (= [[:b] [:b] [:c] [:d] [:b] [:b]] (:recent-steps (online/snapshot one))))))
+    (testing "the place of the other goes to the next new one"
+      (is (= [false true] (map #(online/room-for? % :e) [full one])))
+      (let [again-full (online/step one [:e])]
+        (is (= [:b :c :d :e] (online/tracked-ids again-full)))
+        (is (= 4 (count (set (vals (online/addresses again-full))))))
+        (testing "or to the old name, when that is an id of its own again"
+          (is (not (online/room-for? again-full :a)))
+          (let [back (online/step (as {:e :c} again-full) [:a])]
+            (is (= [:a :b :c :d] (online/tracked-ids back)))
+            (is (= (:stream-event-count back) (:birth-event (place back :a))) "it starts anew")))))
+    (testing "or to one that was kept out of it"
+      (let [here [1.0 0.0 0.0]
+            crowded (reduce online/step
+                            (online/make-map {:n-max 4 :hysteresis-margin 0 :eta-rep 0.0
+                                              :initial-features {:a {:u here} :b {:u here} :c {:u [0.99 0.14 0.0]}}})
+                            [[:b] [:c] [:b]])
+            wanted (:addr (place crowded :a))]
+        (is (not= wanted (:addr (place (online/step crowded [:c]) :b))))
+        (is (= wanted (:addr (place (online/step (as {:a :c} crowded) [:c]) :b))))))
+    (testing "an id that had none takes over that of the first"
+      (let [m (as {:b :x :c :x} full)]
+        (is (= [:a :d :x] (online/tracked-ids m)))
+        (is (= (place full :b) (place m :x)))))
+    (testing "an id is where its coordinates are"
+      (let [up [0.0 0.0 1.0]
+            after (fn [id]
+                    (let [hints {:coordinates {id up :elsewhere [0.0 0.0 -1.0]}}]
+                      (as {:b :x} (online/change-hints full hints))))]
+        (is (= [true up (online/raw-cell (:L full) up)]
+               ((juxt :anchor? :u :addr) (place (after :x) :x))))
+        (is (= [false up] ((juxt :anchor? :u) (place (after :b) :x))) "it has none")))))
+
+(deftest a-full-map-goes-on-with-each-id-that-is-folded
+  (let [r (rng/make-rng 5)
+        pick (fn [xs] (nth xs (rng/next-int! r (count xs))))]
+    (reduce
+     (fn [m id]
+       (let [[from to] (when-not (online/room-for? m id)
+                         (repeatedly 2 #(pick (online/tracked-ids m))))
+             ;; at times the new one is one that was there
+             to (if (= from to) id to)
+             m (online/step (cond-> m from (online/rename-ids #(if (= from %) to %))) [id])
+             ids (set (online/tracked-ids m))
+             cp (online/snapshot m)
+             again [(pick (vec ids))]]
+         (is (contains? ids id))
+         (is (= (count ids) (count (set (vals (online/addresses m))))) "each has a place of its own")
+         (is (every? ids (concat (keys (:affinity cp)) (mapcat keys (vals (:affinity cp)))
+                                 (mapcat identity (:recent-steps cp)) (map :id (:address-changes cp)))))
+         (is (= (online/snapshot (online/step (online/restore cp) again))
+                (online/snapshot (online/step m again)))
+             "it goes on the same after it was saved")
+         m))
+     (online/make-map {:n-max 6})
+     (repeatedly 150 #(pick (range 14))))))
 
 (deftest s1b2-configurable-sleep-and-two-hop-hysteresis
   (testing "defaults remain frozen and snapshot reports sleep options"

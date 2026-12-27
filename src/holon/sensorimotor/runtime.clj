@@ -2082,7 +2082,10 @@
         inference-runtime (if (:inference settled)
                             (assoc runtime :inference (:inference settled))
                             runtime)
-        layout0 (:spatial-layout runtime)
+        ;; states that were folded into others give their places back
+        layout0 (some-> (:spatial-layout runtime)
+                        (online/rename-ids (partial grounding/canonical-id
+                                                    (get-in ctx3b [:grounding :registry]))))
         layout-state-id (hierarchy-runtime/observation-state-id ctx3b)
         ;; a full map stays as it is: a state without a place is better than none
         layout' (if (and layout0 layout-state-id
