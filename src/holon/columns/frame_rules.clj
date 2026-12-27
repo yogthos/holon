@@ -160,12 +160,18 @@
         (let [more (rewrite (:out u) (:out v) where (into from by)) known (if (= [left right] [(:out u) (:out v)]) known (update known :covered conj (assoc rule :by by)))]
           [(if more (added known more) known) less]))))
 
+(defn- in-order
+  "The ruleset with its rewrites as they came, and what is still to be compared by
+  size. If it was written down and read again they have lost that order."
+  [{:keys [rewrites pending] :as known}]
+  (cond-> known (not (sorted? rewrites)) (assoc :rewrites (into (sorted-map) rewrites)) (not (sorted? pending)) (assoc :pending (into (sorted-set) pending))))
+
 (defn- follow
   "The ruleset with more of what follows from its rules, as far as the budget goes.
   What waits comes first, then what can be used on the shortest words. Signals that
   are `settled` need none of that."
   [known budget settled]
-  (loop [{:keys [rewrites waiting pending] :as known} known left (long budget)]
+  (loop [{:keys [rewrites waiting pending] :as known} (in-order known) left (long budget)]
     (let [settled? (fn [{:keys [left right]}] (contains? settled (or (first left) (first right)))) rule (first (remove settled? waiting)) [_ a b :as pair] (when-not rule (first (remove (fn [[_ a]] (settled? (rewrites a))) pending)))]
       (cond (or (<= left 0) (and (nil? rule) (nil? pair))) known
             rule (let [[more less] (taken-in (assoc known :waiting (into [] (remove #(identical? rule %)) waiting)) rule left)] (if more (recur more (long less)) known))

@@ -1,7 +1,8 @@
 (ns holon.columns.frame-topology-test
   "Where signals lead and how one frame lies in another, in frames of any kind: what
   the rules give coordinates for, and what they do not."
-  (:require [clojure.set :as set]
+  (:require [clojure.edn :as edn]
+            [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.grid-compiler :as compiler]))
@@ -59,6 +60,14 @@
       (is (= n (:closed known)))
       (is (= [true (nil? n) (nil? n)] (map #(topology/more? known %) [0 (or n 500) (inc (or n 500))])))
       (when n (is (= n (count (distinct (map (partial gone known) (if (= n 60) (map #(vec (repeat % :a)) (range 130)) (ways (vec (:names known)) (min n 6))))))))))))
+
+(deftest a-frame-that-was-written-down-goes-on-as-one-that-was-not
+  (doseq [[what [id :as pairs]] {"a torus" torus "to turn and go on" turning "to clear" clearing "statements" rewriting} before [0 40 160]
+          :let [known (topology/by-rules :here (:rules (:normal-forms (of pairs))) before) read-again (edn/read-string (pr-str known))]]
+    (testing [what before]
+      (is (= known read-again))
+      (doseq [after [20 80 320] [how go-on] {"with one more" #(topology/with-rule % {:left [:x :x] :right [] :provenance #{:more}} after) "with one less" #(topology/without % id after)}]
+        (is (= (go-on known) (go-on read-again)) [after how])))))
 
 (deftest what-came-of-a-signal-at-a-place-counts-more-than-the-rules
   (let [frame (fn [rows] {:rules (of plane) :table {[0 0] rows}}) step (fn [rows signal] (dissoc (topology/step (frame rows) [0 0] signal {} plenty) :proof))]

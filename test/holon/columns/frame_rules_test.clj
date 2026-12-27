@@ -1,7 +1,8 @@
 (ns holon.columns.frame-rules-test
   "What follows from the rules of a frame, whatever its signals are and whatever it
   stands for. Which rules hold is not asked here."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-rules :as rules]
             [holon.rng :as rng]))
 
@@ -209,6 +210,26 @@
     (is (pos? (with few)))
     (is (= (with few) (with many)) "however many others there are")
     (is (= 0 (- (:asked (rules/with-rule many (rule [:p :q] [:q :p]) plenty)) (:asked many))) "and one that meets none is asked against none")))
+
+;; --------------------------------------------------- rules that were written down
+
+(def ^:private more-kinds
+  "Rules of which a lot follows, and some that hold together where 2 is shown: then the one that came first is used."
+  {"a grid" (map (partial apply rule) (concat (undo :a :b) (undo :c :d) (swap :a :c)))
+   "algebra" (map (partial apply rule) (concat (undo :expand :collect) (swap :swap :inside) [[[:swap :swap] []] [[:inside :inside] []] [[:expand :swap] [:inside :expand]]]))
+   "on ahead, and a quarter turn" (map (partial apply rule) (concat (undo :on :back) [[[:turn :turn :turn :turn] []] [[:turn :turn :on] [:back :turn :turn]]]))
+   "two at once" (for [signal [:p :q :r :s :t] [right guard] [[[] #{1 2}] [[:a] #{2 3}]]] (rule [signal signal] right guard))})
+
+(deftest rules-that-were-written-down-go-on-as-those-that-were-not
+  ;; text does not tell that something was kept in an order. If all had not followed yet when it was written, what comes next must not depend on that
+  (doseq [[what all] (into more-kinds (update-vals kinds (fn [[pairs]] (map (partial apply rule) pairs)))) before [0 10 20 40 80 160]
+          :let [known (rules/ruleset :here all before) read-again (edn/read-string (pr-str known)) {:keys [left right]} (first all)]]
+    (testing [what before]
+      (is (= known read-again))
+      (doseq [after [10 20 40 80 160 320]
+              [how go-on] (cond-> {"on" #(rules/completed % after) "with one that has nothing to do with them" #(rules/with-rule % (rule [:x :x] []) after)}
+                            left (assoc "with one that makes others simpler" #(rules/with-rule % (rule (subvec left 0 1) []) after) "with one less" #(rules/without % [left right] after)))]
+        (is (= (go-on known) (go-on read-again)) [after how])))))
 
 ;; ------------------------------------------------------- what has to be said of them
 
