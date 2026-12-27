@@ -173,17 +173,21 @@
 
 (defn post-step
   "Record environment shock/damage signals from the completed transition for
-  the next inference step (cleared at terminal episode boundaries)."
-  [inf env-result terminal?]
-  (if (nil? inf)
-    nil
-    (let [sig {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
-               :shock-residual (:shock-residual env-result)
-               :damage (double (or (:damage env-result) 0.0))
-               :drive-residual (:drive-residual env-result)
-               :critic-residual (:critic-residual env-result)
-               :td-residual (:td-residual env-result)}]
-      (assoc inf :pending-signals (when-not terminal? sig)))))
+  the next inference step. When the episode has ended nothing follows upon it:
+  what was signalled, observed and believed last is forgotten."
+  [inf env-result ended?]
+  (cond
+    (nil? inf) nil
+    ended? (-> (assoc inf :pending-signals nil :last-observed-state nil)
+               (assoc-in [:learner :last-result] nil))
+    :else
+    (assoc inf :pending-signals
+           {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
+            :shock-residual (:shock-residual env-result)
+            :damage (double (or (:damage env-result) 0.0))
+            :drive-residual (:drive-residual env-result)
+            :critic-residual (:critic-residual env-result)
+            :td-residual (:td-residual env-result)})))
 
 (defn- telemetry-core [m model]
   (let [pis (vec (or (:precision m) (:precisions model) []))]

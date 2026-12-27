@@ -982,6 +982,55 @@
         (is (some? (:inference res)))))))
 
 
+(defn- led-agent
+  "An agent that is taken through `episodes`, each of the form [state action
+  state action .. state], and does there what it is told. All states look the
+  same. An episode ends with `over`."
+  [over episodes]
+  (let [frame (var-get (resolve 'holon.sensorimotor.runtime-test/slice-frame))]
+    (-> (hierarchy-opts)
+        (assoc-in [:config :grounding :max-active] 6)
+        (assoc-in [:initial :regions :action-model]
+                  (belief/make-action-model {:actions 2 :states 6 :outcomes 2}))
+        (assoc :collaborators {:decision (fn [{[[_ action]] :env}] {:action action})}
+               :env {:initial episodes
+                     :observe (fn [[[state]]]
+                                {:inputs {:cam (frame :a)} :state-id state})
+                     :step (fn [[[from action & [to & more :as ahead]] & later] _]
+                             {:env (if more (cons ahead later) later)
+                              :reward 0.0 :outcome 0 over (nil? more)
+                              :transition {:action action :state-id from
+                                           :next-state-id to}})})
+        rt/make-runtime)))
+
+(deftest an-episode-begins-as-if-none-came-before
+  (doseq [over [:terminal? :truncated?]]
+    (testing (name over)
+      ;; it is frozen, so that how an episode ends changes nothing it has learned
+      (let [agent (-> (led-agent over (repeat 8 [:a 1 :b 1 :a 1 :b 1 :c 1 :d 1 :c 1 :d
+                                                 1 :a 0 :b 1 :a 0 :a 1 :b 1 :c 0 :c 1 :d]))
+                      (rt/advance (* 8 15))
+                      rt/freeze)
+            inferred (fn [agent steps & episodes]
+                       (let [inf (:inference (rt/advance (assoc agent :env episodes) steps))]
+                         {:beliefs (hmodel/beliefs inf) :decision (:last-decision inf)
+                          :weight (get-in inf [:last-metrics :innovation])
+                          :attention (:last-attention inf)}))]
+        (is (= [[:basin :a] [:basin :c]] (get-in agent [:inference :level-ids 1])))
+        (doseq [start [:a :never-seen]]
+          (is (= 1 (count (set (for [ending [[:a 1 :b 0 :b] [:a 1 :b 1 :c]
+                                             [:c 1 :a 0 :a] [:c 1 :d 1 :a]]]
+                                 (inferred agent 3 ending [start 0 start 0 start])))))
+              (str "put at " start)))
+        (is (= 3 (count (set (for [before [[:a 1] [:a 0] [:c 1]]]
+                               (inferred agent 2 (into before [:b 0 :b 0 :b]))))))
+            "within an episode it counts where the agent was and what it did")
+        (is (= (:beliefs (inferred agent 1 [:a 0 :a 0 :a]))
+               (:beliefs (inferred (update-in agent [:hierarchy :levels 1 :semimarkov]
+                                              assoc :transition-counts {} :durations {})
+                                   1 [:a 0 :a 0 :a])))
+            "how long it stays in a basin tells nothing of where it was put")))))
+
 (deftest basin-merge-does-not-recycle-level0-evidence
   (let [reg0 (first (grounding/ensure-state
                      (first (grounding/ensure-state

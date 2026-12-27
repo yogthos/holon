@@ -43,7 +43,10 @@ On each decision tick:
    conjugate region channel predictive probabilities (previous runtime region
    channel nodes, discrete outcomes only). Level `l>=1` `log psi_l` uses exact
    `inference-perception/semimarkov-log-prior` Gamma-Poisson sojourn hazards
-   and Dirichlet exit rows from the hierarchy level semi-Markov model.
+   and Dirichlet exit rows from the hierarchy level semi-Markov model. An
+   episode begins with the agent being put somewhere, so its first inference
+   has none of these priors: `post-step` drops the last marginals when the
+   episode has ended.
 2. **Inference (`inference-learning/observe-step`)** — exact single-pass tree
    BP over the level chain, sparse coupling counts `N_l` updated from pairwise
    joints with innovation weighting/forgetting and resynchronized `log G_l`,
@@ -306,8 +309,8 @@ pressure/saturation flags and latency stayed within the 25 ms budget.
   empirical transition rows; hierarchy option planning receives inferred `q_l`
   by basin ID, together with the top-down prior of the parent. If the partition
   has changed since the inference, each microstate takes its part of the mass
-  along to the basin it is in now. The next inference starts from it in the same
-  way.
+  along to the basin it is in now. The next inference of the episode starts from
+  it in the same way.
 - **Boundaries:** runtime forwards `:factored?`/`:modality-weights` when
   building a default outcome schema; hierarchy and semimarkov explicitly reject
   factored schemas that only support flat outcome indices; lattice store format

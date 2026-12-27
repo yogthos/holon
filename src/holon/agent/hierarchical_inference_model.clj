@@ -402,7 +402,8 @@
           learner' (or (transfer-level1 learner old-c new-c)
                        (rebuild-learner learner old-c new-c))]
       (assoc inf :learner (assoc learner' :last-result
-                                 {:marginals (marginals-over inf new-c registry)})
+                                 (when (:last-result learner)
+                                   {:marginals (marginals-over inf new-c registry)}))
              :state-ids (first (:ids new-c))
              :active-state-indices active
              :level-ids (:ids new-c)
@@ -534,6 +535,12 @@
         (mapv #(if (= (long %) (long idx)) hit miss) (range (count states))))
       (vec (repeat (count states) 0.0)))))
 
+(defn- followed?
+  "Whether the present follows upon something that was inferred. An episode
+  begins with the agent being put somewhere: no action and no time led there."
+  [inf]
+  (some? (:last-result (:learner inf))))
+
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
@@ -548,7 +555,7 @@
                     (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)
-        psi0 (if (and am action)
+        psi0 (if (and am action (followed? inf))
                (ip/level0-log-psi
                 (assoc base :action-model am :action action
                        :prev-q (prev-q-map inf 0)))
@@ -561,7 +568,7 @@
   (for [l (range 1 (count (:level-ids inf)))
         :let [sm-model (get-in ctx [:hierarchy :levels l :semimarkov])
               ids (nth (:level-ids inf) l)]]
-    (if (and sm-model (seq ids))
+    (if (and sm-model (seq ids) (followed? inf))
       (ip/semimarkov-log-prior
        {:semimarkov sm-model :states ids :prev-q (prev-q-map inf l)
         :active-option (get-in ctx [:hierarchy :levels l :current :option])
