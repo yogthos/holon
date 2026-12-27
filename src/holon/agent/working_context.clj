@@ -119,11 +119,15 @@
         k (min 2.0 (max 1.0 (double kappa)))]
     (/ k (+ k n))))
 
+(defn- context-share
+  "The share of the context expert in the mixture, from two log weights."
+  [log-weights]
+  (double (second (fe/belief (take 2 (concat log-weights [0.0 0.0]))))))
+
 (defn blend-context-scale
   "Return context-expert mixture share scaled to [0,1] from two log weights."
   [log-weights]
-  (let [share (double (second (fe/belief (take 2 (concat log-weights [0.0 0.0])))))]
-    (min 1.0 (max 0.0 (* 2.0 share)))))
+  (min 1.0 (max 0.0 (* 2.0 (context-share log-weights)))))
 
 (defn- normalized [probs]
   (let [entries (sort-by (comp canon/canonical-key first)
@@ -396,7 +400,8 @@
                     showed when that was last sensed, and what the agent did
   :link-priors      {[from {sense look} signal to] p}, where a signal led `from` a place
                     while all senses told that. It is called as in the frame of that place
-  :trust            how much all of it counts, by the blend weights
+  :trust            how much all of it counts, which is its share of the blend: one half
+                    as long as nothing tells whether it foretells better than the rest
   :provenance       from which episodes each of these is, {.. #{ep-id}}, and which are
                     left out: of :unknown-places, :unknown-looks and :unknown-signals
                     that is not known any more, and :this-visit is not over, so the
@@ -428,7 +433,7 @@
      :feature-overlay {:places (update-vals shown (fn [[looks]] (reduce dissoc looks its-own)))
                        :agent had}
      :link-priors (update-vals links (partial apply share))
-     :trust (blend-context-scale blend-log-weights)
+     :trust (context-share blend-log-weights)
      :provenance {:place-priors (update-vals places ids)
                   :feature-overlay {:places (update-vals shown second)
                                     :agent (if (seq had) had-ids #{})}

@@ -153,7 +153,7 @@
 
 (defn- recalled "What some rows tell in a state, trusted so much." [state rows & [trust]]
   (let [trust (double (or trust 1.0))
-        weights [(Math/log (- 2.0 trust)) (if (zero? trust) -1000.0 (Math/log trust))]]
+        weights (map #(if (zero? %) -1000.0 (Math/log %)) [(- 1.0 trust) trust])]
     (wc/hydrate-generative state (wc/rebuild-overlay rows {:blend-log-weights weights}))))
 
 (defn- believed
@@ -213,6 +213,21 @@
         (is (= without (first (live true))) "whatever was thought before")))))
 
 ;; ---- trust ----
+
+(deftest it-is-trusted-by-its-share-of-the-blend
+  (doseq [[name {:keys [alike] :as world}] worlds]
+    (testing name
+      (let [state (begun world (first alike))
+            trust (fn [& weights]
+                    (->> (when weights {:blend-log-weights weights})
+                         (wc/rebuild-overlay (rows world any?))
+                         (wc/hydrate-generative state)
+                         :trust))
+            four (Math/log 4.0)]
+        (is (= 0.5 (trust) (trust 0.0 0.0) (trust -3.0 -3.0))
+            "nothing tells yet which foretells better")
+        (is (close? 0.2 (trust four 0.0)))
+        (is (close? 0.8 (trust 0.0 four)))))))
 
 (deftest without-trust-nothing-is-changed
   (doseq [[name {:keys [alike] :as world}] worlds]
