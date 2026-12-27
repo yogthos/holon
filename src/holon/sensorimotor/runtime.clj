@@ -748,9 +748,8 @@
   later: finish the previous step's update with the current features and keep
   this one waiting. An ending settles at once, because nothing follows it. A
   time limit says nothing about what would have followed, so that update is
-  dropped. Values are kept by the number of an action, so there is none to
-  learn for an action without a number."
-  [habit ctx {:keys [phi action] :as current}]
+  dropped."
+  [habit ctx {:keys [phi] :as current}]
   (let [update-with (fn [h item next-phi done?]
                       (habitual/learn h (:phi item) (:action item) (:reward item)
                                       next-phi done?
@@ -760,8 +759,6 @@
                 habit)
         next-phi (get-in ctx [:env-result :next-phi])]
     (cond
-      (not (integer? action))
-      {:habitual (assoc habit :traces {}) :habitual-pending nil}
       (:terminal? ctx)
       {:habitual (update-with habit current [] true) :habitual-pending nil}
       next-phi
@@ -773,14 +770,7 @@
       :else
       {:habitual habit :habitual-pending current})))
 
-(defn- joint-action-number
-  "Where an action vector stands among all joint actions, counted as
-  `sm/decode-joint-action` does."
-  [action-space actions]
-  (reduce (fn [n [group a]] (+ (* n (long (:actions group))) (long a)))
-          0 (map vector (:groups action-space) actions)))
-
-(defn- standard-learn [action-space config ctx]
+(defn- standard-learn [config ctx]
   (let [hab0 (:habitual ctx)
         action (:action ctx)
         [aux-state learning-reward]
@@ -798,11 +788,7 @@
                     (merge aux-state
                            (auxiliary/observe-outcome
                             (select-keys ctx [:arbiter :skill])
-                            {:action (if (integer? action)
-                                       action
-                                       (joint-action-number
-                                        action-space (:action-vector ctx)))
-                             :reward learning-reward
+                            {:action action :reward learning-reward
                              :cues (vec (or (:phi ctx) []))
                              :terminal? (boolean (:terminal? ctx))}))
                     aux-state)
@@ -874,7 +860,7 @@
       (active? :learn)
       (assoc :learn (fn [ctx]
                       (if (learn? ctx)
-                        (standard-learn action-space config ctx)
+                        (standard-learn config ctx)
                         ;; sampling state still advances; nothing is learned
                         (merge (select-keys ctx [:arbiter :skill])
                                {:habitual (:habitual ctx)}))))
@@ -2002,6 +1988,13 @@
   (reduce (fn [r k] (if (contains? r k) (update r k arrays/clone-value) r))
           runtime [:spatial-pooler :scope :regions]))
 
+(defn- joint-action-number
+  "Where an action vector stands among all joint actions, counted as
+  `sm/decode-joint-action` does."
+  [action-space actions]
+  (reduce (fn [n [group a]] (+ (* n (long (:actions group))) (long a)))
+          0 (map vector (:groups action-space) actions)))
+
 (defn- step* [runtime]
   (sm/validate-observation (:observation runtime))
   (maybe-validate-state! runtime)
@@ -2212,9 +2205,7 @@
         action-vector (sm/action-vector aspace raw-actions)
         action-sdr (sm/encode-action-sdr aspace action-vector)
         action-id (if (integer? action) (long action)
-                      (let [gs (:groups aspace)]
-                        (if (= 1 (count gs)) (long (first action-vector))
-                            action)))
+                      (joint-action-number aspace action-vector))
         habitual-pre-learn (or (:habitual-state dec-res)
                                (:habitual runtime))
         decision' (merge (:decision runtime)
