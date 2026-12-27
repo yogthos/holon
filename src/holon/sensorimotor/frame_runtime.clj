@@ -143,12 +143,12 @@
   "Takes the signal that the policy draws by how good each is by the plan."
   [{:keys [signals preferences plan policy]} {:keys [columns agreed needs random] :as state}]
   (let [belief (vec (for [[column belief] (in-order agreed) h belief] (called (partial vector column) h)))
-        {:keys [scores uncertainty focus] :as planned}
+        {:keys [scores focus] :as planned}
         (plan/rollout (update-vals columns (comp frames/in-thought :map)) belief signals
                       (assoc plan :step foretold :links links-from :preferences (if (fn? preferences) (preferences needs) preferences)))
         by-number (into {} (keep-indexed (fn [n signal] (when-let [score (scores signal)] [n score]))) signals)
         {:keys [action rng-state] likely :scores}
-        (policy/policy-posterior {:efe {:scores by-number :uncertainty uncertainty} :combine (assoc policy :rng-state random)})]
+        (policy/policy-posterior {:efe {:scores by-number} :combine (assoc policy :rng-state random)})]
     (assoc state :random (or rng-state random)
            :decision (assoc (select-keys planned [:chosen :efes :left-out :stopped])
                             :signal (signals action) :likely (update-keys likely signals) :way focus))))

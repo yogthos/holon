@@ -223,7 +223,7 @@ without using it. To cut that is for Phase 6 as well.
 | What | Where | As |
 |---|---|---|
 | votes (Phase 4) | `:vote` | only that function. A column with a channel of its own is told what the signal is there, or none if it does not move |
-| recall (Phase 5) | between `vote` and `decide` (*hydrate*) | `hydrate-belief` around what is agreed, `hydrate-generative` around the `generative-step` of each column. Both only read |
+| recall (Phase 5) | between `vote` and `decide` (*hydrate*) | `hydrate-belief` around what is agreed, `hydrate-generative` around the `generative-step` of each column. Both only read. The names in what is `:recalled` have to say whose they are, as all others do |
 | habit, skills (Phase 5) | in `decide` | proposals to `policy-posterior`, by number. Distilled in `record` |
 | goals out of view (Phase 3) | in `decide` and `act` | `:kept` and `:focus` of `rollout`, and `:goals` for the sequence memories |
 | episodes, going through all again (Phase 5) | in `record` | what `observe-local` told, with the moment it got. The sequence memories go through it once an episode has ended |
@@ -340,7 +340,9 @@ Beside them the runtime has tests of its own:
    the signals are.
 3. To step a state twice is an error, and two agents from one snapshot go on the same.
 4. No column is stepped by a decision or by a vote.
-5. With one column `rollout` comes to the scores of its own belief.
+5. With one column `rollout` comes to the scores of its own belief, and with two that believe the
+   same to those as well.
+6. What comes of a signal is told by the column whose place it is, and by all where nothing is known.
 
 | | Case | Rows | To ask it of places |
 |---|---|---|---|
