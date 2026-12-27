@@ -2699,6 +2699,19 @@
                                         named? (assoc :next-state-id (room-name (:micro next-env)))))
                          ends? (assoc ending true :reward 1.0))))))))
 
+(deftest what-is-recalled-of-a-room-is-scored-alike-whatever-it-is-called
+  (let [scores (fn [names]
+                 (->> (rooms-opts {:room-name names :named? true :store (episodic/memory-episodic-store)})
+                      rt/make-runtime
+                      (iterate rt/step)
+                      (take 21)
+                      (keep #(get-in % [:working-context :prequential-scores]))
+                      vec))
+        expected (scores [:d :c :b :a])]
+    (is (< 10 (count expected)))
+    (doseq [numbers [[3 2 1 0] [13 12 11 10]]]
+      (is (= expected (scores numbers)) (str "called " numbers)))))
+
 (defn- walk-rooms
   "Runs `steps` steps and tells of each in which room it began, what was sensed
   there and what was recalled there: the episodes and the tables made of them.

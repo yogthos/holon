@@ -1810,9 +1810,9 @@
   (let [working (:working-context ctx)
         external-state (hierarchy-runtime/observation-state-id ctx)
         registry (get-in ctx [:grounding :registry])
-        state-index (if (integer? external-state)
-                      external-state
-                      (when registry (grounding/state-index registry external-state)))
+        state-index (if registry
+                      (grounding/state-index registry external-state)
+                      (when (integer? external-state) external-state))
         model (get-in ctx [:beliefs :action-model])
         factored? (and model (belief/factored-action-model? model))
         modality (when factored?
