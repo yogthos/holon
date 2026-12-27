@@ -926,6 +926,30 @@
           (is (< (in-steps n) (efes chosen) (in-steps (inc n))) efes)
           (is (= [n (if (= 4 n) 0 1)] [(count path) (count (filter #{given} path))]) path))))))
 
+(defn- by-the-book
+  "`plan/sweep` as it is defined."
+  [{:keys [nodes signals counts from cost p to lost known seen]} sweeps enough values left]
+  (let [follows (fn [j share to there] (* (aget counts j) (reduce + 0.0 (for [way (range (aget from j) (aget from (inc j)))] (* (aget share way) (nth there (aget to way)))))))
+        of-each (fn [best comes-to] (mapv (fn [i] (reduce best (map comes-to (range (* i signals) (* (inc i) signals))))) (range nodes)))
+        off (fn [was is] (reduce max (map #(abs (- %1 %2)) was is)))]
+    (loop [n 0 values' (vec values) left' (vec left) changed ##Inf]
+      (if (or (<= changed enough) (= n sweeps))
+        (do (dotimes [i nodes] (aset values i (nth values' i)) (aset left i (nth left' i))) n)
+        (let [a (of-each min #(+ (aget cost %) (follows % p to values')))
+              b (assoc (of-each max #(+ (aget lost %) (follows % known seen left'))) 1 1.0)]
+          (recur (inc n) a b (max (off values' a) (off left' b))))))))
+
+(deftest the-table-is-swept-as-it-is-defined
+  (let [learned (for [[name {:keys [state signals step] :as one}] (merge @known-worlds @changed-in-thought)]
+                  [name #(plan/rollout state (believed one) signals (merge wanted {:step step} %))])
+        by-chance (for [{:keys [name world begin signals opts]} @cases] [name #(rollout world begin signals (merge opts %))])]
+    (doseq [[name asked] (concat learned by-chance) steps [nil 4]]
+      (testing [name (or steps "for ever")]
+        (let [times (atom 0) told (fn [] (select-keys (asked {:budget {:nodes 24 :steps steps}}) [:chosen :efes :left-out :horizon]))
+              defined (with-redefs [plan/sweep (fn [& given] (swap! times inc) (apply by-the-book given))] (told))]
+          (is (= defined (told)))
+          (is (= 1 @times)))))))
+
 (deftest what-may-have-changed-out-of-sight-is-weighed-once-for-a-plan
   ;; That takes long and is the same for all that a plan asks. Who gives a step sees to it, as only that tells what it asks for
   (doseq [[name {:keys [given signals] :as one}] @opened-elsewhere :when (not= "at a third place" (second name))]

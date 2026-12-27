@@ -38,7 +38,8 @@
             [holon.agent.preference :as preference]
             [holon.columns.frames :as frames]
             [holon.free-energy :as fe]
-            [holon.numeric :as numeric]))
+            [holon.numeric :as numeric]
+            [jolt.native :refer [defnative native]]))
 
 (set! *unchecked-math* true)
 
@@ -135,14 +136,22 @@
   "Whether the agent knows where it is in most cases, if it takes the likeliest of
   each of `groups`, what may have come of a step by what is sensed."
   [groups certain]
-  (<= (sum (for [group groups [p] (rest group)] p)) (- 1.0 (double certain))))
+  (<= (sum (mapcat #(map first (next %)) groups)) (- 1.0 (double certain))))
+
+(defn- as-told
+  "Where `groups` lead for who always knows what came of it, [[p to cut?] ..].
+  `cut?` is what is more than one can know."
+  [groups told?]
+  (vec (for [group groups [i [p to]] (map-indexed vector group)]
+         [p to (if told? (pos? (long i)) (some? (next group)))])))
 
 (defn- answered
   "What comes of a signal: `:ends` are [from to p arrival], from and to which
-  situation. Those that are sensed as the same are one of the `:groups`."
+  situation. The `:ways` that it leads go by what is sensed then, and are `:told?` if
+  that is enough to know which it was."
   [{:keys [sensed certain tw]} ends novelty]
-  (let [groups (mapv grouped (vals (group-by (fn [[_ to]] (nth @sensed to)) ends)))]
-    {:ends ends :groups groups :told? (all-told? groups certain) :transition-novelty novelty
+  (let [groups (mapv grouped (vals (group-by (fn [[_ to]] (nth @sensed to)) ends))) told? (all-told? groups certain)]
+    {:ends ends :ways (as-told groups told?) :told? told? :transition-novelty novelty
      :cost (- (sum (map (fn [[_ _ p {:keys [cost]}]] (* (double p) (double cost))) ends)) (* (double tw) (double novelty)))}))
 
 (defn- answer
@@ -169,13 +178,6 @@
 (defn- row [{:keys [signals] :as plan} n]
   (let [answers (mapv #(answer plan n %) signals)]
     (if (some some? answers) answers (mapv #(led-nowhere plan n % nowhere) (range (count signals))))))
-
-(defn- as-told
-  "Where an answer leads for who always knows what came of it, [[p to cut?] ..].
-  `cut?` is what is more than one can know."
-  [{:keys [groups told?]}]
-  (for [group groups [i [p to]] (map-indexed vector group)]
-    [p to (if told? (pos? (long i)) (some? (next group)))]))
 
 (defn- grown
   "Opens what can be reached from `begin`, {node weight}, as far as `nodes` and
@@ -211,7 +213,7 @@
   "The rows from which the agent may come not to know its situation."
   [rows]
   (let [from (reduce (fn [m [to n]] (update m to (fnil conj #{}) n)) {}
-                     (for [[n answers] rows a answers :when a [_ to cut?] (as-told a) :when (not cut?)] [to n]))]
+                     (for [[n answers] rows {:keys [ways]} answers [_ to cut?] ways :when (not cut?)] [to n]))]
     (loop [front (set (for [[n answers] rows :when (some #(and % (not (:told? %))) answers)] n)) found #{}]
       (if (empty? front)
         found
@@ -294,11 +296,12 @@
   (sum (map (fn [[p _ _ known]] (- (double p) (double known))) ways)))
 
 (defn- laid-out
-  "All rows and beliefs as arrays. `:ahead` has what every signal costs there, where
-  it leads and how likely. What was not opened is `unseen`, and a belief is what it
-  consists of. `:missed` has how much of that was not looked at, as those that are cut
-  lead to `unseen` there. Where an answer itself leads to `unseen` it is not even known
-  what arriving costs, so that is missed at once."
+  "All rows and beliefs as arrays: what every signal costs there, `:cost`, how likely it
+  leads where, `:p` and `:to`, and `:from` where on these tell of it. What was not opened
+  is `unseen`, and a belief is what it consists of. What was not looked at goes by the
+  same ways: how much of a signal is `:lost` at once, and how much of each way is `:known`
+  and to where, `:seen`, as those that are cut lead to `unseen` there. Where an answer
+  itself leads to `unseen` it is not even known what arriving costs, so that is lost at once."
   [{:keys [signals prices discounts rows beliefs]}]
   (let [nodes (vec (concat [nowhere unseen] (sort (remove #{nowhere} (keys rows))) (keys beliefs)))
         at (zipmap nodes (range))
@@ -307,18 +310,15 @@
                       (not (vector? to)) (let [i (get at to unseen)] [[p i (if cut? unseen i) p]])
                       (at to) [[p (at to) (at to) p]]
                       :else (mapcat (fn [[n q]] (lands [(* (double p) (double q)) n true])) to)))
-        ways (vec (for [node nodes [k price] (map-indexed vector prices)]
-                    (if (vector? node)
-                      (when-let [{:keys [cost ways]} (nth (beliefs node) k)] [(+ (double price) (double cost)) (mapcat lands ways)])
-                      (when-let [a (nth (rows (if (= unseen node) nowhere node)) k)] [(+ (double price) (double (:cost a))) (mapcat lands (as-told a))]))))
-        ends (mapcat second ways)]
+        answers (vec (for [node nodes [k price] (map-indexed vector prices)
+                           :let [{:keys [cost ways]} (nth (cond (vector? node) (beliefs node) (= unseen node) (rows nowhere) :else (rows node)) k)]]
+                       {:cost (if cost (+ (double price) (double cost)) Double/POSITIVE_INFINITY) :ways (vec (mapcat lands ways))}))
+        ways (mapcat :ways answers)]
     {:lands lands :nodes (count nodes) :signals (count signals)
-     :from (long-array (reductions + 0 (map (comp count second) ways)))
      :counts (double-array (for [_ nodes discount discounts] discount))
-     :ahead {:at-once (double-array (map #(if % (first %) Double/POSITIVE_INFINITY) ways))
-             :p (double-array (map first ends)) :to (long-array (map second ends))}
-     :missed {:at-once (double-array (map (comp lost second) ways)) :most? true
-              :p (double-array (map peek ends)) :to (long-array (map #(nth % 2) ends))}}))
+     :from (long-array (reductions + 0 (map (comp count :ways) answers)))
+     :cost (double-array (map :cost answers)) :p (double-array (map first ways)) :to (long-array (map second ways))
+     :lost (double-array (map (comp lost :ways) answers)) :known (double-array (map peek ways)) :seen (long-array (map #(nth % 2) ways))}))
 
 (defn- in-the-end
   "What it comes to to stay for ever where nothing is known, if it comes to anything."
@@ -327,42 +327,63 @@
     (double (reduce min (map (fn [a price d] (/ (+ (double (:cost a)) (double price)) (- 1.0 (double d)))) (rows nowhere) prices discounts)))
     0.0))
 
-(defn- most-changed ^double [^doubles was ^doubles is]
-  (let [n (alength is)]
-    (loop [i 0 most 0.0]
-      (if (< i n) (recur (inc i) (Math/max most (Math/abs (- (aget is i) (aget was i))))) most))))
+(defnative ^:private follows
+  "What is `there` where the ways from `way` on up to `end` lead, by how much of each."
+  [way end p to there]
+  (loop [way way sum 0.0]
+    (if (< way end) (recur (inc way) (+ sum (* (aget p way) (aget there (aget to way))))) sum)))
 
-(defn- one-sweep
-  "What there is at each node by what there is where its ways lead, `there`: the least
-  that one of its signals comes to, or the `:most?`. That is what it does `:at-once`,
-  and what follows by how much that counts."
-  ^doubles [{:keys [nodes signals ^longs from ^doubles counts]} {:keys [^doubles at-once ^doubles p ^longs to most?]} ^doubles there]
-  (let [signals (long signals) found (double-array nodes (if most? 0.0 Double/POSITIVE_INFINITY))]
-    (dotimes [j (alength at-once)]
-      (let [i (quot j signals) best (aget found i) end (aget from (inc j))
-            follows (loop [way (aget from j) sum 0.0]
-                      (if (< way end) (recur (inc way) (+ sum (* (aget p way) (aget there (aget to way))))) sum))
-            comes-to (+ (aget at-once j) (* (aget counts j) (double follows)))]
-        (aset found i (if most? (Math/max best comes-to) (Math/min best comes-to)))))
-    found))
+(defnative ^:private put
+  "Puts `is` in the place of `was`, and tells how much of a difference that makes to any
+  of them at the most."
+  [was is]
+  (loop [i 0 most 0.0]
+    (if (< i (alength was))
+      (let [x (aget is i) off (- x (aget was i)) off (if (< off 0.0) (- off) off)]
+        (aset was i x)
+        (recur (inc i) (if (> off most) off most)))
+      most)))
+
+(defn- sweep
+  "Works out `values`, what there is at each node by what there is where its ways lead:
+  the least that one of its signals comes to, which is what it costs, and what follows by
+  how much that counts. So it does with `left`, how much of that was not looked at, the
+  most of any signal. That is done until neither changes by more than `enough`, but no
+  more than `sweeps` times. Both are changed in place. Tells how often it was done."
+  ^long [{:keys [nodes signals ^doubles counts ^longs from ^doubles cost ^doubles p ^longs to ^doubles lost ^doubles known ^longs seen]}
+         sweeps enough ^doubles values ^doubles left]
+  (let [nodes (long nodes) signals (long signals) unseen (long unseen) sweeps (long sweeps) enough (double enough)]
+    (native [^long nodes ^long signals ^long unseen ^long sweeps ^double enough ^doubles counts ^longs from
+             ^doubles cost ^doubles p ^longs to ^doubles lost ^doubles known ^longs seen ^doubles values ^doubles left]
+      (let [values' (double-array nodes) left' (double-array nodes)]
+        (loop [h 0 changed 1.0e300]
+          (if (or (<= changed enough) (== h sweeps))
+            h
+            (do (dotimes [i nodes]
+                  (loop [k 0 least 1.0e300 most 0.0]
+                    (if (< k signals)
+                      (let [j (+ (* i signals) k) way (aget from j) end (aget from (inc j))
+                            comes-to (+ (aget cost j) (* (aget counts j) (follows way end p to values)))
+                            missed (+ (aget lost j) (* (aget counts j) (follows way end known seen left)))]
+                        (recur (inc k) (if (< comes-to least) comes-to least) (if (> missed most) missed most)))
+                      (do (aset values' i least) (aset left' i most)))))
+                (aset left' unseen 1.0)
+                (let [a (put values values') b (put left left')]
+                  (recur (inc h) (if (> a b) a b))))))))))
 
 (defn- swept
   "What is still to come at each node, once the first step is done, and how much of
   it was not looked at, whatever is done. Both discounted. If it is asked for ever it
   goes on until all sweeps to come would change less than the `:tolerance`. If it does
   not come to that, what comes after the last sweep was not looked at."
-  [{:keys [nodes ahead missed] :as laid} {:keys [budget discounts] :as plan}]
+  [{:keys [nodes] :as laid} {:keys [budget discounts] :as plan}]
   (let [steps (some-> (:steps budget) long dec)
         sweeps (long (or steps (:sweeps defaults)))
         slowest (double (reduce max discounts))
-        enough (if steps 0.0 (* (double (:tolerance defaults)) (- 1.0 slowest)))]
-    (loop [h 0 changed Double/POSITIVE_INFINITY values (double-array nodes (if steps 0.0 (in-the-end plan))) left (double-array nodes)]
-      (cond (<= changed enough) {:values values :left left :sweeps h}
-            (= h sweeps) (let [after (if steps 0.0 (Math/pow slowest h))]
-                           {:values values :left (double-array (map #(min 1.0 (+ after (double %))) left)) :sweeps h})
-            :else (let [values' (one-sweep laid ahead values) left' (one-sweep laid missed left)]
-                    (aset left' (long unseen) 1.0)
-                    (recur (inc h) (Math/max (most-changed values values') (most-changed left left')) values' left'))))))
+        values (double-array nodes (if steps 0.0 (in-the-end plan))) left (double-array nodes)
+        done (sweep laid sweeps (if steps 0.0 (* (double (:tolerance defaults)) (- 1.0 slowest))) values left)
+        after (if (or steps (< done sweeps)) 0.0 (Math/pow slowest sweeps))]
+    {:values values :left (double-array (map #(min 1.0 (+ after (double %))) left)) :sweeps done}))
 
 ;; ---- scoring ----
 
@@ -503,7 +524,7 @@
   "Adds the `:rows` of the situations that may be met, as far as the budget goes, and
   whether from one on all is told, `:settled?`."
   [{:keys [budget opts] :as plan} belief]
-  (let [places (fn [answer] (remove (comp #{nowhere unseen} second) (as-told answer)))
+  (let [places (fn [{:keys [ways]}] (remove (comp #{nowhere unseen} second) ways))
         plan (assoc plan :rows {nowhere (row plan nowhere)})
         rows (merge (:rows plan) (grown (dissoc (into {} belief) nowhere unseen) #(row plan %) #(onward plan places %) budget))]
     (assoc plan :rows rows
