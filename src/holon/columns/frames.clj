@@ -447,10 +447,11 @@
   "The state for as long as nothing is learned. What is filed of a place is asked
   once, and so is what may stand at places that tell the same, in which frames
   the agent has been, `:been`: it may be led there again, and when it was where
-  for the first time, `:first-at`."
-  [{:keys [before memory known] :as state}]
+  for the first time, `:first-at`. What rows cost may be known from the steps before, `:priced`, if
+  all is gone through again (`lived`)."
+  [{:keys [before memory known priced] :as state}]
   (if known state
-      (assoc (remembering state) :been (into [] (comp (filter (comp :met :size val)) (map key)) (:frames memory)) :known (memoize #(known-at state %)) :together (memoize #(place/together state (known-at state %))) :first-at (first-moments state)
+      (assoc (remembering state) :priced (or priced (volatile! {})) :been (into [] (comp (filter (comp :met :size val)) (map key)) (:frames memory)) :known (memoize #(known-at state %)) :together (memoize #(place/together state (known-at state %))) :first-at (first-moments state)
              :nats (memoize (fn [names usual rows] (standing-cost (assoc state :usual usual :rules {:names names}) (:memory before) nil rows)))))) ; of the rules only which signals they name counts there
 
 (defn- led-to
@@ -1071,8 +1072,8 @@
   (let [memory (merge (none) (odds (:memory state))) usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
         now (reduce (fn [state [signal sensed seen]]
                       (let [now (logged state signal sensed seen)] (if (and most (nil? signal) (< (double most) (double (:cost (:before now))))) (reduced (update now :log pop)) now)))
-                    (merge nothing (select-keys state [:senses :looks :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone]) {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0}}) log)]
-    (if (< (count (:log now)) (count log)) now (doubted now))))
+                    (merge nothing (select-keys state [:senses :looks :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone]) {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0} :priced (volatile! {})}) log)]
+    (dissoc (if (< (count (:log now)) (count log)) now (doubted now)) :priced)))
 
 (defn- to-say "What it takes to say some rules, if the signals are those that came." ^double [{:keys [log]} rulesets] (double (proposals/price (map topology/says rulesets) (count (distinct (keep first log))))))
 

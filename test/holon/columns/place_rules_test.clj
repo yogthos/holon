@@ -106,6 +106,20 @@
       (is (close? 1.0 (reduce + (map first ways))) (pr-str had))
       (is (every? (fn [[_ _ outs]] (every? (fn [[out n]] (<= n (get outs out 0))) (known had))) ways) "each counts at least what came of that"))))
 
+(deftest what-was-asked-before-is-not-worked-out-again
+  ;; as long as the state has what was `:priced`. That is asked with all that it depends on: what came before and since, what is
+  ;; likely if nothing is known, how often it matters, and how sure one may be of what came
+  (let [cases [[one nil (by [:hand] {[0] {:p 1} [1] {:q 2}})] [one (by [:hand] {[0] {:p 1} [1] {:q 2}}) (by [:hand] {[2] {:q 1}})] [one (by [:hand] {[0] {:p 1}}) (by [:hand] {[1] {:q 2} [2] {:q 1}})]
+               [two (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3}}) (by [:hand :mode] {[0 1] {:q 1} [1 1] {:r 1}})] [three nil (by [:hand :mode :mood] {[0 1 1] {:q 1} [1 0 1] {:r 1} [1 1 0] {:p 4}})]]
+        run-cost place/run-cost worked-out (atom 0)]
+    (doseq [[state :as all] (vals (group-by first cases)) :let [kept (assoc (first state) :priced (volatile! {})) questions (for [[_ known came] all level [level (assoc level :guarded 0.3) (assoc level :doubts [0.4 0.3 0.2 0.1])] base [base {:p 0.2 :q 0.7 :r 0.1}]] [level known came base])
+                                                                 ask (fn [state] (mapv (fn [[level known came base]] (place/guarded-cost state level known came base)) questions)) plain (ask (first state))]]
+      (is (= (count questions) (count (distinct plain))) "each is another question")
+      (is (= plain (ask kept)) "to the last digit")
+      (with-redefs [place/run-cost (fn [& asked] (swap! worked-out inc) (apply run-cost asked))]
+        (is (= plain (ask kept)))
+        (is (= 0 @worked-out))))))
+
 (deftest how-often-it-matters-is-learned
   (let [state (assoc one :usual {} :looks {:looks {0 nil 1 nil}} :rules {:names #{}}) rows (fn [outs] (into {} (for [look (range 20) hand [0 1]] [[look :a {:hand hand}] {(outs hand) 3}]))) told #(:guarded (place/guarding state level [[{:names #{}} (constantly 0.5) (rows %)]]))]
     (is (< (told {0 0 1 0}) 0.05 0.25 (told {0 0 1 1})))))

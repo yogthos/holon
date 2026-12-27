@@ -235,20 +235,30 @@
 
 (defn- in-one [by-had hads] (reduce (fn [sum had] (merge-with + sum (get by-had had))) {} hads))
 
-(defn- in-part "How surprising it is that `known` came of a signal and then `outs`, both {had outs}, by what the agent `hads`, if that makes no difference." [level known outs base]
-  (fn [hads] (let [before (in-one known hads)] (+ (run-cost level nil before base) (run-cost level before (in-one outs hads) base)))))
+(defn- once-each
+  "What a function gives for some of what the agent `hads`, worked out once for each. There are many
+  ways to tell them apart, and most come to the same parts."
+  [hads f]
+  (let [number (into {} (map-indexed (fn [i had] [had i])) hads) found (volatile! {})]
+    (fn [part] (let [those (mapv number part)] (or (get @found those) (let [nats (f part)] (vswap! found assoc those nats) nats))))))
+
+(defn- in-part "How surprising it is that `known` came of a signal and then `outs`, both {had outs}, by what the agent `hads`, if that makes no difference." [level known outs base hads]
+  (let [base (memoize base)] (once-each hads (fn [hads] (let [before (in-one known hads)] (+ (run-cost level nil before base) (run-cost level before (in-one outs hads) base)))))))
 
 (defn- all-cost "The same in whichever way it depends on what the agent `hads`." ^double [state level known outs base hads]
-  (depending state level (in-part level known outs base) (asked-by state hads) together-at-most hads))
+  (depending state level (in-part level known outs base hads) (asked-by state hads) together-at-most hads))
 
 (defn guarded-cost
   "How surprising the outcomes of rows that go together are after `known`, both {had outs}.
   What the agent had may make a difference, and how likely that is by now is told by what is
-  known. If it always had the same there is nothing to ask, and it is the `run-cost`."
-  ^double [state level known outs base]
+  known. If it always had the same there is nothing to ask, and it is the `run-cost`. Else that
+  is much to ask, and most is asked again and again, so the state may have what was asked: `:priced`."
+  ^double [{:keys [priced] :as state} {:keys [guarded doubts] :as level} known outs base]
   (let [hads (distinct (concat (keys known) (keys outs)))]
     (if (nil? (next hads)) (run-cost level (get known (first hads)) (get outs (first hads)) base)
-        (- (all-cost state level known outs base hads) (all-cost state level known nil base hads)))))
+        (let [open (into {} (map (juxt identity base)) (into #{} (mapcat keys) (concat (vals known) (vals outs)))) asked [known outs open guarded doubts]]
+          (or (when priced (get @priced asked))
+              (let [nats (- (all-cost state level known outs open hads) (all-cost state level known nil open hads))] (when priced (vswap! priced assoc asked nats)) nats))))))
 
 (defn guarding
   "The memory with how often it makes a difference what the agent shows, by the rows of
@@ -265,13 +275,13 @@
   guard is {sense #{look ..}}: each of these senses had one of these looks. Of those that hold
   for what the agent had one is right. Of what it never had when the signal came no guard tells."
   [state level known outs base]
-  (letfn [(apart [by left hads]
+  (letfn [(apart [cost by left hads]
             (if (alike? by left hads) [[1.0 {} hads]]
-                (let [ways (each-way state level (in-part level known outs base) by left hads)]
-                  (for [[odds [_ sense parts]] (map vector (fe/belief (map (comp - first) ways)) ways) part parts [p guard within] (if sense (apart (disj by sense) (dec (long left)) part) [[1.0 {} part]])]
+                (let [ways (each-way state level cost by left hads)]
+                  (for [[odds [_ sense parts]] (map vector (fe/belief (map (comp - first) ways)) ways) part parts [p guard within] (if sense (apart cost (disj by sense) (dec (long left)) part) [[1.0 {} part]])]
                     [(* (double odds) (double p)) (if (= (count part) (count hads)) guard (assoc guard sense (into #{} (map #(get % sense)) part))) within]))))]
     ;; the same may be told apart in more than one order
-    (for [hads [(distinct (concat (keys known) (keys outs)))] [[guard hads] ways] (group-by (fn [[_ guard hads]] [guard (set hads)]) (apart (asked-by state hads) together-at-most hads))]
+    (for [hads [(distinct (concat (keys known) (keys outs)))] [[guard hads] ways] (group-by (fn [[_ guard hads]] [guard (set hads)]) (apart (in-part level known outs base hads) (asked-by state hads) together-at-most hads))]
       [(double (reduce + (map first ways))) guard (in-one known hads) (in-one outs hads)])))
 
 (defn- foretelling
