@@ -390,6 +390,16 @@
         m (when (and (sequential? ms) (< (long l) (count ms))) (nth ms l))]
     (when (and (sequential? m) (= (count m) (count ids))) (mapv double m))))
 
+(defn beliefs
+  "What was inferred last, as {level {id mass}}: of the states at level 0, of
+  the basins above."
+  [inf]
+  (into {}
+        (keep (fn [l]
+                (when-let [m (marginal-vector inf l)]
+                  [l (zipmap (nth (:level-ids inf) l) m)])))
+        (range (count (:level-ids inf)))))
+
 (defn prev-q-map [inf l]
   (let [ids (nth (:level-ids inf) l)
         n (count ids)

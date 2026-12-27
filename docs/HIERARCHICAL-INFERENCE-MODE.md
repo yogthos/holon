@@ -285,7 +285,9 @@ pressure/saturation flags and latency stayed within the 25 ms budget.
   by responsibility so unvisited rows persist; free-energy spawn residuals are
   calibrated as excess over a running baseline; control diffusion uses sparse
   empirical transition rows; hierarchy option planning receives inferred `q_l`
-  and skips legacy parent top-down state-prior merging when present.
+  by basin ID, together with the top-down prior of the parent. If the partition
+  has changed since the inference, each microstate takes its part of the mass
+  along to the basin it is in now.
 - **Boundaries:** runtime forwards `:factored?`/`:modality-weights` when
   building a default outcome schema; hierarchy and semimarkov explicitly reject
   factored schemas that only support flat outcome indices; lattice store format

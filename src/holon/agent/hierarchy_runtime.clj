@@ -169,16 +169,13 @@
     (let [f (get-in ctx [:inference :last-metrics :tree-free-energy])]
       (when (number? f) f))))
 
-(defn- inferred-beliefs
-  "The belief at each level the inference knows. The hierarchy may have found
-  another since."
-  [ctx]
-  (when-let [inf (:inference ctx)]
-    (into {}
-          (keep (fn [l]
-                  (when-let [m (hmodel/marginal-vector inf l)]
-                    [l m])))
-          (range 1 (count (:level-ids inf))))))
+(defn- inferred
+  "What the agent believes at each level the inference knows, and the partitions
+  whose basins that is about. The hierarchy may have found others since."
+  [{inf :inference}]
+  (when inf
+    {:inferred-beliefs (hmodel/beliefs inf)
+     :inferred-partitions (:partitions inf)}))
 
 (defn- step-preference-providers [state ctx]
   (let [cfg (:config ctx)
@@ -223,9 +220,8 @@
 
 (defn step-coordinator [state ctx]
   (let [fe (inference-free-energy ctx)
-        ibs (inferred-beliefs ctx)
         sd (merge (step-base-data state ctx)
-                  (when (seq ibs) {:inferred-beliefs ibs})
+                  (inferred ctx)
                   (step-signals ctx)
                   (when (some? fe) {:tree-free-energy fe}))]
     (h/step state sd)))

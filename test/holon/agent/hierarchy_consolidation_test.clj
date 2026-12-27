@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchical-inference :as hinf]
             [holon.agent.hierarchy :as h]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.hierarchy-consolidation :as cons]
@@ -10,11 +11,13 @@
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-option-planning :as option-planning]
             [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.hierarchy-sync :as hsync]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.region.belief :as belief]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1.0e-8))
 
@@ -850,6 +853,115 @@
     (is (= 1.5 (get-in m2 [:failure-counts [SA reach]])))
     (is (approx= 2.25 (get-in m2 [:damage-totals [SA reach]])))
     (is (h/validate-coordinator c3))))
+
+;; What was inferred is about the basins there were. The same step may show the
+;; hierarchy that its states belong together in another way.
+
+(defn- six-states []
+  (reduce (fn [r id] (first (grounding/ensure-state r id)))
+          (grounding/make-state-registry {:max-active 8})
+          [:a :b :c :d :e :f]))
+
+(defn- six-state-model []
+  (belief/make-action-model
+   {:actions 2 :states 6 :outcomes 2 :prior 1.0 :forget 1.0}))
+
+(defn- divided
+  "A hierarchy with these partitions, the basins of each being the states of the
+  next, and the agent in :a."
+  [& partitions]
+  (reduce (fn [[coord at] partition]
+            [(h/attach-partition coord partition {:current-micro at})
+             (get-in partition [:micro->basin at])])
+          [(h/make-coordinator {:config (sync-cfg) :actions 2
+                                :outcome-schema (outcome-schema)
+                                :registry (six-states)})
+           :a]
+          partitions))
+
+(defn- taken-for-belief
+  "What the planners of the levels take for the belief when the agent goes from
+  :a to :f, and level 1 turns out to be divided as `now` says. `beliefs` is what
+  was inferred with the hierarchy as it was, by level and ID."
+  [[coord] now beliefs & [grounding]]
+  (let [inference (hinf/make-state
+                   {:runtime-config {} :width 8 :hierarchy coord
+                    :registry (six-states) :action-model (six-state-model)})
+        marginals (mapv (fn [ids belief] (mapv #(get belief % 0.0) ids))
+                        (:level-ids inference) beliefs)]
+    (try
+      (let [after (hr/step-coordinator
+                   (assoc-in coord [:consolidation :partitioner :partition] now)
+                   {:prev-state-id :a :next-state-id :f
+                    :drive-features (zero-df) :grounding grounding
+                    :inference (assoc-in inference
+                                         [:learner :last-result :marginals]
+                                         marginals)})]
+        (vec (for [level (rest (:levels after))]
+               (zipmap (planner/basin-ids level)
+                       (map #(/ (Math/round (* 1.0e6 (double %))) 1.0e6)
+                            (get-in level [:cache :efe :state-belief]))))))
+      (catch Exception e [(ex-message e)]))))
+
+(def ^:private in-states {:a 0.1 :b 0.1 :c 0.1 :d 0.2 :e 0.3 :f 0.2})
+
+(deftest belief-in-a-basin-goes-where-its-states-went
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        after (fn [old now beliefs]
+                (first (taken-for-belief (divided (partition-from old {}))
+                                         (partition-from now {}) beliefs)))]
+    (testing "nothing changed"
+      (is (= {A 0.6 D 0.4}
+             (after {A [:a :b :c] D [:d :e :f]} {A [:a :b :c] D [:d :e :f]}
+                    [in-states {A 0.6 D 0.4}]))))
+    (testing "one was merged into another"
+      (is (= {A 0.8 E 0.2}
+             (after {A [:a :b] C [:c :d] E [:e :f]} {A [:a :b :c :d] E [:e :f]}
+                    [in-states {A 0.5 C 0.3 E 0.2}]))))
+    (testing "one was split: :c and :d hold 3 of the 8 parts that are in it"
+      (is (= {A 0.6 C 0.15 E 0.25}
+             (after {A [:a :b] C [:c :d :e :f]}
+                    {A [:a :b] C [:c :d] E [:e :f]}
+                    [in-states {A 0.6 C 0.4}]))))
+    (testing "as many as before, but :c changed sides and gave its name to the other"
+      (is (= {A 0.4 C 0.6}
+             (after {A [:a :b :c] D [:d :e :f]} {A [:a :b] C [:c :d :e :f]}
+                    [in-states {A 0.6 D 0.4}]))))
+    (testing "the same names as before, but :e changed sides, with 3 of 5 parts"
+      (is (= {A 0.2 C 0.8}
+             (after {A [:a :b :e] C [:c :d :f]} {A [:a :b] C [:c :d :e :f]}
+                    [in-states {A 0.5 C 0.5}]))))
+    (testing "one was split, and nothing is believed of any state in it"
+      (is (= {A 0.4 C 0.2 D 0.4}
+             (after {A [:a :b] C [:c :d :f]} {A [:a :b] C [:c] D [:d :f]}
+                    [{:a 0.5 :b 0.5} {A 0.4 C 0.6}]))))))
+
+(deftest belief-at-higher-levels-follows-the-states-too
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SC [:basin :super-c] SE [:basin :super-e]]
+    ;; :c joins :a and :b, which makes one basin of the two above them
+    (is (= [{A 0.6 D 0.2 E 0.2} {SA 0.7 SE 0.3}]
+           (taken-for-belief
+            (divided (partition-from {A [:a :b] C [:c :d] E [:e :f]} {})
+                     (partition-from {SA [A] SC [C] SE [E]} {}))
+            (partition-from {A [:a :b :c] D [:d] E [:e :f]} {})
+            [in-states {A 0.5 C 0.3 E 0.2} {SA 0.4 SC 0.3 SE 0.3}])))))
+
+(deftest belief-in-states-that-have-gone
+  (let [A [:basin :a] C [:basin :c] E [:basin :e] F [:basin :f]
+        now (partition-from {A [:a :b] F [:d :f]} {})
+        old (divided (partition-from {A [:a :b] C [:c] F [:d :f]} {}))
+        [_ folded] (grounding/merge-states (six-state-model) (six-states) :d :c)]
+    (is (= [{A 0.5 F 0.5}]
+           (taken-for-belief old now [in-states {A 0.5 C 0.3 F 0.2}]
+                             {:registry folded}))
+        "one that was folded into another is where that one is")
+    (is (= [{A 0.75 F 0.25}]
+           (taken-for-belief old now [in-states {A 0.6 C 0.2 F 0.2}]))
+        "of one without a place nothing is known, so the others are left")
+    (is (= [{A 0.0 F 1.0}]
+           (taken-for-belief old now [in-states {C 1.0}]))
+        "and with none left the agent plans from where it is")))
 
 (deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once
   (let [A [:basin :a] B [:basin :b] A2 [:basin :a2]

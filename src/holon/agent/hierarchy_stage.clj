@@ -9,6 +9,7 @@
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-portal :as portal]
+            [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.metastable :as metastable]))
 
@@ -129,12 +130,22 @@
     (when (and td (seq (:V td)))
       {:td td :idx (planner/basin-index-map level)})))
 
+(defn- level-belief
+  "What was inferred of the place at this level, over the basins that it has
+  now. Without :inferred-partitions it is about those already."
+  [coord level-index {:keys [inferred-beliefs inferred-partitions]}]
+  (if inferred-partitions
+    (let [registry (get-in coord [:levels 0 :registry])]
+      (transfer/transfer-belief
+       inferred-beliefs level-index
+       {:old-parts inferred-partitions
+        :new-parts (map :basin-map (:levels coord))
+        :live-id #(grounding/canonical-id registry %)}))
+    (get inferred-beliefs level-index)))
+
 (defn- merge-parent-opts [ctx coord level-index level]
-  (let [ctx' (cond
-               (contains? (:inferred-beliefs ctx) level-index)
-               (assoc ctx :inferred-belief (get (:inferred-beliefs ctx) level-index))
-               (contains? ctx :inferred-belief) ctx
-               :else ctx)]
+  (let [belief (level-belief coord level-index ctx)
+        ctx' (cond-> ctx (seq belief) (assoc :inferred-belief belief))]
     (or (when-let [p (parent-context coord level-index level)]
           (when-let [po (planner/project-for-level
                          (:td p)
