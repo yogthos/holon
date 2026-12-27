@@ -6,6 +6,7 @@
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
             [holon.columns.looks :as looks]
+            [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]))
 
@@ -167,13 +168,14 @@
       (let [[walk states] (walked name) state (peek states) [hook signal] takes moment (.indexOf (mapv (comp :at second) walk) hook) ref (frames/place-ref state moment) rules (frames/feature-rules state ref)
             look (fn [has] (:q (looks-of state (sensed world {:q :has} {:has has})))) given (fn [with] (set (keep-indexed (fn [i [[_ was] [by]]] (when (= [hook with signal] [(:at was) (:has was) by]) (inc i))) (partition 2 1 walk))))
             of (fn [from to] (filter #(= [signal [{:target :agent :before #{[:q (look from)]} :after #{[:q (look to)]}}]] [(:signal %) (:effects %)]) rules))]
-        (doseq [[from to] [has (reverse has)] :let [told (of from to)]]
-          (is (= [#{ref} nil] (sort-by nil? (map (comp :at :guard) told))) "by what came of it there, and by what stands there")
-          (is (every? #(< 0.5 (:weight %)) told))
-          (is (every? #(= #{(look from)} (get-in % [:guard :agent :q])) told) "for who has this")
-          (is (every? #(= (given from) (:provenance %)) told) "each time that it was done, and no other")
-          (is (every? #(= #{(peek ref)} (:place-ids %)) told)))
-        (is (every? #(= [:feature (first ref)] [(:kind %) (:frame-id %)]) rules))
+        (doseq [[from to] [has (reverse has)] :let [[told & more] (of from to) readings (frames/place-belief state) sure (:reading (first (sort-by (comp - :weight) readings)))]]
+          (is (empty? more) "it is told once")
+          (is (= #{ref} (get-in told [:guard :at])) "of the only place where it came")
+          (is (< 0.9 (:weight told)))
+          (is (= #{(look from)} (get-in told [:guard :agent :q])) "for who has this")
+          (is (= (into #{} (map :reading) readings) (set (keys (:readings told)))) "whatever else is not sure")
+          (is (= [(given from) #{ref}] ((juxt :provenance :place-refs) (get-in told [:readings sure]))) "each time that it was done, and no other"))
+        (is (every? #(= :feature (:kind %)) rules))
         (is (= (count rules) (count (set (map :rule-id rules)))) "each has a name of its own")
         (is (not-any? #(some #{signal} (concat (:left %) (:right %))) (mapcat topology/rules-of (vals (frames/rulesets state)))) "that it undoes itself is no way that leads back")))))
 
@@ -197,15 +199,15 @@
     (testing name
       (let [[walk states] (walked name) state (peek states) moment (fn [at] (.indexOf (mapv (comp :at second) walk) at)) look (fn [has] (:q (looks-of state (sensed world {:q :has} {:has has}))))
             tried (reduce (fn [m [[_ w] [signal to]]] (if (= (:at w) (:at to)) m (update m [(:at w) signal] (fnil conj #{}) (:has w)))) {} (partition 2 1 walk)) asked (sort-by str (remove #{(pop opens)} (keep (fn [[way had]] (when (= 2 (count had)) way)) tried)))
-            links (fn [[at signal]] (filter #(= signal (:signal %)) (frames/guarded-links state (moment at)))) weigh (fn [links] (reduce + 0.0 (map :weight links))) guarded? #(contains? (:guard %) :agent)]
+            links (fn [[at signal] with] (filter #(and (= signal (:signal %)) (true? (place/holds? (select-keys (:guard %) [:agent]) {:agent {:q (look with)}}))) (frames/guarded-links state (moment at)))) weigh (fn [links] (reduce + 0.0 (map :weight links))) guarded? #(contains? (:guard %) :agent)]
         (is (< 5 (count asked)) "many ways were gone with the one and with the other")
-        (doseq [way asked :let [links (links way)]]
-          (is (< 0.5 (weigh (remove guarded? links))) (str way " leads on whatever it has"))
-          (is (< (weigh (filter guarded? links)) 0.5) (pr-str way)))
-        (let [links (links (pop opens)) [open] (sort-by (comp - :weight) links)]
+        (doseq [way asked with has :let [links (links way with)]]
+          (is (< (weigh (filter guarded? links)) 0.3 0.6 (weigh (remove guarded? links))) (str way " leads on whatever it has")))
+        (let [[without with] (map #(links (pop opens) %) has) [open] (sort-by (comp - :weight) with)]
           (is (= #{(look (second has))} (get-in open [:guard :agent :q])) "this one only to who has that")
           (is (= (frames/place-ref state (moment (peek opens))) (:to open)))
-          (is (< (weigh (remove guarded? links)) (weigh (filter guarded? links)))))))))
+          (is (< (weigh (remove guarded? with)) 0.1 0.6 (weigh (filter guarded? with))))
+          (is (< (weigh without) 0.1)))))))
 
 ;; ------------------------------------------------------- one mechanic for both
 
