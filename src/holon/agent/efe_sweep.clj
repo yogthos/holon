@@ -436,7 +436,8 @@
         {:keys [iw]} (math/term-weights opts)
         recognition (recognition-table (:recognition opts) net)
         A (:A net)
-        base {:net net :tables tables :info-weight iw :recognition recognition
+        base {:net net :tables tables :recognition recognition
+              :info-weight (if (math/fallback-step? (:observations prep) opts) 0.0 iw)
               :belief (:belief who) :horizon horizon
               :look-ahead (setting opts :look-ahead #(and (integer? %) (<= 0 (long %))))
               :observation-mass (setting opts :observation-mass #(and (number? %) (< 0.0 (double %) 1.0000001)))

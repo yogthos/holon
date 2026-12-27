@@ -251,12 +251,15 @@
           (aset out i (Math/max 0.0 (+ (aget out i) (if (nth known? i) to-known to-unseen)))))))
     (vec out)))
 
-(defn- fallback-step? [observations opts]
+(defn fallback-step?
+  "Whether a step rests on too few observations to say what its outcome tells
+  about the state."
+  [observations opts]
   (or (true? (:fallback? opts))
       (< (long observations)
          (long (or (:min-observations opts) 1)))))
 
-(defn- latent-efe [pv info w _fallback?]
+(defn- latent-efe [pv info w]
   (- (* (double (:rw w)) (double (:pragmatic pv)))
      (* (double (:iw w)) (double info))))
 
@@ -350,7 +353,7 @@
   [{:keys [action b b-next pv info pn-raw observations opts] :as ctx}]
   (let [w (term-weights opts)
         fb? (fallback-step? observations opts)
-        latent (latent-efe pv info w fb?)
+        latent (latent-efe pv info w)
         pn (double pn-raw)
         tn (double (:tn-raw ctx 0.0))
         cd (step-cost-duration opts action)
@@ -360,11 +363,19 @@
     {:w w :fb? fb? :latent latent :pn pn :tn tn :cd cd :td td :ad ad
      :intrinsic intrinsic}))
 
+(defn- claiming-nothing
+  "`ctx` of a step whose rows rest on too little to say what its outcome tells
+  about the state. What is left to learn about them stays."
+  [ctx]
+  (cond-> (assoc ctx :info 0.0)
+    (:modality-terms ctx) (update :modality-terms update-vals #(assoc % :info-gain 0.0))))
+
 (defn assemble-step
   "Assemble a step result/terms map from precomputed predictive quantities."
-  [{:keys [action b b-next rows q-o pv info pn-raw observations opts]
-    :as ctx}]
-  (let [{:keys [w fb? latent pn tn cd td ad intrinsic]} (step-assembly ctx)
+  [{:keys [observations opts] :as ctx}]
+  (let [{:keys [action b b-next rows q-o pv info] :as ctx}
+        (cond-> ctx (fallback-step? observations opts) claiming-nothing)
+        {:keys [w fb? latent pn tn cd td ad intrinsic]} (step-assembly ctx)
         risk (:risk ctx)
         total (step-total {:latent latent :w w :cost-term (:term cd)
                            :pn pn :tn tn :intrinsic intrinsic :td td :risk risk

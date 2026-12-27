@@ -225,18 +225,26 @@
         (is (= :posterior-payoff (:method d2)))))))
 
 
-(deftest efe-fallback-retains-epistemic-terms
+(deftest efe-fallback-claims-no-information-gain-but-has-all-to-learn
   (let [m (assoc (b/make-action-model
                   {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
                  :outcome-counts [10.0 0.0 0.0 10.0]
                  :observations 0)
         step (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] {})]
     (is (:fallback? step))
-    (is (> (double (get-in step [:terms :info-gain])) 0.0))
-    (is (< (double (get-in step [:terms :efe]))
-           (double (get-in step [:terms :pragmatic-cost])))
-        "fallback EFE still rewards state information gain")
-    (is (> (double (get-in step [:terms :parameter-novelty])) 0.0))))
+    (is (zero? (get-in step [:terms :info-gain])))
+    (is (= (get-in step [:terms :pragmatic-cost]) (get-in step [:terms :efe]))
+        "rows that nothing was observed of tell nothing about the state")
+    (is (> (double (get-in step [:terms :parameter-novelty])) 0.0))
+    (is (pos? (get-in step [:terms :outcome-novelty]))))
+  (testing "nor does any of several modalities"
+    (let [m (assoc (b/make-action-model
+                    {:actions 1 :states 2 :prior 1.0 :modalities [{:id :look :K 2} {:id :smell :K 2}]})
+                   :modality-counts {:look [10.0 0.0 0.0 10.0] :smell [10.0 0.0 10.0 0.0]}
+                   :observations 0)
+          {:keys [terms]} (efe/step-efe m 0 [0.5 0.5] {:look [0.0 0.0] :smell [0.0 0.0]} {})]
+      (is (every? zero? (cons (:info-gain terms) (map :info-gain (vals (:modality-terms terms))))))
+      (is (every? pos? (map :parameter-novelty (vals (:modality-terms terms))))))))
 
 (deftest efe-dirichlet-parameter-novelty-and-beam-bounds
   (let [m0 (b/make-action-model {:actions 2 :states 1 :outcomes 2

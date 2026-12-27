@@ -148,6 +148,30 @@
         ;; the known limit: beyond the look-ahead every state counts as known
         (is (< (value false 0) (+ 0.1 (value true 0))))))))
 
+;; Two operations on the numbers from 0 to 5. What is told of a number is what it
+;; leaves when divided by two.
+(defn- halves-and-steps []
+  (let [goes (fn [a s] (if (zero? a) (mod (inc s) 6) (quot s 2)))]
+    (assoc (b/make-action-model {:actions 2 :states 6 :outcomes 2 :prior 0.001})
+           :observations 100
+           :transition-counts (vec (for [a (range 2) s (range 6) t (range 6)] (if (= t (goes a s)) 100.0 0.0)))
+           :outcome-counts (vec (for [_ (range 2) s (range 6) o (range 2)] (if (= o (mod s 2)) 100.0 0.0))))))
+
+(deftest what-is-not-known-well-enough-claims-to-tell-nothing
+  (doseq [[where world opts] [["rooms" #(which-room true) {:state-belief [0.5 0.5 0.0 0.0]
+                                                           :preferences [0.0 3.0 -6.0 0.0 0.0]}]
+                              ["numbers" halves-and-steps {:state-belief (vec (repeat 6 (/ 1.0 6)))
+                                                           :preferences [0.0 0.5]}]]
+          recognition [nil 0.9]
+          :let [m (world)
+                efes (fn [m more] (:efes (efe/rollout m (merge opts {:horizon 3 :recognition recognition} more))))
+                nothing-told (efes m {:info-gain-weight 0.0})]]
+    (is (not-every? true? (map close? (vals nothing-told) (vals (efes m {}))))
+        (str where ": there is something to tell"))
+    (is (every? true? (map close? (vals nothing-told) (vals (efes m {:fallback? true})))) where)
+    (is (every? true? (map close? (vals nothing-told) (vals (efes (assoc (world) :observations 9) {:min-observations 10}))))
+        (str where ": seen too few times"))))
+
 ;; The same, but there is no sign: another door leads to a place that looks
 ;; different depending on the room. Only the sensation tells, no outcome does.
 (deftest goes-where-it-can-tell-where-it-is
