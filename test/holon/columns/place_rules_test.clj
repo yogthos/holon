@@ -42,6 +42,83 @@
     (is (= {[:p nil] {:q 1} [:q :a] {:step 1}} (place/after rows :p)) "it was there before in the visit")
     (is (= {[nil ::place/first] {:q 1} [:q :a] {:step 1}} (place/after rows nil)) "it comes for the first time")))
 
+;; ------------------------------------------------ what depends on what the agent had
+
+;; What the agent had is {sense look}, by the senses that are its own. Of a signal :p, :q or :r comes
+(def ^:private level {:doubts [0.1 0.2 0.3 0.4] :guarded 0.1})
+(def ^:private base {:p 0.5 :q 0.3 :r 0.2})
+(def ^:private one {:its-own #{:hand} :senses {:hand {:looks {0 nil 1 nil 2 nil}}}})
+(def ^:private two {:its-own #{:hand :mode} :senses {:hand {:looks {0 nil 1 nil}} :mode {:looks {0 nil 1 nil 2 nil}}}})
+(def ^:private three {:its-own #{:hand :mode :mood} :senses (zipmap [:hand :mode :mood] (repeat {:looks {0 nil 1 nil}}))})
+(defn- by "What came by what the agent had, told by the looks of its senses in order." [senses came] (update-keys came #(zipmap senses %)))
+(defn- likely [state known had out] (Math/exp (- (place/guarded-cost state level known {had {out 1}} base))))
+
+(deftest who-always-had-the-same-asks-for-no-guard
+  (doseq [[known outs] [[nil {:p 2 :q 1}] [{:p 3} {:q 1}] [{:p 2 :q 1} {:p 1}]] had [{:hand 1} {:hand 1 :mode 0}]]
+    (is (= (place/run-cost level known outs base) (place/guarded-cost two level (when known {had known}) {had outs} base)))))
+
+(deftest something-comes-whatever-the-agent-has
+  ;; what is `known` is of former visits, and `came` since. All that may come next is one in all, and that also for
+  ;; who has what was never tried, by which there are more ways to tell it apart
+  (doseq [[state hads known came] [[one (for [a (range 3)] {:hand a}) (by [:hand] {[0] {:p 3 :q 1} [1] {:q 2}}) nil]
+                                   [one (for [a (range 3)] {:hand a}) (by [:hand] {[0] {:p 3 :q 1}}) (by [:hand] {[1] {:q 2}})]
+                                   [one (for [a (range 3)] {:hand a}) nil (by [:hand] {[0] {:p 1} [1] {:q 2}})]
+                                   [two (for [a (range 2) b (range 3)] {:hand a :mode b}) (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3}}) (by [:hand :mode] {[0 1] {:q 1} [1 1] {:r 1}})]
+                                   [three (for [a (range 2) b (range 2) c (range 2)] {:hand a :mode b :mood c}) (by [:hand :mode :mood] {[0 0 0] {:p 2} [1 1 0] {:p 1}}) (by [:hand :mode :mood] {[0 1 1] {:q 1} [1 0 1] {:r 1}})]]
+          had hads :let [cost #(place/guarded-cost state level known % base) before (cost came)]]
+    (is (close? 1.0 (reduce + (map #(Math/exp (- before (cost (update-in came [had %] (fnil inc 0))))) (keys base)))) (pr-str known came had))))
+
+(deftest whether-it-matters-is-told-by-what-came
+  (let [apart (by [:hand] {[0] {:p 6} [1] {:q 6}}) alike (by [:hand] {[0] {:p 6} [1] {:p 6}}) guarded (fn [state known] (reduce + 0.0 (keep (fn [[p guard]] (when (seq guard) p)) (place/told-apart state level known base))))]
+    (testing "if it does, each is told by its own"
+      (is (< 0.9 (likely one apart {:hand 1} :q)))
+      (is (< (likely one apart {:hand 0} :q) 0.1))
+      (is (< 0.1 (likely one apart {:hand 2} :q) 0.9) "and nothing is certain for who has what was never tried"))
+    (testing "if it does not, what came of the one tells of all"
+      (is (< 0.9 (likely one alike {:hand 2} :p))))
+    (is (< (guarded one alike) 0.1 0.9 (guarded one apart)))
+    (testing "of two senses it is the one that matters"
+      (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent {:hand 0 :mode 0}}))) (place/told-apart two level (by [:hand :mode] {[0 0] {:p 3} [1 0] {:p 3} [0 1] {:q 3} [1 1] {:q 3}}) base)) of (fn [sense] (reduce + 0.0 (keep (fn [[p guard]] (when (contains? guard sense) p)) ways)))]
+        (is (< (of :hand) 0.1 0.9 (of :mode)))))
+    (testing "it may take two"
+      (let [both (by [:hand :mode] {[0 0] {:p 6} [1 0] {:p 6} [0 1] {:p 6} [1 1] {:q 6}})]
+        (is (< 0.9 (likely two both {:hand 1 :mode 1} :q)))
+        (doseq [other [{:hand 0 :mode 0} {:hand 1 :mode 0} {:hand 0 :mode 1}]] (is (< 0.9 (likely two both other :p))))))))
+
+(deftest the-ways-to-tell-it-apart-are-one-in-all
+  (doseq [[state known] [[one (by [:hand] {[0] {:p 3 :q 1} [1] {:q 2} [2] {:p 1}})] [two (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3} [1 2] {:r 1}})]] had (keys known)]
+    (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent had}))) (place/told-apart state level known base))]
+      (is (close? 1.0 (reduce + (map first ways))) (pr-str had))
+      (is (every? (fn [[_ _ outs]] (every? (fn [[out n]] (<= n (get outs out 0))) (known had))) ways) "each counts at least what came of that"))))
+
+(deftest how-often-it-matters-is-learned
+  (let [state (assoc one :usual {} :looks {:looks {0 nil 1 nil}} :rules {:names #{}}) rows (fn [outs] (into {} (for [look (range 20) hand [0 1]] [[look :a {:hand hand}] {(outs hand) 3}]))) told #(:guarded (place/guarding state level [[{:names #{}} (constantly 0.5) (rows %)]]))]
+    (is (< (told {0 0 1 0}) 0.05 0.25 (told {0 0 1 1})))))
+
+(deftest rows-are-read-as-rules
+  (let [state (assoc one :senses {:hand {:looks {0 nil 1 nil 2 nil}} :eye {:looks {0 nil 1 nil 2 nil}}} :usual {} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{}}) far [:to 7 [:b]]
+        read-off (fn [rows] (sort-by (comp - :weight) (place/as-rules state level (constantly 0.5) rows)))
+        likeliest (fn [rows] (dissoc (first (read-off rows)) :weight))]
+    (testing "what changes a place"
+      (is (= {:signal :a :guard {:shows {:eye #{0}}} :effects [{:target :current-place :before #{[:eye 0]} :after #{[:eye 1]}}]} (likeliest {[0 :a {:hand 1}] {1 6}})) "who always had the same is told of no guard")
+      (is (= {:signal :a :guard {:shows {:eye #{0}} :agent {:hand #{1}}} :effects [{:target :current-place :before #{[:eye 0]} :after #{[:eye 1]}}]} (likeliest {[0 :a {:hand 0}] {0 6} [0 :a {:hand 1}] {1 6}}))))
+    (testing "what changes the agent asks what it had, and is no change of the place"
+      (is (= {:signal :a :guard {:shows {:eye #{2}} :agent {:hand #{0}}} :effects [{:target :agent :before #{[:hand 0]} :after #{[:hand 1]}}]} (likeliest {[[2 :hand 0] :a] {1 4}}))))
+    (testing "a way that is open to one and not to the other"
+      (is (= {:signal :b :guard {:shows {:eye #{0}} :agent {:hand #{1}}} :to far} (likeliest {[0 :b {:hand 0}] {0 6} [0 :b {:hand 1}] {far 6}}))))
+    (testing "what changes nothing is no rule, nor is how the agent came"
+      (is (= [] (read-off {[0 :a {:hand 0}] {0 3} [0 :a {:hand 1}] {0 2} [[0 :hand 1] :a] {1 5} [nil ::place/first] {0 1} [0 nil] {1 2} [nil ::place/left] {0 1}}))))
+    (testing "how sure it is goes with how often it was so"
+      (let [weight (fn [n] (:weight (first (read-off {[0 :a {:hand 1}] {1 n}}))))] (is (< (weight 1) (weight 3) (weight 9) 1.0))))))
+
+(deftest a-guard-that-asks-for-what-is-not-told-is-unknown
+  (let [guard {:at #{[0 0]} :shows {:look #{1 2}} :agent {:hand #{0}}} here {:at [0 0] :shows {:look 1} :agent {:hand 0}}]
+    (is (true? (place/holds? guard here)))
+    (is (true? (place/holds? {} {})) "one that asks for nothing holds everywhere")
+    (doseq [other [(assoc here :at [0 1]) (assoc here :shows {:look 3}) (assoc here :agent {:hand 1})]] (is (false? (place/holds? guard other))))
+    (doseq [part [:at :shows :agent]] (is (= :unknown (place/holds? guard (dissoc here part))) part))
+    (is (false? (place/holds? guard {:shows {:look 3}})) "what is told is against it already")))
+
 ;; ---------------------------------------------- what changes at a place is no way in the frame
 
 (defn- cells [w h] (set (for [x (range w) y (range h)] [x y])))

@@ -64,7 +64,7 @@
             asked (for [moment (range 5 91 17) signal signals :let [state (states moment) all (keys (:looks (:looks state)))]]
                     (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
                       [hypotheses (for [look (conj (vec all) :never-met) ; that is asked before it is a look, once it is one there is one more
-                                        :let [comes (Math/exp (if (= :never-met look) (- (peek (peek (:log (@#'frames/logged state signal [] look)))))
+                                        :let [comes (Math/exp (if (= :never-met look) (- (peek (peek (:log (@#'frames/logged state signal {} {:look look})))))
                                                                   (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (:looks state) look)}} {})))) [named open] (likely hypotheses all look)]]
                                     [moment signal look named comes open])]))]
         (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
@@ -81,9 +81,19 @@
         (is (close? (- sum) (:surprise state)))
         (is (= (dissoc (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) :looks) (dissoc state :looks)) "to observe is to observe a transition")))))
 
-(deftest one-channel-is-all-there-is-so-far
-  (doseq [[name {:keys [from] :as world}] worlds more [{:shows {:look (sensed world from) :sound [1 2 3]}} {:shows {:look (sensed world from)} :agent {:hand [1]}} {:shows {:look (sensed world from)} :outcome {:reward 1}} {:shows {}}]]
-    (is (thrown? Exception (frames/observe-transition frames/nothing more {})) (str name " " (pr-str (keys more))))))
+(deftest what-is-not-learned-from-yet-is-not-left-out-silently
+  (doseq [[name {:keys [from] :as world}] worlds more [{:shows {:look (sensed world from)} :outcome {:reward 1}} {:shows {:look (sensed world from)} :agent {:look [1]}} {:shows {}} {:signal :a}]]
+    (is (thrown? Exception (frames/observe-transition frames/nothing more {})) (str name " " (pr-str more)))))
+
+(deftest a-budget-of-guesses-holds-for-that-step
+  (doseq [[name {:keys [from signals leads] :as world}] worlds of [[:look] [:look :sign]]]
+    (testing (str name " " of)
+      (let [r (rng/make-rng 5) tell (fn [signal w] {:signal signal :shows (cond-> {:look (sensed world w)} (next of) (assoc :sign (sensed world from)))})
+            [state w] (reduce (fn [[state w] _] (let [signal (nth signals (rng/next-int! r (count signals))) w (leads w signal)] [(:state (frames/observe-transition state (tell signal w) {})) w])) [(:state (frames/observe-transition frames/nothing (tell nil from) {})) from] (range 12))
+            signal (first signals) step (fn [state budget] (:state (frames/observe-transition state (tell signal (leads w signal)) budget))) all (fn [state] (map (comp count :guesses) (cons state (:others state))))]
+        (is (< 2 (apply max (all (step state {})))) "there is something to leave out")
+        (is (every? #(<= % 2) (all (step state {:guesses 2}))))
+        (is (= (:most state) (:most (step state {:guesses 2}))) "and is given up again after it")))))
 
 ;; --------------------------------------------------------- what a place is called
 

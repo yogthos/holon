@@ -40,14 +40,21 @@
             [holon.columns.place-rules :as place]
             [holon.columns.readings :as readings]
             [holon.columns.rule-proposals :as proposals]
+            [holon.columns.senses :as senses]
             [holon.free-energy :as fe]))
 
-(defn- none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :doubts [0.25 0.25 0.25 0.25] :news [0.9 0.09 0.009 0.001]})
+(defn- none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :doubts [0.25 0.25 0.25 0.25] :guarded 0.1 :news [0.9 0.09 0.009 0.001]})
+(defn- odds "What is known of how much is alike, new, in doubt and depends on what the agent shows." [memory] (select-keys memory [:alike :doubts :guarded :news]))
 
 (def ^:private links-only "The rules of a frame of which no rules are known. It has one place, and all that leads on is a link." (topology/by-rules nil))
 
 (def nothing
-  {:looks looks/nothing
+  {:senses {} ; what is known of what comes by each of them
+   :looks looks/nothing ; which of that places show
+   :its-own #{} ; the senses that tell of the agent and not of the place, and
+   :others [] ; all as it is if that is told by others, as long as it may be
+   :hints {} ; how likely each does, before anything was sensed
+   :told 0.0 ; what it takes to say so, and which rules there are
    :rulesets [links-only] ; the rules that a new frame may begin with. A signal that they do not name is a link
    :held [] ; those of them that some frame has, which is what was paid for
    :memory (none) ; all frames there are
@@ -55,10 +62,10 @@
    :before {:memory (none) :usual {} :cost 0.0} ; all when the visit began: what was filed since is no proof
    :guesses [] :visit 0
    :most 64 ; as many guesses are kept, if as many are likely enough
-   :trail [] ; what was sensed in this visit, [[signal look] ..]
+   :trail [] ; what was sensed in this visit, [[signal look had] ..]
    :surprise 0.0 ; of all steps, one after the other
    :hindsight 0.0 ; how much less it would have been with what was only found out later
-   :log [] ; all that was sensed, and what it costs by what is known now, [[signal sensed look nats] ..]
+   :log [] ; all that was sensed, and what it costs by what is known now, [[signal sensed looks nats] ..], both by sense
    :moments [] ; where that was, for all visits that are over: [[piece place-in-it] ..]
    :next-fit 16})
 
@@ -76,7 +83,7 @@
 
 ;; ------------------------------------------------------------- one way to file
 
-(defn- row-there "A row of what lies in a frame, with the signal as it is called there." [[look signal :as row] shift] (if (nil? look) row [look (topology/called shift signal)]))
+(defn- row-there "A row of what lies in a frame, with the signal as it is called there." [[look signal :as row] shift] (if (nil? look) row (assoc row 1 (topology/called shift signal))))
 (defn- as-there "The rows of what lies in a frame, as `row-there`." [rows shift] (if (topology/renames? shift) (update-keys rows #(row-there % shift)) rows))
 (defn- moved "A piece as it lies in a frame. Places of it that are one there tell what both do." [rules piece shift]
   (if shift (reduce-kv (fn [m at rows] (let [to (topology/on rules at shift) rows (as-there rows shift)] (assoc m to (if-let [was (get m to)] (place/plus was rows 1) rows)))) {} piece) piece))
@@ -228,14 +235,15 @@
   [state other]
   (fn [level id piece shift & [most]]
     (let [{:keys [table rules]} (get-in level [:frames id]) state (if (and other rules) (assoc state :rules rules) state) to (memoize (fn [_ [_ id]] (into-filed level id)))
+          cost (place/costs state)
           part (fn [known row outs]
-                 (let [base #(place/anywhere state row %) other (place/run-cost level nil outs base)]
-                   (if (and known (not= ::place/first (peek row))) (place/either (:alike level) (place/run-cost level known outs base) other) other)))
+                 (let [base #(place/anywhere state row %) other (cost level nil outs base)]
+                   (if (and known (not= ::place/first (second row))) (place/either (:alike level) (cost level known outs base) other) other)))
           told (double (reduce-kv (fn [sum at rows]
                                     (let [known (get table (topology/on rules at shift)) rows (as-there rows shift)]
                                       (+ (double sum)
-                                         (if other (double (place/place-cost state level to (partial other (:names (:rules state)) at) (some->> known (resolved level)) (resolved level rows)))
-                                             (place/of-all #(part (get known %1) %1 %2) rows)))))
+                                         (if other (double (place/place-cost state level to (partial other (:names (:rules state)) at) (some->> known (resolved level) (place/together state)) (resolved level rows)))
+                                             (let [known (place/together state known)] (place/of-all #(part (get known %1) %1 %2) (place/together state rows)))))))
                                   0.0 piece))
           new (when other (place/all-found (reduce-kv (fn [m at rows] (let [at (topology/on rules at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece)))]
       (if (or (empty? new) (and most (<= (double most) (- told (* (count new) (Math/log (inc (double (count (get-in state [:looks :looks])))))))))) told
@@ -288,17 +296,18 @@
   (into {} (for [[from [_ _ piece]] where [at rows] piece [row outs] rows out (keys outs) :when (vector? out) :let [[_ key to] out]] [key [from at row to]])))
 
 (defn- way-in
-  "The row of the place a way led from into a piece, as it is filed now."
+  "The row of the place a way led from into a piece, and all rows of that place, as they are
+  filed now: [row rows]."
   [level [from at row]]
-  (let [[id shift] (get-in level [:where from]) row (row-there row shift)] (get (resolved level (select-keys (get-in level [:frames id :table (topology/on (get-in level [:frames id :rules]) at shift)]) [row])) row)))
+  (let [[id shift] (get-in level [:where from])] [(row-there row shift) (resolved level (get-in level [:frames id :table (topology/on (get-in level [:frames id :rules]) at shift)]))]))
 
 (defn- said
   "What it takes to say where a piece is that a way led into: that this is where
   the way leads."
   [{:keys [state entry]} level key]
   (when-let [[_ _ row to :as from] (get entry key)]
-    (let [known (way-in level from)]
-      (fn [id shift] (place/run-cost level known {[:to id (topology/on (get-in level [:frames id :rules]) to shift)] 1} #(place/usually state (fn [_ [_ id]] (into-filed level id)) row %))))))
+    (let [[row' rows] (way-in level from) known (get (place/together state rows) (place/bare row')) as-came (if (= row' (place/bare row')) identity #(hash-map (peek row') %)) cost (place/costs state)]
+      (fn [id shift] (cost level known (as-came {[:to id (topology/on (get-in level [:frames id :rules]) to shift)] 1}) #(place/usually state (fn [_ [_ id]] (into-filed level id)) row %))))))
 
 (defn- ruled "What it takes to say which rules a piece has that is in a new frame. What stands at a place has none." ^double [{:keys [state rules]} level key] (if (= :stands (role key)) 0.0 (which-rules state (rules-had level) (rules key))))
 
@@ -327,11 +336,11 @@
   it lies there, pieces in frames it might have been, those in its own]. If a way
   was known to lead there, nothing was left to say."
   [{:keys [entry mine?]} {:keys [where frames] :as level}]
-  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where)) level (assoc (merge (none) (select-keys level [:alike :doubts :news])) :whole level) out []]
+  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where)) level (assoc (merge (none) (odds level)) :whole level) out []]
     (if (nil? key) out
         (let [size (get-in level [:frames id :size (role key)]) rules (get-in frames [id :rules]) [_ _ _ to :as from] (get entry key)
               n (cond (nil? from) (reduce + 0 (vals (cond-> (alikes level (role key) piece) size (assoc id size))))
-                      (< 1 (long (get (way-in level from) [:to id (topology/on rules to shift)] 0))) 0
+                      (< 1 (long (get (let [[row rows] (way-in level from)] (place/came rows row)) [:to id (topology/on rules to shift)] 0))) 0
                       :else (get-in level [:size (role key)] 0))]
           (recur more (put-in level key id shift piece rules) (conj out [key level id (counted level key id shift piece) shift n size]))))))
 
@@ -420,19 +429,22 @@
   for the first time, `:first-at`."
   [{:keys [before memory known] :as state}]
   (if known state
-      (assoc (remembering state) :been (into [] (comp (filter (comp :met :size val)) (map key)) (:frames memory)) :known (memoize #(known-at state %)) :first-at (first-moments state)
+      (assoc (remembering state) :been (into [] (comp (filter (comp :met :size val)) (map key)) (:frames memory)) :known (memoize #(known-at state %)) :together (memoize #(place/together state (known-at state %))) :first-at (first-moments state)
              :nats (memoize (fn [names usual rows] (standing-cost (assoc state :usual usual :rules {:names names}) (:memory before) nil rows)))))) ; of the rules only which signals they name counts there
 
-(defn- usual-of "What usually comes of the signals of some rows by a guess." [{:keys [usual]} rules rows] (select-keys usual (map #(place/as-usual rules (peek %)) (keys rows))))
+(defn- led-to
+  "How likely a way leads to a place, by what was `said` when it was taken. If a guess did not
+  take it, that is what it takes to say it now."
+  [{:keys [memory]} said place] (fn [row [_ id :as out]] (or (get said [place (place/bare row) out]) (into-filed memory id))))
 
 (defn- guess-cost
   "How surprising it is what a guess has of a place, by what was known before
   the visit. What was filed since is taken from the best guess, which would
   prove itself right. What another frame lying there foretold of a place that is
   new to its frame, `:foretold`, is taken off."
-  ^double [{:keys [memory nats known] :as state} {:keys [said usual foretold] :as guess} [id :as place] rows]
-  (let [as-filed (known place) {:keys [names] :as rules} (rules-of state id)]
-    (- (place/place-cost (assoc state :usual usual :rules rules) memory #(get said [place %1 %2]) #(nats names (usual-of guess rules rows) %) as-filed rows) (if as-filed 0.0 (double (get foretold place 0.0))))))
+  ^double [{:keys [memory nats together] :as state} {:keys [said usual foretold]} [id :as place] rows]
+  (let [as-filed (together place) {:keys [names] :as rules} (rules-of state id)]
+    (- (place/place-cost (assoc state :usual usual :rules rules) memory (led-to state said place) #(nats names (place/usual-of usual rules rows) %) as-filed rows) (if as-filed 0.0 (double (get foretold place 0.0))))))
 
 (defn- so-far
   "How surprising it is what the guess has of a place, by what is known now. More
@@ -445,13 +457,15 @@
   as a function of that outcome and of how likely a way leads there. It is the
   `guess-cost` with it less that without it, both by what is known now. What the
   other rows cost stays the same and is asked once."
-  [{:keys [memory nats known] :as state} {:keys [said usual] :as guess} [id :as place] row]
-  (let [{:keys [names] :as rules} (rules-of state id) state (assoc state :usual usual :rules rules) rows (get-in guess [:rows place] {}) outs (get rows row {}) others (dissoc rows row) table (known place) usual (usual-of guess rules (assoc others row {}))
-        by (fn [to] (place/row-costs state memory to table)) to #(get said [place %1 %2]) [told led] (mapv #(place/of-all % others) (by to))
-        cost (fn [outs to] (let [[as-known gone] (by to) else (+ (double (nats names usual (place/plain (if (empty? outs) others (assoc others row outs))))) (double led) (double (gone row outs)))]
-                             (if table (place/either (:alike memory) (+ (double told) (double (as-known row outs))) else) else)))
+  [{:keys [memory nats together its-own] :as state} {:keys [said usual] :as guess} [id :as place] row]
+  (let [{:keys [names] :as rules} (rules-of state id) state (assoc state :usual usual :rules rules) rows (get-in guess [:rows place] {}) outs (get rows row {}) others (dissoc rows row) table (together place) usual (place/usual-of usual rules (assoc others row {}))
+        ;; those that go together with the row are asked together
+        by-row (place/together state rows) kind (place/bare row) alike (get by-row kind) all (if (empty? its-own) identity #(cond-> (or alike {}) (seq %) (assoc (nth row 2 nil) %)))
+        by (fn [to] (place/row-costs state memory to table)) to (led-to state said place) [told led] (mapv #(place/of-all % (dissoc by-row kind)) (by to))
+        cost (fn [outs to] (let [[as-known gone] (by to) now (all outs) else (+ (double (nats names usual (place/plain (if (empty? outs) others (assoc others row outs))))) (double led) (double (gone kind now)))]
+                             (if table (place/either (:alike memory) (+ (double told) (double (as-known kind now))) else) else)))
         without (double (cost outs to))]
-    (fn [out p] (- (double (cost (update outs out (fnil inc 0)) (fn [row to-out] (or (to row to-out) (when (= out to-out) p))))) without))))
+    (fn [out p] (- (double (cost (update outs out (fnil inc 0)) (if p (fn [row to-out] (if (= out to-out) (get said [place row to-out] p) (to row to-out))) to))) without))))
 
 (defn- told
   "The guess once this came where it is, for so many nats. `own-row` and `as` are how
@@ -459,8 +473,8 @@
   before says nothing of other places, so what is usual counts it once. When the
   agent comes back something may have changed each time."
   [{:keys [known] :as state} {:keys [frame at own pieces] :as guess} [_ signal :as row] out [own-row as] nats]
-  (let [place [frame at] new? (or (nil? signal) (not (or (get-in guess [:rows place row out]) (get-in (known place) [row out]))))]
-    (-> guess (update :cost + nats) (update-in [:rows place row out] (fnil inc 0)) (cond-> (and new? (not= ::place/first signal)) (update-in [:usual (place/as-usual (rules-of state frame) signal) (place/kind row out)] (fnil inc 0)))
+  (let [place [frame at] new? (or (nil? signal) (not (or (get (place/came (get-in guess [:rows place]) row) out) (get (place/came (known place) row) out))))]
+    (-> guess (update :cost + nats) (update-in [:rows place row out] (fnil inc 0)) (cond-> (and new? (not= ::place/first signal)) (update :usual place/noted (rules-of state frame) row out))
         (update-in [:pieces (dec (count pieces)) 1 own own-row as] (fnil inc 0)))))
 
 (defn- showing
@@ -474,17 +488,23 @@
   this visit and before, and wherever that stands which may stand there. All others
   are as likely as each other."
   [{:keys [before known]} guess place row]
-  (let [rows (get-in guess [:rows place]) {:keys [with frames]} (:memory before) looks (fn [table] (remove place/gone? (keys (get table row))))]
+  (let [rows (get-in guess [:rows place]) {:keys [with frames]} (:memory before) looks (fn [table] (remove place/gone? (keys (place/came table row))))]
     (into (if (first row) #{(first row)} #{}) (mapcat looks) (list* rows (known place) (map #(get-in frames [% :table spot]) (distinct (mapcat with (keys (get rows [nil ::place/first])))))))))
 
 (defn- lies "How the piece where the agent is lies in its frame, by a guess." [{:keys [pieces]}] (peek (peek pieces)))
 (defn- was-at "Where the agent was at a moment, as the pieces of the guess lie now." [state {:keys [pieces way]} moment]
   (let [[k at] (way moment) [frame _ shift] (pieces k)] [frame (topology/on (rules-of state frame) at shift)]))
 
-(defn- at-moment "Where the agent was at any moment: as all is filed now, or by a guess if that was in this visit." [{:keys [moments memory] :as state} guess moment]
+(defn- piece-at
+  "Of which frame the piece is where the agent was at any moment, where in it that was, and how
+  it lies, [frame own shift]: as all is filed now, or by a guess if that was in this visit."
+  [{:keys [moments memory]} {:keys [pieces way]} moment]
   (if-let [[key own] (get moments moment)]
-    (let [[id shift] (get-in memory [:where key])] [id (topology/on (get-in memory [:frames id :rules]) own shift)])
-    (when (< -1 (- (long moment) (count moments)) (count (:way guess))) (was-at state guess (- (long moment) (count moments))))))
+    (let [[id shift] (get-in memory [:where key])] [id own shift])
+    (when-let [[k own] (get way (- (long moment) (count moments)))] (let [[frame _ shift] (pieces k)] [frame own shift]))))
+
+(defn- at-moment "Where the agent was at any moment." [state guess moment]
+  (when-let [[id own shift] (piece-at state guess moment)] [id (topology/on (rules-of state id) own shift)]))
 
 (defn- first-moments
   "When the agent was for the first time in each frame and at each place, {[frame] moment
@@ -592,8 +612,8 @@
   "What a guess may become if `signal` was followed by the look within the frame.
   `nats` tells what an outcome takes, and `may?` whether a guess may have the
   agent at a place now."
-  [state {:keys [at own frame last] :as guess} nats signal look may?]
-  (let [rules (rules-of state frame) by (lies guess) own-row [(last [frame at]) signal] row (row-there own-row by) to (topology/leads rules at (peek row)) stays (when (may? guess [frame at]) [(-> (told state guess row look [own-row look] (nats look nil)) (showing look))])]
+  [{:keys [had] :as state} {:keys [at own frame last] :as guess} nats signal look may?]
+  (let [rules (rules-of state frame) by (lies guess) own-row (place/row (last [frame at]) signal had) row (row-there own-row by) to (topology/leads rules at (second row)) stays (when (may? guess [frame at]) [(-> (told state guess row look [own-row look] (nats look nil)) (showing look))])]
     (into (or stays [])
           (when to
             (let [went (assoc (told state guess row :step [own-row :step] (nats :step nil)) :at to :own (topology/leads (topology/rules-in rules by) own signal))]
@@ -643,24 +663,24 @@
   What leads back `here` did not lead on, and where a step leads it was the step, so these
   are `:none`. What was said of ways from here stays said, the others share the rest."
   [state {:keys [at frame said] :as guess} row]
-  (let [here [frame at] gone (get-in guess [:rows here row]) none (into #{here} (when-let [to (topology/leads (rules-of state frame) at (peek row))] [[frame to]]))
+  (let [here [frame at] gone (place/came (get-in guess [:rows here]) row) none (into #{here} (when-let [to (topology/leads (rules-of state frame) at (second row))] [[frame to]]))
         {:keys [each] :as may-be} (choices state guess) before (filter vector? (keys gone)) now (fn [[id to]] (let [[ats p] (each id)] (if (contains? ats to) (double p) 0.0)))]
-    (assoc may-be :known (merge (get ((:known state) here) row) gone) :none none
-           :left (/ (- 1.0 (double (reduce + 0.0 (map #(get said [here row %] 0.0) before)))) (- 1.0 (double (reduce + 0.0 (map now (into none (map #(subvec % 1)) before)))))))))
+    (assoc may-be :known (merge (place/came ((:known state) here) row) gone) :none none
+           :left (/ (- 1.0 (double (reduce + 0.0 (map #(get said [here (place/bare row) %] 0.0) before)))) (- 1.0 (double (reduce + 0.0 (map now (into none (map #(subvec % 1)) before)))))))))
 
 (defn- elsewhere
   "What a guess may become if the signal led to a place no step leads to, in this
   or another frame or in a new one. Those that cost more than `most` are left
   out."
-  [state {:keys [at frame last pieces cost] :as guess} nats signal look may? most]
+  [{:keys [had] :as state} {:keys [at frame last pieces cost] :as guess} nats signal look may? most]
   (when (< (double cost) (double most))
-    (let [here [frame at] own-row [(last here) signal] row (row-there own-row (lies guess)) most (double most) {:keys [each known none left] :as may-be} (ways-on state guess row) left (double left)
+    (let [here [frame at] own-row (place/row (last here) signal had) row (row-there own-row (lies guess)) most (double most) {:keys [each known none left] :as may-be} (ways-on state guess row) left (double left)
           ends (fn [[id [ats p] open]]
                  (let [p (* (double p) left) any (double (nats [:to id nil] p))] ; as any place that no way led to yet
                    (for [to ats :let [place [id to] out [:to id to]] :when (and (not (contains? none place)) (may? guess place))
                          :let [by-it (double (if (contains? known out) (nats out p) any)) so (+ (double cost) by-it)] :when (<= so most)
                          :let [seen (arriving state guess place look)] :when (<= (+ so seen) most)]
-                     (arrived state (begins (told state (update-in guess [:said [here row out]] #(or % p)) row out [own-row [:to (count pieces) to]] by-it) id to open) look seen))))]
+                     (arrived state (begins (told state (update-in guess [:said [here (place/bare row) out]] #(or % p)) row out [own-row [:to (count pieces) to]] by-it) id to open) look seen))))]
       (mapcat ends (concat (for [[id at likely open] (fresh state guess may-be)] [id [[at] likely] open]) each)))))
 
 (defn- evidence
@@ -695,9 +715,9 @@
 (defn- begun
   "The guesses when the agent finds itself somewhere: at any place of any frame,
   or in a new one."
-  [state look]
-  (let [none {:rows {} :last {} :pieces [] :way [] :sizes {} :places {} :said {} :usual (:usual state)} s state {:keys [each] :as may-be} (choices s none)
-        at (fn [id at p open] (let [nats (- (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (arrived s guess look (arriving s guess [id at] look))))]
+  [{:keys [usual] :as state} look]
+  (let [[took usual] (place/found-with state (:gets state)) none {:rows {} :last {} :pieces [] :way [] :sizes {} :places {} :said {} :usual usual} s state {:keys [each] :as may-be} (choices s none)
+        at (fn [id at p open] (let [nats (- (double took) (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (arrived s guess look (arriving s guess [id at] look))))]
     (vec (concat (for [[id to likely open] (fresh s none may-be)] (at id to likely open)) (for [[id [ats p]] each to ats] (at id to p nil))))))
 
 ;; ----------------------------------------------------------------------- steps
@@ -730,11 +750,19 @@
                      [(put-in memory [visit k] id shift piece (rules-of state frame)) (assoc ids frame (if (= id :new) (:next memory) id))]))
                  [memory {}] (map-indexed vector pieces))))
 
+(defn- on-the-agent
+  "The guess with what the signal did to what the agent `had`, by where it was: what it
+  `gets` is what it shows since."
+  [{:keys [had gets] :as state} {:keys [frame at last] :as guess} signal]
+  (reduce-kv (fn [guess sense was]
+               (let [place [frame at] own-row (place/row [(last place) sense was] signal (dissoc had sense)) row (row-there own-row (lies guess)) now (get gets sense)] (told state guess row now [own-row now] ((dearer state guess place row) now nil))))
+             guess had))
+
 (defn- followed
   "What the guesses may become if the signal was followed by the look, with the
   agent where it `may?` be. What is far less likely than the best is left out."
-  [{:keys [most] :as state} guesses signal look may?]
-  (let [asked (mapv (fn [{:keys [frame at last] :as guess}] [guess (dearer state guess [frame at] (row-there [(last [frame at]) signal] (lies guess)))]) guesses)
+  [{:keys [most had] :as state} guesses signal look may?]
+  (let [asked (mapv (fn [guess] (let [{:keys [frame at last] :as guess} (on-the-agent state guess signal)] [guess (dearer state guess [frame at] (row-there (place/row (last [frame at]) signal had) (lies guess)))])) guesses)
         on (into [] (mapcat (fn [[guess nats]] (onward state guess nats signal look may?))) asked) costs (sort (map :cost on)) most (+ 1.0e-9 (min (+ (double far) (double (or (first costs) ##Inf))) (double (nth costs most ##Inf))))]
     (into on (mapcat (fn [[guess nats]] (elsewhere state guess nats signal look may? most))) asked)))
 
@@ -762,8 +790,8 @@
   (let [state (asking (assoc state :usual (:usual before) :most few))
         from (fn [off costs on] (let [guesses (likeliest on few) off (+ (double off) (double (reduce min (map :cost on))))] [guesses off (conj costs (+ off (evidence guesses)))]))
         [guesses _ costs] (reduce (fn [[guesses off costs] now]
-                                    (let [[signal look] (trail now) on (followed state guesses signal look (fn [guess place] (may? guess now place)))] (if (seq on) (from off costs on) (reduced nil))))
-                                  (from 0.0 [] (begun state (peek (first trail)))) (range 1 (count trail)))]
+                                    (let [[signal look gets] (trail now) on (followed (assoc state :had (peek (trail (dec (long now)))) :gets gets) guesses signal look (fn [guess place] (may? guess now place)))] (if (seq on) (from off costs on) (reduced nil))))
+                                  (let [[_ look gets] (first trail)] (from 0.0 [] (begun (assoc state :gets gets) look))) (range 1 (count trail)))]
     (when guesses [guesses costs])))
 
 (defn- read-again
@@ -775,7 +803,7 @@
   known from the start, by these or by the best one, whichever is less: [guesses
   [nats ..]]."
   [{:keys [trail best] :as state}]
-  (let [{:keys [apart] :as reading} (readings/places trail) looks (mapv peek trail) ats (mapv #(was-at state best %) (range (count trail)))
+  (let [{:keys [apart] :as reading} (readings/places (map (fn [[signal look] had] [(if (and signal had) [signal had] signal) look]) trail (cons nil (map peek trail)))) looks (mapv second trail) ats (mapv #(was-at state best %) (range (count trail)))
         told (fn [others?] (as-told state reading (fn [was now] (or (contains? apart [was now]) (and others? (not= (looks was) (looks now))))))) has? (fn [may?] (every? #(may? best % (ats %)) (range (count trail))))
         followed (when-not (has? (told (boolean (seq apart)))) (gone-through state (told true)))
         known (gone-through state (as-told state {:same (mapv (reduce-kv (fn [m now at] (if (m at) m (assoc m at now))) {} ats) ats)} (constantly true)))]
@@ -794,14 +822,16 @@
 (defn- doubted
   "The state with how much doubt is due by now. The guesses are weighed again by
   that, and so is what the visit looks like by what followed (`cheaper`)."
-  [{:keys [best memory most rulesets] :as state}]
+  [{:keys [best memory most rulesets its-own] :as state}]
   (if-not best state ; nothing was sensed yet
-    (let [runs (fn [rules to rows] (let [state (assoc state :rules rules)] (for [[row outs] rows] [outs (if (contains? outs :out) #(place/anywhere state row %) #(place/usually state to row %))])))
-          ;; what stands somewhere may do so in frames with any rules
+    (let [;; what stands somewhere may do so in frames with any rules
           any {:names (into #{} (mapcat :names) rulesets)}
-          memory (place/doubting memory (concat (for [{:keys [table size rules]} (vals (:frames memory)) rows (vals table) run (runs (if (:met size) rules any) (fn [_ [_ id]] (into-filed memory id)) (resolved memory rows))] run)
-                                        (for [[[id :as place] rows] (:rows best) run (runs (rules-of state id) (fn [row out] (get-in best [:said [place row out]])) rows)] run)))
-          state (-> state (assoc :memory memory) (update-in [:before :memory] merge (select-keys memory [:doubts :news])))
+          ;; the rows of all places, [rules to rows]
+          all (concat (for [{:keys [table size rules]} (vals (:frames memory)) rows (vals table)] [(if (:met size) rules any) (fn [_ [_ id]] (into-filed memory id)) (resolved memory rows)])
+                      (for [[[id :as place] rows] (:rows best)] [(rules-of state id) (led-to state (:said best) place) rows]))
+          runs (for [[rules to rows] all :let [state (assoc state :rules rules)] [row outs] rows] [outs (if (contains? outs :out) #(place/anywhere state row %) #(place/usually state to row %))])
+          memory (cond-> (place/doubting memory runs) (seq its-own) (as-> memory (place/guarding state memory all)))
+          state (-> state (assoc :memory memory) (update-in [:before :memory] merge (select-keys memory [:doubts :guarded :news])))
           [others costs] (read-again state) guesses (weighed state (:guesses state)) more (weighed state others)
           ;; one that was there already is none more
           all (vals (reduce (fn [all guess] (update all (what-counts guess) (fn [is] (if (and is (<= (double (:cost is)) (double (:cost guess)))) is guess)))) (into {} (map (juxt what-counts identity)) guesses) more))]
@@ -839,16 +869,17 @@
       (assoc state :memory memory :before {:memory memory :usual (:usual state) :cost (in-hindsight state)}))))
 
 (defn- step
-  "`signal` led to a place that shows the look."
-  [{:keys [most] :as state} signal look]
+  "`signal` led to a place that shows the look, and the agent shows its `own`."
+  [{:keys [most trail] :as state} signal look own]
   (let [state (if signal state (ended state)) on? (and signal (seq (:guesses state)))
-        asked (asking state) now (if on? (followed asked (:guesses state) signal look (constantly true)) (begun asked look))]
-    (-> state (update :surprise + (- (evidence now) (if on? (evidence (:guesses state)) 0.0))) (assoc :guesses (likeliest now most)) (update :trail #(conj (if on? % []) [signal look])) (cond-> (not on?) (assoc :again 2)) noted)))
+        asked (asking (assoc state :had (peek (peek trail)) :gets own)) now (if on? (followed asked (:guesses state) signal look (constantly true)) (begun asked look))]
+    (-> state (update :surprise + (- (evidence now) (if on? (evidence (:guesses state)) 0.0))) (assoc :guesses (likeliest now most)) (update :trail #(conj (if on? % []) [signal look own])) (cond-> (not on?) (assoc :again 2)) noted)))
 
 (defn- logged
-  "The state after a step, with what was sensed and how surprising it was."
-  [state signal sensed look]
-  (let [now (step state signal look)] (update now :log conj [signal sensed look (- (double (:surprise now)) (double (:surprise state)))])))
+  "The state after a step, with what was `sensed`, what was `seen` in that and how surprising
+  it was, both by sense."
+  [state signal sensed seen]
+  (let [[state look own] (senses/as-view state seen) now (step state signal look own)] (update now :log conj [signal sensed seen (- (double (:surprise now)) (double (:surprise state)))])))
 
 (defn- in-use
   "The shapes of the rules that some frame has where the agent has been: of those
@@ -867,45 +898,124 @@
   left out, and `:log` is what was gone through. That is no reading of the visit it
   breaks off in, so nothing is asked again of it."
   [{:keys [log] :as state} rulesets leads? & [most]]
-  (let [memory (merge (none) (select-keys (:memory state) [:alike :doubts :news])) usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
-        now (reduce (fn [state [signal sensed look]]
-                      (let [now (logged state signal sensed look)] (if (and most (nil? signal) (< (double most) (double (:cost (:before now))))) (reduced (update now :log pop)) now)))
-                    (merge nothing (select-keys state [:looks :next-fit :most]) {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0}}) log)]
+  (let [memory (merge (none) (odds (:memory state))) usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
+        now (reduce (fn [state [signal sensed seen]]
+                      (let [now (logged state signal sensed seen)] (if (and most (nil? signal) (< (double most) (double (:cost (:before now))))) (reduced (update now :log pop)) now)))
+                    (merge nothing (select-keys state [:senses :looks :its-own :others :hints :told :next-fit :most]) {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0}}) log)]
     (if (< (count (:log now)) (count log)) now (doubted now))))
 
-(defn- again
-  "Goes through all once more when there is twice as much: what was taken for one
-  look may be two, and what leads back may show by now. Rules that may hold are
-  known from the start then, and each frame has them or not. What they take to say
-  is paid once, so all that was sensed has to make up for it. One set comes after
-  the other, as long as that helps."
-  [{:keys [log held] :as state}]
-  (let [[known names] (looks/reconsider (:looks state) (mapv second log) (mapv #(nth % 2) log)) state (assoc state :looks known :log (mapv (fn [[signal sensed] look] [signal sensed look]) log names) :next-fit (* 2 (count log)))
-        n (count (distinct (keep first log))) said (fn [some] (proposals/price (map topology/says some) n)) shapes (partial map :shape)
+(defn- to-say "What it takes to say some rules, if the signals are those that came." ^double [{:keys [log]} rulesets] (double (proposals/price (map topology/says rulesets) (count (distinct (keep first log))))))
+
+(defn- relived
+  "Goes through all once more with the rules that are known, nil if that is dearer than `most`."
+  [{:keys [log held rulesets told] :as state} most]
+  (let [price (to-say state held) now (lived state rulesets true (when most (- (double most) price)))]
+    (when (= (count (:log now)) (count log)) (assoc now :held held :told (+ (double told) price)))))
+
+(defn- searched
+  "Goes through all once more, with rules that may hold known from the start, and each
+  frame has them or not. What they take to say is paid once, so all that was sensed has
+  to make up for it. One set comes after the other, as long as that helps. nil if all that
+  is dearer than `most`."
+  [{:keys [log held told] :as state} most]
+  (let [n (count (distinct (keep first log))) said (partial to-say state) shapes (partial map :shape)
         ;; what is held, or all with these rules if that costs less. Those that no frame has are not paid for, so all is gone through without them, unless that is what is held
         better (fn better [[most {was :held} :as best] some new]
                  (let [now (lived state (into [links-only] some) true (when most (- (double most) (said (if new [new] []))))) had (in-use now) some-have (filterv (comp had :shape) some)]
                    (cond (< (count (:log now)) (count log)) best
-                         (= (shapes some) (shapes some-have)) (let [nats (+ (in-hindsight now) (said some-have))] (if (or (nil? most) (< nats (- (double most) 1.0e-9))) [nats (assoc now :held some-have)] best))
-                         (and most (= (shapes was) (shapes some-have))) best
+                         (= (shapes some) (shapes some-have)) (let [nats (+ (in-hindsight now) (said some-have))] (if (or (nil? most) (< nats (- (double most) 1.0e-9))) [nats (assoc now :held some-have :told (+ (double told) (said some-have)))] best))
+                         (and was (= (shapes was) (shapes some-have))) best
                          :else (better best some-have nil))))]
-    (loop [[_ {:keys [held log] :as now} :as best] (better nil held nil)]
-      (let [found (map :rules (take 3 (proposals/proposed (mapv (fn [[signal _ look nats]] [signal look nats]) log) n held)))
-            ;; they may be the rules of one more frame, or what a frame has and more
-            next (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new found others (distinct [(filterv #(not (topology/adds-to? new %)) held) held])] [others new]))]
-        (if (identical? next best) now (recur next))))))
+    (loop [[_ {:keys [held log] :as now} :as best] (better (when most [most]) held nil)]
+      (when now
+        (let [found (map :rules (take 3 (proposals/proposed (mapv (fn [[signal _ _ nats] [_ look]] [signal look nats]) log (map #(senses/as-view now (nth % 2)) log)) n held)))
+              ;; they may be the rules of one more frame, or what a frame has and more
+              next (reduce (fn [best [others new]] (better best (conj others new) new)) best (for [new found others (distinct [(filterv #(not (topology/adds-to? new %)) held) held])] [others new]))]
+          (if (identical? next best) now (recur next)))))))
+
+;; ------------------------------------------------------------- what is the agent's own
+
+(defn- by-each "The state by each way to take what is sensed for the agent's own." [{:keys [others] :as state}] (cons (assoc state :others []) others))
+
+(defn- in-all
+  "How surprising all was to who takes these senses for the agent's own, with what it takes to
+  say so, which rules there are, and what the places show."
+  ^double [{:keys [told looks] :as state}] (+ (in-hindsight state) (double told) (double (:cost looks 0.0))))
+
+(defn- among
+  "The likeliest of some states that differ in what is the agent's own. The `:others` that are
+  not far less likely are kept."
+  [states]
+  (let [[best & others] (sort-by in-all states)] (assoc best :others (filterv #(< (- (in-all %) (in-all best)) (double far)) others))))
+
+(def ^:private so-many "In how many ways what is sensed is taken for the agent's own." 8)
+
+(defn- as-own
+  "The state to who takes the senses of a view for the agent's own (`senses/views`): what each
+  moment shows then, and nothing gone through yet."
+  [{:keys [log] :as state} [told own]]
+  (reduce (fn [state [_ _ seen]] (first (senses/as-view state seen))) (assoc state :its-own own :told told :looks nil) log))
+
+(defn- by-views
+  "Goes through all once more by each way to take what was sensed for the agent's own, also by
+  those that were given up. `through` does that for a state, and gives nil if it is dearer than so
+  much. If there are several all are asked roughly, and only the best of them for good."
+  [{:keys [its-own hints] :as state} through]
+  (let [views (sort-by #(not= its-own (second %)) (senses/views hints its-own so-many))]
+    (if-not (next views) (through (as-own state (first views)) nil)
+            (let [best-of (fn [found] (first (sort-by in-all found)))
+                  found (reduce (fn [found view]
+                                  (let [best (best-of found) state (as-own (assoc state :most few :held (:held (or best state))) view)
+                                        now (through state (when best (- (+ (in-all best) (double far)) (double (:told state)) (double (:cost (:looks state) 0.0)))))] (if now (conj found now) found)))
+                                [] views)
+                  best (best-of found)]
+              (among (cons (through (as-own (assoc state :held (:held best)) (first (filter #(= (:its-own best) (second %)) views))) nil) (remove #(identical? best %) found)))))))
+
+(defn- again
+  "Goes through all once more when there is twice as much: what was taken for one look may be
+  two, and what leads back may show by now (`searched`). So may what is the agent's own."
+  [{:keys [senses log] :as state}]
+  (let [[senses seen] (senses/reconsider senses (mapv second log) (mapv #(nth % 2) log))]
+    (by-views (assoc state :senses senses :log (mapv (fn [[signal sensed] seen] [signal sensed seen]) log seen) :next-fit (* 2 (count log))) searched)))
+
+(defn- with-senses
+  "The state with what comes by some senses for the first time. Those that `shows` tells are
+  likely to tell of the place, and those of the `agent` of it, but that is only what is
+  believed to begin with. Nothing came by them until now, and by that all is gone through once
+  more. It is no reason to look for other rules."
+  [{:keys [hints log] :as state} shows agent]
+  (let [new (remove hints (concat (keys shows) (keys agent))) hints (into hints (map (fn [sense] [sense (if (contains? agent sense) 0.9 0.1)])) new)]
+    (cond (empty? new) state
+          (empty? log) (let [[mine & others] (map (fn [[told own]] (assoc state :hints hints :its-own own :told told)) (senses/views hints (set (keep (fn [[sense p]] (when (< 0.5 (double p)) sense)) hints)) so-many))] (assoc mine :others (vec others)))
+          :else (let [none (zipmap new (repeat [])) [senses seen] (reduce (fn [[senses seen] _] (let [[senses look] (senses/learn (merge (zipmap new (repeat looks/nothing)) senses) none)] [senses (conj seen look)])) [{} []] log)]
+                  (by-views (-> state (assoc :hints hints) (update :senses merge senses) (update :log (fn [log] (mapv (fn [moment more] (update moment 2 merge more)) log seen)))) relived)))))
+
+(defn carried
+  "How likely each of the senses tells of the agent itself and not of the place where it is."
+  [state]
+  (let [states (by-each state) odds (fe/belief (map (comp - in-all) states))]
+    (into {} (for [sense (keys (:senses state))] [sense (double (reduce + 0.0 (map (fn [{:keys [its-own]} p] (if (its-own sense) p 0.0)) states odds)))]))))
 
 (defn observe-transition
-  "Learns from what was sensed after a signal, {:signal s :shows {:look sensed}}. Without
-  a signal the agent finds itself somewhere. Nothing else learns. Gives the next `:state`,
-  the `:log-likelihood` of what came, by all that was known until then, and what is kept
-  of it as `:evidence`: at which `:moment` which look it `:shows`. A `budget` may say how
-  many `:guesses` are kept. So far there is one channel, and what else comes with it is
-  not left out silently."
-  [{:keys [most] :as state} {:keys [signal shows] :as transition} budget]
-  (when-not (and (= #{:look} (set (keys shows))) (every? empty? (vals (dissoc transition :signal :shows)))) (throw (ex-info "Only {:signal s :shows {:look sensed}} can be learned from so far" {:transition transition})))
-  (let [sensed (:look shows) [known look] (looks/learn (:looks state) sensed) now (logged (assoc state :looks known :most (:guesses budget most)) signal sensed look) log (:log now)]
-    {:state (assoc (if (< (count log) (long (:next-fit now))) (reconsidered now) (again now)) :most most) :log-likelihood (- (double (peek (peek log)))) :evidence {:moment (dec (count log)) :signal signal :shows {:look look}}}))
+  "Learns from what was sensed after a signal, {:signal s :shows {sense sensed} :agent {sense
+  sensed}}. Without a signal the agent finds itself somewhere. What is told of the `:agent`
+  is what comes by senses that are likely to tell of it. Whether they do is learned (`carried`).
+  Nothing else learns. Gives the next `:state`, the `:log-likelihood` of what came, by all that
+  was known until then, and what is kept of it as `:evidence`: at which `:moment` which looks
+  it had. A `budget` may say how many `:guesses` are kept. What else comes with it is not left
+  out silently."
+  [{:keys [most] :as state} {:keys [signal shows agent] :as transition} budget]
+  (when (or (empty? (merge shows agent)) (some (set (keys shows)) (keys agent)) (some seq (vals (dissoc transition :signal :shows :agent))))
+    (throw (ex-info "Only {:signal s :shows {sense sensed} :agent {sense sensed}} can be learned from so far" {:transition transition})))
+  (let [sensed (merge shows agent) state (with-senses state shows agent) [senses seen] (senses/learn (:senses state) sensed)
+        ;; a way to take it has as many guesses as it is likely
+        before (let [most (double (:guesses budget most)) best (in-all state)] (mapv (fn [state] (assoc state :most (long (max (min most (double few)) (Math/ceil (* most (min 1.0 (Math/exp (- best (in-all state)))))))))) (by-each state)))
+        after (mapv #(logged (assoc % :senses senses) signal sensed seen) before)
+        nats (map (fn [was {:keys [log looks]}] (+ (double (peek (peek log))) (- (double (:cost looks 0.0)) (double (:cost (:looks was) 0.0))))) before after)
+        now (among (if (< (count (:log (first after))) (long (:next-fit state))) (map reconsidered after) (by-each (again (assoc (among after) :most (:guesses budget most)))))) of (fn [some] (not-empty (select-keys seen (keys some))))]
+    {:state (assoc now :most most :others (mapv #(assoc % :most most) (:others now)))
+     :log-likelihood (if (next nats) (double (fe/log-sum-exp (map (fn [p nats] (- (Math/log (max 1.0e-300 (double p))) (double nats))) (fe/belief (map (comp - in-all) before)) nats))) (- (double (first nats))))
+     :evidence (cond-> {:moment (dec (count (:log now))) :signal signal :shows (or (of shows) {})} (of agent) (assoc :agent (of agent)))}))
 
 (defn observe
   "`signal` led to `sensed`. Without a signal the agent finds itself somewhere."
@@ -938,25 +1048,88 @@
   (let [{:keys [first-at] :as state} (asking state) guess (first guesses)]
     (when-let [place (named state guess name)] (name-of state guess (first-at (when guess 0)) place (when (vector? name) (peek name))))))
 
+;; ------------------------------------------------------- what signals do, as rules
+
+(defn- rules-there
+  "What a signal does at a place by a guess, or each if none is named, as rules
+  (`place/as-rules`): by what came of it there, which tells of no other place, and by what
+  stands there, wherever that does."
+  [{:keys [memory] :as state} {:keys [said usual rows]} [id :as place] & [signal]]
+  (let [state (assoc state :usual usual) of (fn [rows] (if signal (into {} (filter (fn [[[_ s]]] (= s signal))) rows) rows)) here (place/plus (or (known-at state place) {}) (get rows place {}) 1)
+        [stands] (get-in memory [:where place]) names {:names (into #{} (mapcat :names) (:rulesets state))}]
+    (concat (map #(assoc-in % [:guard :at] #{place}) (place/as-rules (within state id) memory (led-to state said place) (of here)))
+            (when stands (place/as-rules (assoc state :rules names) memory (fn [_ [_ id]] (into-filed memory id)) (of (get-in memory [:frames stands :table spot])))))))
+
+(defn- called-by "A rule with its places as others call them, and the `:rule-id`, which is all that it says." [rule called]
+  (let [{:keys [signal guard effects to] :as rule} (cond-> rule (get-in rule [:guard :at]) (update-in [:guard :at] #(into #{} (map called) %)) (:to rule) (update :to called))] (assoc rule :rule-id [signal guard (or effects to)])))
+
+(defn- signals-given
+  "What came of each signal, one after the other, as all is known now: at which `:place`, how it
+  is called there, what that showed and what the agent `:had`, where the agent was `:then`, what that
+  place shows, and what the agent does, `:gets`."
+  [{:keys [log] :as state} guess]
+  (let [at (mapv #(at-moment state guess %) (range (count log))) seen (mapv #(vec (rest (senses/as-view state (nth % 2)))) log)]
+    (for [moment (range 1 (count log)) :let [[signal] (log moment) place (at (dec moment)) [look had] (seen (dec moment)) [now gets] (seen moment)] :when (and signal place)]
+      {:moment moment :place place :signal (topology/called (peek (piece-at state guess (dec moment))) signal) :shows (senses/shown state look) :had had :then (at moment) :now (senses/shown state now) :gets gets})))
+
+(defn- did? "Whether a signal did what a rule says, at one of some places." [{:keys [signal guard effects to]} places {:keys [place shows had then now gets] :as given}]
+  (and (contains? places place) (= signal (:signal given)) (true? (place/holds? (dissoc guard :at) {:shows shows :agent had}))
+       (if to (= to then)
+           (every? (fn [{:keys [target after]}] (and (or (= :agent target) (= place then)) (every? (fn [[sense look]] (= look (get (if (= :agent target) gets now) sense))) after))) effects))))
+
+(defn- where-alike "All places where the same stands as at one, if anything is known to." [{:keys [memory]} place]
+  (if-let [[stands] (get-in memory [:where place])] (into #{} (keep (fn [[key [id]]] (when (and (= stands id) (= :stands (role key))) key))) (:where memory)) #{}))
+
+(defn- rules-at
+  "The rules of a place that has a name, those of which `some?` is asked for, the likeliest
+  first, with how often and where all that was seen."
+  [state name some?]
+  (let [{:keys [guesses first-at] :as state} (asking state) guess (first guesses) first-at (first-at (when guess 0)) called #(name-of state guess first-at % nil)]
+    (when-let [[id at :as place] (named state guess name)]
+      (let [given (signals-given state guess) all (where-alike state place)
+            leading (fn [{:keys [signal to] :as rule}] (cond (vector? to) (assoc rule :to (subvec to 1)) (= :step to) (assoc rule :to [id (topology/leads (rules-of state id) at signal)]) :else rule))]
+        (vec (sort-by (comp - :weight)
+                      (for [rule (map leading (filter some? (rules-there state guess place))) :let [told (filter #(did? rule (if (get-in rule [:guard :at]) #{place} all) %) given)]]
+                        (merge (called-by rule called) {:frame-id (first (called place)) :place-ids (into #{} (map (comp peek called :place)) told) :provenance (into #{} (map :moment) told)}))))))))
+
+(defn feature-rules
+  "What signals change at a place that is told by its name (`place-ref`), and of the agent
+  there, [{:kind :feature :rule-id :frame-id :place-ids :signal :guard :effects :weight
+  :provenance} ..], the likeliest first. If its guard names the place, `:at`, a rule tells of no
+  other. If not it tells of all places where the same stands, those as well where the signal
+  never came. It was seen at the `:place-ids`, at the moments that are its `:provenance`. They
+  are read off what is filed, so there is nothing to take back but that."
+  [state name]
+  (mapv #(assoc % :kind :feature) (rules-at state name :effects)))
+
+(defn guarded-links
+  "Where signals lead from a place that is told by its name, and what the agent has to have for
+  that, as `feature-rules` but with the place that it leads `:to`. That tells of no other place."
+  [state name]
+  (mapv #(assoc % :kind :link) (rules-at state name #(and (:to %) (get-in % [:guard :at])))))
+
 ;; ------------------------------------------------------------------ what is foretold
 
 (defn place-belief
   "Where the agent may be, [{:place :weight :reading :features :overlay} ..], the weights
   adding up to one. There is one for each guess, its `:reading`, as two of them may have the
-  agent at one place and not think the same of it. `:features` tells how likely the place
-  shows what by now, {channel {look p}}, and `:overlay` what it is that others show since
-  something changed there that was not sensed yet."
-  [{:keys [guesses log] :as state}]
-  (let [{:keys [first-at] :as state} (asking state)]
-    (if (empty? guesses) [{:place nil :weight 1.0 :features {} :overlay {}}]
-        (mapv (fn [k weight {:keys [frame at last] :as guess}] {:place (name-of state guess (first-at k) [frame at] nil) :weight weight :reading [(dec (count log)) k] :features {:look {(last [frame at]) 1.0}} :overlay {}})
-              (range) (fe/belief (map (comp - :cost) guesses)) guesses))))
+  agent at one place and not think the same of it, and for each way to take what is sensed for
+  the agent's own. `:features` tells how likely what is shown now, {sense {look p}}, by the
+  place or by the agent. The `:overlay` has what has changed since that was not sensed yet: what
+  other `:places` show, {place {sense look}}, and what the `:agent` does."
+  [{:keys [log] :as state}]
+  (if (empty? (:guesses state)) [{:place nil :weight 1.0 :features {} :overlay {}}]
+      (let [states (by-each state) odds (fe/belief (map (comp - in-all) states))]
+        (vec (for [[{:keys [guesses its-own trail] :as state} p] (map vector states odds) :let [{:keys [first-at] :as state} (asking state) had (peek (peek trail))]
+                   [k weight {:keys [frame at last] :as guess}] (map vector (range) (fe/belief (map (comp - :cost) guesses)) guesses)]
+               {:place (name-of state guess (first-at k) [frame at] nil) :weight (* (double p) (double weight)) :reading [(dec (count log)) k its-own]
+                :features (update-vals (merge (senses/shown state (last [frame at])) had) #(hash-map % 1.0)) :overlay {}})))))
 
 (defn- spread
-  "How likely a place shows which look, by what each takes. The looks that nothing is told
-  of are as likely as each other, together they are the `:other`."
-  [{{:keys [looks]} :looks} told nats]
-  (let [p (fn [look] (Math/exp (- (double (nats look))))) others (- (inc (count looks)) (count told))]
+  "How likely which of `n` looks comes, by what each takes. Those that nothing is told of are
+  as likely as each other, together they are the `:other`."
+  [n told nats]
+  (let [p (fn [look] (Math/exp (- (double (nats look))))) others (- (inc (long n)) (count (remove #{:other} told)))]
     (reduce (fn [m look] (update m look (fnil + 0.0) (p look))) {:other (* others (double (p ::other)))} told)))
 
 (defn- imagined
@@ -972,16 +1145,28 @@
   the agent is there while the place shows each look, and whether it went there by a link.
   Those are the ways that it knows of. What is missing to one is left open, and all is
   `:told?` unless the rules name a signal and do not tell where it leads."
-  [state {:keys [frame at last] :as guess} signal]
-  (let [place [frame at] own-row [(last place) signal] [_ signal :as row] (row-there own-row (lies guess)) nats (dearer state guess place row) rules (rules-of state frame) to (topology/leads rules at signal)
-        by (fn [nats looks] (update-vals looks #(* (Math/exp (- (double nats))) (double %)))) seen (fn [guess place] (let [{:keys [nats told]} (arrival state guess place)] (spread state @told nats)))
+  [{:keys [had] :as state} {:keys [frame at last] :as guess} signal]
+  (let [place [frame at] own-row (place/row (last place) signal had) [_ signal :as row] (row-there own-row (lies guess)) nats (dearer state guess place row) rules (rules-of state frame) to (topology/leads rules at signal) n (count (get-in state [:looks :looks]))
+        by (fn [nats looks] (update-vals looks #(* (Math/exp (- (double nats))) (double %)))) seen (fn [guess place] (let [{:keys [nats told]} (arrival state guess place)] (spread n @told nats)))
         on (when to (let [went (assoc (told state guess row :step [own-row :step] 0.0) :at to) there [frame to]]
                       [[there (by (+ (double (nats :step nil)) (if (contains? (met state guess frame) to) 0.0 (- (double (:cost (unmet state went))) (double (:cost went))))) (seen went there)) false signal]]))
-        links (when (some vector? (concat (keys (get ((:known state) place) row)) (keys (get-in guess [:rows place row]))))
+        links (when (some vector? (concat (keys (place/came ((:known state) place) row)) (keys (place/came (get-in guess [:rows place]) row))))
                 (let [{:keys [each known none left]} (ways-on state guess row)]
                   (for [[_ id at :as out] (filter vector? (keys known)) :let [[ats p] (each id) there [id at]] :when (and (contains? ats at) (not (none there)))]
                     [there (by (nats out (* (double p) (double left))) (seen guess there)) true signal])))]
-    {:ways (concat [[place (spread state (told-of state guess place row) #(nats % nil)) nil signal]] on links) :told? (or (some? to) (not (topology/names? rules signal)))}))
+    {:ways (concat [[place (spread n (told-of state guess place row) #(nats % nil)) nil signal]] on links) :told? (or (some? to) (not (topology/names? rules signal)))}))
+
+(defn- as-may-be
+  "What the agent may show after a signal by a guess, one after the other as each depends on
+  what it had: [[guess {sense look} how-likely] ..]."
+  [{:keys [had before known senses] :as state} {:keys [frame at last] :as guess} signal]
+  (reduce-kv (fn [ways sense was]
+               (for [[{:keys [usual] :as guess} gets p] ways
+                     :let [place [frame at] own-row (place/row [(last place) sense was] signal (dissoc had sense)) [_ as-called :as row] (row-there own-row (lies guess)) nats (dearer state guess place row) rows (get-in guess [:rows place]) {:keys [with frames]} (:memory before)
+                           may-be (into #{was} (mapcat keys) (list* (place/came rows row) (place/came (known place) row) (get usual [sense was as-called]) (map #(place/came (get-in frames [% :table spot]) row) (distinct (mapcat with (keys (get rows [nil ::place/first])))))))]
+                     [look likely] (spread (count (:looks (senses sense))) may-be #(nats % nil)) :when (pos? (double likely))]
+                 [(told state guess row look [own-row look] 0.0) (assoc gets sense look) (* (double p) (double likely))]))
+             [[guess {} 1.0]] had))
 
 (defn- left-behind
   "What is changed once the agent leaves a place that shows a look. What the place is known
@@ -990,43 +1175,73 @@
   (let [was (get-in guess [:last place]) told (when-not was @(:told (arrival state guess place)))]
     (if (or (= look was) (and (nil? was) (= told (if (= :other look) #{} #{look})))) (dissoc changed place) (assoc changed place look))))
 
+(defn- applied "Those rules that tell of what came: what the agent `gets`, and that the place where it `stays?` changed." [rules gets stays?]
+  (filter (fn [{[{:keys [target after]}] :effects}] (if (= :agent target) (every? (fn [[sense look]] (= look (get gets sense))) after) stays?)) rules))
+
+(defn- ahead
+  "What comes of a signal by what is believed, `belief`, of one way to take what is sensed:
+  [[[its-own k afresh? place changed gets look] weight looks told? name rules] ..]."
+  [{:keys [guesses log trail its-own] :as state} belief signal]
+  (let [now (peek (peek trail)) together? (:ids (:looks state))]
+    (for [{:keys [place weight reading features overlay]} belief
+          :let [[moment k _ afresh?] reading _ (when-not (= moment (dec (count log))) (throw (ex-info "This belief is of another moment" {:reading reading :now (dec (count log))}))) base (nth guesses k) at (named state base place)
+                had (merge now (:agent overlay)) state (assoc state :had had) changed (into {} (map (fn [[ref shown]] [(named state base ref) (senses/look-of state shown)])) (:places overlay))]
+          :when at [look p] (senses/looks-of state features) :when (pos? (double p))
+          [guess gets q] (as-may-be state (imagined base at afresh? changed look) signal)
+          :let [{:keys [ways told?]} (foretold state guess signal)
+                holding (delay (filterv #(true? (place/holds? (:guard %) {:at at :shows (senses/shown state look) :agent had})) (filter :effects (rules-there state base at (nth (first ways) 3)))))]
+          [there looks link? signal] ways
+          :let [stays? (nil? link?) afresh? (or afresh? (and link? (topology/renames? (lies base)))) changed (if stays? changed (left-behind state base changed at look)) cell (peek place)]
+          [look looks] (if together? (map (fn [[look p]] [look {look p}]) looks) [[nil looks]])
+          :let [sum (double (reduce + (vals looks)))] :when (pos? sum)]
+      [[its-own k (boolean afresh?) there changed gets look] (* (double weight) (double p) (double q) sum) (update-vals looks #(/ (double %) sum)) told? (when-not stays? (if (vector? cell) (update cell 1 conj signal) [cell [signal]]))
+       (applied @holding gets stays?)])))
+
 (defn generative-step
   "What comes of a signal by a `belief` where the agent is (`place-belief`), and what is
   known. Nothing is learned from it, so the `:hypotheses` it gives are such a belief as well
   and can be asked for what comes next. What was changed at a place is in the `:overlay` of
-  those that left it, {:places {place {:look look}}}, and is so when they come back. What
-  comes to the same is one. All that may come and that nothing is told of has no `:place`, and
-  its weight is what is missing to one.
+  those that left it, {:places {place {sense look}}}, and is so when they come back, and so is
+  what the `:agent` shows if that is not what it does now. The `:applied-rules` are those of the
+  place where the signal came that told of a change (`feature-rules`). What comes to the same is one. All
+  that may come and that nothing is told of has no `:place`, and its weight is what is missing
+  to one.
 
   `budget` tells how many `:hypotheses` with a place there may be. If some were left out, or
   the rules did not tell where a signal leads, it is not `:complete?`."
-  [{:keys [guesses log] :as state} belief signal {:keys [hypotheses]}]
-  (let [{:keys [first-at] :as state} (asking state) names (volatile! {}) now (dec (count log))
-        all (reduce + 0.0 (map :weight belief))
-        ways (for [{:keys [place weight reading features overlay]} belief :when place
-                   :let [[moment k afresh?] reading _ (when-not (= moment now) (throw (ex-info "This belief is of another moment" {:reading reading :now now}))) base (nth guesses k) at (named state base place)
-                         changed (into {} (map (fn [[ref {:keys [look]}]] [(named state base ref) look])) (:places overlay))]
-                   :when at [look p] (:look features) :when (pos? (double p))
-                   :let [{:keys [ways told?]} (foretold state (imagined base at afresh? changed look) signal)]
-                   [there looks link? signal] ways
-                   :let [stays? (nil? link?) afresh? (or afresh? (and link? (topology/renames? (lies base)))) sum (double (reduce + (vals looks)))]]
-               (do (when-not stays? (vswap! names update [k there] #(or % (let [cell (peek place)] (if (vector? cell) (update cell 1 conj signal) [cell [signal]])))))
-                   [[k (boolean afresh?) there (if stays? changed (left-behind state base changed at look))] (* (double weight) (double p) sum) (update-vals looks #(/ (double %) sum)) told?]))
-        same (reduce (fn [m [is weight looks]] (update m is (fn [[w known]] [(+ (double (or w 0.0)) (double weight)) (merge-with + (or known {}) (update-vals looks #(* (double weight) (double %))))]))) {} (filter (fn [[_ weight]] (pos? (double weight))) ways))
-        kept (cond->> (sort-by (fn [[_ [weight]]] (- (double weight))) same) hypotheses (take hypotheses))
-        ref (fn [k place] (name-of state (nth guesses k) (first-at k) place (get @names [k place])))]
-    {:hypotheses (conj (mapv (fn [[[k afresh? place changed] [weight looks]]]
-                               {:place (ref k place) :weight (/ (double weight) (double all)) :reading (cond-> [now k] afresh? (conj true)) :features {:look (update-vals looks #(/ (double %) (double weight)))}
-                                :overlay (if (empty? changed) {} {:places (into {} (map (fn [[place look]] [(ref k place) {:look look}])) changed)})}) kept)
-                       {:place nil :weight (max 0.0 (- 1.0 (/ (double (reduce + 0.0 (map (comp first val) kept))) (double all)))) :features {} :overlay {}})
-     :complete? (and (= (count kept) (count same)) (every? peek ways))}))
+  [{:keys [log] :as state} belief signal {:keys [hypotheses]}]
+  (let [states (into {} (map (juxt :its-own asking)) (by-each state)) all (reduce + 0.0 (map :weight belief))
+        ways (for [[own belief] (group-by (comp #(nth % 2) :reading) (filter :place belief)) way (ahead (or (states own) (throw (ex-info "This belief takes something for the agent's own that is not held any more" {:own own}))) belief signal)] way)
+        by-name (memoize (fn [own k place] (let [{:keys [first-at guesses] :as state} (states own)] (name-of state (nth guesses k) (first-at k) place nil))))
+        names (reduce (fn [names [[own k _ there] _ _ _ name]] (if (and name (not (names [own k there]))) (assoc names [own k there] name) names)) {} ways)
+        same (reduce (fn [m [[own k :as is] weight looks _ _ rules]]
+                       (update m is (fn [[w known applied]] [(+ (double (or w 0.0)) (double weight)) (merge-with + (or known {}) (update-vals looks #(* (double weight) (double %)))) (into (or applied #{}) (map #(:rule-id (called-by % (partial by-name own k)))) rules)])))
+                     {} (filter (fn [[_ weight]] (pos? (double weight))) ways))
+        kept (cond->> (sort-by (fn [[_ [weight]]] (- (double weight))) same) hypotheses (take hypotheses))]
+    {:hypotheses (conj (mapv (fn [[[own k afresh? place changed gets] [weight looks rules]]]
+                               (let [{:keys [first-at trail] :as state} (states own) now (peek (peek trail)) ref (fn [place] (name-of state (nth (:guesses state) k) (first-at k) place (names [own k place]))) gets-new (into {} (remove (fn [[sense look]] (= look (get now sense)))) gets)]
+                                 {:place (ref place) :weight (/ (double weight) (double all)) :reading (cond-> [(dec (count log)) k own] afresh? (conj true))
+                                  :features (merge (senses/features state (update-vals looks #(/ (double %) (double weight)))) (update-vals gets #(hash-map % 1.0)))
+                                  :overlay (cond-> {} (seq changed) (assoc :places (into {} (map (fn [[place look]] [(ref place) (senses/shown state look)])) changed)) (seq gets-new) (assoc :agent gets-new)) :applied-rules rules})) kept)
+                       {:place nil :applied-rules #{} :weight (max 0.0 (- 1.0 (/ (double (reduce + 0.0 (map (comp first val) kept))) (double all)))) :features {} :overlay {}})
+     :complete? (and (= (count kept) (count same)) (every? #(nth % 3) ways))}))
+
+(defn available-links
+  "Where signals lead from where a hypothesis has the agent, by what is shown there then and what
+  the agent has, {[signal place] how-likely}. That takes a `generative-step` for each of the
+  `signals`, those of all that were given if none are named, so it is only told if it is asked."
+  [{:keys [log] :as state} {:keys [place] :as hypothesis} & [signals]]
+  (into {} (for [signal (or signals (distinct (keep first log))) [to ways] (group-by :place (:hypotheses (generative-step state [(assoc hypothesis :weight 1.0)] signal {}))) :when (and to (not= to place))]
+             [[signal to] (reduce + (map :weight ways))])))
 
 (defn expected
-  "What will most likely be sensed after the signal, nil if that is something
-  never met there."
-  [state signal]
-  (let [votes (reduce (fn [votes {:keys [weight features]}] (merge-with + votes (update-vals (:look features {:other 1.0}) #(* (double weight) (double %))))) {} (:hypotheses (generative-step state (place-belief state) signal {}))) look (key (apply max-key val votes))]
-    (when-not (= :other look) (looks/pattern (:looks state) look))))
+  "What will most likely be sensed after the signal, nil if that is something never met
+  there: by the only sense there is, or {sense sensation}."
+  [{:keys [senses] :as state} signal]
+  (let [hypotheses (:hypotheses (generative-step state (place-belief state) signal {}))
+        by (fn [sense] (let [votes (reduce (fn [votes {:keys [weight features]}] (merge-with + votes (update-vals (get features sense {:other 1.0}) #(* (double weight) (double %))))) {} hypotheses) look (key (apply max-key val votes))]
+                         (when-not (= :other look) (looks/pattern (senses sense) look))))]
+    (if (next senses) (into {} (map (fn [sense] [sense (by sense)])) (keys senses)) (by (key (first senses))))))
 
 (defn outline
   "How many places each frame has, if it has more than one. If all is at one
@@ -1037,7 +1252,7 @@
 (defn shows
   "What each frame shows where the agent has been, #{sensed ..} for each."
   [state]
-  (let [state (ended state)] (vec (for [{:keys [looks size]} (vals (get-in state [:memory :frames])) :when (:met size)] (into #{} (comp (mapcat val) (map #(looks/pattern (:looks state) %))) looks)))))
+  (let [state (ended state)] (vec (for [{:keys [looks size]} (vals (get-in state [:memory :frames])) :when (:met size)] (into #{} (comp (mapcat val) (map #(senses/pattern state %))) looks)))))
 
 (defn rulesets
   "The rules of each frame that the agent has been in, {id ruleset}."
@@ -1053,12 +1268,12 @@
 (defn links
   "What leads from one place to another that no step leads to: [[from signal to
   times] ..], each end as the `:frame`, the place `:at` in it and what it
-  `:shows`."
+  `:shows`, and what the `:agent` had then if it shows something."
   [state]
-  (let [{:keys [memory] :as state} (ended state) end (fn [id at look] {:frame id :at at :shows (looks/pattern (:looks state) look)})
+  (let [{:keys [memory] :as state} (ended state) end (fn [id at look] {:frame id :at at :shows (senses/pattern state look)})
         first-shown (fn [id at] (place/found (get-in memory [:frames id :table at] {})))]
-    (vec (for [[id {:keys [table]}] (:frames memory) [at rows] table [[look signal] outs] (resolved memory rows) [out n] outs :when (vector? out) :let [[_ to there] out]]
-           [(end id at look) signal (end to there (first-shown to there)) n]))))
+    (vec (for [[id {:keys [table]}] (:frames memory) [at rows] table [[look signal had] outs] (resolved memory rows) [out n] outs :when (vector? out) :let [[_ to there] out]]
+           [(cond-> (end id at look) had (assoc :agent had)) signal (end to there (first-shown to there)) n]))))
 
 (defn parts
   "Which frames lie in one another, and how: each as a `:frame`, the `:part` of it
