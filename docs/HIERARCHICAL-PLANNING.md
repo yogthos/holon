@@ -750,10 +750,10 @@ When enabled, hierarchy is part of the single loop:
    `joint-sdr` phi (via shared descriptor feature indices), so existing
    `habitual/learn` Q(lambda) updates option-conditioned weights/traces each
    tick; persistence/checkpoint/episode behavior unchanged. Existing
-   `decision/combine-proposals` planning-uncertainty/weight mechanics shift
-   between deliberative EFE and habitual fast weights as habitual confidence
-   improves; no silent default changes for non-hierarchy runs. Telemetry
-   exposes habitual confidence/proposal and active goal SDR.
+   `decision/combine-proposals` shifts from deliberative EFE to habitual fast
+   weights as the habitual prior warms up and gets sharper; the entropy of the
+   plan does not weigh in; no silent default changes for non-hierarchy runs.
+   Telemetry exposes habitual confidence/proposal and active goal SDR.
 6. **Agenda/attention/curiosity/credit:** top-level goal/option concern can
    enter the existing agenda as a candidate (`:id :hierarchy/goal` or
    `[:option option-id]` with score/confidence/magnitude from level EFE
@@ -1065,8 +1065,8 @@ Status: implemented at `87a1347`; clean-verified in the e7h.8 archive.
   TM learning persists across identical cues with different goals.
 - goal-conditioned habitual: option block in joint SDR; repeated
   option-conditioned routes compile into Q(lambda) weights; proposal/decision
-  shifts from EFE to habitual as confidence/uncertainty improves; weights/
-  planning-uncertainty mechanics reuse existing combine; snapshot/episode
+  shifts from EFE to habitual as the habitual prior gets sharper; weights
+  reuse existing combine; snapshot/episode
   persistence; experience improves future actions in both Bayesian EFE and
   habitual channels.
 - attention/agenda: top-level option/goal concern ranks/focuses and focus

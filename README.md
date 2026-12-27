@@ -166,10 +166,10 @@ unchanged:
   arbiter value (preferring Thompson `:scores`, falling back to `:means`;
   overall precision scale preserved) and skill/extra spread in log space with
   explicit keys `:log-habitual-weight`, `:log-habitual-warmup`,
-  `:log-efe-precision`, `:log-efe-temperature`, `:log-precision-floor`,
+  `:log-efe-precision`, `:log-efe-temperature`,
   `:log-arbiter-precision`, `:log-skill-weight`, `:log-prob-floor`,
   `:log-extra-weights`, using EFE `:scores` (`-total-efe`, higher better)
-  scaled by continuous planning precision and reporting
+  scaled by the EFE precision and reporting
   `KL(combined || habitual)` as `:policy-complexity` (also in telemetry).
   `:extra-proposals` slots pass through `decide`/combination;
   `habitual/distill` performs a clipped sparse policy update toward confident

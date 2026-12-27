@@ -235,10 +235,12 @@ glue fixes:
   proposal scores over all candidate actions through the unified log-linear
   precision-weighted posterior (`:combination-mode :log-linear` is the only
   path since Stage 5b; the former linear `:weights-high`/`:weights-low` and
-  `:planning-uncertainty-threshold` mixture was removed). Continuous planning
-  precision `floor + (1-floor)*(1-planning-uncertainty)` scales the EFE
-  log-likelihood; habitual warmup, absolute-precision arbiter and skill/extra
-  terms are configured with `:log-*` keys and `KL(combined||habitual)` is
+  `:planning-uncertainty-threshold` mixture was removed). `:log-efe-precision`
+  over `:log-efe-temperature` scales the EFE log-likelihood. The entropy of the
+  plan does not discount it: how sure the planner is already shows in the
+  differences between its EFE values. Habitual warmup, absolute-precision
+  arbiter and skill/extra terms are configured with `:log-*` keys and
+  `KL(combined||habitual)` is
   `:policy-complexity`. Canonical selection defaults to
   `:selection-mode :sample`, drawing once from the final EFE-plus-habit
   posterior with persistent RNG state. Explicit `:selection-mode :argmax`
@@ -806,8 +808,7 @@ v5/Doom/hierarchy artifacts remain unchanged.
   `decision/combine-proposals` normalizes every proposal first (bare
   maps/vectors, `:scores`/`:means`/`:values`/`:probs` including arbiter and
   skill) and uses explicit keys `:log-habitual-weight` (ramped by
-  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision` times
-  continuous planning precision `floor+(1-floor)*(1-planning-uncertainty)`,
+  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision`,
   `:log-efe-temperature`, `:log-arbiter-precision` on
   absolute-precision-weighted centered arbiter scores (Thompson `:scores`
   preferred over `:means`, overall precision scale preserved rather than
