@@ -3165,6 +3165,57 @@
       (is (= [[after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
           "nothing is left of what was before"))))
 
+(deftest a-deferred-step-tells-the-hierarchy-what-an-ordinary-one-does
+  (let [;; by step: what came of the action, the alarm of the scope, and the look.
+        ;; Now and then a channel of the regions has a shock as well
+        results {2 {:reward 0.5 :damage 0.25 :shock-residual 0.9 :drive-residual 1.5}
+                 6 {:shock? true} 18 {:shock-residual 0.3} 20 {:shock? true} 21 {:terminal? true}}
+        alarms {15 0.85 16 0.72 17 0.61 18 0.52 19 0.44}
+        looks {4 {:uncertainty 0.2 :shock-residual 0.7 :drive-residual 0.8
+                  :critic-residual 2.5 :td-residual 3.5}
+               11 {:shock? true} 19 {:shock-residual 0.1}}
+        run (fn [deferred?]
+              (let [opts (-> (hierarchy-runtime-opts)
+                             (assoc :spatial-layout (online/make-map {:n-max 8 :L 2}))
+                             ;; one action
+                             (assoc-in [:config :efe-opts :costs] [0.0 100.0])
+                             (update-in [:env :observe]
+                                        (fn [look] (fn [env] (merge (look env) (looks (:tick env))))))
+                             (update-in [:env :step]
+                                        (fn [act] (fn [env action]
+                                                    (merge (act env action) (results (:step action))))))
+                             (cond-> deferred? (update :env update :step drop-next-state-id)))
+                    steps (atom -1)
+                    told (atom [])
+                    hear h/step]
+                (with-redefs [srt/regime-alarms
+                              (fn [_]
+                                (when-let [strength (alarms (swap! steps inc))]
+                                  [{:id "scope/f0" :strength strength}]))
+                              h/step
+                              (fn [state data]
+                                (let [state (hear state data)]
+                                  (swap! told conj (assoc data :detector (:shock state)))
+                                  state))]
+                  (let [runs (vec (take 23 (iterate rt/step (rt/make-runtime opts))))]
+                    {:told @told
+                     :surprise (map #(get-in % [:inference :last-metrics :tree-free-energy])
+                                    (rest runs))}))))
+        [ordinary deferred] (map run [false true])
+        shocks (fn [{:keys [told]}] (keep-indexed #(when (:shock? %2) %1) told))]
+    (is (= [0.85 0.72 0.61 0.3 0.44] (map :shock-residual (subvec (:told ordinary) 15 20))))
+    (is (seq (remove #{6 11 20} (shocks ordinary))) "a region had one")
+    (is (= (shocks ordinary) (shocks deferred)))
+    (is (= 22 (count (:told ordinary)) (count (:told deferred))))
+    (doseq [[step a b] (map vector (range) (:told ordinary) (:told deferred))
+            fact [:shock? :shock-residual :drive-residual :critic-residual :td-residual :detector
+                  :prev-state-id :action :next-state-id :reward :need-deltas :damage :uncertainty
+                  :terminal? :tick-offset :spacetime-frame]]
+      (is (= (fact a) (fact b)) (str fact " of step " step)))
+    ;; the models differ, as one of the agents learns a step later
+    (doseq [{:keys [told surprise]} [ordinary deferred]]
+      (is (= surprise (map :tree-free-energy told)) "how surprising each look was, once"))))
+
 (deftest the-agent-notices-by-itself-that-it-is-in-another-frame
   (let [r (rng/make-rng 11)
         width (:n (:feature-space (two-room-opts {})))

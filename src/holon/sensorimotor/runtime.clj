@@ -446,18 +446,6 @@
                        (or (:inference ctx) (get-in ctx [:runtime :inference]))
                        updated)})))))
 
-(defn- region-shock? [regs]
-  (goals/region-shock? {:regions regs}))
-
-(defn- pending-shock? [ctx env-obs env-result regions1]
-  (boolean
-   (or (true? (:shock? env-result)) (true? (:shock env-result))
-       (true? (:shock? env-obs)) (true? (:shock env-obs))
-       (region-shock? (:regions env-result))
-       (region-shock? (:regions env-obs))
-       (region-shock? regions1)
-       (region-shock? (:regions ctx)))))
-
 (defn- pending-env-result [pending]
   (merge
    {:reward (:reward pending)
@@ -476,7 +464,10 @@
                 [:shock? :shock-residual :drive-residual
                  :critic-residual :td-residual])))
 
-(defn- pending-hierarchy-ctx [ctx pending]
+(defn- pending-hierarchy-ctx
+  "The context in which the hierarchy is told of the step of `pending`. What
+  happened is that of the step, what the agent believes and knows is of now."
+  [ctx pending]
   (let [eo (dissoc (:env-observation ctx) :shock? :shock :shock-residual
                    :drive-residual :critic-residual :td-residual)
         regions (or (get-in ctx [:runtime :regions]) (:regions ctx))]
@@ -486,6 +477,8 @@
         (assoc :env-result (pending-env-result pending)
                :env-observation (assoc eo :uncertainty (:uncertainty pending))
                :regions regions
+               :memory-tick (dec (long (:memory-tick ctx)))
+               :spacetime-frame (get-in pending [:sensed :frame])
                :reward (:reward pending)
                :action (:action pending)
                :need-deltas (:deltas pending)
@@ -494,7 +487,10 @@
                :need-values (:need-values pending)
                :next-need-values (:next-need-values pending)
                :prev-state-id (:state-id pending)
-               :next-state-id (:next-state-id pending)))))
+               :next-state-id (:next-state-id pending))
+        (cond-> (:inference ctx)
+          (assoc-in [:inference :last-metrics :tree-free-energy]
+                    (:tree-free-energy pending))))))
 
 (defn- grounded-preferences [config ctx]
   (when-let [ground-cfg (:grounding config)]
@@ -1013,9 +1009,10 @@
      :reference-frames-fn (ctx -> all frames we are in, from the smallest to
      the largest, or nil if unknown; what was learned in a frame is
      consolidated when it is left, while the frames around it stay as they
-     are; the default are the frames found by :initial {:frame-tracker holon.columns.models/nothing}, which
-     maps frames from actions and sensed features alone; its :minicolumns
-     is the width of the feature space),
+     are; by default the frame is the thing that the :frame-tracker of
+     :initial recognizes, which starts as holon.columns.models/nothing and
+     learns from actions and sensed features alone which things there are;
+     without a tracker there are no frames),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
      :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
      top-level. Debug flag :validate? (default false; alias
@@ -2267,16 +2264,9 @@
                               :need-values need-values
                               :next-need-values next-values
                               :uncertainty (double (or (:uncertainty env-obs) 0.0))
-                              region-id-key (get-in env-result [:transition region-id-key])
-                              :shock? (pending-shock? ctx4b env-obs env-result regions1)
-                              :shock-residual (or (:shock-residual env-result)
-                                                  (:shock-residual env-obs))
-                              :drive-residual (or (:drive-residual env-result)
-                                                  (:drive-residual env-obs))
-                              :critic-residual (or (:critic-residual env-result)
-                                                   (:critic-residual env-obs))
-                              :td-residual (or (:td-residual env-result)
-                                               (:td-residual env-obs))})
+                              :tree-free-energy (get-in ctx4b [:inference :last-metrics
+                                                               :tree-free-energy])
+                              region-id-key (get-in env-result [:transition region-id-key])})
         [regions2 beliefs2] (if grounding'
                               (sync-grounding-models regions1 beliefs1 grounding')
                               [regions1 beliefs1])
@@ -2491,7 +2481,8 @@
                       :last-reward reward
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
-                      :grounding-pending pending-grounding'
+                      :grounding-pending (some-> pending-grounding'
+                                                 (merge (hierarchy-runtime/step-signals ctx5)))
                       :terminal? terminal?
                       :truncated? truncated?
                       :habitual-pending (:habitual-pending learn-res)

@@ -122,21 +122,18 @@
                           (not= cal (get prev k))))
                    now))))
 
-(defn- shock-flags [ctx]
-  (let [er (:env-result ctx)
-        eo (:env-observation ctx)]
-    {:shock? (boolean (or (true? (:shock? er)) (true? (:shock er))
-                          (true? (:shock? eo)) (region-shock-now? ctx)))
-     :shock-residual (or (:shock-residual er) (:shock-residual ctx)
-                         (:shock-residual eo))
-     :drive-residual (or (:drive-residual er) (:drive-residual ctx))
-     :critic-residual (or (:critic-residual er) (:critic-residual ctx))
-     :td-residual (or (:td-residual er) (:td-residual ctx))}))
-
-(defn- step-signals [ctx]
-  (merge
-   (select-keys ctx [:drive-residual :critic-residual :td-residual])
-   (shock-flags ctx)))
+(defn step-signals
+  "What was out of the ordinary in the step of `ctx`: whether there was a shock,
+  and the residuals, each from the result of the action, else from what the
+  agent made of the step, else from the look. The shock of a region belongs to
+  the step in which it learned of it, so `ctx` has to be from after that."
+  [ctx]
+  (let [{result :env-result look :env-observation} ctx]
+    (into {:shock? (boolean (or (some #(or (true? (:shock? %)) (true? (:shock %)))
+                                      [result look])
+                                (region-shock-now? ctx)))}
+          (for [k [:shock-residual :drive-residual :critic-residual :td-residual]]
+            [k (some k [result ctx look])]))))
 
 (defn- fresh-observation-id [ctx]
   (or (hmodel/observation-state-id ctx)
@@ -214,7 +211,10 @@
     ;; memories are compared with what is sensed, not with its pooled code
     :active-columns (or (:features ctx) (:spatial-columns ctx))
     :interoceptive-bits (:interoceptive-bits ctx)
-    :spacetime-frame (:spacetime-frame ctx)
+    ;; the coordinator counts the regimes
+    :spacetime-frame (some-> (:spacetime-frame ctx)
+                             (assoc :regime-epoch
+                                    (get-in state [:shock :shock-count] 0)))
     :outcome-schema (outcome-schema-of state ctx)}
    (step-preference-providers state ctx)))
 
