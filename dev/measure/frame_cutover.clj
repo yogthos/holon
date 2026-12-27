@@ -40,7 +40,8 @@
 ;;   depends on that. In algebra the old one is further off.
 ;; 6 the new one takes two to five times as long to learn from a moment and ten times as long to decide.
 ;;
-;; WHAT CAME OF IT with the seeds 31 to 35 and the engine at 038e6ed, 200 tours, with 128 moments if not told otherwise:
+;; WHAT CAME OF IT with the seeds 31 to 35 and the engine at 038e6ed, 200 tours, with 128 moments if not told otherwise (seed 31
+;; comes out the same at 7d80cd6):
 ;; 1 the new one arrived on all 200, the old one on 192. Without slips the ways of the new one are longer than the shortest ones
 ;;   by 2 in a hundred in rooms and by 3 in algebra, and those of the old one by 6 and by 23. With 96 moments the new one arrived
 ;;   on 199 and the old one on 174. There the ways of the new one are longer by 22 and by 25, those of the old one by 11 and 52.
