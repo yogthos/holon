@@ -13,6 +13,8 @@
             [holon.agent.inference :as inf]
             [holon.agent.inference-model :as inf-model]
             [holon.agent.inference-perception :as ip]
+            [holon.agent.semimarkov :as semimarkov]
+            [holon.agent.working-context :as wc]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
@@ -956,6 +958,69 @@
       (is (= {0 1.0} (:root-costs forwarded)))
       (is (= (:action-durations opts) (:root-action-durations forwarded)))
       (is (not (contains? forwarded :action-durations))))))
+
+(defn- on-the-way-out
+  "What is inferred in :d after :c with this working context. The agent is in
+  the basin :far, of :c and :d, and wants to get to :near, of :a and :b. It has
+  seen itself that :c leads to :d, three times."
+  [context]
+  (let [ids [:a :b :c :d]
+        registry (reduce #(first (grounding/ensure-state %1 %2))
+                         (grounding/make-state-registry {:max-active 4}) ids)
+        hierarchy {:levels [{} {:basin-map {:micro->basin {:a :near :b :near :c :far :d :far}
+                                            :basin->micros {:near [:a :b] :far [:c :d]}}
+                                :semimarkov (-> (semimarkov/make-model {:outcomes 2 :states [:near :far]})
+                                                (semimarkov/set-local-options :near [:far])
+                                                (semimarkov/set-local-options :far [:near]))
+                                :current {:basin :far :option (semimarkov/reach-option-id :far :near)}
+                                :confidence {:alternatives 1 :planning-uncertainty 0.0}}]
+                   :active {:top-level 1}}
+        known (assoc-in (belief/make-action-model {:actions 2 :states 4 :outcomes 2})
+                        [:transition-counts (+ (* 2 4) 3)] 3.0)
+        infer (fn [inf id context]
+                (let [model (wc/contextual-action-model known ids context)]
+                  (hinf/step inf (-> (inference-ctx model {} registry)
+                                     (assoc :hierarchy hierarchy :working-context context
+                                            :last-transition {:action 0})
+                                     (assoc-in [:env-observation :state-id] id)))))
+        before (infer (hinf/make-state {:runtime-config {} :action-model known :width 8
+                                        :registry registry :hierarchy hierarchy})
+                      :c nil)
+        out (infer (:state before) :d context)]
+    (assoc (dissoc out :state) :beliefs (hmodel/beliefs (:state out)))))
+
+(deftest what-was-recalled-counts-as-far-as-it-is-trusted
+  (let [recalled {:emissions {:d {:cue-counts {0 4.0 1 4.0} :observations 4.0}}
+                  :transitions {[:c 0] {:a 1.0} [:d 0] {:b 1.0}}
+                  :portals {[:far :near] {:c 2.0}}
+                  :durations {[:d 0] {:mean 4.0}}
+                  :risks {[:d 1] {:observations 2.0 :failures 1.0 :damage 1.0}}}
+        nothing (on-the-way-out nil)
+        numbers (fn [{{:keys [state-belief goal-potential action-durations costs]} :decision}]
+                  (mapv #(/ (Math/round (* 1.0e9 (double %))) 1.0e9)
+                        (concat state-belief
+                                (for [i (range 4)] (get goal-potential i 0.0))
+                                (for [a [0 1]] (get-in action-durations [a :mean] 1.0))
+                                (for [a [0 1]] (get costs a 0.0)))))]
+    (doseq [[table rows] recalled
+            :let [trusted (fn [trust] (on-the-way-out {:overlays {table rows}
+                                                       :weight-scale trust}))
+                  [none hardly :as steps] (mapv (comp numbers trusted)
+                                                [0.0 1.0e-7 0.25 0.5 0.75 1.0])]]
+      (testing (name table)
+        (is (= nothing (trusted 0.0)) "without trust nothing was recalled")
+        (is (every? #(< (Math/abs (double %)) 1.0e-6) (map - none hardly))
+            "with hardly any it is nearly that")
+        (is (every? #(or (apply <= %) (apply >= %)) (apply map vector steps)))
+        (is (some #(or (apply < %) (apply > %)) (apply map vector (rest steps)))
+            "the more trust, the more it counts")))
+    (testing "with full trust"
+      (let [{{:keys [goal-potential action-durations costs]} :decision}
+            (on-the-way-out {:overlays recalled :weight-scale 1.0})]
+        (is (= [0.5 0.5 0.5 0.425] (mapv goal-potential (range 4)))
+            "each of :a and :b is half of :near, the way out counts half, and :d leads to :b")
+        (is (= {0 {:mean 4.0}} action-durations))
+        (is (= {1 1.0} costs))))))
 
 (deftest attach-inference-does-not-rerun-identical-context
   (let [ctx0 (two-state-context)

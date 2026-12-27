@@ -469,7 +469,7 @@
                             (reduce max 0.0 (map double (vals counts))))]
     (/ (+ alpha (double (get counts j 0.0))) (+ alpha beta observations))))
 
-(defn- context-bit-delta [emission node ep n-hot j observed?]
+(defn- context-bit-delta [emission node ep {:keys [n-hot trust]} j observed?]
   (let [param (if node (em/bit-rate emission node j)
                   (/ (double (:alpha0 emission))
                      (+ (double (:alpha0 emission)) (double (:beta0 emission)))))
@@ -477,7 +477,7 @@
         pooled (wc/hydrate-distribution
                 {:param-probs {true param false (- 1.0 param)}
                  :ep-probs {true episodic false (- 1.0 episodic)}
-                 :n-hot n-hot})
+                 :n-hot n-hot :weight-scale trust})
         p (get pooled observed? 0.0)
         p0 (if observed? param (- 1.0 param))]
     (- (Math/log (max 1.0e-12 (double p)))
@@ -486,15 +486,16 @@
 (defn- state-context-delta [inf ctx state-ids i state-id bits]
   (let [emission (:emission inf)
         node (get-in emission [:states i])
-        ep (get-in ctx [:working-context :overlays :emissions state-id])
+        context (:working-context ctx)
+        ep (get-in (wc/trusted-overlays context) [:emissions state-id])
         observed (set bits)]
     (if-not ep
       0.0
-      (let [n-hot (double (:n node 0.0))
+      (let [weights {:n-hot (double (:n node 0.0)) :trust (wc/trust context)}
             candidates (distinct (concat (keys (:counts node))
                                          (keys (:cue-counts ep)) observed))]
         (reduce + 0.0
-                (map #(context-bit-delta emission node ep n-hot %
+                (map #(context-bit-delta emission node ep weights %
                                          (contains? observed %))
                      candidates))))))
 

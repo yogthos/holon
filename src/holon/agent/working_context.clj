@@ -123,6 +123,17 @@
   (let [share (double (second (fe/belief (take 2 (concat log-weights [0.0 0.0])))))]
     (min 1.0 (max 0.0 (* 2.0 share)))))
 
+(defn trust
+  "How far what was recalled is trusted, from 0 to 1. That follows from how well
+  it did before."
+  [context]
+  (double (:weight-scale context 1.0)))
+
+(defn trusted-overlays
+  "What was recalled, or nothing if it is not trusted at all."
+  [context]
+  (when (pos? (trust context)) (:overlays context)))
+
 (defn- normalized [probs]
   (let [entries (sort-by (comp canon/canonical-key first)
                          (keep (fn [[k v]]
@@ -283,7 +294,7 @@
   "Build a transient action-model view whose transition/outcome probabilities
   are normalized parametric+context pools. Prepared matrices are invalidated."
   [model state-ids context]
-  (if-not (and model (seq (:overlays context)))
+  (if-not (and model (seq (trusted-overlays context)))
     model
     (belief/reset-prepared-cache
      (merge model (context-view-rows model state-ids context)))))

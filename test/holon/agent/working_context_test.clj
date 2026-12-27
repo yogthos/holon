@@ -105,6 +105,9 @@
            (vec (belief/transition-probs view 0 1)))
         "rows without episodic evidence retain their Dirichlet posterior")
     (is (not (contains? (:context-transition-probs view) [0 1])))
+    (is (identical? base (wc/contextual-action-model
+                          base [:s0 :s1] (assoc context :weight-scale 0.0)))
+        "what is not trusted at all changes nothing")
     (is (nil? @(belief/prepared-cache-holder view)))
     (let [stripped (wc/strip-context-view view)]
       (is (= (vec (belief/transition-probs base 0 0))
