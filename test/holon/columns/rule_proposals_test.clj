@@ -216,8 +216,7 @@
   (let [surprise (comp @#'frames/in-hindsight lived)
         each (doall (for [[walk times] three-places :let [state (once walk) {:keys [back round same either]} (topology/says (frame (holding walk 6)))
                                                          said (concat (map (fn [word] (map (juxt :left :right) (rules/back word))) (concat back round)) (map vector same) (when (pos? (first either)) [[[[:a :b] [:b :a]]]]))
-                                                         ;; that a signal leads nowhere is no rule that anyone would propose
-                                                         some (remove (fn [known] (some #(= (topology/origin known) (topology/leads known (topology/origin known) %)) (:names known))) (map frame (distinct (filter seq (cons (apply concat said) said)))))]]
+                                                         some (map frame (distinct (filter seq (cons (apply concat said) said))))]]
                       {:times times :links (surprise state []) :rules (mapv (fn [known] [(surprise state [known]) (proposals/price [(topology/says known)] 2)]) some)}))
         all (fn [nats] (reduce + (map (fn [{:keys [times links rules]}] (* times (Math/exp (- (reduce min links (map nats rules)))))) each))) links (all (constantly ##Inf)) paid (all (partial apply +)) free (all first)]
     (println " " (count each) "walks, by links alone" links "with rules that are paid" paid "and that are not" free)

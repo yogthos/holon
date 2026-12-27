@@ -61,7 +61,7 @@
   [rules budget before]
   (let [{:keys [modules settled normal-forms] :as known} (compiler/compile-grid rules budget before)
         as-simple (fn [{:keys [left right where]}] (let [{:keys [out open?]} (further (assoc-in known [:normal-forms :shows] where) [] right 1000)] [left (if open? right out) where]))
-        [module & others :as all] (distinct (vals modules)) grid (when-not others (not-empty (:grid module))) names (set (keys (if grid (:moves grid) modules)))]
+        [module & others :as all] (distinct (vals modules)) grid (when-not others (not-empty (:grid module))) names (into #{} (remove (fn [signal] (empty? (:out (further known [] [signal] 1000))))) (keys modules))]
     (assoc known :grid grid :names names :undone (undoing known) :closed (closed known grid names)
            :shape (or grid (into (into #{} (keep (comp not-empty :grid)) all) (comp (remove (fn [{:keys [left right]}] (contains? settled (or (first left) (first right))))) (map as-simple)) (vals (:rewrites normal-forms)))))))
 
@@ -80,7 +80,7 @@
 (defn- by-word "A place as the simple word that it is: coordinates are a single run." [{:keys [grid modules]} place]
   (cond (nil? grid) place (every? zero? place) [] :else [(compiler/run (:signals (first (vals modules))) place)]))
 
-(defn names? "Whether the rules name a signal. If they do not it is a link: it led there from here, and that says nothing of other places." [{:keys [names]} signal] (contains? names signal))
+(defn names? "Whether a signal leads somewhere by the rules. If not it is a link: it led there from here, and that says nothing of other places." [{:keys [names]} signal] (contains? names signal))
 
 (defn leads "Where a signal leads from a place, by the rules. nil if it is a link, or if that is not told within the budget."
   ([known at signal] (leads known at signal enough))

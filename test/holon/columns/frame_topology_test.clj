@@ -42,6 +42,15 @@
     (let [known (of clearing)] (is (= (gone known [:clear]) (gone known [:a :a :c :clear]) (gone known [:a :clear :c :clear]))) (is (= (gone known [:clear :a]) (gone known [:c :clear :c :a :d]))) (is (not= (gone known []) (gone known [:clear])))))
   (testing "no rule names it, so it is a link" (is (nil? (topology/leads (of plane) [0 0] :door)))))
 
+(deftest what-leads-nowhere-by-the-rules-is-a-link
+  ;; one that changed nothing was no step, so rules that make a signal lead nowhere do not tell where it leads, with coordinates or without
+  (doseq [[what pairs on] [["by itself" [[[:x] []]] #{}] ["by what follows" [[[:x :x] []] [[:x :x :x] []]] #{}] ["beside a plane" (conj (vec plane) [[:x] []]) #{:a :b :c :d}] ["on it" (conj (vec plane) [[:a :a] [:a]]) #{:c :d}]
+                           ["beside what has no coordinates" (conj (vec turning) [[:x] []]) #{:on :back :turn}] ["among these" (conj (vec clearing) [[:a :a] [:a]]) #{:c :d :clear}]]
+          :let [known (of pairs)]]
+    (testing what
+      (is (= on (:names known)))
+      (is (= on (set (filter #(topology/leads known (topology/origin known) %) (distinct (flatten pairs)))))))))
+
 (deftest by-coordinates-or-by-words-it-is-the-same-place
   (doseq [[what pairs signals] [["a plane" plane [:a :b :c :d]] ["a torus" torus [:a :b :c :d]] ["swap and inside" (concat [[[:swap :swap] []] [[:inside :inside] []]] (swap :swap :inside)) [:swap :inside]]]
           ;; one more rule that has nothing to do with the others, and there are no coordinates for all
