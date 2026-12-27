@@ -684,6 +684,23 @@
             ;; 3 * 0.2231435513, and 1.6094379124 + 2 * 0.2231435513
             (is (every? true? (map close? [0.6694306539 2.0557250151] (map efes signals))) efes)))))))
 
+(deftest who-never-finds-out-does-not-go-round-for-ever
+  ;; There are six ways to see it, which nothing ever tells apart, and the agent stays
+  ;; where it is. What comes later counts as much as what comes now, and 6 * 1/6 is a
+  ;; little more than 1 if each of them is rounded
+  (doseq [[name place signal] [["rooms" :hall :wait] ["numbers" 1 :square]] [steps expected] [[3 4.8283137373] [nil nil]]]
+    (testing [name steps]
+      (let [readings [:a :b :c :d :e :f]
+            world (zipmap readings (repeat {:shows {place {:look 0}} :leads {place {signal place}} :outcomes (wanted-at nil [place])}))
+            onward @#'plan/onward asked (atom 0)
+            {:keys [efes beliefs error]}
+            (with-redefs-fn {#'plan/onward (fn [& given] (if (< 1000 (swap! asked inc)) (throw (ex-info "round and round" {:error @asked})) (apply onward given)))}
+              (fn [] (try (rollout world (table/belief world (for [reading readings] [(/ 1.0 6) place reading])) [signal]
+                                   (merge wanted {:gamma 1.0 :budget (if steps {:steps steps} {})}))
+                          (catch Exception e (ex-data e)))))]
+        (is (= [1 nil] [beliefs error]))
+        (when steps (is (close? expected (get efes signal)) "3 * 1.6094379124"))))))
+
 (defn- ring [n switches]
   {nil {:shows (into {} (for [i (range n)] [i {:look i}]))
         :agent (zipmap switches (repeat 0))

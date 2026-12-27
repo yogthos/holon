@@ -196,7 +196,8 @@
             (let [found (or known (open node))
                   [waiting reached n]
                   (reduce (fn [[waiting reached n :as so-far] [share to]]
-                            (let [w (* (double weight) (double share)) d (inc (long depth))
+                            ;; what is rounded may add up to more than all, and would go round for ever
+                            (let [w (* (double weight) (min 1.0 (double share))) d (inc (long depth))
                                   [w0 d0] (reached to)]
                               (if (or (zero? w) (and w0 (<= w (double w0)) (<= (long d0) d)))
                                 so-far
