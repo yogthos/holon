@@ -30,14 +30,14 @@
 
 (def ^:private walks (of-length 24))
 
-(defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'models/step (assoc state :looks (get-in state [:senses :look])) signal look nil))
+(defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'models/step (assoc state :looks (get-in state [:senses :look])) signal look nil nil))
 
 (defn- before
   "What is known before the walk, had these rules been known from the start."
   [walk known]
   (let [looks (distinct (map second walk))] (@#'models/lived (assoc models/nothing :senses {:look {:looks (zipmap looks (map vector looks))}}) [known] true)))
 
-(defn- on [state [signal look]] (@#'models/reconsidered (@#'models/logged state signal {:look look} {:look look})))
+(defn- on [state [signal look]] (@#'models/reconsidered (@#'models/logged state [signal {:look look} {:look look} nil])))
 
 (defn- chances
   "How likely all looks are together at each step of the walk."

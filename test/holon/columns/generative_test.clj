@@ -88,7 +88,7 @@
   (doseq [[name world] worlds]
     (testing name
       (let [walk (walks/wandered world 2 40) state (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) step @#'frames/step
-            asked (fn [f] (let [found (atom [])] (with-redefs [frames/step (fn [state signal look own] (swap! found conj (senses/how-many state)) (step state signal look own))] (f)) @found)) n (count (get-in state [:looks :looks]))]
+            asked (fn [f] (let [found (atom [])] (with-redefs [frames/step (fn [state & more] (swap! found conj (senses/how-many state)) (apply step state more))] (f)) @found)) n (count (get-in state [:looks :looks]))]
         (is (= (repeat (count walk) n) (asked #(@#'frames/lived state (:rulesets state) false))))
         (is (= (map #(count (distinct (map (comp (:see world) second) (take % walk)))) (range (count walk))) (asked #(lived world (assoc frames/nothing :next-fit 1000000) walk))) "and on the way those that came before")))))
 

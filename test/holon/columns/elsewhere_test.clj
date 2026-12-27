@@ -282,8 +282,8 @@
       (let [{:keys [signals] :as world} (worlds name) walk (walked world 1 70)
             asked (for [all (take-nth 9 (drop 25 (with world (knowing world walk true) walk))) :let [unseen? (boolean (some (comp seq :unseen :overlay) (frames/place-belief all)))] {:keys [senses its-own] :as state} (@#'frames/by-each all) :when (= 1 (count (remove its-own (keys senses))))
                         signal signals sensed (reduce (fn [all [sense {:keys [looks] :as known}]] (for [sensed all look [(looks/pattern known (first (keys looks))) (walks/pattern [:never-met sense])]] (assoc sensed sense look))) [{}] senses)
-                        :let [[learned seen] (senses/learn senses sensed) nats (fn [state] (- (:surprise (@#'frames/logged state signal sensed seen)) (:surprise state)))]]
-                    [(nats state) (nats (senses/just-learned state learned)) unseen?])]
+                        :let [[learned seen] (senses/learn senses sensed) nats (fn [state] (- (:surprise (@#'frames/logged state [signal sensed seen nil])) (:surprise state)))]]
+                    [(nats state) (nats (senses/just-learned state learned (:outcomes state))) unseen?])]
         (is (= [] (take 3 (remove (fn [[before since]] (= before since)) asked))) "[not-learned learned]")
         (is (= (not= levers worlds) (boolean (some peek asked))) "something may have changed out of sight")))))
 

@@ -122,26 +122,43 @@
   "What came at a moment to who takes the senses of the state that are `:its-own` for the agent's:
   [state look had], the look that the place shows and {sense look} of the agent. The `:looks` of
   the state are those that places are known to show. If it takes several senses to tell, their
-  `:cost` is what it took to say which of them come together."
+  `:cost` is what it took to say which of them come together. If nothing came nothing is shown."
   [{:keys [senses its-own] :as state} seen]
   (let [of-place (reduce dissoc seen its-own) had (not-empty (select-keys seen its-own))]
-    (if (nil? (next of-place))
-      (let [[sense look] (first of-place)] [(assoc state :looks (senses sense)) look had])
+    (cond
+      (empty? seen) [state nil nil]
+      (nil? (next of-place)) (let [[sense look] (first of-place)] [(assoc state :looks (senses sense)) look had])
+      :else
       (let [{:keys [ids] :or {ids {}} :as met} (if (get-in state [:looks :ids]) (:looks state) {:looks {} :ids {} :cost 0.0})]
         (if-let [look (ids of-place)] [state look had]
                 (let [look (count ids)] [(assoc state :looks (-> met (assoc-in [:looks look] of-place) (assoc-in [:ids of-place] look) (update :cost + (new-together (keys ids) of-place)))) look had]))))))
 
+(defn numbered
+  "What a signal brought, {what value}, with a number for each value that something had: [outcomes
+  {what number}]. The `outcomes` have all that came so far, {what {:numbers {value number} :values
+  [value ..]}}. No value is like another one."
+  [outcomes brought]
+  (reduce-kv (fn [[outcomes seen] what value]
+               (let [{:keys [numbers values] :or {numbers {} values []}} (get outcomes what)]
+                 (if-let [n (numbers value)] [outcomes (assoc seen what n)] [(assoc outcomes what {:numbers (assoc numbers value (count values)) :values (conj values value)}) (assoc seen what (count values))])))
+             [(or outcomes {}) {}] brought))
+
 (defn just-learned
-  "The state whose `senses` have learned what came just now (`learn`). Nobody knew that when it
-  came, so as long as it is asked how likely it was only those looks count that were known until
-  then, `:known-looks`: how many of each sense, and of places by nil."
-  [{was :senses :keys [looks] :as state} senses]
-  (assoc state :senses senses :known-looks (assoc (update-vals was (comp count :looks)) nil (count (:looks looks)))))
+  "The state whose `senses` and `outcomes` have what came just now (`learn`, `numbered`). Nobody knew
+  that when it came, so as long as it is asked how likely it was only that counts that was known until
+  then, `:known-looks`: how many looks of each sense, and of places by nil, and how many values of
+  all that signals bring, by [::brought what]."
+  [{was :senses :keys [looks] :as state} senses outcomes]
+  (assoc state :senses senses :outcomes outcomes :known-looks (into (assoc (update-vals was (comp count :looks)) nil (count (:looks looks))) (map (fn [[what {:keys [values]}]] [[::brought what] (count values)])) (:outcomes state))))
 
 (defn how-many
   "How many looks there are of places, or of what the agent shows by a `sense`. What comes next may
   be any of these, or one that is not known yet."
   [{:keys [senses looks known-looks]} & [sense]] (if known-looks (get known-looks sense 0) (count (:looks (if sense (get senses sense) looks)))))
+
+(defn outcome-of "What was brought, {what value}, by the numbers that `numbered` gave it." [{:keys [outcomes]} brought] (into {} (map (fn [[what n]] [what (get-in outcomes [what :values n])])) brought))
+
+(defn values-known "How many values something had that signals bring. It may have another one next." [{:keys [outcomes known-looks]} what] (if known-looks (get known-looks [::brought what] 0) (count (get-in outcomes [what :values]))))
 
 (defn pattern
   "What is usually sensed of a place that shows the look: by its sense, or {sense sensation} if
