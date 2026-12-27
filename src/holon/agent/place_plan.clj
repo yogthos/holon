@@ -110,7 +110,7 @@
   [{:keys [place features] :as hypothesis}]
   (if-not place
     [[1.0 unknown]]
-    (let [here (select-keys hypothesis [:place :reading :features :overlay])]
+    (let [here (dissoc (select-keys hypothesis frames/belief-keys) :weight)]
       (for [[p shown] (reduce (fn [all [channel looks]]
                                 (for [[p shown] all [look q] looks :when (pos? (double q))]
                                   [(* (double p) (double q)) (assoc shown channel {look 1.0})]))
@@ -548,13 +548,13 @@
               it as well.
     :certain  how sure the agent has to be of its situation to count as knowing it.
     :step     what tells what comes of a signal, `frames/generative-step` if not given.
-              It is asked for what comes next with the `:place`, `:reading`, `:features`
-              and `:overlay` of what it gave. A signal without any hypotheses can not be
-              given there. A hypothesis, also the one without a place, may tell the
-              outcomes with `:outcome-dist` {modality {outcome p}}. Those not named there
-              are as likely as each other. `:parameter-novelty` {modality nats} tells what
-              is left to learn of them, and `:transition-novelty` nats, in the answer, what
-              is left to learn of where the signal leads.
+              It is asked for what comes next with the `frames/belief-keys` of what it gave,
+              for one situation at a time. A signal without any hypotheses can not be given
+              there. A hypothesis, also the one without a place, may tell the outcomes with
+              `:outcome-dist` {modality {outcome p}}. Those not named there are as likely as
+              each other. `:parameter-novelty` {modality nats} tells what is left to learn of
+              them, and `:transition-novelty` nats, in the answer, what is left to learn of
+              where the signal leads.
     :by       :sweep, as if the agent always knew its situation, or :search, on beliefs
               only. That is for comparing the two ways to work it out."
   [state place-belief signals {:keys [step] :or {step frames/generative-step} :as opts}]

@@ -390,6 +390,22 @@
               (is (close? expected (efes stay)) efes)
               (is (close? 0.4 left-out) left-out))))))))
 
+(deftest what-a-hypothesis-has-to-keep-is-handed-back
+  ;; The engine tells by its `belief-keys` what that is, here with one more. What it tells
+  ;; besides only says how it came about, and does not make another situation of it
+  (doseq [[name here there signal] [["rooms" :hall :yard :on] ["numbers" 3 6 :double]]]
+    (testing name
+      (let [asked (atom []) as-told (fn [place recalled] {:place place :weight 1.0 :reading [0 0] :features {:look {place 1.0}} :overlay {} :recalled recalled})
+            step (fn [_ [{:keys [place]} :as belief] _ _]
+                   (swap! asked into belief)
+                   {:hypotheses (for [[recalled p] {:one 0.25 :other 0.75}]
+                                  (assoc (as-told there recalled) :weight (if (= here place) p (- 1.0 p)) :applied-rules #{(count @asked)} :outcome-dist (get (wanted-at there [there]) there)))
+                    :complete? true})]
+        (with-redefs [frames/belief-keys (conj frames/belief-keys :recalled)]
+          (rollout {} [(as-told here :nothing)] [signal] (merge wanted {:step step})))
+        (is (= #{(as-told here :nothing) (as-told there :one) (as-told there :other)} (set (filter :place @asked))))
+        (is (= 4 (count @asked)) "each of them once, and what nothing is known of")))))
+
 (deftest what-is-preferred-is-asked-for-once
   ;; It wants what comes of the other of two places than the one where it is. That is
   ;; asked for at the start and holds from then on, so it goes there and stays, for
