@@ -3,6 +3,7 @@
   there, and what it then finds is told by what it did since it left. And what a signal does
   here may depend on what another place shows."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.walk :refer [postwalk]]
             [holon.columns.frames :as frames]
             [holon.columns.generative-test :as generative-test]
             [holon.columns.looks :as looks]
@@ -60,6 +61,7 @@
 
 (defn- sensed [{:keys [see]} w] (walks/pattern (see w)))
 (defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-9))
+(defn- rounded "The same with all numbers rounded, as sums may be added up in another order." [told] (postwalk #(if (float? %) (/ (Math/round (* 1.0e9 (double %))) 1.0e9) %) told))
 (defn- route "The signals by which it goes from one state of the world to one that is `done?`." [{:keys [signals leads]} from done?]
   (loop [[[w path] & more] [[from []]] seen #{from}]
     (cond (nil? w) nil (done? w) path
@@ -127,6 +129,23 @@
   (let [seen? (fn [was n] (boolean (some (fn [[[was' n']]] (= [was n] [was' n'])) does)))] (and was (or (zero? n) (seen? was n) (and (seen? 0 1) (seen? 1 1))))))
 
 ;; --------------------------------------------------------- what is found there then
+
+(deftest what-may-have-changed-is-weighed-once-to-think-ahead
+  ;; after something may have changed out of sight it is asked again how likely each guess is, before anything is foretold.
+  ;; That is the same for all signals and for all that comes after them, so who asks for many has it done once
+  (doseq [[name seed] {"rooms" 3 "algebra" 1}]
+    (testing name
+      (let [{:keys [signals gives] :as world} (worlds name) begun (walked world seed 60) walk (goes world (goes-to world begun (first gives)) [(second gives)])
+            state (peek (lived world (knowing world begun true) walk)) next-one {:signal (first signals) :shows {:look (sensed world ((:leads world) (second (peek walk)) (first signals)))}}
+            by @#'frames/up-to-now weighed (atom 0) counted (fn [ask state] (reset! weighed 0) [(with-redefs-fn {#'frames/up-to-now (fn [state] (swap! weighed inc) (by state))} #(ask state)) @weighed])
+            think (fn [state] (let [belief (frames/place-belief state) steps (mapv #(frames/generative-step state belief % {}) signals)]
+                                [belief steps (vec (for [{:keys [hypotheses]} steps signal signals] (frames/generative-step state hypotheses signal {}))) (frames/feature-rules state (:place (first belief)))]))
+            [told often] (counted think state) [told-in-thought once] (counted (comp think frames/in-thought) state)]
+        (is (seq (:unseen (first (:guesses (by (@#'frames/asking state)))))) "it was not there since")
+        (is (= (rounded told) (rounded told-in-thought)))
+        (is (= (count (@#'frames/by-each state)) once))
+        (is (< (* 20 once) often))
+        (is (= (frames/observe-transition state next-one {}) (frames/observe-transition (frames/in-thought state) next-one {})) "nothing of that is kept once something is sensed")))))
 
 (deftest a-visit-is-filed-whichever-places-have-to-do-with-each-other
   ;; to file it takes to say where the ways lead that go from frame to frame, by what the signal asked for or if it asked for nothing

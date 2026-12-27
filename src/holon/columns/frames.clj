@@ -1235,7 +1235,7 @@
   [{:keys [most asked] :as state} {:keys [signal shows agent] :as transition} budget]
   (when (or (empty? (merge shows agent)) (some (set (keys shows)) (keys agent)) (some seq (vals (dissoc transition :signal :shows :agent))))
     (throw (ex-info "Only {:signal s :shows {sense sensed} :agent {sense sensed}} can be learned from so far" {:transition transition})))
-  (let [sensed (merge shows agent) state (with-senses state shows agent) [senses seen] (senses/learn (:senses state) sensed)
+  (let [sensed (merge shows agent) state (with-senses (dissoc state :thought) shows agent) [senses seen] (senses/learn (:senses state) sensed)
         ;; a way to explain it has as many guesses as it is likely
         before (let [best (in-all state)] (mapv (fn [{:keys [enough] :as state}] (assoc state :most (so-many-guesses (:guesses budget most) enough (- (in-all state) best)))) (by-each state)))
         after (mapv #(logged (assoc % :senses senses) signal sensed seen) before)
@@ -1300,6 +1300,18 @@
         (let [now (vec (take most (sort-by :cost (mapcat (fn [guess] (reduce (fn [ways place] (take most (sort-by :cost (mapcat #(as % place) ways)))) [(assoc guess :seen (select-keys guess [:rows :usual]))] (open guess))) guesses)))) state (assoc state :guesses now)]
           (assoc state :first-at (first-moments state) :unsaid (max 0.0 (- 1.0 (Math/exp (- (evidence guesses) (evidence now))))))))))
 
+(defn- as-asked
+  "The state by each way to explain what was sensed that is followed, {way state}, as it takes to
+  ask what may be the case: what may have changed out of sight is weighed as of now (`up-to-now`)."
+  [{:keys [thought] :as state}] (or thought (into {} (map (juxt way (comp up-to-now asking))) (by-each state))))
+
+(defn in-thought
+  "The state to think ahead from. All is told as without it. But what may have changed out of
+  sight is weighed once, and not for each signal that is asked for, and that takes long. It is only
+  good for that: once something is sensed (`observe-transition`) nothing is left of it."
+  [state]
+  (assoc state :thought (as-asked state)))
+
 (defn- readings
   "All that may be the case as long as nothing is learned: each guess by each way to explain what
   was sensed, [{:reading :weight :state :guess :called} ..], the weights adding up to one. `:called`
@@ -1307,8 +1319,8 @@
   unlikely to be asked (`up-to-now`), and the ways to explain it that are not followed any more."
   [{:keys [log guesses] :as state}]
   (if (empty? guesses) [{:weight 1.0}]
-      (let [likely (how-likely state) states (by-each state) open (reduce + 0.0 (vals (reduce dissoc likely (map way states))))
-            all (for [state states :let [by (way state) p (likely by) {:keys [guesses first-at unsaid] :or {unsaid 0.0} :as state} (up-to-now (asking state)) unsaid (double unsaid)]
+      (let [likely (how-likely state) states (as-asked state) open (reduce + 0.0 (vals (reduce dissoc likely (keys states))))
+            all (for [[by {:keys [guesses first-at unsaid] :or {unsaid 0.0} :as state}] states :let [p (likely by) unsaid (double unsaid)]
                       [k share guess] (cons [nil unsaid nil] (map vector (range) (fe/belief (map (comp - :cost) guesses)) guesses))]
                   (if guess {:reading [(dec (count log)) k by] :weight (* (double p) (- 1.0 unsaid) (double share)) :state state :guess guess :called #(name-of state guess (first-at k) % nil)} {:weight (* (double p) (double share))}))
             {asked true others false} (group-by (comp some? :guess) all) unsaid (double (reduce + open (map :weight others)))]
@@ -1542,7 +1554,7 @@
   the rules did not tell where a signal leads, it is not `:complete?`. That is said of this step
   alone. It does not say that the `belief` has all that may be the case."
   [{:keys [log] :as state} belief signal {:keys [hypotheses]}]
-  (let [states (into {} (map (juxt way (comp up-to-now asking))) (by-each state)) all (reduce + 0.0 (map :weight belief))
+  (let [states (as-asked state) all (reduce + 0.0 (map :weight belief))
         ways (for [[by belief] (group-by (comp #(nth % 2) :reading) (filter :place belief)) way (ahead (or (states by) (throw (ex-info "This belief explains what was sensed in a way that is not followed any more" {:way by}))) belief signal)] way)
         by-name (memoize (fn [by k place] (let [{:keys [first-at guesses] :as state} (states by)] (name-of state (nth guesses k) (first-at k) place nil))))
         names (reduce (fn [names [[by k _ there] _ _ _ name]] (if (and name (not (names [by k there]))) (assoc names [by k there] name) names)) {} ways)
