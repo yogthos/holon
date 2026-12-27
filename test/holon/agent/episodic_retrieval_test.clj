@@ -70,6 +70,42 @@
           "ten rows within the frame's time scale plus the first stale row, then 32 salient rows")
       (is (<= (get-in result [:counters :scanned]) 256)))))
 
+(deftest one-search-from-a-cell-answers-for-all-rows
+  (let [cells (spatial/all-cells 3)
+        here (first cells)
+        inner (episodic/memory-episodic-store)
+        looked (atom 0)
+        neighbors spatial/cell-neighbors]
+    (store/append-episodes!
+     inner (for [i (range 32)]
+             (assoc (episode (str "ep-" i) (nth cells (* 29 (inc i))) i 1 [0])
+                    :state-id :here :action-or-option i)))
+    (with-redefs [spatial/cell-neighbors (fn [cell] (swap! looked inc) (neighbors cell))]
+      (is (= 32 (count (:entries (retrieval/retrieve-context
+                                  inner {} (assoc (request 40 here) :state-id :here)))))))
+    (is (<= @looked (count cells)) "the neighbours of a cell are asked for once at most")))
+
+(deftest the-score-counts-the-hops-to-the-nearest-frame
+  (let [cells (into {} (for [L [1 2 3]] [L (spatial/all-cells L)]))
+        at (fn [L i] (nth (cells L) (mod (* 37 i) (count (cells L)))))
+        frames [(frame (at 3 1) 1) (frame (at 2 9) 1) (frame nil 1)]
+        rows (for [i (range 24)]
+               (assoc (episode (str "ep-" i) (when (pos? (mod i 8)) (at (inc (mod i 3)) i)) 40 1 [])
+                      :state-id :here :action-or-option i))
+        coarse (fn [cell L] (if (= L (spatial/cell-resolution cell)) cell (spatial/cell-parent cell L)))
+        hops (fn [a b]
+               (when (and a b)
+                 (let [L (min (spatial/cell-resolution a) (spatial/cell-resolution b))]
+                   (spatial/hop-distance (coarse a L) (coarse b L)))))
+        inner (episodic/memory-episodic-store)]
+    (store/append-episodes! inner rows)
+    (is (= (into {} (for [{:keys [ep-id cell-id]} rows]
+                      [ep-id (* -1.5 (reduce min (or (seq (keep #(hops cell-id (:cell-id %)) frames)) [0])))]))
+           (into {} (map (juxt :ep-id :retrieval-score))
+                 (:entries (retrieval/retrieve-context
+                            inner {} (assoc (request 40 nil) :frame (first frames) :goal-frames (rest frames)
+                                            :state-id :here :cue-bits []))))))))
+
 (deftest warm-cache-and-surprise-cooldown-avoid-redundant-queries
   (let [inner (episodic/memory-episodic-store)
         calls (atom 0)

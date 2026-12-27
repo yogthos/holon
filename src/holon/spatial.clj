@@ -1562,6 +1562,35 @@
           (aget dists cb))
         (hop-distance a b)))))
 
+(def ^:private finest-layout-resolution
+  "The finest that `choose-resolution` gives."
+  5)
+
+(defn- hops-in
+  "How many hops each cell of a `table` is from `cell`, as a function of the
+  cell. It gives nil where no way leads to."
+  [{:keys [cell-index neighbors]} cell]
+  (let [hops ^longs (bfs-index-dists-full neighbors (long (get cell-index cell)) (count neighbors))]
+    (fn [other]
+      (when-let [i (get cell-index other)]
+        (let [n (aget hops (long i))]
+          (when-not (neg? n) n))))))
+
+(defn hops-from
+  "How many hops each cell is from `cell`, as a function of the cell: the
+  `hop-distance`, but one search answers for all cells. It goes over the table
+  of their resolution. Finer cells than a layout has are too many for a table,
+  and are searched for one by one."
+  [cell]
+  (let [cell (long cell)
+        L (long (cell-resolution cell))
+        hops (delay (if (<= L finest-layout-resolution)
+                      (hops-in (get-resolution-tables L) cell)
+                      #(hop-distance cell %)))]
+    (fn [other]
+      (let [other (long other)]
+        (if (= cell other) 0 (@hops other))))))
+
 ;; --- persistence --------------------------------------------------------------
 
 (defn layout->state

@@ -122,18 +122,23 @@
       cell
       (spatial/cell-parent cell resolution))))
 
-(defn- hop-distance [a b]
+(defn- hop-distance [hops-from a b]
   (when (and a b)
     (let [ra (spatial/cell-resolution a)
           rb (spatial/cell-resolution b)
           resolution (min ra rb)]
-      (spatial/hop-distance (cell-at-resolution a resolution)
-                            (cell-at-resolution b resolution)))))
+      ((hops-from (cell-at-resolution b resolution))
+       (cell-at-resolution a resolution)))))
 
-(defn- spatial-distance [row frames]
-  (if-let [distances (seq (keep #(hop-distance (:cell-id row) (:cell-id %)) frames))]
-    (reduce min distances)
-    0))
+(defn- spatial-distance
+  "How many hops a row is from the nearest of the `frames`, as a function of
+  the row. What is searched from the cell of a frame answers for all rows."
+  [frames]
+  (let [hops-from (memoize spatial/hops-from)]
+    (fn [row]
+      (if-let [distances (seq (keep #(hop-distance hops-from (:cell-id row) (:cell-id %)) frames))]
+        (reduce min distances)
+        0))))
 
 (defn- cue-overlap [row cue-bits]
   (let [a (set (:cue-sdr row))
@@ -143,7 +148,7 @@
       0.0
       (/ (double (count (filter b a))) (double union)))))
 
-(defn- retrieval-score [request frames row]
+(defn- retrieval-score [request distance row]
   (let [tick (long (:tick request 0))
         scale (max 1.0 (* 4.0 (double (get-in request [:frame :sojourn-scale] 1.0))))
         age (max 0 (- tick (long (:end-tick row 0))))
@@ -152,16 +157,15 @@
         regime-penalty (if (and (some? (:regime-epoch request))
                                 (not= (:regime-epoch request) (:regime-epoch row)))
                          4.0 0.0)]
-    (+ (* -1.5 (double (spatial-distance row frames)))
+    (+ (* -1.5 (double (distance row)))
        (- recency)
        (* 2.0 (cue-overlap row (:cue-bits request [])))
        (- regime-penalty))))
 
-(defn- score-candidates [request candidates]
-  (let [frames (frames-for-query request)]
-    (mapv (fn [row]
-            (assoc row :retrieval-score (retrieval-score request frames row)))
-          (vals candidates))))
+(defn- score-candidates [request distance candidates]
+  (mapv (fn [row]
+          (assoc row :retrieval-score (retrieval-score request distance row)))
+        (vals candidates)))
 
 (defn- compare-entries [a b]
   (let [sa (double (:retrieval-score a 0.0))
@@ -196,13 +200,13 @@
   "Of what is known about the same act in the same state, only what fits the
   present best. A shock means that things may have changed: what was known
   before it holds until something is seen since. And what happened here counts
-  more than what happened elsewhere under the same name."
-  [request rows]
-  (let [frames (frames-for-query request)
-        regime (:regime-epoch request)
+  more than what happened elsewhere under the same name. `distance` tells how
+  far a row is from here."
+  [request distance rows]
+  (let [regime (:regime-epoch request)
         about (juxt :state-id :action-or-option)
         far (fn [row] [(if (or (nil? regime) (= regime (:regime-epoch row))) 0 1)
-                       (spatial-distance row frames)])
+                       (distance row)])
         rows (mapv (juxt about far identity) rows)
         best (reduce (fn [m [k d]] (if (and (m k) (<= (compare (m k) d) 0)) m (assoc m k d)))
                      {} rows)]
@@ -250,10 +254,11 @@
     (assoc final :widenings widenings :fallback? fallback?)))
 
 (defn- finish-context [state request evicted trigger retrieval]
-  (let [old-scored (score-candidates
-                    request (into {} (map (juxt :ep-id identity) (:entries state))))
+  (let [distance (spatial-distance (frames-for-query request))
+        old-scored (score-candidates
+                    request distance (into {} (map (juxt :ep-id identity) (:entries state))))
         state (assoc state :entries old-scored)
-        candidates (score-candidates request (:candidates retrieval))
+        candidates (score-candidates request distance (:candidates retrieval))
         candidates (apply-hysteresis (:entries state) candidates)
         pinned-ids (into (set (:pinned-ids state #{})) (:pinned-ids request #{}))
         old-by-id (into {} (map (juxt :ep-id identity) (:entries state)))
@@ -273,7 +278,7 @@
                                                            (contains? pinned-set (:ep-id row))))
                                                      (:entries state))))))
         entries (vec (take max-loaded (closest-evidence
-                                       request (concat pinned remaining))))
+                                       request distance (concat pinned remaining))))
         entries (vec (remove #(expired? request pinned-ids %) entries))
         tick (long (:tick request 0))
         queried? (pos? (long (:queries retrieval 0)))
