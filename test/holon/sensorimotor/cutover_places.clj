@@ -475,7 +475,8 @@
                      (-> (decide ctx)
                          (cond-> n (assoc :action n :action-vector (if parts? act [n])))
                          (update :decision assoc :asked-at (hierarchy-runtime/observation-state-id ctx)
-                                 :known (get-in ctx [:frame-tracker :log])))))))))
+                                 :known (get-in ctx [:frame-tracker :log])
+                                 :given (vec (features/lasting (:feature-space options) (:features ctx)))))))))))
 
 (defn- sensed
   "What the map is given for each look of `world`, {bits look}."
@@ -524,7 +525,8 @@
                 (when (and (seq values) (not (apply = values))) (action runtime greedy-action))))
      :foretells (fn [{::keys [looks] :as runtime} act]
                   (let [known (get-in runtime [:decision :known])
-                        [_ _ now] (peek known)
+                        now (some (fn [[_ sensed look]] (when (= (vec sensed) (get-in runtime [:decision :given])) look))
+                                  (rseq known))
                         came (for [[[_ _ before] [did after]] (partition 2 1 known)
                                    :when (and (= now before) (= did (if (sequential? act) act [act])))]
                                (looks (vec after)))]
