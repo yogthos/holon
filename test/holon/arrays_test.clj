@@ -34,3 +34,21 @@
     (is (identical? copy cyc) "object-array cycles preserve identity")
     (aset d 0 9.0)
     (is (= 1.0 (aget ^doubles inner 0)) "object array snapshot isolated")))
+
+(deftest clone-value-keeps-what-is-sorted-in-its-order
+  (let [shorter (fn [a b] (compare [(count a) a] [(count b) b]))
+        by-length (into [] (mapcat (fn [n] (nth (iterate #(for [word % letter [:a :b :c]] (conj word letter)) [[]]) n))) [1 2 3])
+        d (double-array [1.0 2.0])
+        copy (arrays/clone-value
+              {:words (with-meta (into (sorted-map-by shorter) (map vector (rseq by-length) (repeat d))) {:cached 1})
+               :open (into (sorted-set-by shorter) (rseq by-length))
+               :plain (zipmap by-length (range))})]
+    (is (= by-length (keys (:words copy))))
+    (is (= by-length (seq (:open copy))))
+    (testing "and goes on like that"
+      (is (= (conj by-length [:a :a :a :a]) (keys (assoc (:words copy) [:a :a :a :a] d))))
+      (is (= [:b] (first (disj (:open copy) [:a])))))
+    (testing "as a copy like any other"
+      (is (not (identical? d (get-in copy [:words [:c]]))))
+      (is (nil? (meta (:words copy))))
+      (is (not (sorted? (:plain copy)))))))
