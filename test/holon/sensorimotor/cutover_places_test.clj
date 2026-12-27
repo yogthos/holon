@@ -54,7 +54,8 @@
   what came after it was frozen it knows nothing. `wrong` is what it gets wrong, if
   it does: it goes by the :look alone, takes the places of each :visit for others,
   takes what it :filled in for seen, takes it that there is :nothing to a sense that is
-  missing, or takes :half a look for a whole one."
+  missing, takes :half a look for a whole one, or :stays where it was while it sees
+  nothing."
   [{:keys [world did frozen wrong]}]
   (let [last-one (dec (count did)) lived (cases/lived world did)
         senses (:sees (first lived))
@@ -69,6 +70,8 @@
       :look (placed steps #{})
       :visit (mapv (fn [step visit] (update step :at (partial vector visit))) (told-apart steps)
                    (reductions + 0 (map #(if (:ends %) 1 0) steps)))
+      :stays (told-apart (reductions (fn [{:keys [sees]} step] (cond-> step (= {:part {}} (:sees step)) (assoc :sees sees)))
+                                     steps))
       :filled (let [steps (told-apart steps)]
                 (mapv (fn [step then] (cond-> step (and then (= :spoiled (:shows step))) (assoc :shows (:look then))))
                       steps (concat (rest steps) [nil])))
@@ -149,6 +152,7 @@
   (cases/each-step-is-gone-through-once counting)
   (cases/a-bad-look-is-not-learned-as-seen counting)
   (cases/what-is-missing-is-not-what-is-there counting)
+  (cases/what-is-covered-is-only-gone-past counting)
   (cases/restored-it-goes-on-as-it-was counting))
 
 (defn- missed
@@ -172,6 +176,9 @@
              ["takes what it filled in for seen" cases/a-bad-look-is-not-learned-as-seen (getting :filled)]
              ["takes what is missing for nothing" cases/what-is-missing-is-not-what-is-there (getting :nothing)]
              ["takes half a look for a new one" cases/what-is-missing-is-not-what-is-there (getting :half)]
+             ["takes what is covered for nothing" cases/what-is-covered-is-only-gone-past (getting :nothing)]
+             ["takes no look for a new one" cases/what-is-covered-is-only-gone-past (getting :half)]
+             ["takes it that it stays where it sees nothing" cases/what-is-covered-is-only-gone-past (getting :stays)]
              ["plans an action and does another" cases/what-is-planned-learned-and-done-is-one-action
               (update counting :planned #(comp crossed %))]
              ["does an action and learns another" cases/what-is-planned-learned-and-done-is-one-action

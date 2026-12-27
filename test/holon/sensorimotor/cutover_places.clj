@@ -40,6 +40,7 @@
   pass yet. The tests at the end show where it fails. They go away with what they
   ask, and the path that takes its place gets tests of its own for the same cases."
   (:require [clojure.set :as set]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.consolidation :as consolidation]
             [holon.agent.episodic :as episodic]
@@ -63,7 +64,7 @@
 ;; :looks    {place look} for places that share one. All others look like themselves.
 ;;           If there are several senses a look is {sense what}, nil for nothing there
 ;; :spoiled  #{step ..} before which it sees badly, and nothing that it saw before
-;; :missing  {step sense} before which one of its senses tells it nothing at all
+;; :missing  {step #{sense ..}} before which these senses tell it nothing at all
 ;; :instead  {step led} where a step leads for once, as :leads has it
 ;; :cut      #{step ..} after which a time limit ends the episode
 ;; :within   {place [frame ..]} which frames a place is in, the smallest first
@@ -82,8 +83,7 @@
            :then (if ends (begun world (inc episode) (inc step)) (assoc now :at to :step (inc step))))))
 
 (defn- look [{:keys [looks spoiled missing]} {:keys [at step]}]
-  (cond-> (if (contains? spoiled step) :spoiled (get looks at at))
-    (contains? missing step) (dissoc (missing step))))
+  (if (contains? spoiled step) :spoiled (reduce dissoc (get looks at at) (get missing step))))
 
 (defn lived
   "The steps of an agent that does these `actions`: {:n step, :from place, :sees look,
@@ -225,13 +225,13 @@
      ;; to double, where 7 is 0 again
      "algebra" (world [1 2 4])}))
 
-(def ^:private half-seen
+(defn- by-two-senses
   "It takes two senses to tell these places apart, and to either there is nothing at some
-  of them. Once the agent knows its way round one of the two is missing at every fifth
-  step, at each place first the one and later the other."
+  of them. Once the agent knows its way round it does without some of what they tell, as
+  `missing` has it for the two."
+  [missing]
   (let [world (fn [looks senses]
-                (assoc (round (vec (keys looks)) 60) :looks looks
-                       :missing (zipmap (range 25 61 5) (mapcat #(repeat 4 %) senses))))]
+                (assoc (round (vec (keys looks)) 60) :looks looks :missing (missing senses)))]
     {"rooms" (world (array-map :cellar {:light nil :sound :drip} :hall {:light :lamp :sound nil}
                                :kitchen {:light :lamp :sound :hum} :landing {:light nil :sound :hum})
                     [:light :sound])
@@ -240,6 +240,16 @@
      "algebra" (world (array-map 0 {:odd nil :above nil} 1 {:odd :yes :above nil}
                                  2 {:odd nil :above :yes} 3 {:odd :yes :above :yes})
                       [:odd :above])}))
+
+(def ^:private half-seen
+  "One of the two is missing at every fifth step, at each place first the one and later
+  the other."
+  (by-two-senses (fn [senses] (zipmap (range 25 61 5) (mapcat #(repeat 4 #{%}) senses)))))
+
+(def ^:private covered
+  "Something covers both at every fifth step, at each place twice. The first time it does so
+  for two steps."
+  (by-two-senses (fn [senses] (zipmap (concat (range 25 61 5) (range 26 42 5)) (repeat (set senses))))))
 
 (def ^:private grids
   "Four signals each, of which much can be told by a few rules. In a room with walls two
@@ -366,13 +376,12 @@
         (testing (str "step " n)
           (is (= shows (likeliest (foretells agent 0)))))))))
 
-(defn what-is-missing-is-not-what-is-there
-  "If one of two senses is missing for a step, that is no new look, nor that of a place
-  where there is nothing to it. Who knows the way still knows where it is and foretells
-  what comes next. It knows no less than before of what comes there, and no more than who
-  missed nothing. Takes :foretells."
-  [{:keys [foretells] :as path}]
-  (doseq [[domain {:keys [missing] :as world}] half-seen
+(defn- passes-by-what-is-missing
+  "Who knows the way still knows where it is when senses are missing, and foretells what
+  comes next. It knows no less than before of what comes there, and no more than who missed
+  nothing."
+  [worlds {:keys [foretells] :as path}]
+  (doseq [[domain {:keys [missing] :as world}] worlds
           :let [last-one (apply max (keys missing))
                 walk (walked path world {})
                 [{:keys [shows]}] (last walk)
@@ -381,9 +390,21 @@
                 missed-nothing (sure (last (walked path (update world :missing dissoc last-one) {})))]]
     (testing domain
       (is (<= (min (sure (nth walk (dec last-one))) missed-nothing) (sure (last walk)) missed-nothing))
-      (doseq [[{:keys [n shows]} agent] walk :when (contains? missing n)]
-        (testing (str "step " n ", without " (name (missing n)))
+      (doseq [[{:keys [n shows]} agent] walk :when (and (missing n) (not (missing (inc n))))]
+        (testing (str "step " n ", without " (str/join " and " (sort (map name (missing n)))))
           (is (= shows (likeliest (foretells agent 0)))))))))
+
+(defn what-is-missing-is-not-what-is-there
+  "If one of two senses is missing for a step, that is no new look, nor that of a place
+  where there is nothing to it. Takes :foretells."
+  [path]
+  (passes-by-what-is-missing half-seen path))
+
+(defn what-is-covered-is-only-gone-past
+  "If all senses are, nothing at all is sensed there. The step was taken all the same, so
+  the way goes on, and nothing else is to be learned of it. Takes :foretells."
+  [path]
+  (passes-by-what-is-missing covered path))
 
 (defn restored-it-goes-on-as-it-was
   "An agent from a snapshot does and foretells what the one does that it was taken of,
