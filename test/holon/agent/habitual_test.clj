@@ -370,6 +370,39 @@
     (doseq [[n m] (map-indexed vector (take 40 (iterate round start)))]
       (is (every? #(<= (Math/abs (double %)) (+ most 1.0e-9)) (values m)) (str "round " n)))))
 
+(deftest a-trace-that-adds-up-makes-nothing-from-nothing-either
+  (let [surprise (vec (range 320))
+        places (into [surprise] (map #(vec (range % 320 8))) (range 8))
+        start (habitual/learn (habitual/make-habitual
+                               {:actions 2 :n-inputs 320 :eta 0.2
+                                :trace-update-mode :accumulate :trace-max nil})
+                              surprise 0 0.4 [] true)
+        most (fn [h] (apply max (map #(Math/abs (double (first (habitual/action-values h %))))
+                                     places)))
+        end (reduce (fn [h [from to]] (habitual/learn h from 0 0.0 to false))
+                    start (take 90 (partition 2 1 (cycle places))))]
+    (is (< (most end) (most start)))))
+
+(deftest how-long-a-place-counts-does-not-depend-on-how-many-features-it-has
+  (let [wide (vec (range 200)) narrow [900] after [901]
+        start (fn [opts] (habitual/make-habitual
+                          (merge {:actions 2 :n-inputs 1000 :eta 0.5} opts)))
+        pass (fn [h place] (habitual/learn h place 0 0.0 after false))
+        gain (fn [h place]
+               (first (habitual/action-values (habitual/learn h after 0 1.0 [] true) place)))]
+    (testing "a trace is dropped when it is old"
+      (doseq [place [wide narrow]]
+        (is (< (Math/abs (- 0.405 (gain (pass (start {:trace-prune 0.01}) place) place)))
+               1.0e-9)
+            (str (count place) " features"))))
+    (testing "and the oldest goes first if there are too many"
+      (let [h (pass (reduce pass (start {:trace-cap 205}) (map vector (range 910 920))) wide)]
+        (is (= (into (set wide) (range 915 920)) (set (keys (get-in h [:traces 0])))))))
+    (testing "a place in a snapshot of older code, without shares, does not get too much"
+      (let [h (habitual/restore (dissoc (habitual/snapshot (pass (start {}) wide))
+                                        :trace-shares))]
+        (is (< 0.4 (gain h wide) 0.405))))))
+
 (deftest habitual-trace-cut-modes-preserve-or-soften-off-policy-traces
   (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 1.0
                                       :lambda 1.0 :eta 1.0})

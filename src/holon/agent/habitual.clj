@@ -84,6 +84,7 @@
      :rng-state (long seed)
      :weights {}
      :traces {}
+     :trace-shares {}
      :step 0}))
 
 (defn joint-sdr
@@ -223,7 +224,9 @@
     (let [A (long A) n (long n)]
       (assoc habitual
              :weights (normalize-sparse-map (:weights habitual) A n "weight")
-             :traces (normalize-sparse-map (:traces habitual) A n "trace")))))
+             :traces (normalize-sparse-map (:traces habitual) A n "trace")
+             :trace-shares (normalize-sparse-map (:trace-shares habitual) A n
+                                                 "trace share")))))
 
 (defn snapshot
   "Validated EDN-safe deep snapshot of habitual learner state."
@@ -253,17 +256,13 @@
                   (when (seq row') [a row']))))
         traces))
 
-(defn- next-trace-value [old {:keys [mode max share]}]
-  (let [nv (if (= mode :replace) share (+ (double old) (double share)))]
-    (if (some? max) (min (* (double max) (double share)) nv) nv)))
+(defn- next-trace-value [old {:keys [mode max]}]
+  (let [nv (if (= mode :replace) 1.0 (+ (double old) 1.0))]
+    (if (some? max) (min (double max) nv) nv)))
 
-(defn- add-sparse-active-traces
-  "Every set of features enters with a trace of one in all, however many there
-  are, so that an error found later moves its value by the same part."
-  [traces phi selected settings]
+(defn- add-sparse-active-traces [traces phi selected settings]
   (let [active (q/distinct-features phi)
-        m (alength active)
-        settings (assoc settings :share (/ 1.0 (max 1.0 (double m))))]
+        m (alength active)]
     (loop [tr traces i 0]
       (if (< i m)
         (let [f (long (aget active i))
@@ -273,13 +272,40 @@
                  (inc i)))
         tr))))
 
-(defn- apply-row-weight-delta [weights a row ^double step]
+(defn- add-shares
+  "The features that are active together share one in all of every step they are
+  in, however many they are, so that an error found later moves the value of
+  each place by the same part. A trace that adds up has the mean of its shares."
+  [shares traces phi selected mode]
+  (let [share (/ 1.0 (max 1.0 (double (count phi))))
+        before (when (= mode :accumulate) (get traces selected))]
+    (assoc shares selected
+           (reduce (fn [row f]
+                     (let [n (double (get before f 0.0))]
+                       (assoc row f (/ (+ (* n (double (get row f share))) share)
+                                       (+ n 1.0)))))
+                   (get shares selected {}) phi))))
+
+(defn- shares-in [shares traces]
+  (into {} (map (fn [[a row]] [a (select-keys (get shares a) (keys row))])) traces))
+
+(defn without-traces
+  "`habitual` where what follows says nothing about what was done before."
+  [habitual]
+  (assoc habitual :traces {} :trace-shares {}))
+
+(defn- apply-row-weight-delta
+  "Each feature of `row` gets its share of `step`. Those without one, as in a
+  trace of older code, are taken as active together."
+  [weights a row shares ^double step]
   (let [a (long a)
         old-row (get weights a {})
+        even (/ 1.0 (max 1.0 (double (count row))))
         new-row (reduce (fn [r [f v]]
                           (let [f (long f)
                                 nv (+ (double (get r f 0.0))
-                                      (* step (double v)))]
+                                      (* step (double v)
+                                         (double (get shares f even))))]
                             (if (>= (Math/abs nv) 1.0e-15)
                               (assoc r f nv)
                               (dissoc r f))))
@@ -288,9 +314,9 @@
       (assoc weights a new-row)
       (dissoc weights a))))
 
-(defn- apply-sparse-weight-delta [weights traces ^double step]
+(defn- apply-sparse-weight-delta [weights traces shares ^double step]
   (reduce (fn [w [a row]]
-            (apply-row-weight-delta w a row step))
+            (apply-row-weight-delta w a row (get shares a) step))
           (or weights {})
           (or traces {})))
 
@@ -395,12 +421,15 @@
                               (select-keys opts [:trace-update-mode :trace-max])))
          with-active (add-sparse-active-traces
                       base-traces phi selected {:mode tmode :max tmax})
+         shares (add-shares (sparse-map (:trace-shares habitual) "trace share")
+                            base-traces phi selected tmode)
          step (* eta td)
-         weights' (apply-sparse-weight-delta weights with-active step)
+         weights' (apply-sparse-weight-delta weights with-active shares step)
          traces' (if done? {} (cap-and-prune-traces with-active cap prune n))]
      (-> habitual
          (assoc :weights weights'
                 :traces traces'
+                :trace-shares (shares-in shares traces')
                 :step t
                 :last-td td
                 :last-q-delta td
@@ -475,15 +504,12 @@
        (<= (double (or (:uncertainty selection) 0.0)) (:max-uncertainty opt))))
 
 (defn- distill-row [weights a delta {:keys [phi max-delta]}]
-  (let [active (mapv long (distinct phi))
-        norm (max 1.0 (double (count active)))
-        clipped (max (- (double max-delta))
-                     (min (double max-delta) (double delta)))
-        per-feature (/ clipped norm)]
+  (let [clipped (max (- (double max-delta))
+                     (min (double max-delta) (double delta)))]
     (if (< (Math/abs clipped) 1.0e-15)
       weights
       (apply-row-weight-delta
-       weights a (zipmap active (repeat 1.0)) per-feature))))
+       weights a (zipmap (map long phi) (repeat 1.0)) nil clipped))))
 
 (defn- distill-weights [habitual {:keys [probs target phi rate max-delta]}]
   (reduce (fn [w a]

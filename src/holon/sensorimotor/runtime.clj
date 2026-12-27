@@ -763,10 +763,10 @@
       {:habitual (update-with habit current [] true) :habitual-pending nil}
       next-phi
       {:habitual (cond-> (update-with habit current (vec next-phi) false)
-                   (:truncated? ctx) (assoc :traces {}))
+                   (:truncated? ctx) habitual/without-traces)
        :habitual-pending nil}
       (:truncated? ctx)
-      {:habitual (assoc habit :traces {}) :habitual-pending nil}
+      {:habitual (habitual/without-traces habit) :habitual-pending nil}
       :else
       {:habitual habit :habitual-pending current})))
 
