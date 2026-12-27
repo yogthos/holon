@@ -5,6 +5,7 @@
   is not kept, it follows from what the frames show."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as frames]
+            [holon.columns.place-rules :as place]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
@@ -53,7 +54,7 @@
 (defn- been "The frames the agent was in, {id {place what-is-there}}." [state] (into {} (for [[id {:keys [size table]}] (:frames (:memory (@#'frames/ended state))) :when (:met size)] [id table])))
 (defn- places "How many places each of them has." [state] (vec (sort (map count (vals (been state))))))
 (defn- by-size "Their ids, the smallest one first." [state] (map key (sort-by (comp count val) (been state))))
-(defn- showing "The one that shows what is sensed." [state sensed] (let [look (second (looks/learn (:looks state) sensed))] (some (fn [[id table]] (when (some #(contains? (@#'frames/shown %) look) (vals table)) id)) (been state))))
+(defn- showing "The one that shows what is sensed." [state sensed] (let [look (second (looks/learn (:looks state) sensed))] (some (fn [[id table]] (when (some #(contains? (@#'place/shown %) look) (vals table)) id)) (been state))))
 (def ^:private in-world "Where a place of a frame is in the world, by how the signals move there." (memoize (fn [grid] (into {} (map (fn [[at place]] [place at])) (ruled/places grid 12)))))
 (defn- lies "Where one frame most likely lies in another one, [place likely]." [grid state frame part] (when-let [all (seq (filter #(= [frame part] [(:frame %) (:part %)]) (frames/parts state)))] ((juxt (comp (in-world grid) :at) :likely) (apply max-key :likely all))))
 (defn- paid "How surprising it was from one state to another." [before after] (- (double (:surprise after)) (double (:surprise before))))
@@ -105,7 +106,7 @@
 (deftest two-may-lie-in-each-other
   ;; what lies in a frame follows from the places both have, so a frame may lie in one that lies in it. Here two halls
   ;; are given that have a passage in common. Each was seen where the other one was not
-  (let [known (ruled/by-moves {:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]}) put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::frames/first] {look 1}})) known)) passage (fn [xs] (for [x xs y [0 1]] [[x y] (+ 10 (* 2 x) y)]))
+  (let [known (ruled/by-moves {:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]}) put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::place/first] {look 1}})) known)) passage (fn [xs] (for [x xs y [0 1]] [[x y] (+ 10 (* 2 x) y)]))
         one (into {[0 2] 50 [1 2] 51} (passage (range 0 4))) other (into {[4 2] 60 [5 2] 61} (passage (range 1 6)))
         world (reduce put (@#'frames/none) [[0 one] [1 other]]) state (@#'frames/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))}))
         [i j] (sort-by (fn [id] (contains? (get-in world [:frames id :table]) [4 2])) (keys (:frames world))) told (fn [id at] (@#'frames/foreseen state {} (set (keys (get-in world [:frames id :table]))) [id at]))]
@@ -114,7 +115,7 @@
     (let [more (put world [2 {[4 0] 18 [5 1] 21}]) [k] (remove #{i j} (keys (:frames more)))]
       (is (= (dissoc (:frames more) k) (:frames world)) "what one shows is filed there alone"))
     ;; so to see whether two are one, it is enough to know what they show if that is too dear with this off
-    (is (< 1.0 (@#'frames/arranged (@#'frames/within state i) world i (@#'frames/all-found (get-in world [:frames i :table])) {[4 0] 18 [5 0] 20 [5 1] 21}) (* 3 (Math/log 101.0))) "it saves no more than three of a hundred looks cost")))
+    (is (< 1.0 (@#'frames/arranged (@#'frames/within state i) world i (@#'place/all-found (get-in world [:frames i :table])) {[4 0] 18 [5 0] 20 [5 1] 21}) (* 3 (Math/log 101.0))) "it saves no more than three of a hundred looks cost")))
 
 (deftest all-that-may-come-is-one-thing
   ;; what is foretold by a frame that lies there is taken from what else may come. In a hall with a table, on the way to it, on it and off again

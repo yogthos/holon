@@ -1,0 +1,88 @@
+(ns holon.columns.place-rules-test
+  "What is known of a place, how likely that makes what comes of a signal there, and
+  that it is told apart from where the signals lead in the frame."
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-topology :as topology]
+            [holon.columns.frames :as frames]
+            [holon.columns.place-rules :as place]
+            [holon.columns.ruled :as ruled]
+            [holon.columns.walks :as walks]))
+
+(defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-12))
+
+(deftest all-that-may-come-of-a-signal-is-as-likely-as-one-together
+  (let [looks [:p :q :r]
+        ;; :a and :b lead on and back by the rules, :c is a link, and three places are known that a link may lead to
+        state {:looks {:looks (zipmap looks looks)} :rules (ruled/by-moves {:a [1] :b [-1]})
+               :usual {:a {:step 7 :same 2 :link 1} [:c] {:link 2 :same 3 :other 1}} :memory {:alike 0.8 :doubts [0.1 0.2 0.3 0.4]}}
+        places {[:to 1 []] 0.6 [:to 2 []] 0.3 [:to 3 []] 0.1}
+        rows {[:p :a] {:step 3 :q 1} [:p :b] {:p 2} [:p :c] {[:to 1 []] 2 :p 1} [:q nil] {:q 2 :r 1} [nil ::place/first] {:p 4 :q 1}}
+        stands [[{[:p :a] {:out 2} [:p :c] {:r 1 :p 1} [:q nil] {:q 5}} 0.7] [{} 0.3]]]
+    (doseq [rows [rows {}] stands [stands []] row [[:p :a] [:p :b] [:p :c] [:q nil] [nil ::place/first] [:r :a]]
+            :let [all (map #(place/chance state (fn [_ out] (places out)) rows stands row %)
+                           (concat looks [:never-met] (when (keyword? (first row)) (when (second row) (cons :step (keys places))))))]
+            ;; what stands there is some frame, known or not, so these add up to one, or there is nothing to ask
+            :when (or (seq stands) (contains? rows row))]
+      (if (seq stands) (is (close? 1.0 (reduce + all)) [row rows])
+          (is (< (reduce + all) 1.0) [row "with less than one where nothing is said of what stands there"])))))
+
+(deftest what-came-costs-the-same-in-any-order
+  (testing "worked out by hand"
+    ;; only the doubt of 1 is likely, and of two outcomes each is as likely if nothing is known.
+    ;; 1/2, then (1 + 1/2) / 2, then (0 + 1/2) / 3, which is 1/16
+    (let [level {:doubts [0.0 0.0 0.0 1.0]} half (constantly 0.5)]
+      (is (close? (Math/log 16.0) (place/run-cost level nil {:p 2 :q 1} half)))
+      (is (close? (- (Math/log (/ 2.5 4.0))) (place/run-cost level {:p 2 :q 1} {:p 1} half)) "and if it comes once more, (2 + 1/2) / 4")))
+  (testing "one after the other, for each doubt"
+    (let [base {:p 0.5 :q 0.3 :r 0.2} level {:doubts [0.1 0.2 0.3 0.4]}
+          orders (distinct (for [a (range 4) b (range 4) c (range 4) d (range 4) :when (distinct? a b c d)] (mapv [:p :p :q :r] [a b c d])))
+          by-hand (fn [order] (- (Math/log (reduce + (map (fn [doubt likely]
+                                                            (* likely (first (reduce (fn [[p before] out] [(* p (/ (+ (get before out 0) (* doubt (base out))) (+ (count (mapcat val (update-vals before #(range %)))) doubt))) (update before out (fnil inc 0))]) [1.0 {}] order))))
+                                                          [0.001 0.01 0.1 1.0] (:doubts level))))))]
+      (is (= 12 (count orders)))
+      (doseq [order orders] (is (close? (by-hand order) (place/run-cost level nil {:p 2 :q 1 :r 1} base)) order)))))
+
+(deftest what-is-taken-back-leaves-nothing-behind
+  (let [rows {[:p :a] {:step 2 :q 1} [:p nil] {:p 1}} more {[:p :a] {:step 1} [:q :b] {:out 1}} both (place/plus rows more 1)]
+    (is (= {[:p :a] {:step 3 :q 1} [:p nil] {:p 1} [:q :b] {:out 1}} both))
+    (is (= rows (place/plus both more -1)))
+    (is (= {} (place/plus rows rows -1)))))
+
+(deftest what-stands-at-a-place-is-not-told-where-the-agent-went
+  (is (= {[:p :a] {:out 4 :q 1} [:q :b] {:q 1}} (place/plain {[:p :a] {:step 1 [:to 2 []] 3 :q 1} [:q :b] {:q 1}})))
+  (is (= #{:p :q} (place/shown {[:p :a] {:step 1 :q 2 [:to 1 []] 1} [nil ::place/first] {:p 1}}))))
+
+(deftest what-a-place-shows-is-told-by-what-it-showed-when-the-agent-left
+  (let [rows {[nil ::place/first] {:q 1} [:q :a] {:step 1} [nil ::place/left] {:q 1}}]
+    (is (= :q (place/left rows)))
+    (is (= {[:p nil] {:q 1} [:q :a] {:step 1}} (place/after rows :p)) "it was there before in the visit")
+    (is (= {[nil ::place/first] {:q 1} [:q :a] {:step 1}} (place/after rows nil)) "it comes for the first time")))
+
+;; ---------------------------------------------- what changes at a place is no way in the frame
+
+(defn- cells [w h] (set (for [x (range w) y (range h)] [x y])))
+(def ^:private worlds
+  "In each something changes at one place by a signal, and back by the same: what opens
+  and closes, and a product that is written the one way round or the other. Everywhere
+  else that signal does nothing."
+  {"rooms" {:places (cells 3 3) :moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]} :by :e :at [1 1]}
+   "algebra" {:places (cells 4 3) :moves {:times-x [1 0] :over-x [-1 0] :times-y [0 1] :over-y [0 -1]} :by :the-other-way-round :at [1 1]}})
+
+(defn- wandered "A walk [[signal [place changed?]] ..]. Only the one place looks different once it is changed." [{:keys [places moves by at]} seed steps]
+  (map (fn [[signal [place changed?]]] [signal (if (= place at) [place changed?] [place])])
+       (walks/wandered {:from [[0 0] false] :signals (vec (sort (conj (keys moves) by)))
+                        :leads (fn [[place changed?] signal] (if (= signal by) [place (if (= place at) (not changed?) changed?)] (let [to (mapv + place (moves signal))] [(if (places to) to place) changed?])))} seed steps)))
+
+(defn- tried-both-ways? [{:keys [by at]} walk] (= #{[at true] [at false]} (set (keep (fn [[[_ from] [signal]]] (when (and (= signal by) (= at (first from))) from)) (partition 2 1 walk)))))
+
+(deftest what-changes-at-a-place-is-no-way-in-the-frame
+  (doseq [[name {:keys [places moves by at] :as world}] worlds seed (take 2 (filter #(tried-both-ways? world (wandered world % 200)) (range 1 50)))]
+    (testing (str name " " seed)
+      (let [walk (wandered world seed 200) state (walks/lived frames/nothing walk) best (first (:guesses state))
+            ats (map #(@#'frames/was-at state best %) (range (count walk))) of (fn [place] (set (keep (fn [[was [_ [there]]]] (when (= place there) was)) (map vector ats walk)))) rules (@#'frames/rules-of state (:frame best))]
+        (is (every? #(topology/names? rules %) (keys moves)) "where it leads on is known by rules")
+        (is (not (topology/names? rules by)) "that it is back after twice is none of them")
+        (is (= 1 (count (of at))) "it is one place that shows both")
+        (is (= (count places) (count (distinct ats)) (count (distinct (mapcat of places)))) "as many places as there are")
+        (doseq [changed? [true false] :let [there (walks/lived (assoc state :next-fit 1000000) [[nil [at changed?]]])]]
+          (is (= (walks/pattern [at (not changed?)]) (frames/expected there by)) "it leads from each to the other"))))))

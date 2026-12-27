@@ -7,6 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
+            [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
 
@@ -14,7 +15,7 @@
   (into #{} (comp (filter #(or (symbol? %) (keyword? %))) (mapcat #(re-seq #"[a-z]+" (name %)))) (tree-seq coll? seq form)))
 
 (deftest the-core-has-no-word-for-what-a-frame-is-of
-  (doseq [file ["frames" "frame-rules" "grid-compiler" "frame-topology" "rule-proposals" "readings" "looks"]
+  (doseq [file ["frames" "frame-rules" "grid-compiler" "frame-topology" "rule-proposals" "place-rules" "readings" "looks"]
           :let [text (slurp (str "src/holon/columns/" (str/replace file "-" "_") ".clj")) core (the-ns (symbol (str "holon.columns." file)))]]
     (is (= [] (sort (filter #(re-matches #"(room|space|thing|object|door|stair|wall|floor|call|function|statement|power)s?" %) (words-in (binding [*ns* core] (read-string (str "[" text "\n]"))))))) file)))
 
@@ -86,11 +87,11 @@
            it (concat (for [key (keys memory) :when (not (#{:frames :with :where :next :size :alike :doubts :news} key))] ["not a part of a memory" key])
                       (for [[id frame] frames :when (not (and (int? id) (frame? id frame)))] ["not like the other frames" id (keys frame)])
                       (for [[id {:keys [table]}] frames at (keys table) :when (not (place? id at))] ["not a place" id at])
-                      (for [[id {:keys [table]}] frames [at rows] table row rows :when (not ((row? #(or (= :out %) (leads? %)) #{[nil ::frames/first]}) row))] ["leads to no place" id at row])
+                      (for [[id {:keys [table]}] frames [at rows] table row rows :when (not ((row? #(or (= :out %) (leads? %)) #{[nil ::place/first]}) row))] ["leads to no place" id at row])
                       (for [[key [id shift piece]] where :let [known (get-in frames [id :rules])]
                             it (concat (when-not (or (piece? key) (places key)) [["stands at no place" key]])
                                        (when-not (and (contains? frames id) (lies? known shift) (every? #(place-by? (topology/rules-in known shift) %) (keys piece))) [["is of no frame, or does not lie in it" key id shift]])
-                                       (for [[at rows] piece row rows :when (not ((if (piece? key) (row? leads? #{[nil ::frames/first] [nil ::frames/left]}) (row? #(or (int? %) (= :out %)) #{[nil ::frames/first]})) row))] ["leads to no place" key at row]))]
+                                       (for [[at rows] piece row rows :when (not ((if (piece? key) (row? leads? #{[nil ::place/first] [nil ::place/left]}) (row? #(or (int? %) (= :out %)) #{[nil ::place/first]})) row))] ["leads to no place" key at row]))]
                         it)
                       (let [many (reduce (fn [m [key [id]]] (-> m (update-in [id (if (piece? key) :met :stands)] (fnil inc 0)))) {} where)]
                         (concat (when-not (= many (update-vals frames :size)) [["counted wrong" many (update-vals frames :size)]])
@@ -156,12 +157,12 @@
         told (into {} (for [[[id at] _] been] [[id at] (get-in frames [id :table at])]))
         looks (frequencies (map #(nth % 2) log)) outs (for [[_ rows] told [row outs] rows [out n] outs] [row out n])]
     (concat
-     (for [[place visits] been :let [n (reduce + 0 (vals (get-in told [place [nil ::frames/first]])))] :when (not= n (count visits))] ["came for the first time more or less than once in a visit" place n (count visits)])
+     (for [[place visits] been :let [n (reduce + 0 (vals (get-in told [place [nil ::place/first]])))] :when (not= n (count visits))] ["came for the first time more or less than once in a visit" place n (count visits)])
      (when-not (= looks (reduce (fn [m [_ out n]] (if (int? out) (update m out (fnil + 0) n) m)) {} outs)) [["a look is told twice or not at all" looks]])
-     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (contains? #{nil ::frames/first} signal))] n))) [["a signal is told twice or not at all"]])
+     (when-not (= (count (filter first log)) (reduce + 0 (for [[[_ signal] _ n] outs :when (not (contains? #{nil ::place/first} signal))] n))) [["a signal is told twice or not at all"]])
      ;; what a place showed when the agent came back is told by how it was left
      (for [[place visits] been [visit pieces] visits [[_ before] [k rows]] (partition 2 1 pieces)
-           :let [was (key (first (get before [nil ::frames/left]))) came (key (first (get rows [nil ::frames/first])))] :when (not (pos? (get-in told [place [was nil] came] 0)))] ["not told by how it was left" place visit k was came]))))
+           :let [was (key (first (get before [nil ::place/left]))) came (key (first (get rows [nil ::place/first])))] :when (not (pos? (get-in told [place [was nil] came] 0)))] ["not told by how it was left" place visit k was came]))))
 
 (deftest what-is-filed-counts-as-it-came
   (doseq [[name domain moves] [["ring by links alone" ring {}] ["squares by links alone" squares {}] ["ring on a line" ring (:grid ring)] ["house by its grid" house walk] ["house by links alone" house {}] ["powers by links alone" powers {}]] seed [1 3]]

@@ -7,6 +7,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
+            [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.structure-test :as structure-test]
             [holon.columns.walks :as walks]))
@@ -26,7 +27,7 @@
   is known, as those places tell that show the same in both. Nil if they do not. It
   has to be said which way round that is, of all that there are."
   [{:keys [guesses] :as state}]
-  (let [[id {:keys [table rules]}] (first (filter (fn [[_ {:keys [size]}]] (:met size)) (get-in state [:memory :frames]))) shows (fn [table] (into {} (keep (fn [[at rows]] (when-let [look (@#'frames/found rows)] [look at]))) table)) known (shows table)
+  (let [[id {:keys [table rules]}] (first (filter (fn [[_ {:keys [size]}]] (:met size)) (get-in state [:memory :frames]))) shows (fn [table] (into {} (keep (fn [[at rows]] (when-let [look (@#'place/found rows)] [look at]))) table)) known (shows table)
         guess (first (sort-by #(- (count (:places %)) (count (get-in % [:pieces 0 1]))) (filter #(vector? (:frame %)) guesses))) [new piece] (first (:pieces guess)) own (@#'frames/rules-of state new)
         {:keys [complete? all]} (topology/align {:rules own :table piece} {:rules rules :table table} (into {} (keep (fn [[look at]] (when-let [there (known look)] [at there]))) (shows piece)) 3000)]
     (when complete?
