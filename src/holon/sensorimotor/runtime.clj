@@ -992,7 +992,9 @@
           :drive-reduction :needs :drives :next-phi
           :truncated? true when a time limit, not the world, ended the episode
           :final-observation what :observe would have returned for the last
-          frame of an ended episode, so the HTM can learn how it ends})}
+          frame of an ended episode, so the HTM can learn how it ends, and
+          the scope what that brought. Without it there is no look that the
+          last reward led to, so the scope isn't told of that one})}
   :action-space shared descriptor from holon.sensorimotor/action-space
   :feature-space features/make-space space for sensory observations
   :descriptor shared feature-space descriptor (HTM/region-modality/drive blocks)
@@ -1916,11 +1918,12 @@
                  features)}))
 
 (defn- observe-final-frame
-  "Let the HTM and the map see the frame an episode ended on, with the `outcome`
-  of getting there. No decision follows it."
-  [runtime sp-state tm-state {:keys [pipeline env-observation action-vector
-                                     frame-tracker frame-outcomes outcome]
-                              :as frame}]
+  "Let the HTM, the scope and the map see the frame an episode ended on, with
+  the `reward` and the `outcome` of getting there. No decision follows it."
+  [runtime sp-state tm-state scope-state
+   {:keys [pipeline env-observation action-vector frame-tracker frame-outcomes
+           reward outcome]
+    :as frame}]
   (when-not (and (map? env-observation) (contains? env-observation :inputs))
     (fail! "env :final-observation must be a map with :inputs"
            {:spec env-observation}))
@@ -1932,7 +1935,8 @@
                                        :drives :drive-features])
                    {:config (:config (::config runtime)) :runtime runtime
                     :observation sm-obs :sensory-observation (:sensory sm-obs)
-                    :features features :prev-action action-vector})
+                    :features features :prev-action action-vector
+                    :last-reward reward})
         [sp' info] (stage-result ((require-collab collab :spatial-pooler)
                                   sp-state ctx))
         columns (or (:active-columns info) features)
@@ -1942,6 +1946,7 @@
         lasting (when frame-tracker
                   (features/lasting (get-in runtime [::config :feature-space]) features))]
     [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))
+     (result-state ((require-collab collab :scope) scope-state ctx))
      (some-> frame-tracker (models/observe action-vector lasting learn?))
      (cond-> frame-outcomes
        (and frame-tracker learn?) (frame-plan/observe lasting outcome))]))
@@ -2035,7 +2040,9 @@
                    :need-values need-values :drive-features drive-features
                    :total-drive total-drive :agenda agenda0
                    :prev-action (:prev-action runtime)
-                   :last-reward (double (or (:last-reward runtime) 0.0))
+                   :last-reward (if (episode-end? runtime)
+                                  0.0
+                                  (double (or (:last-reward runtime) 0.0)))
                    :last-transition (:pending-transition runtime)
                    :regions (:regions runtime)
                    :beliefs (:beliefs runtime)
@@ -2403,10 +2410,10 @@
         consolidation' (with-current-slots consolidation' (:registry grounding'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
-        [sp' htm'' frame-tracker' frame-outcomes']
+        [sp' htm'' scope' frame-tracker' frame-outcomes']
                     (if (and ended? (some? (:final-observation env-result)))
                       (observe-final-frame
-                       runtime sp' htm''
+                       runtime sp' htm'' scope'
                        {:pipeline pipe' :env env' :step step-no
                         :env-observation (:final-observation env-result)
                         :action-vector action-vector :focus focus
@@ -2414,8 +2421,8 @@
                         :drives (if drive-features' (:drives drive-features') drives)
                         :drive-features drive-features'
                         :frame-tracker frame-tracker' :frame-outcomes frame-outcomes'
-                        :outcome (:outcome current-tr)})
-                      [sp' htm'' frame-tracker' frame-outcomes'])
+                        :reward reward :outcome (:outcome current-tr)})
+                      [sp' htm'' scope' frame-tracker' frame-outcomes'])
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     habitual-pre-learn)

@@ -1043,6 +1043,41 @@
     (is (= (:step plain) (:step seen)))
     (is (empty? (vec (:active-cells (:htm seen)))) "activity is still reset")))
 
+(deftest a-reward-is-heard-with-the-look-that-it-led-to
+  (doseq [end [:terminal? :truncated?]
+          final? [false true]
+          [how frozen? next-step] [["learning" false rt/step]
+                                   ["frozen" true rt/step]
+                                   ["restored" false #(rt/step (rt/restore (rt/snapshot %)))]]]
+    (testing (str end (when final? " with the final frame") ", " how)
+      (let [heard (atom [])
+            look (fn [t] {:inputs {:cam (slice-frame (if (even? t) :a :b))} :decision-state 0 :at t})
+            reward (fn [t action] (+ t (* 10.0 action)))
+            opts (-> (synthetic-opts)
+                     (assoc :env
+                            {:initial {:t 0 :got []}
+                             :observe (comp look :t)
+                             :step (fn [{:keys [t got]} {:keys [action]}]
+                                     (let [t (inc t) over? (= 3 t) reward (reward t action)]
+                                       (cond-> {:env {:t (if over? 0 t) :got (conj got reward)}
+                                                :reward reward
+                                                :transition {:action action :state 0 :next-state 0
+                                                             :outcome 0 :reward reward}}
+                                         over? (assoc end true)
+                                         (and over? final?) (assoc :final-observation (look t)))))})
+                     (assoc-in [:config :scope-observation-fn]
+                               (fn [{:keys [env-observation prev-action last-reward]}]
+                                 (swap! heard conj [(:at env-observation) (first prev-action) last-reward])
+                                 (double-array [last-reward]))))
+            states (take 10 (iterate next-step (cond-> (rt/make-runtime opts) frozen? rt/freeze)))]
+        (is (= (:got (:env (last states))) (map :last-reward (rest states))))
+        (is (= (flatten (repeat 3 (range (if final? 4 3)))) (map first @heard)))
+        (is (= (for [[at action] @heard] (if (zero? at) 0.0 (reward at action)))
+               (map peek @heard)))
+        (is (every? (fn [[at action]] (= (zero? at) (nil? action))) @heard))
+        (is (= (if frozen? 0 (count @heard))
+               (get-in (last states) [:scope :scope :observations])))))))
+
 (def ^:private senses-with-a-memory
   "Senses that go by what came before, each with the frames of an episode. The
   last one is what it ends on. Clocks start over with every episode."
