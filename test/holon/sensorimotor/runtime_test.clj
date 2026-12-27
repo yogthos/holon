@@ -2784,6 +2784,28 @@
     (is (= [2 [1 1 1]] ((juxt levels inferred) grown)) "the inference follows in the next step")
     (is (= (repeat 3 [2 [2 2 2]]) (map (juxt levels inferred) frozen)))))
 
+(deftest a-frozen-agent-keeps-the-levels-that-it-has
+  (let [trained (rt/advance (rt/make-runtime (rooms-opts {:room-name identity :named? true})) 12)
+        ;; now the rooms 0 and 2 belong together, and the rooms 1 and 3
+        elsewhere (update-in trained [::rt/config :env :step]
+                             (fn [act]
+                               (fn [env action]
+                                 (let [next-room (nth [2 0 2 0 1 3 1 3] (mod (:tick env) 8))]
+                                   (-> (act env action)
+                                       (assoc-in [:env :micro] next-room)
+                                       (assoc-in [:transition :next-state] next-room)
+                                       (assoc-in [:transition :next-state-id] next-room))))))
+        divided #(map (comp :micro->basin :basin-map) (rest (get-in % [:hierarchy :levels])))
+        at-home? (fn [{:keys [basin-map current semimarkov]}]
+                   (and (contains? (set (vals (:micro->basin basin-map))) (:basin current))
+                        (contains? (:options semimarkov) (:option current))))
+        walk #(take 41 (iterate rt/step %))
+        frozen (walk (rt/freeze (rt/restore (rt/snapshot elsewhere))))]
+    (is (= 1 (count (set (map divided frozen)))))
+    (is (= 1 (count (set (map #(get-in % [:hierarchy :consolidation :partitioner]) frozen)))))
+    (is (every? at-home? (mapcat #(rest (get-in % [:hierarchy :levels])) frozen)))
+    (is (< 1 (count (set (map divided (walk elsewhere))))) "it divides them anew if it may learn")))
+
 (defn- options-kept [store]
   (store/query-episodes store {:level 1 :limit 256}))
 

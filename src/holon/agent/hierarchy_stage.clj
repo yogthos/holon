@@ -558,18 +558,20 @@
 
 (defn- step-pipeline [coord data]
   (let [tick (long (:tick data))
+        learn? (:learn? data true)
         c0 (-> coord
                (assoc-in [:clock :tick] tick)
                (consolidation/record-residual data)
                (interrupts/update-shock data))
-        c1 (update-partitioner c0 (:prev-state-id data) (:next-state-id data))
+        c1 (cond-> c0
+             learn? (update-partitioner (:prev-state-id data) (:next-state-id data)))
         part (get-in c1 [:consolidation :partitioner])
         c2 (if (:partition part) (sync-level-from-partition c1 part) c1)
         c3 (-> (update-level0 c2 data)
                (levels/note-beginnings data))
         c4 (if (>= (count (:levels c3)) 2) (process-level1 c3 data) c3)
         c5 (check-interrupts c4 data)
-        c6 (consolidation/maybe-consolidate c5 data)]
+        c6 (cond-> c5 learn? (consolidation/maybe-consolidate data))]
     (-> c6
         (bump-dormant-ticks tick)
         (update-topdown-refresh data))))
@@ -577,7 +579,9 @@
 (defn step
   "Advance coordinator one primitive runtime tick from step-data. Higher
   levels are touched only when a lower boundary crossing bubbles upward, an
-  interrupt fires, or slow consolidation is due."
+  interrupt fires, or slow consolidation is due. With :learn? false in the
+  step-data no level is divided anew, as the agent goes on in the basins that
+  it is in."
   [coord step-data]
   (hv/validate-header coord)
   (let [tick (inc (long (get-in coord [:clock :tick] 0)))

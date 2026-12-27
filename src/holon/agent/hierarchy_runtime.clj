@@ -203,6 +203,7 @@
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
     :beliefs (:beliefs ctx)
+    :learn? (get-in ctx [:config :learn?] true)
     ;; a frozen agent recalls but does not add to its memory
     :episodic-store (when (get-in ctx [:config :learn?] true)
                       (get-in ctx [:config :episodic-store]))

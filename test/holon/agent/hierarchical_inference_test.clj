@@ -773,19 +773,21 @@
           (str "tick " (inc tick))))))
 
 (deftest a-level-that-is-new-to-the-inference-has-no-belief-yet
-  ;; Nobody says where a step led, so when a round ends the hierarchy takes in
+  ;; Nobody says where a step led, so when an episode ends the hierarchy takes in
   ;; two steps at once, and after the first it may have a level more.
   (doseq [end [:terminal? :truncated?]]
     (let [opts (-> (hierarchical-opts)
-                   (assoc-in [:config :learn?] false)
-                   (assoc-in [:env :step]
-                             (fn [{:keys [micro] :as env} _]
-                               (let [to (mod (inc micro) 4)]
-                                 (cond-> {:env (assoc env :micro to)
-                                          :reward 0.0 :outcome 0
-                                          :transition {:action 0 :outcome 0
-                                                       :reward 0.0}}
-                                   (zero? to) (assoc end true))))))
+                   ;; one slot is for the end
+                   (assoc-in [:config :grounding :max-active] 5)
+                   (assoc-in [:initial :regions :action-model]
+                             (belief/make-action-model
+                              {:actions 2 :states 5 :outcomes 2 :prior 1.0 :forget 0.99}))
+                   (update-in [:env :step]
+                              (fn [act]
+                                (fn [env action]
+                                  (let [result (act env action)]
+                                    (cond-> (update result :transition dissoc :next-state :next-state-id)
+                                      (zero? (mod (:tick (:env result)) 5)) (assoc end true)))))))
           step hr/step-coordinator
           levels (atom #{})]
       (with-redefs [hr/step-coordinator
