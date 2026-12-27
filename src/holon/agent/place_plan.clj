@@ -28,8 +28,8 @@
   others: one stays there, and any outcome is as likely as any other if the step
   does not tell what is usual. What is not looked at is taken for that, or for known
   if it is a belief. The result tells how much of all that is to come that is, at the
-  most. Where the step says that something else may come than it tells, the plan goes by
-  what it tells, but that counts as not looked at.
+  most and along the way that is best. Where the step says that something else may
+  come than it tells, the plan goes by what it tells, but that counts as not looked at.
 
   It looks at no more than it takes. It begins with a few rows, and goes on with twice
   as many until what is best would be the same if all the others were as good as
@@ -525,17 +525,19 @@
 
 (defn- candidate
   "A signal that is given now, scored with what comes after it, in the shape of
-  `efe/rollout`. How much of that is `lost` at once, and how much is `left` of it later."
-  [{:keys [opts evaluated]} signal {:keys [terms method fallback?] :as step} {:keys [ahead lost left]}]
+  `efe/rollout`. How much of that is `lost` at once, and how much is `left` of it later,
+  whatever is done, or `along` the way that is best."
+  [{:keys [opts evaluated]} signal {:keys [terms method fallback?] :as step} {:keys [ahead lost left along]}]
   (let [discount (double (or (:duration-discount step) (:gamma opts)))
-        efe (+ (double (:total-efe terms)) (* discount (double ahead)))]
+        efe (+ (double (:total-efe terms)) (* discount (double ahead)))
+        out (fn [later] (min 1.0 (+ (double lost) (* discount (double later)))))]
     {:action signal :efe efe :score (- efe) :terms terms
      :step-terms [(select-keys terms [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain :recognition-gain
                                       :parameter-novelty :outcome-novelty :transition-novelty
                                       :outcome-novelty-weight :transition-novelty-weight :cost :efe :total-efe
                                       :expected-duration :duration-discount :duration-cost])]
      :continuation [signal] :method method :fallback? fallback? :step-methods [method]
-     :rollout-depth 1 :evaluated-steps evaluated :left-out (min 1.0 (+ (double lost) (* discount (double left))))
+     :rollout-depth 1 :evaluated-steps evaluated :left-out (out left) :left-along (out along)
      :trace [(select-keys step [:action :terms :state-belief :next-state-belief :outcome-dist :duration :duration-discount])]}))
 
 (defn- selection
@@ -668,10 +670,10 @@
 (defn- scored
   "All signals that can be given now, [[signal candidate] ..], with what comes after them."
   [{:keys [signals now rows laid swept] :as plan} belief]
-  (let [{:keys [values left]} swept plan (assoc plan :evaluated (* (count signals) (count rows)))]
+  (let [{:keys [values left]} swept {:keys [lost known seen]} laid along (along laid swept lost known seen) plan (assoc plan :evaluated (* (count signals) (count rows)))]
     (vec (for [[signal answer {:keys [ways lost]}] (map vector signals now (:now laid)) :when answer]
            [signal (candidate plan signal (first-step plan signal belief answer)
-                              {:ahead (led values ways 1 0) :lost lost :left (led left ways 2 3)})]))))
+                              {:ahead (led values ways 1 0) :lost lost :left (led left ways 2 3) :along (led along ways 2 3)})]))))
 
 (defn rollout
   "Scores every one of `signals` by the expected free energy of giving it now and of
@@ -681,9 +683,11 @@
   It also tells how much of all that may come was not looked at. The most of that,
   whatever the agent does, is `:left-out`, and no score is off by more than what may come
   of as much. If it is nothing they are exact and it is `:complete?`, but for the
-  `:tolerance` if it looks ahead for ever. A share of the belief that has no `:place`, next
-  to others that do, was not looked at either, nor what the step leaves `:untold`. No
-  budget makes that less.
+  `:tolerance` if it looks ahead for ever. How much there is `:left-along` the way that is
+  best, with the signal that is `:chosen` first, tells how far that can be relied on. Both
+  are told of each candidate too. A share of the belief that has no `:place`, next to
+  others that do, was not looked at either, nor what the step leaves `:untold`. No budget
+  makes that less.
 
   How many `:situations` were asked for is told, and why it `:stopped`: `:all-seen`, there
   were no more, `:settled`, to look at more would change nothing, or `:budget`, that is
@@ -726,12 +730,13 @@
         belief (as-now plan)
         {:keys [rows beliefs swept stopped] :as plan} (looked plan belief)
         candidates (scored plan belief) by-signal (into {} candidates)
+        {:keys [chosen] :as selected} (selection candidates temperature)
         left-out (double (reduce max (map :left-out (vals by-signal))))]
     (merge {:method :place-plan :fallback? (boolean (some :fallback? (vals by-signal)))
             :step-methods (vec (sort (distinct (map :method (vals by-signal)))))
             :horizon (inc (long (:done swept))) :beam-width (:beam budget) :evaluated-steps (* (count signals) (count rows))
             :situations (dec (count rows)) :beliefs (count beliefs) :stopped stopped
             :gamma gamma :preferences (:preferences opts) :state-belief place-belief
-            :complete? (zero? left-out) :left-out left-out
+            :complete? (zero? left-out) :left-out left-out :left-along (:left-along (by-signal chosen))
             :candidate-scores by-signal :scores (update-vals by-signal :score) :efes (update-vals by-signal :efe)}
-           (selection candidates temperature))))
+           selected)))
