@@ -119,25 +119,25 @@
 (defn found-with
   "What it takes that the agent shows this when it finds itself somewhere, `gets` {sense
   look}, and what is `usual` then: [nats usual]. It may be what it was at other times, or any look."
-  [{:keys [usual senses]} gets]
+  [{:keys [usual] :as state} gets]
   (reduce-kv (fn [[nats usual] sense look]
                (let [came (get usual [sense ::first] {})]
-                 [(- (double nats) (Math/log (/ (+ (double (get came look 0)) (/ 1.0 (inc (double (count (get-in senses [sense :looks])))))) (+ (total came) 1.0)))) (update-in usual [[sense ::first] look] (fnil inc 0))]))
+                 [(- (double nats) (Math/log (/ (+ (double (get came look 0)) (/ 1.0 (inc (double (senses/how-many state sense))))) (+ (total came) 1.0)))) (update-in usual [[sense ::first] look] (fnil inc 0))]))
              [0.0 usual] gets))
 
 (defn- of-agent
   "How likely the agent shows something after a signal, wherever it is."
-  ^double [{:keys [usual senses]} [[_ sense was] signal :as row] out]
+  ^double [{:keys [usual] :as state} [[_ sense was] signal :as row] out]
   (let [came (get usual [sense was signal] {}) kinds (get usual [sense signal] {}) k (kind row out)
         p (/ (+ (double (get kinds k 0)) 0.5) (+ (total kinds) 1.0))]
-    (/ (+ (double (get came out 0)) (if (= k :same) p (/ p (max 1.0 (double (count (get-in senses [sense :looks]))))))) (+ (total came) 1.0))))
+    (/ (+ (double (get came out 0)) (if (= k :same) p (/ p (max 1.0 (double (senses/how-many state sense)))))) (+ (total came) 1.0))))
 
 (defn anywhere
   "How likely an outcome is as far as nothing is known but what usually comes of
   the signal in a frame with those `:rules`. Where the agent went if it is gone, is
   another question (`how`)."
   ^double [{:keys [usual rules] :as state} [_ signal :as row] out]
-  (let [known (double (count (get-in state [:looks :looks])))]
+  (let [known (double (senses/how-many state))]
     (cond
       (of-agent? row) (of-agent state row out)
       (= signal ::first) (/ 1.0 (inc known)) ; as any look, or one never met
@@ -206,8 +206,8 @@
   "The ways in which it may make a difference what the agent had `by` one of its senses, for some
   `hads`: [[how-likely sense [hads ..]] ..]. Either each look is told apart, or one from all
   others. If that is one that none of these had, it makes no difference between them."
-  [{:keys [senses looks]} {:keys [guarded]} by hads]
-  (for [sense by :let [by-look (group-by #(get % sense) hads) n (count by-look) all (double (max n (count (:looks (if (of-other? sense) looks (get senses sense))))))]
+  [state {:keys [guarded]} by hads]
+  (for [sense by :let [by-look (group-by #(get % sense) hads) n (count by-look) all (double (max n (senses/how-many state (when-not (of-other? sense) sense))))]
         [p parts] (case n 1 [[1.0 [hads]]] 2 [[(+ 0.5 (/ 1.0 all)) (vals by-look)] [(- 0.5 (/ 1.0 all)) [hads]]]
                         (concat [[0.5 (vals by-look)] [(* 0.5 (- 1.0 (/ (double n) all))) [hads]]] (for [[look with] by-look] [(/ 0.5 all) [with (remove #(= look (get % sense)) hads)]])))
         :when (pos? (double p))]

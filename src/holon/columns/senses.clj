@@ -70,6 +70,18 @@
         (if-let [look (ids of-place)] [state look had]
                 (let [look (count ids)] [(assoc state :looks (-> met (assoc-in [:looks look] of-place) (assoc-in [:ids of-place] look) (update :cost + (new-together (keys ids) of-place)))) look had]))))))
 
+(defn just-learned
+  "The state whose `senses` have learned what came just now (`learn`). Nobody knew that when it
+  came, so as long as it is asked how likely it was only those looks count that were known until
+  then, `:known-looks`: how many of each sense, and of places by nil."
+  [{was :senses :keys [looks] :as state} senses]
+  (assoc state :senses senses :known-looks (assoc (update-vals was (comp count :looks)) nil (count (:looks looks)))))
+
+(defn how-many
+  "How many looks there are of places, or of what the agent shows by a `sense`. What comes next may
+  be any of these, or one that is not known yet."
+  [{:keys [senses looks known-looks]} & [sense]] (if known-looks (get known-looks sense 0) (count (:looks (if sense (get senses sense) looks)))))
+
 (defn pattern
   "What is usually sensed of a place that shows the look: by its sense, or {sense sensation} if
   it takes several to tell."

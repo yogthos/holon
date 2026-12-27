@@ -10,6 +10,7 @@
             [holon.columns.place-rules :as place]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
+            [holon.columns.senses :as senses]
             [holon.columns.structure-test :as structure-test]
             [holon.columns.walks :as walks]
             [holon.rng :as rng]))
@@ -258,7 +259,7 @@
   (let [state (@#'frames/in-each state {:next-fit 1000000 :again 1000000 :enough 64}) belief (frames/place-belief state) all (keys (get-in state [:senses :look :looks]))]
     (for [signal signals :let [{:keys [hypotheses]} (frames/generative-step state belief signal {})] look all
           :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (get-in state [:senses :look]) look)}} {}))) [named open] (walks/likely hypotheses all look)]]
-      {:signal signal :look look :foretold named :costs comes :open open :unseen? (boolean (some (comp seq :places :overlay) belief))})))
+      {:signal signal :look look :foretold named :costs comes :open open :all (reduce + (map :weight hypotheses)) :unseen? (boolean (some (comp seq :places :overlay) belief))})))
 (defn- otherwise "What costs something else than was foretold." [asked] (vec (take 3 (remove (fn [{:keys [foretold costs open]}] (<= (- foretold 1e-6) costs (+ foretold open 1e-6))) asked))))
 
 (deftest what-is-foretold-is-what-it-costs
@@ -266,10 +267,25 @@
   (doseq [worlds [worlds levers chains] name (keys worlds)]
     (let [world (worlds name) walk (walked world 1 70) states (lived world (knowing world walk true) walk) asked (mapcat #(asked-for world (states %)) (range 40 71 3))]
       (is (= (not= levers worlds) (boolean (some :unseen? asked))))
+      (is (= [] (take 3 (remove #(< (abs (- 1.0 (:all %))) 1e-9) asked))) "all that may come adds up to one, also what was never met there")
       (is (= [] (otherwise asked)) name))))
 
 (defn- lived-with "What `lived` gives for one that shows what it has as well." [world state walk]
   (vec (rest (reductions (fn [state [signal {:keys [has] :as w}]] (:state (frames/observe-transition state {:signal signal :shows {:look (sensed world w)} :agent {:sign (walks/pattern [:sign has])}} {}))) state walk))))
+
+(deftest what-comes-for-the-first-time-was-not-known
+  ;; its look is learned before it is asked how likely that was, and may not be more likely by that. So it has to cost the
+  ;; same as if nobody had learned it. That is asked at the place where the agent is, of what it shows itself, and of a place
+  ;; that something was done to since it was there. Where a place tells by several senses their looks together are numbered then, so that is left out
+  (doseq [[worlds with] [[worlds lived] [levers lived] [chains lived] [worlds lived-with]] name (keys worlds)]
+    (testing name
+      (let [{:keys [signals] :as world} (worlds name) walk (walked world 1 70)
+            asked (for [all (take-nth 9 (drop 25 (with world (knowing world walk true) walk))) :let [unseen? (boolean (some (comp seq :unseen :overlay) (frames/place-belief all)))] {:keys [senses its-own] :as state} (@#'frames/by-each all) :when (= 1 (count (remove its-own (keys senses))))
+                        signal signals sensed (reduce (fn [all [sense {:keys [looks] :as known}]] (for [sensed all look [(looks/pattern known (first (keys looks))) (walks/pattern [:never-met sense])]] (assoc sensed sense look))) [{}] senses)
+                        :let [[learned seen] (senses/learn senses sensed) nats (fn [state] (- (:surprise (@#'frames/logged state signal sensed seen)) (:surprise state)))]]
+                    [(nats state) (nats (senses/just-learned state learned)) unseen?])]
+        (is (= [] (take 3 (remove (fn [[before since]] (= before since)) asked))) "[not-learned learned]")
+        (is (= (not= levers worlds) (boolean (some peek asked))) "something may have changed out of sight")))))
 
 (deftest what-the-agent-gets-may-depend-on-it-as-well
   ;; the way gives it what the third place shows, and that may have been changed since the agent was there
