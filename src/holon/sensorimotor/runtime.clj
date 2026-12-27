@@ -1582,7 +1582,8 @@
                              registry (hierarchy-runtime/observation-state-id ctx)))))
    :active-basin (:scope-fine-id ctx)
    :active-option (get-in ctx [:hierarchy :active :option])
-   :cue-bits (or (:features ctx) (:spatial-columns ctx) [])
+   ;; episodes keep no more of a look than this
+   :cue-bits (get-in ctx [:observation-packet :emission-bits])
    :earlier-runs? (pos? (long (:named-by ctx 0)))
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
    :surprise (double (or (:prediction-error ctx) 0.0))
@@ -2153,7 +2154,9 @@
                   (online/step layout0 [layout-state-id])
                   layout0)
         ctx4-pre (with-spacetime-frames
-                  (cond-> (assoc ctx3b :regions regions' :beliefs beliefs')
+                  (cond-> (assoc ctx3b :regions regions' :beliefs beliefs'
+                                 :observation-packet
+                                 (hobs/observation-packet (:inference inference-runtime) ctx3b))
                     layout' (assoc :spatial-layout layout')
                     ;; no action led to where an episode starts
                     (episode-end? runtime) (dissoc :last-transition)) step-no)
@@ -2168,10 +2171,7 @@
                (seq (:scope-alarms ctx3))
                (assoc :shock-residual
                       (double (apply max 0.0 (map :strength (:scope-alarms ctx3))))))
-        ctx4-inf (hierarchy-runtime/attach-inference
-                  (assoc ctx4 :observation-packet
-                         (hobs/observation-packet (:inference inference-runtime) ctx4))
-                  inference-runtime)
+        ctx4-inf (hierarchy-runtime/attach-inference ctx4 inference-runtime)
         dec-fn (require-collab collab :decision)
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)

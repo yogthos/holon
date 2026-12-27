@@ -2961,6 +2961,22 @@
                     (map :entry recalled))
               "also the one that the reward came with"))))))
 
+(deftest another-run-knows-a-look-by-what-is-kept-of-it
+  (doseq [most [64 12 10]]
+    (testing (str "at most " most " features")
+      (let [store (episodic/memory-episodic-store)
+            opts (fn [room-name]
+                   (-> (rooms-opts {:room-name room-name :named? true :store store})
+                       (dissoc :spatial-layout)
+                       (assoc-in [:config :hierarchical-inference :max-observe-bits] most)))
+            _ (walk-rooms (opts identity) 24)
+            before (into {} (map (juxt :ep-id :state-id)) (store/query-episodes store {:limit 256}))
+            recalled (for [{:keys [room look recalled]} (walk-rooms (opts [:a :b :c :d]) 12)
+                           {:keys [ep-id state-id cue-sdr]} recalled :when (before ep-id)]
+                       {:rooms [room (before ep-id) state-id] :all? (= look cue-sdr)})]
+        (is (= #{[0 0 :a] [1 1 :b] [2 2 :c] [3 3 :d]} (set (map :rooms recalled))))
+        (is (every? #(= (= 64 most) (:all? %)) recalled))))))
+
 (deftest episodes-of-merged-states-are-asked-for
   (let [asked (atom []) inner (episodic/memory-episodic-store)
         store (reify store/EpisodicStore

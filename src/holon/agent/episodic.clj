@@ -217,6 +217,7 @@
   "The rows with the fields and cue bits of `query`, newest first."
   [state query]
   (let [fields (query-index-fields query)
+        bits (canonical-cue (:cue-bits query))
         order (if (seq fields)
                 (->> fields
                      (map #(get-in state [:indexes % (get query %)] (sorted-map)))
@@ -224,8 +225,7 @@
                 (:order state))
         candidate? (fn [row]
                      (and (every? #(= (get query %) (get row %)) fields)
-                          (every? (fn [bit] (some #(= bit %) (:cue-sdr row)))
-                                  (:cue-bits query))))]
+                          (every? (fn [bit] (some #(= bit %) (:cue-sdr row))) bits)))]
     (filter candidate? (keep (:rows state) (vals order)))))
 
 (defn- query-rows
@@ -578,7 +578,7 @@
   "Where clauses for the fields and cue bits of `query`, and their parameters."
   [query]
   (let [fields (query-index-fields query)
-        bits (distinct (:cue-bits query))]
+        bits (canonical-cue (:cue-bits query))]
     {:clauses (concat (map #(str (str/replace (name %) "-" "_") " is ?") fields)
                       (repeat (count bits)
                               (str "exists (select 1 from episodic_cue_bits cb "

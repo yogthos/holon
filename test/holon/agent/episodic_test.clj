@@ -270,6 +270,19 @@
           (is (= [[] 8] (answer s (assoc query :scan-limit 8))))
           (is (= [[] 6] (answer s (assoc query :scan-limit 6)))))))))
 
+(deftest a-look-is-found-however-many-features-it-has
+  (with-each-store
+    (fn [s]
+      (let [look (fn [n] (vec (for [i (range n)] (+ (* 1000 n) i))))
+            sizes [1 63 64 65 200]
+            found (fn [bits] (map :ep-id (store/query-episodes s {:cue-bits bits})))]
+        (store/append-episodes! s (for [n sizes] (sample {:ep-id (str n) :state-id n :cue-sdr (look n)})))
+        (doseq [n sizes]
+          (testing (str n " features")
+            (is (= [(str n)] (found (look n))))
+            (is (= [(str n)] (found (reverse (look n)))))
+            (is (= [] (found (cons 0 (look n)))) "one more, that it didn't have")))))))
+
 (deftest the-stores-give-the-same-answers
   (let [r (rng/make-rng 7)
         pick (fn [xs] (nth xs (rng/next-int! r (count xs))))
