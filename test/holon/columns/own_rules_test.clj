@@ -96,3 +96,11 @@
         (is (every? (fn [[now filed]] (= now filed)) asked))
         (is (some (fn [[now _ before]] (not= now before)) asked) "some rules were in use for the first time")
         (is (some (fn [[now]] (< 1 (count now))) asked) "and more than one set of them at once")))))
+
+(deftest rules-that-cost-more-than-all-that-was-sensed-are-not-held
+  ;; there and back between two places tells so little that any rule is dearer, also before anything was gone through with it
+  (doseq [[name [on back] ways] [["rooms" [:c :d] 1] ["algebra" [:times-x :over-x] 2]]]
+    (testing name
+      (let [walk (take 40 (cons [nil [0 0]] (cycle (concat (repeat ways [on [0 1]]) (repeat ways [back [0 0]]))))) state (walks/lived frames/nothing walk)]
+        (is (= 0 (count (:held state))) "nothing is held")
+        (is (= (walks/pattern [0 1]) (frames/expected (walks/lived state [[back [0 0]]]) on)) "and it is known where the signal leads")))))

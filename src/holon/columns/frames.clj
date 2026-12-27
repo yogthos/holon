@@ -988,12 +988,14 @@
   nothing came back, that a signal led on and that all changed on the spot say
   the same. `leads?` is the belief to begin with that it led on. A visit that is
   over never costs less later. So once those cost more than `most` the rest is
-  left out, and `:log` is what was gone through."
-  [state rulesets leads? & [most]]
-  (let [memory (merge (none) (select-keys (:memory state) [:alike :doubts :news])) usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})]
-    (doubted (reduce (fn [state [signal sensed look]]
-                       (let [now (logged state signal sensed look)] (if (and most (nil? signal) (< (double most) (double (:cost (:before now))))) (reduced (update now :log pop)) now)))
-                     (merge nothing (select-keys state [:looks :next-fit :most]) {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0}}) (:log state)))))
+  left out, and `:log` is what was gone through. That is no reading of the visit it
+  breaks off in, so nothing is asked again of it."
+  [{:keys [log] :as state} rulesets leads? & [most]]
+  (let [memory (merge (none) (select-keys (:memory state) [:alike :doubts :news])) usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
+        now (reduce (fn [state [signal sensed look]]
+                      (let [now (logged state signal sensed look)] (if (and most (nil? signal) (< (double most) (double (:cost (:before now))))) (reduced (update now :log pop)) now)))
+                    (merge nothing (select-keys state [:looks :next-fit :most]) {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0}}) log)]
+    (if (< (count (:log now)) (count log)) now (doubted now))))
 
 (defn- again
   "Goes through all once more when there is twice as much: what was taken for one
