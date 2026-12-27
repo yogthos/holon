@@ -117,16 +117,55 @@
 (deftest a-sense-without-meaning-does-not-spoil-memory
   (is (= 1.0 (:trained (learning/run-seed :touched-memory 730 {:train 60 :test 32})))))
 
+(defn- best-by-look
+  "How often the food of the two rooms can be found by the look alone: with one
+  action for each look, in the best of all ways to choose them. As a share of
+  the places to start from, and of the first `tests` episodes that trained
+  agents are scored on."
+  [seed tests]
+  (let [{:keys [start picture food move max-steps actions] :as world} (make-world :rooms seed)
+        places (vec (keys picture))
+        number (zipmap places (range))
+        looks (distinct (map picture (remove #{food} places)))
+        ;; a way is a number, and the action for each look is one of its digits
+        unit (zipmap looks (iterate #(* actions %) 1))
+        units (int-array (map #(unit (picture %) 1) places))
+        after (int-array (for [at places a (range actions)] (number (:state (move at a)))))
+        goal (number food)
+        found? (fn [way from]
+                 (loop [at from left max-steps]
+                   (cond (= at goal) true
+                         (zero? left) false
+                         :else (recur (aget after (+ (* actions at) (rem (quot way (aget units at)) actions)))
+                                      (dec left)))))
+        best (fn [states]
+               (let [from (map number states)]
+                 (/ (apply max (for [way (range (reduce * (repeat (count looks) actions)))]
+                                 (count (filter #(found? way %) from))))
+                    (count from))))]
+    {:starts (best (distinct (map start (range 1024))))
+     :tests (best (map #(:state (:initial (env-spec world seed (+ 1000000 %)))) (range tests)))}))
+
 (deftest a-map-of-the-world-leads-to-the-food
-  ;; most places look like others, so only an agent that knows where it is can
-  ;; go to where it found food before
-  (doseq [seed [36 40]]
-    (let [opts {:train 30 :test 16}
-          {:keys [trained random]} (learning/run-seed :rooms seed (assoc opts :frames? true))
-          without (learning/run-seed :rooms seed opts)]
-      (println "two rooms" seed "with a map" trained "without" (:trained without) "random" random)
+  ;; Most places look like others. These are the first two worlds from 36 on
+  ;; where no way to go by the look alone finds the food from everywhere, so an
+  ;; agent has to tell places apart that look the same. With a map it can. That
+  ;; is not the only way: the sequence memory tells them apart by what came
+  ;; before, and in world 38 the agent finds the food every time without a map.
+  ;; So the one that only lacks the map is printed and not judged.
+  (doseq [seed [37 38]]
+    (let [run #(learning/run-seed :rooms seed (merge {:train 30 :test 16} %))
+          by-look (best-by-look seed 16)
+          {:keys [trained random]} (run {:frames? true})
+          without-map (:trained (run {}))
+          without-both (:trained (run {:predictions? false}))]
+      (println "two rooms" seed "with a map" trained "without" without-map "without sequence memory too" without-both
+               "random" random "best by the look alone" by-look)
+      (is (> 1 (:starts by-look)) "the look alone is not enough in this world")
+      (is (< (:tests by-look) trained))
       (is (<= 0.8 trained))
-      (is (<= (:trained without) (- trained 0.4))))))
+      (is (<= without-both (:tests by-look)))
+      (is (<= without-both (- trained 0.4))))))
 
 (deftest a-shut-door-is-opened-to-get-to-the-food
   ;; one of the actions opens the door between the rooms, from beside it. That
