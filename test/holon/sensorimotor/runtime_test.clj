@@ -19,7 +19,9 @@
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
             [holon.agent.working-context :as working-context]
+            [holon.columns.atlas :as atlas]
             [holon.columns.checkpoint :as ck]
+            [holon.columns.models :as models]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.frame-tracker :as frame-tracker]
             [holon.rng :as rng]
@@ -996,6 +998,91 @@
         "each update looks at the features that actually followed")
     (is (= 1 (count (filter :done? (take first-ending @seen))))
         "the final step settles without waiting")))
+
+(declare hierarchy-runtime-opts)
+
+(defn- on-a-map
+  "An agent after each step of a way. Its map tells for each of them how likely
+  the agent is at which place, or nil if it has no idea."
+  [opts way]
+  (with-redefs [atlas/chart (fn [tracker]
+                              (when-let [here (nth way (dec (count (:log tracker))))]
+                                {:here here :places {}}))]
+    (vec (rest (reductions (fn [r _] (rt/step (rt/restore (rt/snapshot r))))
+                           (rt/make-runtime (assoc-in opts [:initial :frame-tracker] models/nothing))
+                           way)))))
+
+(defn- habit-went-by [runtime]
+  (get-in runtime [:decision :habitual-proposal :phi]))
+
+(def ^:private here [0 {[0] [0] [1] [1]} [1.0 2.0] 5])
+(def ^:private there [0 {[0] [0] [1] [1]} [1.0 3.0] 5])
+
+(deftest the-habit-goes-by-the-place-the-agent-is-at-if-that-is-known
+  (let [seen (atom [])
+        original habitual/learn
+        steps (with-redefs [habitual/learn (fn [h phi action reward next-phi done? opts]
+                                             (swap! seen conj [phi next-phi])
+                                             (original h phi action reward next-phi done? opts))]
+                (on-a-map (assoc-in (synthetic-opts) [:config :consolidation] {:enabled? true})
+                          [nil {here 1.0} {here 0.4 there 0.6} {here 0.5 there 0.5} {here 0.1 there 0.9}]))
+        went-by (mapv habit-went-by steps)
+        joint (mapv #(vec (get-in % [:decision :phi])) steps)
+        kept (get-in (peek steps) [:consolidation :pending 0 :steps])]
+    (is (every? seq joint))
+    (is (every? integer? (flatten joint)) "whatever else learns goes by the joint features")
+    (is (= [(joint 0) [[here :drive nil]] [[there :drive nil]] (joint 3) [[there :drive nil]]] went-by)
+        "a place counts if it is likelier than all others together")
+    (is (= (map vector went-by (rest went-by)) @seen)
+        "each update looks at what the habit went by, before and after")
+    (is (= went-by (map :phi kept)) "and so does what is learned later from what is kept")))
+
+(deftest what-the-agent-is-after-has-a-habit-of-its-own
+  (is (= [[[here :health nil]] [[here :ammo nil]] [[here nil nil]]]
+         (dedupe (map habit-went-by (on-a-map (integration-opts) (repeat 4 {here 1.0})))))
+      "first health is low, then ammo, and then nothing is needed")
+  (let [steps (on-a-map (hierarchy-runtime-opts) (repeat 8 {here 1.0}))
+        ;; those it had when it decided, new ones come at the end of a step
+        goals (cons {} (map #(get-in % [:hierarchy :goal-sdrs]) (butlast steps)))]
+    (is (< 2 (count (distinct goals))))
+    (is (= (map #(vector [here :drive %]) goals) (map habit-went-by steps)))))
+
+(deftest two-places-that-look-the-same-have-habits-of-their-own
+  ;; the agent is led to and fro between two places, and tries each action at
+  ;; both. At one of them the first pays, at the other the second
+  (let [opts (-> (synthetic-opts)
+                 (update-in [:env :observe] (fn [observe] #(observe (assoc % :state 0))))
+                 (assoc-in [:env :step]
+                           (fn [{:keys [state] :as env} {:keys [action]}]
+                             {:env (assoc env :state (- 1 (long state))) :outcome 0
+                              :reward (if (= state action) 1.0 0.0)})))
+        decide (:decision (rt/standard-collaborators (select-keys opts [:action-space :descriptor :config])))
+        opts (assoc-in opts [:collaborators :decision]
+                       (fn [ctx] (let [a (mod (quot (long (:step ctx)) 2) 2)]
+                                   (assoc (decide ctx) :action a :action-vector [a]))))
+        way (take 40 (cycle [here there]))
+        best-at (fn [steps]
+                  (for [r (take-last 2 steps)]
+                    (:greedy-action (habitual/propose (:habitual (peek steps)) (habit-went-by r)))))]
+    (is (= [0 1] (best-at (on-a-map opts (map #(hash-map % 1.0) way)))))
+    (is (apply = (best-at (on-a-map opts (map (constantly nil) way))))
+        "without a map both are one to it")))
+
+(deftest what-the-environment-says-will-follow-is-no-place
+  (let [seen (atom [])
+        original habitual/learn
+        opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step] (fn [env action] (assoc (step env action) :next-phi [1 2]))))
+        learned (fn [way]
+                  (reset! seen [])
+                  (with-redefs [habitual/learn (fn [h phi action reward next-phi done? opts]
+                                                 (swap! seen conj [phi next-phi])
+                                                 (original h phi action reward next-phi done? opts))]
+                    [(mapv habit-went-by (on-a-map opts way)) @seen]))]
+    (let [[went-by updates] (learned [nil nil])]
+      (is (= (map #(vector % [1 2]) went-by) updates) "no need to wait for it"))
+    (let [[went-by updates] (learned [{here 1.0} {there 1.0}])]
+      (is (= [went-by] updates) "a habit that goes by places waits for the next one"))))
 
 (defn- with-env-step [opts f]
   (update-in opts [:env :step]

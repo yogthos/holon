@@ -681,13 +681,31 @@
       [regions beliefs])))
 
 (defn- frame-outlook
-  "What the map of the current frame says about each action, or nil."
-  [ctx model opts action-space]
-  (when-let [tracker (:frame-tracker ctx)]
+  "What `chart`, the map of the current frame, says about each action, or nil."
+  [ctx chart model opts action-space]
+  (when chart
     (let [index (into {} (for [a (range (long (:actions model)))]
                            [(vec (sm/decode-joint-action action-space (long a))) a]))]
-      (frame-plan/outlook (:frame-outcomes ctx) (atlas/chart tracker)
-                          model opts (comp index vec)))))
+      (frame-plan/outlook (:frame-outcomes ctx) chart model opts (comp index vec)))))
+
+(defn- habit-features
+  "What the habit goes by. Where `chart` knows the place of the agent, that is
+  the place and what the agent is after, its strongest need and the goals it
+  has. Another place may look the same and ask for something else, and so may
+  this one when the agent is after something else. Where the place is not known,
+  it is all of the joint features `phi`."
+  [chart {:keys [drives hierarchy]} phi]
+  (if-let [place (some (fn [[place p]] (when (< 0.5 (double p)) place)) (:here chart))]
+    [[place
+      (ffirst (sort-by (fn [[need drive]] [(- (double drive)) (str need)])
+                       (filter (comp pos? double val) drives)))
+      (:goal-sdrs hierarchy)]]
+    phi))
+
+(defn- habit-went-by
+  "The features the habit proposed by in this step. It learns by the same."
+  [ctx]
+  (vec (or (get-in ctx [:habitual-proposal :phi]) (:phi ctx) [])))
 
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model0 (or (:action-model (:regions ctx))
@@ -727,7 +745,8 @@
                          (double (get-in ctx [:inference :config :state-id-reliability] 1.0))
                          1.0)}
                       opts)
-          opts (if-let [ahead (frame-outlook ctx model opts action-space)]
+          chart (some-> (:frame-tracker ctx) atlas/chart)
+          opts (if-let [ahead (frame-outlook ctx chart model opts action-space)]
                  (assoc opts :outlook ahead)
                  opts)
           tm-prop (tm-motor-proposal config ctx action-space A)
@@ -737,8 +756,9 @@
                      (select-keys ctx [:arbiter :skill])
                      (assoc ctx :phi phi :actions A)))
           call-opts (merge (decision-call-opts
-                            {:ctx ctx :config config :model model
-                             :opts opts :phi phi :extra-proposals extra-proposals})
+                            {:ctx ctx :config config :model model :opts opts
+                             :phi (habit-features chart ctx phi)
+                             :extra-proposals extra-proposals})
                            (:options aux-res))
           res (decision/decide call-opts)]
       (decision-result {:res res :phi phi :ground-res ground-res
@@ -749,7 +769,9 @@
   later: finish the previous step's update with the current features and keep
   this one waiting. An ending settles at once, because nothing follows it. A
   time limit says nothing about what would have followed, so that update is
-  dropped."
+  dropped. If the environment tells the features that follow, there is no need
+  to wait, but those are joint ones, and tell nothing to a habit that goes by
+  the place."
   [habit ctx {:keys [phi] :as current}]
   (let [update-with (fn [h item next-phi done?]
                       (habitual/learn h (:phi item) (:action item) (:reward item)
@@ -758,7 +780,7 @@
         habit (if-let [waiting (:habitual-pending ctx)]
                 (update-with habit waiting phi false)
                 habit)
-        next-phi (get-in ctx [:env-result :next-phi])]
+        next-phi (when (= phi (vec (:phi ctx))) (get-in ctx [:env-result :next-phi]))]
     (cond
       (:terminal? ctx)
       {:habitual (update-with habit current [] true) :habitual-pending nil}
@@ -804,7 +826,7 @@
                     aux-state)]
     (cond-> aux-state
       hab0 (merge (learn-habit hab0 ctx
-                               {:phi (vec (or (:phi ctx) []))
+                               {:phi (habit-went-by ctx)
                                 :action action :reward learning-reward
                                 :greedy-action
                                 (or (get-in ctx [:efe :chosen])
@@ -1331,7 +1353,7 @@
                  (or (:duration last-event) (get-in ctx [:env-result :duration])))
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
      :realized-utility reward :reward reward
-     :phi (vec (or (:phi ctx) []))
+     :phi (habit-went-by ctx)
      :target-probs (or (:scores selection) {})
      :margin (double (or (:margin efe) (:margin selection) 0.0))
      :uncertainty (double (or (:planning-uncertainty selection)

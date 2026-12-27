@@ -4,11 +4,12 @@
   eligibility traces (Q(lambda)), deterministic greedy proposal, and Bayesian
   arbiter proposal. `joint-sdr` composes block SDRs using the shared
   holon.sensorimotor feature-space descriptor so HTM/region/drive blocks share
-  one indexed SDR. `learn` applies normalized trace-enabled TD updates bounded
-  by trace-cap/prune; all state is plain EDN-safe maps/vectors."
+  one indexed SDR. A feature is an index of that SDR, or the name of something
+  that has none, as a place: any value but a number. `learn` applies normalized
+  trace-enabled TD updates bounded by trace-cap/prune; all state is plain
+  EDN-safe maps/vectors."
   (:require [clojure.edn :as edn]
             [holon.agent.arbiter :as arbiter]
-            [holon.agent.q :as q]
             [holon.numeric :as numeric]
             [holon.sdr :as sdr]))
 
@@ -109,17 +110,20 @@
                          {:error :invalid-habitual :block bid :bit bit :width width})))
        (+ off (long bit))))))
 
-(defn- check-phi [habitual phi]
+(defn- check-phi
+  "The features of `phi`, each of them once."
+  [habitual phi]
   (let [n (long (:n-inputs habitual))
-        p (if (sdr/sdr? phi) phi (sdr/sdr phi))]
+        names (when-not (sdr/sdr? phi) (distinct (remove number? phi)))
+        p (if (sdr/sdr? phi) phi (sdr/sdr (filter number? phi)))]
     (when-not (every? #(and (>= (long %) 0) (< (long %) n)) p)
       (throw (ex-info "habitual feature index out of range"
                       {:error :invalid-habitual :feature-width n})))
-    p))
+    (if (seq names) (into (vec names) p) p)))
 
 (defn- sparse-action-value [weights phi action]
   (let [row (get weights (long action) {})]
-    (reduce + 0.0 (map (fn [f] (double (get row (long f) 0.0))) phi))))
+    (reduce + 0.0 (map (fn [f] (double (get row f 0.0))) phi))))
 
 (defn- action-value [habitual phi action]
   (sparse-action-value (:weights habitual) phi action))
@@ -185,10 +189,12 @@
                     {:error :invalid-habitual :action action :value row})))
   (reduce
    (fn [r [f v]]
-     (let [f (check-sparse-index!
-              [f n-inputs] kind "feature"
-              {:error :invalid-habitual :action action
-               :feature f :n-inputs n-inputs})]
+     (let [f (if (number? f)
+               (check-sparse-index!
+                [f n-inputs] kind "feature"
+                {:error :invalid-habitual :action action
+                 :feature f :n-inputs n-inputs})
+               f)]
        (when-not (finite-number? v)
          (throw (ex-info (str "habitual " kind " entry invalid")
                          {:error :invalid-habitual :action action
@@ -261,16 +267,10 @@
     (if (some? max) (min (double max) nv) nv)))
 
 (defn- add-sparse-active-traces [traces phi selected settings]
-  (let [active (q/distinct-features phi)
-        m (alength active)]
-    (loop [tr traces i 0]
-      (if (< i m)
-        (let [f (long (aget active i))
-              row (get tr selected {})
-              nv (next-trace-value (get row f 0.0) settings)]
-          (recur (assoc tr selected (assoc row f nv))
-                 (inc i)))
-        tr))))
+  (reduce (fn [tr f]
+            (let [row (get tr selected {})]
+              (assoc tr selected (assoc row f (next-trace-value (get row f 0.0) settings)))))
+          traces phi))
 
 (defn- add-shares
   "The features that are active together share one in all of every step they are
@@ -302,8 +302,7 @@
         old-row (get weights a {})
         even (/ 1.0 (max 1.0 (double (count row))))
         new-row (reduce (fn [r [f v]]
-                          (let [f (long f)
-                                nv (+ (double (get r f 0.0))
+                          (let [nv (+ (double (get r f 0.0))
                                       (* step (double v)
                                          (double (get shares f even))))]
                             (if (>= (Math/abs nv) 1.0e-15)
@@ -320,13 +319,14 @@
           (or weights {})
           (or traces {})))
 
-(defn- cap-and-prune-traces [traces ^long cap ^double prune ^long n-inputs]
+(defn- cap-and-prune-traces [traces ^long cap ^double prune]
   (let [entries (vec (for [[a row] traces [f v] row]
-                       [(long a) (long f) (double v)]))
+                       [(long a) f (double v)]))
+        ;; equal ones are kept by action first, then by index, then by name
         capped (if (> (count entries) cap)
                  (vec (take cap (sort-by (fn [[a f v]]
-                                           [(- (Math/abs v))
-                                            (+ (* a n-inputs) f)])
+                                           [(- (Math/abs v)) a (if (number? f) f Long/MAX_VALUE)
+                                            (if (number? f) "" (pr-str f))])
                                          entries)))
                  entries)]
     (reduce (fn [m [a f v]]
@@ -394,7 +394,6 @@
    (let [phi (check-phi habitual phi)
          next-phi (check-phi habitual next-phi)
          A (long (:actions habitual))
-         n (long (:n-inputs habitual))
          opts (or opts {})
          selected (validate-learn-args habitual action opts)
          _ (when-not (finite-number? reward)
@@ -425,7 +424,7 @@
                             base-traces phi selected tmode)
          step (* eta td)
          weights' (apply-sparse-weight-delta weights with-active shares step)
-         traces' (if done? {} (cap-and-prune-traces with-active cap prune n))]
+         traces' (if done? {} (cap-and-prune-traces with-active cap prune))]
      (-> habitual
          (assoc :weights weights'
                 :traces traces'
@@ -509,7 +508,7 @@
     (if (< (Math/abs clipped) 1.0e-15)
       weights
       (apply-row-weight-delta
-       weights a (zipmap (map long phi) (repeat 1.0)) nil clipped))))
+       weights a (zipmap phi (repeat 1.0)) nil clipped))))
 
 (defn- distill-weights [habitual {:keys [probs target phi rate max-delta]}]
   (reduce (fn [w a]
