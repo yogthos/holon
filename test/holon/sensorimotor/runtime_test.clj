@@ -2736,7 +2736,9 @@
         (is (< 8 (count options)))
         (is (= (if ending #{:boundary-crossing :shock :terminal-episode-end} #{:boundary-crossing :shock})
                (set (map #(get-in % [:payload :cause]) options))))
-        (doseq [{:keys [start-tick end-tick state-id cue-sdr] :as option} options]
+        (doseq [{:keys [start-tick end-tick duration repeat-count state-id cue-sdr] :as option} options]
+          (when (= 1 repeat-count)
+            (is (= (inc (- end-tick start-tick)) (long duration)) "both steps count"))
           (is (= (room start-tick) state-id))
           (is (= (get-in steps [start-tick :look]) cue-sdr))
           (is (= (led-to end-tick) (to option))))
@@ -2749,6 +2751,19 @@
                            [state act to])]
             (is (< 20 (count recalled)))
             (is (empty? (remove truth recalled)))))))))
+
+(deftest a-shock-in-its-first-step-breaks-off-the-option-an-episode-starts-with
+  (let [store (episodic/memory-episodic-store)
+        opts (update-in (rooms-opts {:room-name identity :ending :terminal? :named? true :store store})
+                        [:env :step]
+                        (fn [act] (fn [env action]
+                                    (cond-> (act env action)
+                                      (= 9 (:step action)) (assoc :shock? true)))))]
+    (walk-rooms opts 12)
+    (is (= [[9 9 1.0 :shock]]
+           (for [{:keys [level start-tick end-tick duration payload]} (store/query-episodes store {})
+                 :when (and (pos? level) (= 9 start-tick))]
+             [start-tick end-tick duration (:cause payload)])))))
 
 (deftest an-option-is-recalled-under-the-names-that-its-ends-have-now
   (let [ends (juxt :state-id #(get-in % [:payload :to-micro]))

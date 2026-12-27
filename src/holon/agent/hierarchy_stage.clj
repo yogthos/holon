@@ -484,7 +484,8 @@
                  (assoc-in [:episode :just-reset?] false)
                  (set-level0-micro data))
           chain (fresh-chain c0 fresh)
-          c1 (set-fresh-current c0 chain tick)]
+          ;; an option begins when the step before the first of its own is over
+          c1 (set-fresh-current c0 chain (dec tick))]
       (hv/validate-header (select-fresh-levels c1 chain data)))))
 
 (defn- terminal-spec [{:keys [coord idx level cur data]}]

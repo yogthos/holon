@@ -1128,18 +1128,18 @@
                                         (partition-from {SA [A C] SD [D]}
                                                         {SA #{SD} SD #{SA}})))
                         :f)
-        above [2 :option-terminated (sm/reach-option-id SD SA) 6 7.0]]
-    (is (= [[1 :option-terminated (sm/reach-option-id D C) 6 7.0] above]
-           (endings (leave (stay arrived 6)) #{D SD})
+        above [2 :option-terminated (sm/reach-option-id SD SA) 6 6.0]]
+    (is (= [[1 :option-terminated (sm/reach-option-id D C) 6 6.0] above]
+           (endings (leave (stay arrived 5)) #{D SD})
            (endings (-> (stay arrived 3) (anew {A [:a] C [:b :c] D [:d :e :f]} ways)
-                        (stay 3) leave)
+                        (stay 2) leave)
                     #{D SD}))
         "nothing changes where the agent is or wants to go")
-    (is (= [[1 :option-terminated (sm/stay-option-id E) 6 7.0] above]
+    (is (= [[1 :option-terminated (sm/stay-option-id E) 6 6.0] above]
            (endings (-> (stay arrived 3)
                         (anew {A [:a :b] C [:c] D [:d] E [:e :f]}
                               {A #{C} C #{A D E} D #{C E} E #{C D}})
-                        (stay 3) leave)
+                        (stay 2) leave)
                     #{D E SD}))
         "where it is has another name now, and its option was of the old one")))
 
