@@ -391,7 +391,8 @@
 (defn spatial-pooler-snapshot
   "Read-only spatial-pooler structural/utilization snapshot: active/overlap
   duty cycles, boosts, dead/stalled/always-active counts, proximal
-  connections and saturation."
+  connections and saturation. `:never-active` is nil for a pooler that does
+  not count how often its columns were active (`:settle-wins` nil)."
   [sp]
   (if-let [senses (:senses sp)]
     {:schema-version schema-version :kind :sensory-regions
@@ -419,7 +420,8 @@
         ts (long (:timestep sp 0))
         stalled-thr (* 0.25 act-level)
         stalled (count (filter #(< (double %) stalled-thr) ad-v))
-        never (count (filter #(<= (double %) 0.0) ad-v))
+        ;; a duty cycle starts at the activation level, so it is never zero
+        never (when (:settle-wins prox) (count (filter zero? (:wins sp))))
         always (count (filter #(>= (double %) 0.9) ad-v))
         ^longs ssc (:seg-syn-count conn)
         at-cap (count (filter (fn [c]
@@ -456,7 +458,7 @@
                    :stalled-threshold stalled-thr
                    :always-active-threshold 0.9
                    :stalled-rate (if (pos? ncols) (/ (double stalled) (double ncols)) 0.0)
-                   :never-active-rate (if (pos? ncols) (/ (double never) (double ncols)) 0.0)
+                   :never-active-rate (when never (if (pos? ncols) (/ (double never) (double ncols)) 0.0))
                    :always-active-rate (if (pos? ncols) (/ (double always) (double ncols)) 0.0)}
      :proximal {:connections conn-snap
                 :synapses-per-column (summary-stats
@@ -971,7 +973,7 @@
   [sp]
   (let [u (:utilization sp)
         columns (long (or (get-in sp [:config :columns]) 0))
-        never (long (:never-active u 0))
+        never (long (or (:never-active u) 0))
         stalled (long (:stalled u 0))
         always (long (:always-active u 0))
         always-rate (double (:always-active-rate u 0.0))

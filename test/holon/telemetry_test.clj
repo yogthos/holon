@@ -14,6 +14,7 @@
             [holon.lattice.model :as lat]
             [holon.memory.gla :as gla]
             [holon.region.state :as rst]
+            [holon.rng :as rng]
             [holon.sdr :as sdr]
             [holon.telemetry :as tel]
             [holon.telemetry.report :as report]))
@@ -171,7 +172,8 @@
       (is (= :spatial-pooler (:kind snap)))
       (is (= 16 (get-in snap [:config :columns])))
       (is (= 4 (get-in snap [:config :target-active-columns])))
-      (is (zero? (get-in snap [:utilization :never-active])))
+      (is (= (- 16 (count (distinct (mapcat :active-columns recs))))
+             (get-in snap [:utilization :never-active])))
       ;; initial active duty is activation-level and decays with steps
       (is (> (get-in snap [:active-duty :stats :mean]) 0.0))
       (is (= snap2 (tel/spatial-pooler-snapshot p1)))
@@ -186,6 +188,36 @@
       (is (= 3 (:distinct-patterns agg)))
       (is (approx? 0.0 (:pattern-collision-rate agg) 1e-12))
       (is (> (:pattern-entropy agg) 0.0)))))
+
+(deftest columns-that-were-never-active-are-counted
+  (let [r (rng/make-rng 3)
+        inputs (vec (repeatedly 60 #(sdr/sdr (rng/sample-indices r 128 16))))
+        ;; [never active, as the snapshot says, its indicators] before and after each step
+        life (fn [proximal]
+               (let [look (fn [p seen]
+                            (let [snap (tel/spatial-pooler-snapshot p)]
+                              [(- 64 (count seen)) (:utilization snap)
+                               (:spatial-pooler (tel/capacity-indicators {:spatial-pooler snap}))]))
+                     p0 (sp/make-sp {:column-dimensions [64] :input-size 128 :activation-level 0.1
+                                     :random-seed 3 :proximal (merge {:stimulus-threshold 2} proximal)})]
+                 (peek (reduce (fn [[p seen looks] input]
+                                 (let [[p info] (sp/step! p input true)
+                                       seen (into seen (:active-columns info))]
+                                   [p seen (conj looks (look p seen))]))
+                               [p0 #{} [(look p0 #{})]] inputs))))
+        looks (life {})
+        never (mapv first looks)]
+    (is (= [64 58] (take 2 never)))
+    (is (< 0 (peek never) 32))
+    (is (= never (mapv (comp :never-active second) looks)))
+    (is (= (mapv #(/ % 64.0) never) (mapv (comp :never-active-rate second) looks)))
+    (testing "they are unused headroom, as long as they are at least half of the columns"
+      (is (= never (mapv (comp :dead-columns peek) looks)))
+      (is (= (mapv #(<= 32 %) never) (mapv (comp :over-capacity? peek) looks))))
+    (testing "a pooler that does not count how often a column was active cannot tell"
+      (let [[_ utilization indicators] (peek (life {:settle-wins nil}))]
+        (is (= [nil nil] ((juxt :never-active :never-active-rate) utilization)))
+        (is (false? (:over-capacity? indicators)))))))
 
 (deftest agent-policy-value-q-attention-arbiter-snapshots
   (let [a0 (small-agent)

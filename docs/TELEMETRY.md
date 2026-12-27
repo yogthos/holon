@@ -38,7 +38,7 @@ summarized to numbers/vectors, so snapshots are EDN- and JSON-safe.
 | `tel/connection-summary` | `:connections` | segment/synapse capacities, live counts, free-slot reuse, posting-list heads, per-cell/per-segment counts, permanence histogram/connected fraction; `:segment-cap-bounded?` / `:synapse-cap-bounded?`; unbounded caps report `nil` max/saturated/saturation-rate instead of vacuous zero |
 | `tel/temporal-activity`, `tel/temporal-memory-snapshot` | `:temporal-memory` | active/winner/predicted/predicted-active cells, burst/prediction/misprediction rates, active/matching segments, column-load entropy, dead/unused cells, basal/apical connections, `:state-bytes` |
 | `tel/temporal-step-telemetry`, `tel/temporal-aggregate` | `:temporal-memory-step` / `-aggregate` | per-step TM record and aggregate stats over steps |
-| `tel/spatial-pooler-snapshot` | `:spatial-pooler` | columns/input/activation level/target, boosts, active/overlap duty cycles + histograms, never-active/stalled/always-active counts, proximal connections and synapse-cap columns, `:state-bytes` |
+| `tel/spatial-pooler-snapshot` | `:spatial-pooler` | columns/input/activation level/target, boosts, active/overlap duty cycles + histograms, never-active/stalled/always-active counts (`:never-active` are the columns that never won, nil without `:settle-wins`, as the pooler does not count wins then), proximal connections and synapse-cap columns, `:state-bytes` |
 | `tel/spatial-step-telemetry`, `tel/spatial-aggregate` | `:spatial-pooler-step` / `-aggregate` | per-step active columns/fraction, overlap/boost stats, entropy, overlapping-columns demand, `:selection-pressure` = max(0, overlapping-target)/target, `:selection-saturated?` only when demand exceeds target slots, missing-else aggregates |
 | `tel/policy-snapshot` | `:policy` | group trace entries, cap hits, trace occupancy, weight summary, hyperparameters, advantage flags |
 | `tel/value-snapshot` | `:value` | critic weights, trace count/occupancy/norm, visit scaling |
@@ -67,9 +67,10 @@ automatic tuning gates:
 
 - **SP**: `:under-capacity?` is pressure/misconfiguration — columns at the
   configured synapse cap, or >= 20% always-active columns. `:over-capacity?`
-  is unused headroom — `max(never-active, stalled) >= 50%` of columns (stalled
-  already includes never-active, so 25% inactive is not double-counted into
-  half). SP per-step `:selection-saturated?` means
+  is unused headroom — `max(never-active, stalled) >= 50%` of columns (the
+  never-active ones have the lowest duty cycles, so they are stalled if any
+  column is, and 25% inactive is not double-counted into half). SP per-step
+  `:selection-saturated?` means
   `overlapping-columns > target slots` (excess demand), not merely selecting
   the target number of columns. With a pooler for each sense
   (`holon.columns.sensory-regions`) the snapshot has theirs under `:senses`.
@@ -351,8 +352,10 @@ Findings (3 seeds):
 
 Association smoke (32/64/128 columns, fixed synapse headroom): all three
 produced 8/8 distinct patterns, collision rate 0.0, entropy 2.079 nats, 0
-never-active/stalled columns, all healthy; 32 columns is tied/smaller but this
-is explicitly smoke coverage, not evidence for sizing. Committed outputs:
+stalled columns, all healthy; 32 columns is tied/smaller but this is explicitly
+smoke coverage, not evidence for sizing. Of 32 columns 6-7 were never active,
+of 64 columns 9-14, and of 128 columns 24-29. The committed outputs say 0, as
+that count was always 0 when they were written. Committed outputs:
 `bench/results/size-sweep/{synthetic-summary.edn,sequence-sweep.edn,association-sweep.edn}`.
 
 ### Doom TM size sweep
