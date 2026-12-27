@@ -110,12 +110,14 @@
 
 (defn- selected-level [level sel cfg]
   (let [margin (double (:margin sel))
+        alternatives (dec (count (get-in sel [:efe :scores])))
         visits (inc (long (get-in level [:confidence :visits] 0)))
         conf (planner/confidence-factor margin visits cfg)]
     (-> level
+        (assoc-in [:confidence :alternatives] alternatives)
         (assoc-in [:confidence :efe-margin] margin)
         (assoc-in [:confidence :planning-uncertainty]
-                  (double (:uncertainty sel)))
+                  (if (pos? alternatives) (double (:uncertainty sel)) 1.0))
         (assoc-in [:confidence :visits] visits)
         (assoc-in [:confidence :efe-confidence] conf)
         (assoc-in [:cache :efe] (:efe sel))

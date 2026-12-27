@@ -206,14 +206,16 @@
           stay
           nil)))))
 
-(defn- set-higher-current [level {:keys [old-cur micro basin model]}]
-  (let [oid (current-option-id old-cur model basin)
+(defn- set-higher-current [level {:keys [old-lvl micro basin model]}]
+  (let [old-cur (:current old-lvl)
+        oid (current-option-id old-cur model basin)
         opt (get-in model [:options oid])
         base (or (get-in level [:current]) old-cur)]
-    (assoc level :current
-           (assoc base :basin basin :micro micro
-                  :option oid :target (:target opt) :kind (:kind opt)
-                  :start-micro micro :last-micro micro))))
+    (cond-> (assoc level :current
+                   (assoc base :basin basin :micro micro
+                          :option oid :target (:target opt) :kind (:kind opt)
+                          :start-micro micro :last-micro micro))
+      (= oid (:option old-cur)) (assoc :confidence (:confidence old-lvl)))))
 
 (defn archive-level-goals
   "Archive option goal IDs retired by replacing `old-level` with `lvl`."
@@ -255,7 +257,7 @@
                                            (vals (:options model))))
                     :cache {:efe nil})]
     (set-higher-current
-     lvl0 {:old-cur (get-in old-lvl [:current]) :micro micro
+     lvl0 {:old-lvl old-lvl :micro micro
            :basin (get-in new-part [:micro->basin micro])
            :model model})))
 

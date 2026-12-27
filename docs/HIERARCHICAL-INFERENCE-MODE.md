@@ -53,7 +53,9 @@ On each decision tick:
    responsibilities with forgetting/pruning and caps; novelty mass comes from
    the pre-update emission likelihoods with a virtual novelty state.
 4. **Control channel** — active hierarchy option gives `G_l(c|p)` from
-   learned coupling counts and partition membership; `V0` from
+   learned coupling counts and partition membership. It is that of the highest
+   level that chose among several options: one that nothing was compared with is
+   no goal, and without a goal the decision has no state prior. `V0` from
    `inference-control/subgoal-seed`, diffused over action-model empirical
    transition rows with bounded Bellman-max backup; `Pi_ctrl` from
    `control-precision` (per-level `Pi_l`, planning uncertainty, floor/drive/
@@ -111,6 +113,9 @@ model and a single precision-weighted policy posterior:
   `Pi_ctrl = Pi_l (1-u_plan) g_safe`, where `g_safe` combines shock attenuation,
   negative-recovery-velocity penalty, and the canonical
   `goals/attenuate-top-down-precision` drive/floor/urgency/surprise/escape gate.
+  `u_plan` says how much better the best option is than the second best. With
+  one option there is no second and nothing is known of that, so the level gives
+  no goal and the next one below that had a choice does.
   The resulting sparse state prior and precision enter EFE.
 - **Decision/policy posterior.** EFE supplies scored actions (`-total-efe`,
   higher better) over recursive rollout with anti-dwell/settle and risk terms.

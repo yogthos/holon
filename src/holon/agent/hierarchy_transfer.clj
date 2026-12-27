@@ -286,14 +286,17 @@
          :semimarkov model
          :options (vec (sort-by (comp canon/canonical-key :id)
                                 (vals (:options model))))
-         :confidence (:confidence old-level)
+         :confidence (assoc (levels/empty-confidence)
+                            :visits (get-in old-level [:confidence :visits] 0))
          :stats (:stats old-level)
          :consolidation (:consolidation old-level)
          :cache {:efe nil}))
 
 (defn transfer-level
   "Build a repartitioned level transferring learned model data from old-level;
-  preserves stats/confidence/consolidation metadata and current microstate."
+  preserves stats/consolidation metadata, the number of choices and the current
+  microstate. The level stays where it is, which nobody chose, so there is no
+  confidence in it."
   [old-level new-partition opts]
   (metastable/validate-partition new-partition)
   (let [base-level (transfer-base-level old-level new-partition opts)

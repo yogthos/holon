@@ -18,17 +18,22 @@
 (defn- level-option-info [idx levels]
   (let [lvl (nth levels idx)
         cur (:current lvl)
+        confidence (:confidence lvl)
         opt (get-in lvl [:semimarkov :options (:option cur)])
         kind (or (:kind opt) (:kind cur))
         target (or (:target opt) (:target cur) (:basin cur))]
     (when (and (:basin cur) (#{:stay :reach} kind)
-               (or (= kind :stay) (some? target)))
+               (or (= kind :stay) (some? target))
+               (pos? (long (:alternatives confidence 0))))
       {:level idx :level-map lvl :basin (:basin cur) :kind kind
        :target target
-       :planning-uncertainty
-       (double (or (get-in lvl [:confidence :planning-uncertainty]) 0.0))})))
+       :planning-uncertainty (double (:planning-uncertainty confidence))})))
 
-(defn active-option [hierarchy]
+(defn active-option
+  "The option of the highest level that gives a goal, if there is one. Only the
+  best of several is a goal: one that was compared with nothing may be as bad as
+  any, so the level has nothing to say of where to go."
+  [hierarchy]
   (when hierarchy
     (let [levels (:levels hierarchy [])
           top (long (or (get-in hierarchy [:active :top-level]) 0))

@@ -3,6 +3,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.hierarchical-inference-control :as hcontrol]
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.efe-math :as efe-math]
@@ -999,6 +1000,110 @@
       (is (= [{:a 0.1 :b 0.1 2 0.0 :d 0.3 :e 0.3 :f 0.2}]
              (starts-from (six-states) (divided) [in-states] folded (divided)))
           "one was folded into another, and its slot is free"))))
+
+;; A goal counts as much as it is better than the next best. An option that was
+;; compared with nothing is not better than anything.
+
+(defn- went
+  "The hierarchy after the agent went from one state to another, or stayed."
+  [coord from to]
+  (h/step coord (step-data from to 0.0 {} [])))
+
+(defn- put-at
+  "The hierarchy when an episode begins with the agent in state `id`."
+  [coord id]
+  (-> (h/step coord (assoc (step-data :a :a 0.0 {} []) :terminal? true))
+      (h/prepare-episode (step-data id id 0.0 {} []))))
+
+(defn- redivided
+  "The hierarchy after its level 1 turned out to be divided as `partition` says,
+  the agent staying in state `id`."
+  [coord partition id]
+  (went (assoc-in coord [:consolidation :partitioner :partition] partition) id id))
+
+(defn- inferred-in
+  "What an inference with this hierarchy comes to when the agent is in state
+  `id`: what the planner is told, what is attended to, how much is learned."
+  [coord id]
+  (let [out (hinf/step (hinf/make-state
+                        {:runtime-config {} :width 8 :hierarchy coord
+                         :registry (six-states) :action-model (six-state-model)})
+                       {:hierarchy coord :grounding {:registry (six-states)}
+                        :regions {:action-model (six-state-model)}
+                        :env-observation {:state-id id} :features [1 3]
+                        :sensory-observation {:block-order [:eye]}
+                        :descriptor {:blocks {:eye {:id :eye :offset 0 :width 8}}}
+                        :drive-features (zero-df)})]
+    (assoc (dissoc out :state) :gain (hinf/gain-factor (:state out)))))
+
+(defn- without-a-goal [coord id]
+  (with-redefs [hcontrol/active-option (constantly nil)] (inferred-in coord id)))
+
+(defn- goal
+  "The level that gives the goal, the states that it is made of, and what it
+  counts, when the agent is in state `id`."
+  [coord id]
+  (let [{:keys [active-option state-prior state-prior-precision]}
+        (:decision (inferred-in coord id))]
+    [(:level active-option)
+     (into #{} (map #(nth [:a :b :c :d :e :f] %)) (keys state-prior))
+     state-prior-precision]))
+
+(defn- certainty [coord level]
+  (- 1.0 (double (get-in coord [:levels level :confidence :planning-uncertainty]))))
+
+(deftest only-the-best-of-several-options-is-a-goal
+  (let [A [:basin :a] D [:basin :d] SA [:basin :super-a]
+        halves {A [:a :b :c] D [:d :e :f]}
+        apart (partition-from halves {})
+        joined (partition-from halves {A #{D} D #{A}})]
+    (testing "the only one there is"
+      (let [coord (went (first (divided apart)) :a :f)]
+        (is (= [:stay D] ((juxt :kind :target) (get-in coord [:levels 1 :current]))))
+        (is (zero? (certainty coord 1)))
+        (is (= [nil #{} 0.0] (goal coord :f)))
+        (is (= (without-a-goal coord :f) (inferred-in coord :f))
+            "all goes on as if there were none")))
+    (testing "the better of two"
+      (let [coord (went (first (divided joined)) :a :f)]
+        (is (< 0.0 (certainty coord 1) 1.0))
+        (is (= [1 #{:a :b :c} (certainty coord 1)] (goal coord :f)))))
+    (testing "the only one at the top, and the better of two below it"
+      (let [coord (put-at (first (divided joined (partition-from {SA [A D]} {}))) :f)]
+        (is (= [:stay SA] ((juxt :kind :target) (get-in coord [:levels 2 :current]))))
+        (is (= [1 #{:a :b :c} (certainty coord 1)] (goal coord :f)))))))
+
+(deftest a-level-that-was-divided-anew-has-chosen-nothing-yet
+  (let [A [:basin :a] C [:basin :c] D [:basin :d] E [:basin :e]
+        SA [:basin :super-a] SD [:basin :super-d]
+        ways {A #{D} D #{A}}
+        concern #(select-keys (hr/agenda-concern {:drive-features (zero-df)
+                                                  :runtime {:hierarchy %}})
+                              [:option :drive :margin])]
+    (testing "the basin with the option in it is no more"
+      (let [before (went (first (divided (partition-from {A [:a :b :c] D [:d :e :f]} ways)))
+                         :a :f)
+            after (redivided before
+                             (partition-from {A [:a :b :c] D [:d] E [:e :f]}
+                                             {A #{D} D #{A E} E #{D}})
+                             :f)]
+        (is (= [:reach A] ((juxt :kind :target) (get-in before [:levels 1 :current]))))
+        (is (= [:stay E] ((juxt :kind :target) (get-in after [:levels 1 :current]))))
+        (is (zero? (certainty after 1)))
+        (is (= (without-a-goal after :f) (inferred-in after :f)))
+        (is (= {:option (sm/stay-option-id E) :drive 0.0 :margin 0.0} (concern after))
+            "nor is it a concern")
+        (is (= 1 (get-in after [:levels 1 :confidence :visits])))))
+    (testing "the level above goes on with what it has chosen"
+      (let [before (put-at (first (divided (partition-from {A [:a] C [:b :c] D [:d :e :f]}
+                                                           {A #{C} C #{A D} D #{C}})
+                                           (partition-from {SA [A C] SD [D]}
+                                                           {SA #{SD} SD #{SA}})))
+                           :f)
+            after (redivided before (partition-from {A [:a :b :c] D [:d :e :f]} ways) :f)]
+        (is (= [2 #{:a :b :c} (certainty before 2)] (goal before :f)))
+        (is (= (goal before :f) (goal after :f)))
+        (is (= (concern before) (concern after)))))))
 
 (deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once
   (let [A [:basin :a] B [:basin :b] A2 [:basin :a2]

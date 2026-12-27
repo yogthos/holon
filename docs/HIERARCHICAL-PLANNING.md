@@ -523,7 +523,8 @@ DecisionLevel {:schema-version 1
            :sojourn-start-tick t :sojourn 0
            :start-micro micro-id :last-micro micro-id
            :accum {:reward double :need-deltas {...} :events [] :damage double}}
- :confidence {:efe-margin double :planning-uncertainty double
+ :confidence {:alternatives n                    ; options the chosen one was compared with
+              :efe-margin double :planning-uncertainty double
               :visits n :efe-confidence double}
  :consolidation {:last-tick t :next-due t :evidence-count n
                  :partition-history [...bounded...] :pending-transfer nil}

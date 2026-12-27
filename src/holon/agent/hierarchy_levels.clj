@@ -27,8 +27,13 @@
    :portals {} :metrics {:n-micro 0 :n-basins 0} :status :partition
    :canonical-order []})
 
-(defn empty-confidence []
-  {:efe-margin 0.0 :planning-uncertainty 0.0 :visits 0 :efe-confidence 0.0})
+(defn empty-confidence
+  "How sure a level is of its option when it did not choose it. :alternatives
+  counts the options that a chosen one was compared with: without any, nothing
+  is known of how good it is, and that is no certainty."
+  []
+  {:alternatives 0 :efe-margin 0.0 :planning-uncertainty 1.0
+   :visits 0 :efe-confidence 0.0})
 
 (defn empty-active []
   {:top-level 0 :level 0 :basin nil :option nil :target nil})
