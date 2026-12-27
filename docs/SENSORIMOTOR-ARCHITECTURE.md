@@ -284,8 +284,9 @@ birth/archive/merge, dynamic needs flipping EFE choices, unseen/checkpoint
 EDN safety. The unified runtime wires all of these into one loop: drive
 features populate observation blocks/agenda/EFE preferences; agenda ranks need
 concerns and curiosity for attention focus; curiosity novelty/learning-progress
-enters EFE as a bounded intrinsic term and credit as a separate channel,
-gated below critical total drive; grounded outcome preferences/state registry
+enters credit as a separate channel, gated below critical total drive, and is
+no input of EFE, which explores by parameter novelty and information gain
+alone; grounded outcome preferences/state registry
 drive EFE and action-model transitions; skill tables observe shared cues/action
 indices and enter decision combination as a scored proposal; env reward,
 drive reduction, feedback and curiosity are logged as separate credit channels
