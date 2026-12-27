@@ -13,6 +13,7 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
+            [holon.agent.attention :as attention]
             [holon.agent.features :as features]
             [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
@@ -1284,11 +1285,21 @@
     x
     [x nil]))
 
-(defn- inference-attention-focus [runtime]
-  (vec (distinct
-        (concat (:prev-focus (:attention runtime))
-                (ranked-attention-blocks
-                 (get-in runtime [:inference :last-attention]) 4)))))
+(defn episode-end?
+  "True when the last step ended an episode, whether the world or a time limit
+  ended it."
+  [runtime]
+  (boolean (or (:terminal? runtime) (:truncated? runtime))))
+
+(defn- inference-attention-focus
+  "What was attended to last. An episode starts with nothing in focus."
+  [runtime]
+  (if (episode-end? runtime)
+    []
+    (vec (distinct
+          (concat (:prev-focus (:attention runtime))
+                  (ranked-attention-blocks
+                   (get-in runtime [:inference :last-attention]) 4))))))
 
 (defn- ended-option
   "The event of an option that ended with the last step the hierarchy knows of,
@@ -2446,7 +2457,8 @@
         curiosity-final (when (contains? learn-res :curiosity) (:curiosity learn-res))
         arbiter-final (when (contains? learn-res :arbiter) (:arbiter learn-res))
         skill-final (when (contains? learn-res :skill) (:skill learn-res))
-        attention-final (when (contains? learn-res :attention) (:attention learn-res))
+        attention-final (when-let [attn (or (:attention learn-res) (:attention runtime))]
+                          (if ended? (attention/reset-episode! attn) attn))
         beliefs-final (cond-> beliefs2
                         (:action-model consolidated)
                         (assoc :action-model (:action-model consolidated)))
@@ -2537,12 +2549,6 @@
           state2 (assoc state1 :telemetry tel)]
       (maybe-validate-state! state2)
       state2)))
-
-(defn episode-end?
-  "True when the last step ended an episode, whether the world or a time limit
-  ended it."
-  [runtime]
-  (boolean (or (:terminal? runtime) (:truncated? runtime))))
 
 (defn step
   "Advance the runtime by one closed-loop step, invoking every configured

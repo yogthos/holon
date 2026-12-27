@@ -480,9 +480,9 @@
       (get-in ctx [:working-context :rerun?])
       (assoc-in [:working-context :passes] passes))))
 
-(defn finalize-inference [inf env-result terminal?]
+(defn finalize-inference [inf env-result ended?]
   (when inf
-    (hinf/post-step inf env-result terminal?)))
+    (hinf/post-step inf env-result ended?)))
 
 (defn- sample-combine-mode? [combine-cfg]
   (or (= :sample (:selection-mode combine-cfg))

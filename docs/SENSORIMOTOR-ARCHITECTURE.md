@@ -685,7 +685,7 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   ticks skip fallback attribution; explicit env `:prediction-error` keeps
   current-tick key semantics and `:credit-channels :prediction-error` matches
   the resolved error.
-- **Soft episode reset** (`770.5`): terminal env steps call `tm/reset`
+- **Soft episode reset** (`770.5`): env steps that end an episode call `tm/reset`
   (clears active/winner/predicted/prev-action/prev-apical activity while
   preserving learned connections/RNG), `attention/reset-episode!` (clears
   prev-focus/observed salience while keeping learned salience/associations),
