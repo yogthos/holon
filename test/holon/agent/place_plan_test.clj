@@ -792,11 +792,11 @@
   ;; count in the scores, so it is the order of the signals that tells which it is, now and later
   (doseq [[name [on other]] [["rooms" [:on :across]] ["numbers" [:next :double]]] untold [on other] signals [[on other] [other on]]
           :let [world {nil {:shows (into {} (for [i (range 3)] [i {:look i}])) :leads {0 {on 1 other 0} 1 {on 2 other 2} 2 {on 2 other 2}} :outcomes (wanted-at 2 (range 3)) :untold {1 {untold 0.25}}}}
-                asked (fn [at] ((juxt :chosen :left-along) (rollout world (table/belief world [[1.0 at]]) signals wanted))) left (if (= untold (first signals)) 0.25 0.0)]]
+                left (if (= untold (first signals)) 0.25 0.0)]]
     (testing [name untold signals]
-      (doseq [[at expected] {1 [(first signals) left] 0 [on (* 0.9 left)]} :let [[chosen left-along] (asked at)]]
-        (is (= (first expected) chosen))
-        (is (close? (second expected) left-along) [left-along expected])))))
+      (doseq [[at way expected] [[1 [(first signals)] left] [0 [on (first signals)] (* 0.9 left)]] :let [{:keys [chosen left-along focus]} (rollout world (table/belief world [[1.0 at]]) signals wanted)]]
+        (is (= [(first way) way] [chosen (map :signal (:way focus))]))
+        (is (close? expected left-along) [left-along expected])))))
 
 (def ^:private wide
   "Worlds where one gets further and further, and can stay everywhere."
@@ -940,6 +940,7 @@
                                         :needs (reduce (fn [m at-and-signal] (assoc-in m at-and-signal {:agent {:held #{1}}})) {} (for [at places signal signals :when (and (not= goal at) (= goal (leads at signal)))] [at signal]))))}
      :signals (cond-> signals (= :key what) (conj :use))
      :opts (cond-> (assoc wanted :preferences [0.0 1.5]) (= :price what) (assoc :costs {(first signals) 0.3}) (= :feared what) (assoc :preferences [0.0 1.5 -1.5]))
+     :goal goal
      :starts (for [n (range 2 9) :let [there (sort (keep (fn [[at far]] (when (= n far) at)) far))] :when (seq there)] (pick r there))}))
 
 (deftest what-is-far-is-found-as-if-all-was-looked-at
@@ -1014,6 +1015,264 @@
     (testing "once for all that may be changed, in whichever order"
       ;; three switches have 2 ^ 3 = 8 states, and there are 5 places
       (is (= (* 5 (inc (* 8 5))) (asked 5 [:x :y :z] [[1.0 0]] {}))))))
+
+;; ---- the way that is meant ----
+
+(defn- by-names "What a world that is written down tells of guards, and that a place is always called the same there." [world]
+  {:links #(table/links world %2) :place-ref (fn [_ _ name] name)})
+
+(defn- guard-of
+  "What the ways ask for in the rooms and with the numbers, where it is `by` that the way is open, if that has to be this `look`."
+  [name by look]
+  (if (= :agent by) {:agent {({"rooms" :held "numbers" :register} name) #{look}}} {:there {0 {:look #{look}}}}))
+
+(defn- ways-there
+  "The steps from 2 to what is wanted there by what is so `before`, [[place signal guard] ..], and for each step where that
+  leads and what shows then. What it takes to open the way is only done at 0, whatever shows there or the agent has."
+  [name by before]
+  (let [[closed open sense] (get {["rooms" :there] [:up :down :look] ["rooms" :agent] [:none :key :held] ["numbers" :there] [:four :five :look] ["numbers" :agent] [:four :five :register]} [name by])
+        opened (guard-of name by open) do-it {:at #{0}}
+        ;; modulo 4 it is 2 * 2 = 0, and that is asked for as well
+        steps (get {["rooms" :closed] [[2 :back nil] [1 :back nil] [0 :use do-it] [0 :on nil] [1 :on nil] [2 :on nil] [3 :on opened]] ["rooms" :open] [[2 :on nil] [3 :on opened]]
+                    ["numbers" :closed] [[2 :double (guard-of name by closed)] [0 :swap do-it] [0 :next opened] [1 :next opened] [2 :double opened]] ["numbers" :open] [[2 :double opened]]} [name before])
+        places (conj (mapv first (rest steps)) 4) done (reductions #(or %1 %2) (map #(= do-it (peek %)) steps))]
+    {:steps steps :places places
+     :shows (for [[place done?] (map vector places done) :let [now (if (or done? (= :open before)) open closed)]]
+              (if (= :agent by) {:look place sense now} {:look (if (= 0 place) now place)}))}))
+
+(def ^:private both-kinds (for [[name world] [["rooms" rooms] ["numbers" numbers]] by [:there :agent] before [:closed :open]] [name by before (world by before)]))
+
+(deftest the-way-that-is-meant-is-told-with-what-it-asks-for
+  (doseq [[name by before world] both-kinds]
+    (testing [name by before]
+      (let [{:keys [steps places shows]} (ways-there name by before) {:keys [chosen focus]} (rollout world (table/belief world [[1.0 2]]) (signals name) (merge wanted (by-names world)))
+            {:keys [way ended weight]} focus]
+        (is (= steps (mapv (juxt :place :signal :guard) way)))
+        (is (= [chosen :goal 1.0] [(:signal (first way)) ended weight]))
+        (is (= places (map :to way)))
+        (is (= shows (map :shows way)) "what the agent has is shown wherever it is")
+        (is (= (map (constantly 1.0) steps) (map :weight way)))
+        (is (= {:place 4 :shows (last shows) :outcome [0.0 1.0] :teaches 0.0} (:for focus)) "what it is for")))))
+
+(defn- arrives
+  "How an agent comes to `goal` in a world that it knows, by what `chance` makes of its steps, [0 1) for each: the places,
+  how often it planned, and why the ways ended that it went by. It goes by what it meant as long as that lasts, or
+  plans each step."
+  [world signals from goal opts by-focus? chance]
+  (loop [[now] (table/belief world [[1.0 from]]) focus nil path [from] plans 0 ends [] [r & chance] chance]
+    (cond (or (= goal (:place now)) (nil? r) (< 50 plans)) {:path path :plans plans :ends (cond-> ends focus (conj (:ended focus)))}
+          (empty? (:way focus)) (recur [now] (:focus (rollout world [now] signals opts)) path (inc plans) (cond-> ends focus (conj (:ended focus))) (cons r chance))
+          :else (let [signal (:signal (first (:way focus))) comes (:hypotheses (table/step world [now] signal {}))
+                      to (assoc (first (keep (fn [[h upto]] (when (< r upto) h)) (map vector comes (rest (reductions + 0.0 (map :weight comes)))))) :weight 1.0)]
+                  (recur [to] (if by-focus? (plan/follow world [to] focus (by-names world)) {:way () :ended nil}) (conj path (:place to)) plans ends chance)))))
+
+(deftest to-go-by-what-was-meant-is-to-plan-each-step
+  (testing "as long as all comes as it was told one plan is enough"
+    (doseq [[name by before world] both-kinds from [0 1 2 3]]
+      (testing [name by before from]
+        (let [each (arrives world (signals name) from 4 wanted false (repeat 12 0.0)) once (arrives world (signals name) from 4 (merge wanted (by-names world)) true (repeat 12 0.0))]
+          (is (= 4 (peek (:path each))) (:path each))
+          (is (= [(:path each) 1 [:goal]] ((juxt :path :plans :ends) once)))))))
+  (testing "and if a step fails it ends there, and the next plan goes on from where it is"
+    (doseq [[name kind] wide-kinds what [:nothing-else :price :key :feared]
+            :let [r (rng/make-rng (+ 12 (* 100 (count (str what))))) {:keys [world signals opts starts goal]} (far-from-it r kind what) from (last starts)
+                  slips (update-in world [nil :leads] (fn [leads] (into {} (for [[at ways] leads] [at (update-vals ways (fn [to] (if (= at to) to [[0.8 to] [0.2 at]])))]))))]]
+      (testing [name what from]
+        (let [chance (vec (repeatedly 40 #(rng/next-double! r))) each (arrives slips signals from goal opts false chance) once (arrives slips signals from goal opts true chance)]
+          (is (= goal (peek (:path each))) (:path each))
+          (is (= (:path each) (:path once)))
+          (is (< (:plans once) (:plans each)))
+          (is (= (:plans once) (count (:ends once))))
+          (is (= #{:goal} (set (remove #{:elsewhere} (:ends once)))) (:ends once)))))))
+
+(def ^:private in-a-line
+  "Two small worlds with places from 0 to 4 where the first signal leads one on, and the third nowhere. More than 4 is 4."
+  {"rooms" {:signals [:on :back :stay] :leads (fn [i] {:on (min 4 (inc i)) :back (max 0 (dec i)) :stay i})}
+   "numbers" {:signals [:next :double :keep] :leads (fn [x] {:next (min 4 (inc x)) :double (min 4 (* 2 x)) :keep x})}})
+
+(defn- line "Such a world with what is wanted at `goal`, and with what is `more` or otherwise there." [leads goal more]
+  {nil (merge-with merge {:shows (into {} (for [i (range 5)] [i {:look i}])) :leads (into {} (for [i (range 5)] [i (leads i)])) :outcomes (wanted-at goal (range 5))} more)})
+
+(deftest the-way-ends-for-a-reason
+  (doseq [[name {:keys [signals leads]}] in-a-line
+          :let [[on other stay] signals rooms? (= "rooms" name) line (partial line leads)
+                asked (fn [world from opts] (:focus (rollout world (table/belief world (if (vector? from) from [[1.0 from]])) signals (merge wanted (by-names world) opts))))
+                in-short (fn [{:keys [way ended weight] {:keys [place outcome]} :for}] [(mapv (juxt :place :signal) way) ended place outcome weight])
+                is? (fn [expected focus] (let [told (in-short focus)] (is (= (pop expected) (pop told))) (is (close? (peek expected) (peek told)) told)))]]
+    (testing name
+      (testing "the agent is where it wants to be"
+        (is? [[[4 on]] :goal 4 [0.0 1.0] 1.0] (asked (line 4 {}) 4 {})))
+      (testing "its steps are used up"
+        ;; it takes 3 from 1 in the rooms, and 0 + 1 + 1 times 2 for the numbers
+        (let [begin (if rooms? 1 0)]
+          (is? [[[begin on] [(inc begin) on]] :view (+ 2 begin) [1.0 0.0] 1.0] (asked (line 4 {}) begin {:budget {:steps 2}}))
+          (is? [[[begin on] [(inc begin) on] [(+ 2 begin) (if rooms? on other)]] :goal 4 [0.0 1.0] 1.0] (asked (line 4 {}) begin {:budget {:steps 3}}))
+          ;; Next to it there is something that it likes less. With two more steps it does better to go on, 2.0143028 + 0.9 * 0.5143028
+          ;; = 2.4771753, than to stay there, 1.9 * 1.3143028 = 2.4971753, and with one more to stay
+          (let [world (line 4 {:outcomes {(inc begin) {:outcome {2 1.0}} 4 {:outcome {1 1.0}}}}) opts {:preferences [0.0 1.5 0.7]}]
+            (is? [[[begin on] [(inc begin) stay]] :view (inc begin) [0.0 0.0 1.0] 1.0] (asked world begin (assoc opts :budget {:steps 2})))
+            (is? [[[begin on] [(inc begin) on] [(+ 2 begin) (if rooms? on other)]] :goal 4 [0.0 1.0 0.0] 1.0] (asked world begin (assoc opts :budget {:steps 3}))))))
+      (testing "nothing is known of what comes, which is better than all that is known"
+        (let [[from at signal] (if rooms? [2 3 on] [1 2 other]) focus (asked (line nil {:leads {at (assoc (leads at) signal [[1.0 nil]])}}) from {}) names (atom [])]
+          (is? [[[from on] [at signal]] :unknown nil [0.5 0.5] 1.0] focus)
+          (is (= [[] :unknown []] (conj ((juxt :way :ended) (plan/follow nil [{:place 0 :weight 1.0 :features {:look {0 1.0}}}] (update focus :way rest) {:place-ref (fn [_ _ name] (swap! names conj name))})) @names))
+              "then that is where it went, whatever that is")))
+      (testing "it was there before, and nothing better follows"
+        (is? [[[2 on] [3 on] [4 on]] :nothing-better 4 [1.0 0.0] 1.0] (asked (line nil {}) 2 {}))
+        ;; there is something else that it likes, and that is as good as it gets
+        (is? [[[0 on] [1 on] [2 stay]] :nothing-better 2 [0.0 0.0 1.0] 1.0] (asked (line nil {:outcomes {2 {:outcome {2 1.0}}}}) 0 {:preferences [0.0 1.5 0.7]})))
+      (testing "most likely the signal does nothing, for want of something that is asked for, or by chance"
+        (let [[from at signal] (if rooms? [2 3 on] [1 2 other]) maybe [[0.3 4] [0.7 at]] guard {:there {0 {:look #{:open}}}}
+              world (line 4 (cond-> {:leads {at (assoc (leads at) signal maybe)}} (not rooms?) (assoc-in [:leads 3] (assoc (leads 3) on [[0.3 4] [0.7 3]] other [[0.3 4] [0.7 3]]))))
+              asks (assoc-in world [nil :needs] {at {signal guard}}) told (fn [world' steps] (asked world from {:links #(table/links world' %2) :budget {:steps steps}}))]
+          (doseq [[steps ended times] [[nil :nothing-better 1] [2 :view 1] [4 :view 3]]]
+            (is? [(into [[from on]] (repeat times [at signal])) ended at [1.0 0.0] (reduce * (repeat times 0.7))] (told world steps))
+            (is? [[[from on] [at signal]] :guard at [1.0 0.0] 0.7] (told asks steps))
+            (is (= [nil guard] (map :guard (:way (told asks steps))))))))
+      (testing "it goes on from the likeliest of all places where it may be, and by the likeliest that comes"
+        (let [slips [[0.75 2] [0.25 1]] world (line 4 {:leads {1 (cond-> (assoc (leads 1) on slips) (not rooms?) (assoc other slips))}}) way (if rooms? [[1 on] [2 on] [3 on]] [[1 on] [2 other]])
+              focus (:focus (rollout world (conj (table/belief world [[0.8 1]]) (unknown 0.2)) signals (merge wanted (by-names world))))]
+          (is? [way :goal 4 [0.0 1.0] (* 0.8 0.75)] focus)
+          (is (every? true? (map close? (cons 0.75 (repeat 1.0)) (map :weight (:way focus)))) "how likely each step is by itself"))
+        ;; It is more likely to come back to 1, but what that shows now may be either of two things
+        (let [either [[0.6 1] [0.4 4]] world (line 4 {:shows {1 {:look {1 0.5 5 0.5}}} :leads {3 {on either other either stay 3}}})]
+          (is? [[[3 on]] :goal 4 [0.0 1.0] 0.4] (asked world 3 {}))))))
+  (testing "it has seen no further"
+    (let [{:keys [way ended] end :for} (:focus (plan/rollout nil [{:place 0 :weight 1.0 :features {:look {:any 1.0}} :overlay {}}] [:next] {:step counting :gamma 0.5 :preferences [0.0 0.0] :budget {:nodes 4}}))]
+      (is (= [[0 1 2 3] :view 4] [(map :place way) ended (:place end)]))))
+  ;; There are two places that look the same where one of the signals may lead. Of the numbers modulo 5 only the square is seen
+  (doseq [[name [begin left right yard :as places] [across out :as signals] shows]
+          [["rooms" [:hall :left :right :yard] [:lift :out] {:hall {:look 0} :left {:look 1} :right {:look 1} :yard {:look 2}}] ["numbers" [4 2 3 1] [:root :square] {4 {:look 1} 2 {:look 4} 3 {:look 4} 1 {:look 0}}]]
+          [p steps ended end weight] [[0.6 [[begin across]] :unsure left 0.6] [0.95 [[begin across] [left out]] :nothing-better begin 0.95]]
+          :let [world {nil {:shows shows :leads {begin {across [[p left] [(- 1.0 p) right]] out yard} left {out begin} right {out begin} yard {across yard out yard}} :outcomes (wanted-at nil places)}}
+                focus (:focus (rollout world (table/belief world [[1.0 begin]]) signals (merge wanted (by-names world))))]]
+    (testing [name "where it is not sure where it is" p]
+      (is (= [steps ended end] [(mapv (juxt :place :signal) (:way focus)) (:ended focus) (get-in focus [:for :place])]))
+      (is (close? weight (:weight focus)) focus)))
+  ;; Now each place shows what two of them do, and it begins at one of two that look the same, with 0.6 and 0.4. From the first
+  ;; the signal leads to `left` with 0.6, or nowhere, from the second always to `right`. So it is most likely to come to `left`,
+  ;; 0.36 of all, but if it sees what that shows it is rather at `right`, 0.4. If each mostly has a sound of its own, it knows by
+  ;; the likelier one that it is at `left`
+  (doseq [[name [this that left right yard] [across out :as signals] shows]
+          [["rooms" [:hall :parlor :left :right :yard] [:lift :out] {:hall 0 :parlor 0 :left 1 :right 1 :yard 2}] ["numbers" [4 1 3 2 0] [:double :less] {4 1 1 1 3 4 2 4 0 0}]]
+          [tells? steps ended end weight] [[false [[this across]] :unsure left 0.36] [true [[this across] [left out]] :goal yard 0.36]]
+          :let [world {nil {:shows (update-vals shows #(hash-map :look %))
+                            :leads {this {across [[0.6 left] [0.4 this]] out this} that {across right out that} left {across left out yard} right {across right out this} yard {across yard out yard}}
+                            :outcomes (into {} (for [[at comes] (wanted-at yard (keys shows))] [at (assoc comes :sound (cond (not tells?) {0 1.0} (= at left) {0 0.05 1 0.95} :else {0 0.95 1 0.05}))]))}}
+                focus (:focus (rollout world (table/belief world [[0.6 this] [0.4 that]]) signals (merge wanted (by-names world) {:certain 0.6 :preferences {:outcome [0.0 1.5] :sound [0.0 0.0]}})))]]
+    (testing [name "where it may be at two places that look the same" tells?]
+      (is (= [steps ended end] [(mapv (juxt :place :signal) (:way focus)) (:ended focus) (get-in focus [:for :place])]))
+      (is (close? weight (:weight focus)) focus))))
+
+(deftest the-goal-is-where-all-comes-that-is-preferred
+  ;; It takes two steps to 4, and something that it likes comes after the first
+  (doseq [[name {:keys [signals leads]}] in-a-line
+          :let [[on other] signals [from at signal] (if (= "rooms" name) [2 3 on] [1 2 other])]
+          [what preferences weights first-comes then-comes outcome]
+          [["one of two things comes first" {:sound [0.0 1.5] :taste [0.0 1.5]} nil {:sound {1 1.0} :taste {0 1.0}} {:sound {1 1.0} :taste {1 1.0}} {:sound [0.0 1.0] :taste [0.0 1.0]}]
+           ["one of them does not count" {:sound [0.0 1.5] :taste [0.0 1.5]} {:taste 0.0} {:sound {0 1.0} :taste {0 1.0}} {:sound {1 1.0} :taste {0 1.0}} {:sound [0.0 1.0] :taste [1.0 0.0]}]
+           ["one of them is as good either way" {:sound [0.0 1.5] :taste [0.5 0.5]} nil {:sound {0 1.0} :taste {1 1.0}} {:sound {1 1.0} :taste {0 0.5 1 0.5}} {:sound [0.0 1.0] :taste [0.5 0.5]}]
+           ["it is likely then, and was not before" [0.0 1.5] nil {:outcome {0 0.6 1 0.4}} {:outcome {0 0.4 1 0.6}} [0.4 0.6]]]]
+    (testing [name what]
+      (let [nothing (if (map? preferences) {:sound {0 1.0} :taste {0 1.0}} {:outcome {0 1.0}}) world (line leads nil {:outcomes (assoc (zipmap (range 5) (repeat nothing)) at first-comes 4 then-comes)})
+            {:keys [way ended] end :for} (:focus (rollout world (table/belief world [[1.0 from]]) signals (cond-> (merge wanted (by-names world) {:preferences preferences}) weights (assoc :modality-weights weights))))]
+        (is (= [[[from on] [at signal]] :goal 4 outcome] [(mapv (juxt :place :signal) way) ended (:place end) (:outcome end)]))))))
+
+(deftest what-it-goes-to-learn-is-what-it-is-for
+  ;; All that may come is as good, and most is left to learn at 3
+  (doseq [[name {:keys [signals leads]}] in-a-line]
+    (testing name
+      (let [world (line leads nil {:teaches {3 {:outcome 0.4} 1 {:outcome 0.1}}})
+            {:keys [way ended] end :for} (:focus (rollout world (table/belief world [[1.0 1]]) signals (merge wanted (by-names world) {:preferences [0.0 0.0] :parameter-novelty-weight 1.0})))]
+        (is (= [[1 2 3] :nothing-better {:place 3 :shows {:look 3} :outcome [1.0 0.0] :teaches 0.4}] [(map :place way) ended end]))))))
+
+(deftest a-way-ends-where-something-else-comes-than-was-told
+  (doseq [[name by before world] both-kinds
+          :let [{:keys [steps places shows]} (ways-there name by before) opened (peek (peek steps)) sense (if (= :there by) :look ({"rooms" :held "numbers" :register} name))
+                {:keys [focus]} (rollout world (table/belief world [[1.0 2]]) (signals name) (merge wanted (by-names world)))
+                go (fn [belief focus] (plan/follow world belief focus (by-names world)))
+                as-told (rest (reductions (fn [belief [_ signal]] [(first (:hypotheses (table/step world belief signal {})))]) (table/belief world [[1.0 2]]) steps))]
+          n (range 1 (inc (count steps)))
+          :let [before-it (reduce (fn [focus belief] (go belief focus)) focus (take (dec n) as-told)) [now :as belief] (nth as-told (dec n)) shown (nth shows (dec n)) left (drop n steps)
+                ends (fn [belief] ((juxt :way :ended) (go belief before-it))) so (fn [weight h] (assoc h :weight weight)) shows-look (fn [h sense look] (assoc-in h [:features sense] {look 1.0}))]]
+    (testing [name by before n]
+      (is (= [left :goal] [(map (juxt :place :signal :guard) (:way (go belief before-it))) (:ended (go belief before-it))]) "it goes on as long as all is as it was told")
+      (is (= [[] :elsewhere] (ends [(assoc now :place :somewhere)])))
+      (testing "what is asked for later counts, unless that is done on the way"
+        (is (= [[] (if (and (some #(= opened (peek %)) (take-while #(not= {:at #{0}} (peek %)) left)) (or (= :agent by) (= 0 (:place now)))) :guard :otherwise)]
+               (ends [(shows-look now sense :broken)]))))
+      (is (= [[] (if (and (= :there by) (= 0 (:place now)) (= (shown :look) (first (get-in opened [:there 0 :look])))) :guard :otherwise)] (ends [(shows-look now :look :painted)])))
+      (testing "who does not know for certain has to think again"
+        (is (= [[] :unsure] (ends [(unknown 1.0)]) (ends [(so 0.5 now) (so 0.5 (assoc now :place :somewhere))]) (ends [(so 0.5 now) (so 0.5 (shows-look now :look :painted))]) (ends [(so 0.6 now) (unknown 0.4)])))
+        (is (= left (map (juxt :place :signal :guard) (first (ends [(so 0.95 now) (so 0.05 (assoc now :place :somewhere))]))) (map (juxt :place :signal :guard) (first (ends [(so 0.5 now) (so 0.5 (assoc now :reading :other))])))))
+        (is (= [[] :unsure] ((juxt :way :ended) (plan/follow world [(so 0.95 now) (so 0.05 (assoc now :place :somewhere))] before-it (assoc (by-names world) :certain 0.99))))))
+      (testing "a place may be called otherwise by then"
+        (let [asked (atom []) called (fn [state reading name] (swap! asked conj [state reading name]) (if (= name (:place now)) :new-name name))]
+          (is (= left (map (juxt :place :signal :guard) (:way (plan/follow :by-now [(assoc now :place :new-name :reading :r)] before-it {:place-ref called})))))
+          (is (= [[:by-now :r (:place now)]] @asked)))))))
+
+(deftest what-a-step-asks-for-is-told-by-the-link-that-it-goes-by
+  ;; From 3 the first signal leads to 4, which is wanted. Nothing is known of the `:third` place
+  (doseq [[name {:keys [signals leads]}] in-a-line
+          :let [[on other] signals link (fn [signal to guard] {:signal signal :to to :guard guard}) shows (fn [& looks] {:shows {:look (set looks)}}) maybe-lit {:there {:third {:look #{:lit}}}}
+                asked (fn [world from links] (let [{:keys [way ended]} (:focus (rollout world (mapv #(assoc-in % [:overlay :places 0 :look] :new) (table/belief world [[1.0 from]])) signals (assoc wanted :links (fn [_ place] (links place)))))]
+                                               [ended (mapv (juxt :place :guard) way)]))
+                at-3 (fn [& links] {3 links}) world (line leads 4 {})]]
+    (testing name
+      (doseq [[what links guard]
+              [["it is that of the likeliest" (at-3 (link on 4 (shows 3)) (link on 4 (shows 3 5))) (shows 3)]
+               ["and of none that is known not to hold, by what shows here" (at-3 (link on 4 (shows 5)) (link on 4 (shows 3))) (shows 3)]
+               ["asked for by the name of the place" (at-3 (link on 4 {:there {3 {:look #{5}}}}) (link on 4 (shows 3))) (shows 3)]
+               ["or by what has changed elsewhere" (at-3 (link on 4 {:there {0 {:look #{0}}}}) (link on 4 {:there {0 {:look #{:new}}}})) {:there {0 {:look #{:new}}}}]
+               ["what is not known may be so" (at-3 (link on 4 maybe-lit) (link on 4 (shows 3))) maybe-lit]
+               ["another signal does not count" (at-3 (link other 4 (shows 3)) (link on 4 maybe-lit)) maybe-lit]
+               ["nor does one that leads elsewhere" (at-3 (link on 2 (shows 3)) (link on 4 maybe-lit)) maybe-lit]
+               ["nothing is known of any" (at-3 (link on 2 (shows 3))) nil]
+               ["it asks for nothing" (at-3 (link on 4 nil) (link on 4 (shows 3))) nil]]]
+        (testing what (is (= [:goal [[3 guard]]] (asked world 3 links)))))
+      (testing "a step that leads nowhere goes by no link"
+        (is (= [:goal [[4 nil]]] (asked world 4 (fn [place] (when (= 4 place) [(link on 4 (shows 4))]))))))
+      (testing "what it changes may ask for something as well"
+        ;; the looks have to be allowed by both
+        (is (= [:goal [[3 {:at #{3} :shows {:look #{3}} :there {:third {:look #{:lit}}}}]]]
+               (asked (assoc-in world [nil :changes] [{:by on :at 3 :if (shows 3 4) :then {0 {:look :lit}}}]) 3 (at-3 (link on 4 (merge maybe-lit (shows 2 3))))))))
+      (let [[from at so] (if (= "rooms" name) [2 3 [on]] [1 2 [on other]]) stays (fn [p] (line leads 4 {:leads {3 {on [[p 4] [(- 1.0 p) 3]] other [[p 4] [(- 1.0 p) 3]]}}}))]
+        (testing "if it most likely stays that is for want of what the likeliest asks for, unless one is known to hold"
+          (doseq [[what links ended guard]
+                  [["nobody knows" (at-3 (link on 4 maybe-lit) (link on 4 (shows 5))) :guard maybe-lit]
+                   ["it does not hold" (at-3 (link on 4 (shows 5)) (link on 4 maybe-lit)) :guard (shows 5)]
+                   ["one holds, so that is by chance" (at-3 (link on 4 maybe-lit) (link on 4 (shows 3))) :nothing-better nil]
+                   ["it does not lead on" (at-3 (link on 3 maybe-lit)) :nothing-better nil]
+                   ["that is another signal" (at-3 (link other 4 maybe-lit)) :nothing-better nil]]]
+            (testing what (is (= [ended [[3 guard]]] (asked (stays 0.3) 3 links))))))
+        (testing "it is known to stay, so it does not go there for that"
+          (is (= [:nothing-better [[3 nil]]] (asked (stays 0.0) 3 (at-3 (link on 4 maybe-lit))))))
+        (testing "it may stay, but most likely it gets on"
+          (is (= [:goal [[from maybe-lit] [at nil]]]
+                 (asked (line leads 4 {:leads {from (merge (leads from) (zipmap so (repeat [[0.7 at] [0.3 from]])))}}) from (fn [place] (when (= from place) [(link on at maybe-lit)]))))))))))
+
+(deftest what-a-place-asks-for-itself-counts-there-only
+  ;; It is at 1 and that does not show what it did, 1
+  (doseq [[name [on other]] [["rooms" [:on :back]] ["numbers" [:next :double]]]
+          [what asked-here asked-next ended]
+          [["the next step asks for that" {:shows {:look #{1}}} nil :guard]
+           ["it allows this as well" {:shows {:look #{1 9}}} nil :otherwise]
+           ["that is asked for at 2, of what shows there" nil {:shows {:look #{1 2}}} :otherwise]
+           ["that is asked for at 2, of what shows here" nil {:there {1 {:look #{1}}}} :guard]
+           ["of what shows at another place" nil {:there {0 {:look #{1}}}} :otherwise]]]
+    (testing [name what]
+      (is (= [[] ended]
+             ((juxt :way :ended) (plan/follow nil [{:place 1 :weight 1.0 :features {:look {9 1.0}}}]
+                                              {:way [{:place 0 :signal on :guard nil :to 1 :shows {:look 1}} {:place 1 :signal on :guard asked-here :to 2 :shows {:look 2}} {:place 2 :signal other :guard asked-next :to 4 :shows {:look 4}}] :ended :goal})))))))
+
+(deftest what-a-step-asks-for-is-looked-up-when-it-is-read
+  (doseq [[name by before world] both-kinds]
+    (testing [name by before]
+      (let [{:keys [steps places]} (ways-there name by before) asked (atom []) {{:keys [way]} :focus} (rollout world (table/belief world [[1.0 2]]) (signals name) (assoc wanted :links (fn [world place] (swap! asked conj place) (table/links world place))))
+            leads-on (set (map ffirst (filter (fn [[[from] to]] (not= from to)) (map vector steps places))))]
+        (is (= [] @asked))
+        (is (= [2 [2]] [(:place (first way)) @asked]) "one after the other")
+        (is (= [(count steps) leads-on (count leads-on)] [(count way) (set @asked) (count @asked)]) "and each place once")))))
 
 ;; ---- what it gives ----
 
@@ -1218,6 +1477,47 @@
           (is (< (in-steps n) (efes chosen) (in-steps (inc n))) efes)
           (is (= [n (if (= 4 n) 0 1)] [(count path) (count (filter #{given} path))]) path))))))
 
+(defn- gone-by
+  "All that comes of going by a way for as long as that lasts, [[one focus] ..], if `go` tells what a signal makes of one."
+  [go one focus]
+  (loop [all [[one focus]]]
+    (let [[one {:keys [way] :as focus}] (peek all)]
+      (if (empty? way) all
+          (let [{:keys [state] :as one} (go one (:signal (first way)))]
+            (recur (conj all [one (plan/follow state (frames/place-belief state) focus)])))))))
+
+(deftest on-a-learned-map-one-plan-is-enough-to-get-there
+  (doseq [[name {:keys [signals leads goal starts far state at] :as world}] @known-worlds]
+    (testing name
+      (let [go (fn [{:keys [state at]} signal] (let [to (leads at signal)] {:state (frames/observe state signal (walks/pattern to)) :at to}))
+            {:keys [state] :as one} (reduce go {:state state :at at} (shortest world at (first starts)))
+            {:keys [focus]} (plan/rollout state (frames/place-belief state) signals (merge wanted {:step (wanting state (walks/pattern goal)) :budget {:nodes 40}}))
+            all (gone-by go one focus) [{:keys [at]} {:keys [ended]}] (peek all)]
+        (is (= [(first far) goal :goal] [(dec (count all)) at ended])))))
+  ;; As above it takes 5 steps if it is closed. Of these the first opens it, and 3 more lead to where it opens
+  (doseq [[[name seen] {:keys [world given there goal signals step] :as one}] @opened-elsewhere :when (not= "at a third place" seen)
+          :let [{:keys [w] :as one} (going one [given]) state (frames/in-thought (:state one)) go (fn [one signal] (going one [signal]))
+                {{:keys [way] :as focus} :focus} (plan/rollout state (frames/place-belief state) signals (merge wanted {:gamma 0.95 :step (step state) :budget {:nodes 32}}))
+                how (fn [all] (let [[{:keys [w]} {:keys [ended]}] (peek all)] [(dec (count all)) (:at w) ended])) all (gone-by go one focus)
+                [here gate] (map :place [(first way) (last way)]) elsewhere? (= "where it leads on" seen)
+                shows (fn [at on] {:look #{(looks/recognize (get-in state [:senses :look]) (@#'elsewhere/sensed world {:at at :on on}))}})]]
+    (testing [name seen]
+      (is (= [5 goal :goal] (how all)))
+      (testing "what tells whether it is open is asked for, to open it and to go there"
+        (is (= (if elsewhere?
+                 [{:at #{here} :there {gate (shows there 0)}} {:at #{gate} :shows (shows there 1)}]
+                 [{:at #{here} :shows (shows (:at w) 0)} {:at #{gate} :shows (shows there 1) :there {here (shows (:at w) 1)}}])
+               (map :guard [(first way) (last way)]))))
+      ;; For the numbers it is not much less likely that it stayed where it was and that this shows something
+      ;; else now, so there it does not know where it is
+      (let [found (if (= "rooms" name) :guard :unsure)]
+        (testing "if nothing comes of the signal that opens it that ends where it shows"
+          (let [nothing (fn [{:keys [state w] :as one}] (assoc one :state (frames/observe state given (@#'elsewhere/sensed world w))))]
+            (is (= (if elsewhere? [4 there found] [1 (:at w) :guard]) (how (gone-by (fn [one signal] (if (= given signal) (nothing one) (go one signal))) one focus))))))
+        (testing "if it is closed again on the way that ends where it shows, or where it does not get on"
+          (is (= (if elsewhere? [2 there found] [3 there :elsewhere])
+                 (when-let [[one focus] (nth all 2 nil)] (how (gone-by go (assoc-in one [:w :on] 0) focus))))))))))
+
 (defn- following
   "What is `there` where the ways lead that a signal has at a node, `j`, by a `share` of each and by how much it counts."
   [{:keys [counts from]} j share to there]
@@ -1279,8 +1579,10 @@
       (let [{:keys [state]} (going one [given]) belief (frames/place-belief state) opts (merge wanted {:parameter-novelty-weight 1.0 :budget {:nodes 8 :steps 3}})
             times (atom 0) in-thought frames/in-thought
             plan (fn [more] (reset! times 0) (with-redefs [frames/in-thought (fn [state] (swap! times inc) (in-thought state))] [(plan/rollout state belief signals (merge opts more)) @times]))
-            [by-itself once] (plan {}) [with-a-step never] (plan {:step frames/generative-step})]
+            [by-itself once] (plan {}) [with-a-step never] (plan {:step frames/generative-step})
+            follows (fn [to] (reset! times 0) (with-redefs [frames/in-thought (fn [state] (swap! times inc) (in-thought state))] [(:ended (plan/follow state belief {:way [{:to to :shows {}}] :ended :goal})) @times]))]
         (is (= [1 0] [once never]))
+        (is (= [[:goal 0] [:elsewhere 1]] [(follows (:place (first belief))) (follows [0 0])]) "or for what comes of it, if the agent may be elsewhere")
         (is (same-scores? (:efes with-a-step) by-itself) "and it comes to the same")
         (is (= (map with-a-step [:chosen :evaluated-steps]) (map by-itself [:chosen :evaluated-steps])))))))
 

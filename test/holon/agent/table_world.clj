@@ -28,7 +28,8 @@
   A guard is {:shows {channel looks} :agent {channel looks} :there {place {channel
   looks}}}, each with the set of looks one of which it has to be: what is shown
   where the agent is, what it has about it, and what another place shows. All of
-  it has to hold, and it is asked before anything changes."
+  it has to hold, and it is asked before anything changes. `links` answers for
+  `frames/guarded-links`."
   (:require [holon.agent.distill :as distill]
             [holon.agent.efe-math :as efe-math]))
 
@@ -65,12 +66,19 @@
                            [[place channel] look]))]
     (for [[p found] (every-way unknown)] [p (reduce-kv assoc-in (or places {}) found)])))
 
+(defn- rule-id
+  "What a rule says, [signal guard effects], as `frames/feature-rules` have it."
+  [{:keys [by at then] guard :if}]
+  [by (cond-> (or guard {}) at (assoc :at #{at}))
+   (vec (for [[where looks] then] {:target (if (= :here where) :current-place where) :after (set looks)}))])
+
 (defn- ends
   "What comes of a signal at `place` while that shows `here`, [[p hypothesis] ..],
   the hypothesis being nil if nothing is known of it. nil if it can not be given."
   [world {:keys [place reading overlay]} here signal]
   (let [version (world reading)
         about (merge (:agent version) (:agent overlay))
+        here (apply dissoc here (keys about))
         needs (get-in version [:needs place signal] {})
         rules (filterv (fn [{:keys [by at]}] (and (= by signal) (or (nil? at) (= at place)))) (:changes version))]
     (when-let [way (get-in version [:leads place signal])]
@@ -92,12 +100,13 @@
            {:place to :reading on
             ;; what is left behind stays as it is, and what is shown here is in :features
             :overlay (holon.agent.table-world/overlay then (cond-> (dissoc places to) (not stays?) (assoc place here)) about)
-            :features (if stays?
-                        (update-vals here chances)
-                        (into {} (for [[channel look] (get-in then [:shows to])] [channel (chances (get-in places [to channel] look))])))
+            :features (merge (if stays?
+                               (update-vals here chances)
+                               (into {} (for [[channel look] (get-in then [:shows to])] [channel (chances (get-in places [to channel] look))])))
+                             (update-vals about chances))
             :outcome-dist (get-in then [:outcomes to] {})
             :parameter-novelty (get-in then [:teaches to] {})
-            :applied-rules (set (map #(vector on (:by %) (:at %)) applied))})]))))
+            :applied-rules (into #{} (map rule-id) applied)})]))))
 
 (defn- mixed
   "What {k {v p}} is to be expected, given several of them with their weights."
@@ -135,13 +144,39 @@
       {:hypotheses (conj kept {:place nil :weight (max 0.0 (- 1.0 (double (reduce + 0.0 (map :weight kept))))) :features {} :overlay {}})
        :untold untold :complete? (and (= (count kept) (count same)) (zero? untold))})))
 
+(defn- otherwise
+  "Guards one of which holds if this one of `here` does not, by all looks that are written down."
+  [{:keys [shows agent changes]} here guard]
+  (let [place-looks (fn [place channel]
+                      (into (set (keys (chances (get-in shows [place channel]))))
+                            (for [{:keys [at then]} changes [where looks] then :when (= place (if (= :here where) at where))] (looks channel))))
+        agent-looks (fn [channel] (into #{(get agent channel)} (map #(get-in % [:then :agent channel])) changes))
+        left (fn [looks asked] (into #{} (remove (some-fn nil? asked)) looks))]
+    (for [[path looks asked] (concat (for [[channel asked] (:shows guard)] [[:shows channel] (place-looks here channel) asked])
+                                     (for [[channel asked] (:agent guard)] [[:agent channel] (agent-looks channel) asked])
+                                     (for [[place wanted] (:there guard) [channel asked] wanted] [[:there place channel] (place-looks place channel) asked]))
+          :let [left (left looks asked)] :when (seq left)]
+      (assoc-in {} path left))))
+
+(defn links
+  "`frames/guarded-links` for a world that is written down: where signals lead from
+  `place`, each with the guard that has to hold, nil if there is none. The way that
+  :else has is one for each part of the guard that may not hold."
+  [world place]
+  (vec (for [[reading {:keys [leads needs else] :as version}] world
+             [signal way] (get leads place)
+             :let [guard (get-in needs [place signal])]
+             [guard way] (cons [guard way] (for [guard (otherwise version place guard) :let [way (get-in else [place signal])] :when way] [guard way]))
+             [p to] (if (and (vector? way) (vector? (first way))) way [[1.0 way]]) :when to]
+         {:kind :link :rule-id [signal guard to] :signal signal :guard guard :to to :weight (double p) :readings {reading {:weight (double p)}}})))
+
 (defn belief
   "An agent that may be at several places, [[p place] ..] or [[p place reading]
   ..], where nothing has changed yet."
   [world places]
   (mapv (fn [[p place reading]]
           {:place place :reading reading :weight p :overlay {}
-           :features (update-vals (get-in world [reading :shows place]) chances)})
+           :features (update-vals (merge (get-in world [reading :shows place]) (get-in world [reading :agent])) chances)})
         places))
 
 ;; ---- worlds as the cases of `cutover-planning` have them ----
