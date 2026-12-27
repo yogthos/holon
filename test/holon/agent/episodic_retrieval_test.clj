@@ -203,3 +203,19 @@
                (recalled-of (concat (at one cell-far 3 0) (at other cell-far 3 3)
                                     (at near cell-a 40 50))
                             [{:place one :weight 0.9} {:place other :weight 0.1}])))))))
+
+(deftest what-is-pinned-is-kept-wherever-the-agent-may-be
+  (doseq [[domain [one other goal]] {"rooms" [[0 0] [2 1] [1 2]] "algebra" [[2] [4] [6]]}]
+    (testing domain
+      (let [inner (episodic/memory-episodic-store)
+            ask (fn [state places]
+                  (retrieval/retrieve-context
+                   inner state (assoc (request 100 cell-a) :pinned-ids #{"goal"}
+                                      :belief (for [place places] {:place place :weight 0.5}))))]
+        (store/append-episodes!
+         inner (cons (assoc (episode "goal" cell-far 0 1 [0]) :state-id goal)
+                     (for [place [one other] act (range 40)]
+                       (assoc (episode (str place act) cell-far (+ 10 act) 1 [0])
+                              :state-id place :action-or-option act))))
+        (is (= {goal 1 one 16 other 15}
+               (frequencies (map :state-id (:entries (ask (:state (ask {} [goal])) [one other]))))))))))

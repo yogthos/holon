@@ -230,14 +230,14 @@
 
 (defn- by-turns
   "The rows in their order, but first those of the places that were asked for. If there is
-  not room for all, one of each is taken in turn. So none has more than another that has any
-  left, however likely it is, or what is recalled would speak for the place that was asked
-  for most."
-  [request rows]
+  not `room` for all, one of each is taken in turn. So none has more than another that has
+  any left, however likely it is, or what is recalled would speak for the place that was
+  asked for most."
+  [request room rows]
   (if-let [places (places-asked request)]
     (let [of (group-by :state-id rows)
           turns (for [place places turn (map-indexed vector (of place))] turn)
-          kept (into #{} (comp (take max-loaded) (map (comp :ep-id peek))) (sort-by first turns))]
+          kept (into #{} (comp (take room) (map (comp :ep-id peek))) (sort-by first turns))]
       (concat (filter (comp kept :ep-id) rows) (remove (comp (set places) :state-id) rows)))
     rows))
 
@@ -305,8 +305,10 @@
                                                        (or (contains? candidate-by-id (:ep-id row))
                                                            (contains? pinned-set (:ep-id row))))
                                                      (:entries state))))))
-        entries (vec (take max-loaded (by-turns request (closest-evidence
-                                                         request (concat pinned remaining)))))
+        [pinned others] (split-with (comp pinned-set :ep-id)
+                                    (closest-evidence request (concat pinned remaining)))
+        others (by-turns request (- max-loaded (count pinned)) others)
+        entries (vec (take max-loaded (concat pinned others)))
         entries (vec (remove #(expired? request pinned-ids %) entries))
         tick (long (:tick request 0))
         queried? (pos? (long (:queries retrieval 0)))
