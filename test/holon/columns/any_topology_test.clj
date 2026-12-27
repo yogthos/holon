@@ -136,7 +136,7 @@
 (defn- by-value "All of a state, and of its rules what they say: how they were found out is no matter." [state]
   (walk/prewalk (fn [x] (if (and (map? x) (contains? x :rewrites)) [:says (:frame-id x) (set (map #(select-keys % [:frame-id :guard :left :right]) (:rules x))) (:shape x) (:names x) (:undone x) (:closed x)] x)) state))
 
-(defn- as-had "All gone through again with these rules. What is known of how much is in doubt, as `by` has it, is known from the start." [state known by] (@#'frames/lived (update state :world merge (select-keys (:world by) [:alike :doubts :news])) [known] true))
+(defn- as-had "All gone through again with these rules. What is known of how much is in doubt, as `by` has it, is known from the start." [state known by] (@#'frames/lived (update state :memory merge (select-keys (:memory by) [:alike :doubts :news])) [known] true))
 (defn- places-of "The places where the agent has been, by the best guess." [state] (set (mapcat val (:places (first (:guesses state))))))
 
 (deftest a-rule-that-is-taken-back-leaves-nothing-behind
@@ -155,7 +155,7 @@
         (is (= (map by-value (told before)) (map by-value (told after))) "where the agent is, where ways lead, and what all of it costs")
         (is (= (by-value before) (by-value after)) "and all else")
         ;; gone on from what was in doubt with that rule, it takes a little more or less this once. What is in doubt by then is what it is without, and so is all if it is asked again
-        (let [on (as-had with back with) [once-more on-once-more] [(as-had before known before) (as-had on back on)] near? (fn [a b] (< (abs (- (double a) (double b))) 1.0e-6)) in-doubt (fn [{:keys [world]}] (into [(:alike world)] (concat (:doubts world) (:news world))))]
+        (let [on (as-had with back with) [once-more on-once-more] [(as-had before known before) (as-had on back on)] near? (fn [a b] (< (abs (- (double a) (double b))) 1.0e-6)) in-doubt (fn [{:keys [memory]}] (into [(:alike memory)] (concat (:doubts memory) (:news memory))))]
           (is (every? true? (map near? (in-doubt before) (in-doubt on))))
           (is (near? (:surprise once-more) (:surprise on-once-more)))
           (is (apply = (map #(select-keys (first (:guesses %)) [:frame :at :pieces :rows :places]) [before on on-once-more])) "the agent is where it was")

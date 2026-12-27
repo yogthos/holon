@@ -48,9 +48,9 @@
 (deftest what-was-learned-in-one-frame-is-tried-in-the-next-and-not-forced-on-it
   (doseq [[name {:keys [frames]} seed :as of] some-walks]
     (testing (str name " " seed)
-      (let [[_ state] (walked (second of) seed 256) state (@#'frames/ended state) none (merge (@#'frames/none) (select-keys (:world state) [:alike :doubts :news]))
+      (let [[_ state] (walked (second of) seed 256) state (@#'frames/ended state) none (merge (@#'frames/none) (select-keys (:memory state) [:alike :doubts :news]))
             ;; it has sensed as much, and knows no frame. If it knew one it would go on in that beyond what it knows of it, by its rules
-            without-any (assoc state :rulesets [ruled/links-only] :world none :before (assoc (:before state) :world none)) [[_ one] [_ other]] frames places (cells 4 3) flat? (fn [moves] (= 1 (count (val (first moves)))))
+            without-any (assoc state :rulesets [ruled/links-only] :memory none :before (assoc (:before state) :memory none)) [[_ one] [_ other]] frames places (cells 4 3) flat? (fn [moves] (= 1 (count (val (first moves)))))
             [a b c d] (sort (keys one)) as-known (if (flat? other) one other) neither {a [1 0] b [0 1] c [-1 0] d [0 -1]} neither (if (some #(= (:shape (ruled/by-moves %)) (:shape (ruled/by-moves neither))) [one other]) {a [1 0] b [0 1] c [0 -1] d [-1 0]} neither)
             [with without] (map #(takes % (next-visit 2 [places as-known] 1)) [state without-any]) [with' without'] (map #(takes % (next-visit 2 [places neither] 1)) [state without-any])]
         (println " " name seed "as known" with without "neither" with' without')
@@ -63,7 +63,7 @@
 (deftest what-changes-in-one-frame-changes-no-other
   (doseq [[name {:keys [frames] :as world} seed] some-walks]
     (testing (str name " " seed)
-      (let [[walk state] (walked world seed 256) over (@#'frames/ended state) [[places moves]] frames ids (map (partial of-frame state walk) [0 1]) all (fn [state] (get-in state [:world :frames]))
+      (let [[walk state] (walked world seed 256) over (@#'frames/ended state) [[places moves]] frames ids (map (partial of-frame state walk) [0 1]) all (fn [state] (get-in state [:memory :frames]))
             ;; there all signals lead the other way now
             against (update-vals moves #(mapv - %)) on (fn [moves] (@#'frames/ended (walks/lived over (next-visit 0 [places moves] 2))))]
         (is (apply distinct? ids))
@@ -88,7 +88,7 @@
   ;; that is asked each time all was gone through again, and to file a visit takes long
   (doseq [[name {:keys [frames]} seed] some-walks]
     (testing (str name " " seed)
-      (let [walk (mapcat #(next-visit % (nth frames %) seed) [0 1 0]) had (fn [state] (set (keys (@#'frames/rules-had (:world state)))))
+      (let [walk (mapcat #(next-visit % (nth frames %) seed) [0 1 0]) had (fn [state] (set (keys (@#'frames/rules-had (:memory state)))))
             [_ asked] (reduce (fn [[state asked] [n [signal at]]]
                                 (let [state (frames/observe state signal (walks/pattern at)) weighed (@#'frames/doubted state)] ; as all is that was gone through again
                                   [state (cond-> asked (zero? (rem n 6)) (conj [(@#'frames/in-use weighed) (had (@#'frames/ended weighed)) (had state)]))]))

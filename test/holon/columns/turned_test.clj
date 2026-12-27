@@ -26,7 +26,7 @@
   is known, as those places tell that show the same in both. Nil if they do not. It
   has to be said which way round that is, of all that there are."
   [{:keys [guesses] :as state}]
-  (let [[id {:keys [table rules]}] (first (filter (fn [[_ {:keys [size]}]] (:met size)) (get-in state [:world :frames]))) shows (fn [table] (into {} (keep (fn [[at rows]] (when-let [look (@#'frames/found rows)] [look at]))) table)) known (shows table)
+  (let [[id {:keys [table rules]}] (first (filter (fn [[_ {:keys [size]}]] (:met size)) (get-in state [:memory :frames]))) shows (fn [table] (into {} (keep (fn [[at rows]] (when-let [look (@#'frames/found rows)] [look at]))) table)) known (shows table)
         guess (first (sort-by #(- (count (:places %)) (count (get-in % [:pieces 0 1]))) (filter #(vector? (:frame %)) guesses))) [new piece] (first (:pieces guess)) own (@#'frames/rules-of state new)
         {:keys [complete? all]} (topology/align {:rules own :table piece} {:rules rules :table table} (into {} (keep (fn [[look at]] (when-let [there (known look)] [at there]))) (shows piece)) 3000)]
     (when complete?
@@ -57,12 +57,12 @@
 (deftest what-is-met-is-filed-there-however-it-lies
   (doseq [[what [moves names]] domains]
     (testing what
-      (let [{:keys [with id walk]} (met-again moves names) [state] (went-on with walk) {:keys [world]} (@#'frames/ended state) met (filter (fn [[_ {:keys [size]}]] (:met size)) (:frames world)) {:keys [table rules]} (get-in world [:frames id])]
+      (let [{:keys [with id walk]} (met-again moves names) [state] (went-on with walk) {:keys [memory]} (@#'frames/ended state) met (filter (fn [[_ {:keys [size]}]] (:met size)) (:frames memory)) {:keys [table rules]} (get-in memory [:frames id])]
         (is (= [id] (map key met)) "it is one frame, and no other one is new")
         (is (= (count places) (count table)) "with as many places as there are")
         (is (every? (fn [signal] (or (nil? signal) (topology/names? rules signal))) (for [[_ rows] table [look signal] (keys rows) :when look] signal)) "all signals are called as they are there")
         ;; what it says of each way is so, also of those that were only gone when it lay otherwise
-        (is (= 2 (get-in world [:frames id :size :met])) "both visits are in it")
+        (is (= 2 (get-in memory [:frames id :size :met])) "both visits are in it")
         (let [ways (:ways (frames/ways state))] (is (= (count (distinct (map (juxt first second) ways))) (count (distinct ways))) "and no signal leads to two places"))))))
 
 (deftest it-goes-on-as-if-it-had-never-been-turned

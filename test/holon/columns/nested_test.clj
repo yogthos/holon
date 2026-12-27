@@ -50,7 +50,7 @@
           :else (recur (conj seen to) more (if (before (looks to)) (conj out right?) out)))))
 
 (defn- met "The looks that were met on some steps." [looks from steps] (into #{(looks from)} (map (comp looks second)) steps))
-(defn- been "The frames the agent was in, {id {place what-is-there}}." [state] (into {} (for [[id {:keys [size table]}] (:frames (:world (@#'frames/ended state))) :when (:met size)] [id table])))
+(defn- been "The frames the agent was in, {id {place what-is-there}}." [state] (into {} (for [[id {:keys [size table]}] (:frames (:memory (@#'frames/ended state))) :when (:met size)] [id table])))
 (defn- places "How many places each of them has." [state] (vec (sort (map count (vals (been state))))))
 (defn- by-size "Their ids, the smallest one first." [state] (map key (sort-by (comp count val) (been state))))
 (defn- showing "The one that shows what is sensed." [state sensed] (let [look (second (looks/learn (:looks state) sensed))] (some (fn [[id table]] (when (some #(contains? (@#'frames/shown %) look) (vals table)) id)) (been state))))
@@ -107,7 +107,7 @@
   ;; are given that have a passage in common. Each was seen where the other one was not
   (let [known (ruled/by-moves {:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]}) put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::frames/first] {look 1}})) known)) passage (fn [xs] (for [x xs y [0 1]] [[x y] (+ 10 (* 2 x) y)]))
         one (into {[0 2] 50 [1 2] 51} (passage (range 0 4))) other (into {[4 2] 60 [5 2] 61} (passage (range 1 6)))
-        world (reduce put (@#'frames/none) [[0 one] [1 other]]) state (@#'frames/asking (assoc frames/nothing :rulesets [known] :world world :before {:world world :usual {}} :looks {:looks (zipmap (range 100) (range 100))}))
+        world (reduce put (@#'frames/none) [[0 one] [1 other]]) state (@#'frames/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))}))
         [i j] (sort-by (fn [id] (contains? (get-in world [:frames id :table]) [4 2])) (keys (:frames world))) told (fn [id at] (@#'frames/foreseen state {} (set (keys (get-in world [:frames id :table]))) [id at]))]
     (is (every? #(< 0.7 % 1.0) [(get (told i [5 1]) 21) (get (told j [0 0]) 10)]) "each knows from the other what it did not see itself")
     (is (= [{} {}] [(told i [6 0]) (told j [6 0])]) "but not what neither has seen")
