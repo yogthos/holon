@@ -224,7 +224,9 @@ glue fixes:
   `pragmatic-cost = -E_Q[ln P_g(o)]`, `EFE = risk + ambiguity =
   pragmatic-cost - info-gain` plus additive action costs and discount
   `gamma`), traces for every rollout step, entropy-based planning uncertainty
-  and deterministic lowest-action tie break. Insufficient-evidence models
+  and deterministic lowest-action tie break. In a sweep, what is left to learn
+  about a row gets less with every try of it on the way, see
+  `holon.agent.efe-sweep`. Insufficient-evidence models
   (or `:fallback? true`) report `method = :posterior-payoff` and
   `:fallback? true` with finite posterior expected-utility scores instead of
   claiming info gain. Explicit `:action-space` returns one shared
@@ -1087,13 +1089,16 @@ artifacts are unchanged.
   `validate-action-model`.
 - **Additive EFE (`holon.agent.efe-math` / `holon.agent.efe`):** for factored
   models EFE computes per-modality expected utility, pragmatic cost, risk,
-  ambiguity, entropy, state information gain and Dirichlet parameter novelty,
-  weights each by `:modality-weights` (or modality `:precision`, default 1.0)
-  and sums them additively. Aggregate identities remain
-  `pragmatic = kl + entropy`, `efe = risk + ambiguity = pragmatic - info-gain`
-  and `total-efe = efe + cost - parameter-novelty`; per-modality detail is
-  exposed in `:modality-terms`. `prepare-model` caches per-modality likelihood
-  and novelty rows and refreshes only touched rows.
+  ambiguity, entropy, state information gain and Dirichlet parameter novelty
+  and sums them additively. Those of what is wished for count by
+  `:modality-weights` (or modality `:precision`, default 1.0); what an outcome
+  tells about the state and what is left to learn do not. A modality tells what
+  those before it have not told (`told-by`), so all together never tell more than
+  there is to know. Aggregate identities remain `pragmatic = kl + entropy`,
+  `efe = pragmatic - info-gain`, with weights of 1.0 also
+  `efe = risk + ambiguity`, and `total-efe = efe + cost - parameter-novelty`;
+  per-modality detail is exposed in `:modality-terms`. `prepare-model` caches
+  per-modality likelihood and novelty rows and refreshes only touched rows.
 - **Dynamic preferences:** EFE accepts static per-modality preference maps and
   dynamic providers (`:preferences-fn` for a full map or `:modality-preferences-fns`
   keyed by modality id). Providers receive
