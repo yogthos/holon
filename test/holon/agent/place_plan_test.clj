@@ -815,7 +815,7 @@
   "What is known of a world after some time there, and where the walk ended."
   [{:keys [goal moments] :as world}]
   (let [walk (walks/wandered world 5 moments) state (reduce (fn [state [signal at]] (frames/observe state signal (walks/pattern at))) frames/nothing walk)]
-    {:state state :at (second (peek walk)) :step (wanting state (walks/pattern goal))}))
+    {:state (frames/in-thought state) :at (second (peek walk)) :step (wanting state (walks/pattern goal))}))
 
 (def ^:private known-worlds (delay (update-vals learned-worlds #(merge % (learned %)))))
 
@@ -841,10 +841,10 @@
   changes, and saw what it expects: the likeliest three of all those hypotheses."
   (delay (update-vals @opened-elsewhere
                       (fn [{:keys [state given there step] :as one}]
-                        (let [thought (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {}))) (frames/place-belief state) [given (first (way-to one there))])
+                        (let [state (frames/in-thought state) thought (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {}))) (frames/place-belief state) [given (first (way-to one there))])
                               few (take 3 (sort-by (comp - :weight) (filter :place thought))) all (reduce + (map :weight few))
                               seen (fn [looks] {(key (apply max-key val looks)) 1.0})]
-                          (assoc one :step (step state) :belief (mapv #(-> % (update :weight / all) (update :features update-vals seen)) few)))))))
+                          (assoc one :state state :step (step state) :belief (mapv #(-> % (update :weight / all) (update :features update-vals seen)) few)))))))
 
 (defn- believed [{:keys [state belief]}] (or belief (frames/place-belief state)))
 
@@ -918,7 +918,7 @@
             [begin on back? n] [["it is closed" 0 false 5] ["it is open" 1 false 4] ["it is closed, and it stands there" 0 true 8]]]
       (testing [name begin]
         (let [one (cond-> one (= 0 on) (going [given])) one (cond-> one back? (going (way-to one there)))
-              asked (fn [{:keys [state]}] (plan/rollout state (frames/place-belief state) signals (merge wanted {:gamma 0.95 :step (step state) :budget {:nodes 32}})))
+              asked (fn [{:keys [state]}] (let [state (frames/in-thought state)] (plan/rollout state (frames/place-belief state) signals (merge wanted {:gamma 0.95 :step (step state) :budget {:nodes 32}}))))
               {:keys [efes chosen]} (asked one)
               path (loop [one one path []] (if (or (= goal (:at (:w one))) (< (+ 3 n) (count path))) path (let [{:keys [chosen]} (asked one)] (recur (going one [chosen]) (conj path chosen)))))]
           (is (= [on n] [(:on (:w one)) (count (way-to one goal))]))
