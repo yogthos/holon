@@ -300,6 +300,9 @@
                  (habitual/restore (assoc snap :weights {0 {0.5 1.0}}))))
     (is (thrown? Exception (habitual/restore (assoc snap :traces "bad"))))
     (is (thrown? Exception (habitual/restore (assoc snap :weights "bad"))))
+    (is (thrown? Exception
+                 (habitual/restore (assoc snap :choice-weights {0 {0.5 1.0}}))))
+    (is (= h (habitual/restore (dissoc snap :choice-weights))) "as older code left it")
     (is (thrown? Exception (habitual/restore (assoc snap :actions 0))))
     (is (thrown? Exception (habitual/restore (assoc snap :schema-version 99))))
     (is (thrown? Exception
@@ -470,6 +473,28 @@
                                  {:trace-cut-mode :soft :trace-cut-decay 0.0})))))
 
 
+(deftest what-was-chosen-does-not-change-what-an-action-is-worth
+  ;; the first action leads from one place to the other, and there to the food
+  (doseq [[domain [porch kitchen]] {"rooms" [:porch :kitchen] "algebra" [3 6]}]
+    (testing domain
+      (let [start (habitual/make-habitual {:actions 2 :n-inputs 10 :eta 0.2})
+            walk #(-> %
+                      (habitual/learn [porch] 0 0.0 [kitchen] false)
+                      (habitual/learn [kitchen] 0 1.0 [] true))
+            chose (fn [h action place]
+                    (habitual/distill h [place] {:action-probs {action 0.9 (- 1 action) 0.1} :margin 0.8 :uncertainty 0.0}
+                                      {:rate 0.15}))
+            fed (nth (iterate walk start) 60)
+            sure (nth (iterate #(reduce (fn [h place] (chose h 0 place)) (walk %) [porch kitchen]) start) 60)
+            chance (fn [h place] (get-in (habitual/propose h [place]) [:probs 0]))]
+        (is (= (:weights fed) (:weights sure)) "that is told by the food alone")
+        (is (< (Math/abs (double (:last-td sure))) 0.01) "and is as it was expected in the end")
+        (doseq [place [porch kitchen]]
+          (is (< 0.5 (chance fed place) (chance sure place)) "both speak for doing it again")
+          (is (< (Math/abs (- 0.1 (chance (nth (iterate #(chose % 1 place) fed) 600) place))) 0.01)
+              "until it proposes what was chosen, whatever the food says"))
+        (is (= sure (habitual/restore (habitual/snapshot sure))))))))
+
 (deftest ex-post-distillation-rejects-confident-damaging-choices
   (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 1})
         trajectory {:provenance :realized :kind :option-terminated
@@ -485,7 +510,7 @@
                   {})]
     (is (= h0 rejected))
     (is (= 1 (long (:distill-step accepted))))
-    (is (not= (:weights h0) (:weights accepted)))))
+    (is (not= (:choice-weights h0) (:choice-weights accepted)))))
 
 
 (deftest positive-macro-trajectory-consolidates-realized-steps
@@ -500,4 +525,4 @@
                     :steps [(step 0.2) (step 0.1)]}
         result (consolidation/distill-trajectory h0 trajectory {})]
     (is (= 2 (long (:distill-step result))))
-    (is (not= (:weights h0) (:weights result)))))
+    (is (not= (:choice-weights h0) (:choice-weights result)))))

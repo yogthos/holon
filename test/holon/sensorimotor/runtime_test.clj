@@ -3780,7 +3780,7 @@
   (let [learned (fn [runtime]
                   {:evidence (select-keys (:consolidation runtime) [:prior-evidence :wing-statistics])
                    :model (get-in runtime [:beliefs :action-model])
-                   :habits (get-in runtime [:habitual :weights])})
+                   :habits (select-keys (:habitual runtime) [:weights :choice-weights])})
         ;; how often each room was left alone, and how often left
         rooms {:a [2.0 2.0] :b [4.0 2.0] :c [0.0 2.0]}]
     (doseq [[route end stays] [[[:a :a :b :b :b :c :a] :truncated? rooms]
