@@ -7,7 +7,7 @@
 ;; crossed|inverse: two frames in which the same signals relate differently, joined by :e. In the first room :a undoes :b, in
 ;; the second it undoes :c. In the second algebra y is 1/x, so that times y undoes times x. uncrossed is the same walk with
 ;; both rooms alike
-(require '[clojure.string :as str] '[holon.columns.frame-topology :as topology] '[holon.columns.frames :as f] '[holon.columns.ruled :as ruled] '[holon.rng :as rng] 'holon.columns.links-test 'holon.columns.algebra-test)
+(require '[clojure.string :as str] '[holon.columns.frame-topology :as topology] '[holon.columns.frames :as f] '[holon.columns.rule-proposals :as proposals] '[holon.columns.ruled :as ruled] '[holon.rng :as rng] 'holon.columns.links-test 'holon.columns.algebra-test)
 
 (def all-worlds ["stairs" "call" "clashes" "fits" "doors" "powers" "rewriting" "clear" "turn" "line" "plane" "hexagons" "cube" "ring" "squares" "row" "degree" "room" "rooms" "crossed" "uncrossed" "inverse"])
 

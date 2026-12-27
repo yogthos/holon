@@ -59,7 +59,7 @@
 (defn- lies "Where one frame most likely lies in another one, [place likely]." [grid state frame part] (when-let [all (seq (filter #(= [frame part] [(:frame %) (:part %)]) (frames/parts state)))] ((juxt (comp (in-world grid) :at) :likely) (apply max-key :likely all))))
 (defn- paid "How surprising it was from one state to another." [before after] (- (double (:surprise after)) (double (:surprise before))))
 (defn- chance "How likely it is that the signal leads to what is sensed." [state signal sensed]
-  (let [[known look] (looks/learn (:looks state) sensed)] (Math/exp (- (double (:surprise state)) (double (:surprise (@#'frames/step (assoc state :looks known) signal look)))))))
+  (let [[known look] (looks/learn (:looks state) sensed)] (Math/exp (- (double (:surprise state)) (double (:surprise (@#'frames/step (assoc state :looks known) signal look nil)))))))
 (def ^:private no-frames (assoc frames/nothing :next-fit 1000000))
 (defn- moving "Nothing is known yet but how signals move." [grid] (assoc no-frames :rulesets [(ruled/by-moves grid)]))
 
