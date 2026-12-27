@@ -113,10 +113,12 @@
                (let [[state more] (gone world state w signals)] [state (into steps more)]))
              [(ruled/known-to (ruled/by-moves moves)) []] visits))))
 
-(defn- visit
-  "The state when one more visit has begun at `w` and gone on by some signals."
-  [world w & signals]
-  (first (gone world (first (known world)) w signals)))
+(def ^:private visit
+  "The state when one more visit has begun at `w` and gone on by some signals, to think ahead
+  from."
+  (memoize
+   (fn [world w & signals]
+     (frames/in-thought (first (gone world (first (known world)) w signals))))))
 
 (defn- begun
   "A visit that has begun at a place, with all as it was in the first one."
@@ -495,6 +497,11 @@
 
 ;; ---- which episodes tell it ----
 
+(defn- without-raw-entries "The state with all but the last look gone from what was sensed."
+  [state]
+  (let [cut #(update % :log (fn [log] (conj (vec (repeat (dec (count log)) nil)) (peek log))))]
+    (-> (dissoc state :thought) cut (update :others (partial mapv cut)))))
+
 (deftest what-is-not-known-any-more-is-left-out-and-told
   (doseq [[name {:keys [lift use] :as world}] worlds]
     (testing name
@@ -522,7 +529,7 @@
             (is (close? 1.0 (weight (ahead state (believed state (by-reading state rows))
                                            [use]))))))
         (testing "what came at a moment of which the raw entry is gone"
-          (let [cut (update state :log #(into (vec (repeat (- (count %) 1) nil)) (take-last 1 %)))
+          (let [cut (without-raw-entries state)
                 {:keys [place-priors link-priors feature-overlay]} (recalled cut kept)]
             (is (= (:place-priors told) place-priors) "it is known where that was")
             (is (= {} link-priors))
@@ -649,7 +656,7 @@
                  ["it is not told when that was" state (update row :payload dissoc :moment)]
                  ["another one was given then" state (assoc row :action-or-option :another)]
                  ["it took more than that step" state (assoc row :level 1)]
-                 ["what came then is gone" (assoc-in state [:log moment] nil) row]]]
+                 ["what came then is gone" (without-raw-entries state) row]]]
           (testing why
             (is (= [{} #{ep-id}] (of state row)))))
         (testing "nor what the engine can not tell"
@@ -753,30 +760,26 @@
 (defn- by-way "The hypotheses that have a place, by the way to explain what was lived." [belief]
   (group-by #(nth (:reading %) 2) (filter :place belief)))
 
-(defn- in-either
+(def ^:private in-either
   "An agent that knows two frames, which are the same in one part. Three times it was in that
   part of one of them and went on to what it had not found before, and nothing tells in which
   one (`visits-test/story`). Now it is on that way again. `:kept` are the steps of the first
   of these visits, that went on at its `:moments`, and `:on` leads on to what it found."
-  [name]
-  (let [{:keys [known after]} (@#'visits/story name 0 {})
-        {:keys [same on] :as world} (@#'visits/twins name)
-        visit (@#'visits/visit world 0 same on)
-        [state] (@#'visits/on after {} [(take 2 visit)])
-        began (count (:log known))
-        shown (fn [look] {:shows {:look look}})]
-    {:state state
-     :on (rest on)
-     :moments (range began (+ began (count visit)))
-     :kept (map (fn [moment [_ before] [signal look]]
-                  {:ep-id (str "e" moment) :end-tick moment :action-or-option signal
-                   :payload (assoc (shown look) :moment moment :before (shown before))})
-                (iterate inc (inc began)) visit (rest visit))}))
-
-(defn- without-raw-entries "The state with all but the last look gone from what was sensed."
-  [state]
-  (let [cut #(update % :log (fn [log] (conj (vec (repeat (dec (count log)) nil)) (peek log))))]
-    (update (cut state) :others (partial mapv cut))))
+  (memoize
+   (fn [name]
+     (let [{:keys [known after]} (@#'visits/story name 0 {})
+           {:keys [same on] :as world} (@#'visits/twins name)
+           visit (@#'visits/visit world 0 same on)
+           [state] (@#'visits/on after {} [(take 2 visit)])
+           began (count (:log known))
+           shown (fn [look] {:shows {:look look}})]
+       {:state (frames/in-thought state)
+        :on (rest on)
+        :moments (range began (+ began (count visit)))
+        :kept (map (fn [moment [_ before] [signal look]]
+                     {:ep-id (str "e" moment) :end-tick moment :action-or-option signal
+                      :payload (assoc (shown look) :moment moment :before (shown before))})
+                   (iterate inc (inc began)) visit (rest visit))}))))
 
 (deftest each-way-recalls-an-episode-where-it-has-it
   ;; by some it was in the one frame and by some in the other, and each place has another name
