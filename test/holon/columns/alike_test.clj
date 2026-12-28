@@ -193,6 +193,19 @@
         (is (< 5.0 (often :met)) "that the agent comes to a new one, against that it was there once")
         (is (< 0.25 new 0.5) "so it may well be new, though any of these five foretells the lamp")))))
 
+(deftest how-often-a-way-led-to-something-new-is-told-by-this-visit-too
+  ;; each signal leads to what the agent never saw. If each of these is a frame of its own the next one is as likely new as it is that one more in a row is, whichever the rate may be
+  (doseq [[name signal] {"rooms" :through "algebra" :squared}]
+    (testing name
+      (let [in-a-row (fn [n] (reduce + (map (fn [rate] (reduce * (/ 1.0 rate) (map #(/ rate (+ % rate)) (range n)))) [0.1 1.0 10.0 100.0])))]
+        (reduce (fn [state n]
+                  (let [{:keys [guesses] :as state} (:state (frames/observe-transition state {:signal (when (< 1 n) signal) :shows {:look (walks/pattern [name n])}} {})) guess (some (fn [{:keys [sizes] :as guess}] (when (= n (count (filter vector? (keys sizes)))) guess)) guesses)]
+                    (testing (str "after " n)
+                      (is (= n (count (:pieces guess))) "one guess has it like that")
+                      (is (< (abs (- (/ (in-a-row (inc n)) (in-a-row n)) (reduce + (map :likely (:new (@#'frames/choices state guess)))))) 1.0e-9)))
+                    state))
+                (assoc frames/nothing :next-fit 1000000) (range 1 7))))))
+
 (deftest what-looks-otherwise-is-something-else
   (doseq [name (keys worlds) [never seed] (chosen name)]
     (testing [name never]

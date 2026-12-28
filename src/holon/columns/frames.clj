@@ -66,8 +66,10 @@
 (defn- on-average "Which of some shares, [[share p] ..], is to be expected, if `told` has the logarithm of how likely each makes what came."
   [shares told] (reduce + 0.0 (map (fn [[share] p] (* (double share) (double p))) shares (fe/belief (map (fn [[_ p] nats] (+ (Math/log (double p)) (double nats))) shares told)))))
 
-(def ^:private rarely "How often something new may come to begin with, for each of the `news`. The fewer frames the better, until that tells otherwise." [0.9 0.09 0.009 0.001])
-(defn- none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :along (update-vals along #(on-average % (repeat 0.0))) :doubts place/unsure :by-chance {} :guarded 0.1 :news {:met rarely :stands rarely}})
+(def ^:private news "How often something new may come, against one that came once." [0.1 1.0 10.0 100.0])
+(defn- so-often "How likely each of the `news` is if this is `told` of them, how likely each makes what came as a logarithm. The fewer frames the better, until that tells otherwise."
+  [told] (fe/belief (map (fn [sum new] (- (double sum) (Math/log (double new)))) told news)))
+(defn- none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :along (update-vals along #(on-average % (repeat 0.0))) :doubts place/unsure :by-chance {} :guarded 0.1 :news (let [rarely (so-often (repeat 0.0))] {:met rarely :stands rarely})})
 (defn- odds "What is known of how much is alike, new, in doubt and depends on what the agent shows." [memory] (select-keys memory [:alike :along :doubts :by-chance :guarded :news]))
 
 (def ^:private links-only "The rules of a frame of which no rules are known. It has one place, and all that leads on is a link." (topology/by-rules nil))
@@ -105,8 +107,6 @@
    :log [] ; all that was sensed, what the signals brought, and what it costs by what is known now, [[signal sensed looks brought nats] ..]. If nothing was sensed after a signal that has neither
    :moments [] ; where that was, for all visits that are over: [[piece place-in-it] ..], nil if nothing was sensed
    :next-fit 16})
-
-(def ^:private news "How often something new may come, against one that came once." [0.1 1.0 10.0 100.0])
 
 (defn- naming
   "What it takes to say which frame of a level it is, of `size` pieces, or a new
@@ -268,10 +268,11 @@
   have it, so it is told before it is asked which one it is. `shift` tells how the
   piece lies in the frame, `id`, and what other frames may lie at places that are
   new to it (`arranged`). That saves no more than what these places show, as if it
-  might have been any look. If it is dearer than `most` even so, that is enough."
+  might have been any look. If it is dearer than `most` even so, that is enough.
+  A frame that is yet to begin, of the `:whole` level, has its rules already."
   [state other]
-  (fn [level id piece shift & [most]]
-    (let [{:keys [table rules]} (get-in level [:frames id]) state (if (and other rules) (assoc state :rules rules) state) to (memoize (fn [_ [_ id]] (into-filed level id)))
+  (fn [{:keys [whole] :as level} id piece shift & [most]]
+    (let [table (get-in level [:frames id :table]) rules (some #(get-in % [:frames id :rules]) [level whole]) state (if (and other rules) (assoc state :rules rules) state) to (memoize (fn [_ [_ id]] (into-filed level id)))
           told (double (reduce-kv (fn [sum at rows]
                                     (let [known (get table (topology/on rules at shift)) rows (as-there rows shift)]
                                       (+ (double sum)
@@ -361,7 +362,9 @@
   many pieces of a frame no way led into, and `often` how often one like them is new."
   ^double [cost level often came alone [i a] [j b] shift]
   (let [ways (fn [^long n] (reduce + 0.0 (map #(Math/log (double %)) (range 1 n)))) n (long (came i)) m (long (came j))
-        most (- (+ (double alone) (double (ways (+ n m)))) (+ (double (ways n)) (double (ways m)) (Math/log (count (:table a))) (Math/log (double (reduce + (map * often news))))))]
+        ;; one that is new after those of the first, against one that is as another that came once
+        after (map (fn [p new] (/ (double p) (+ n (double new)))) often news) rate (/ (double (reduce + (map * after news))) (double (reduce + after)))
+        most (- (+ (double alone) (double (ways (+ n m)))) (+ (double (ways n)) (double (ways m)) (Math/log (count (:table a))) (Math/log rate)))]
     (- most (double (cost (assoc level :but j) i (:table b) shift most)))))
 
 (defn- in-order "Filed pieces, those met on the way as they came." [filed]
@@ -398,11 +401,10 @@
     [(by-share met #(assoc %1 :alike %2) shares) (goes true) (goes false) (new-ones met) (new-ones stands)]))
 
 (defn- learned
-  "The level with the odds that all pieces tell. The fewer frames the better,
-  until that tells otherwise."
+  "The level with the odds that all pieces tell."
   [level tells]
-  (let [[alike on by met stands] (apply map #(apply mapv + %&) tells) often (fn [told] (fe/belief (map (fn [sum new] (- (double sum) (Math/log (double new)))) told news)))]
-    (assoc level :alike (reduce + (map * shares (fe/belief alike))) :along {true (on-average (along true) on) false (on-average (along false) by)} :news {:met (often met) :stands (often stands)})))
+  (let [[alike on by met stands] (apply map #(apply mapv + %&) tells)]
+    (assoc level :alike (reduce + (map * shares (fe/belief alike))) :along {true (on-average (along true) on) false (on-average (along false) by)} :news {:met (so-often met) :stands (so-often stands)})))
 
 (defn- told-again
   "The level with some pieces as they count one after the other. Where a piece is
@@ -432,16 +434,16 @@
   is alike is alike, which all others tell too. All is filed from nothing as well,
   and from each in a frame of its own: what was mixed up does not come apart one
   by one. What `stays?` is not asked where it belongs. It counts as all others do. If all of
-  that is dearer, all stays as it was."
+  that is dearer, all stays where it was. How much holds is told by where all is then, every time."
   [{:keys [mine? stays? rules] :or {stays? #{}} :as asks} level]
   (let [asks (update asks :cost memoize) others (telling (assoc asks :mine? (complement mine?)) level) learned (fn [level] (learned level [others (telling asks level)]))
         pieces (map (fn [[key [_ _ piece]]] [key piece]) (in-order (filter (fn [[key]] (and (mine? key) (not (stays? key)))) (:where level))))
         pass (fn [level] (joined asks (told-again asks (reduce (fn [level [key piece]] (filed asks level key piece)) level pieces))))
         same (fn [level] (into #{} (map set) (vals (group-by #(first (get-in level [:where %])) (map first pieces)))))
-        from (fn [level] (loop [level (learned level) n 0] (let [now (learned (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
-        empty (reduce taken-out level (map first pieces))
+        from (fn [level] (loop [level level n 0] (let [now (learned (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
+        as-it-is (learned level) empty (reduce taken-out level (map first pieces))
         apart (joined asks (learned (reduce (fn [level [key piece]] (put-in level key :new nil piece (rules key))) empty pieces)))]
-    (second (reduce (fn [[best _ :as a] level] (let [cost (double (all-surprise asks level))] (if (< cost (- (double best) 1.0e-9)) [cost level] a))) [(all-surprise asks level) level] (map from [level empty apart])))))
+    (second (reduce (fn [[best _ :as a] level] (let [cost (double (all-surprise asks level))] (if (< cost (- (double best) 1.0e-9)) [cost level] a))) [(all-surprise asks as-it-is) as-it-is] (map from [as-it-is (learned empty) (learned apart)])))))
 
 ;; -------------------------------------------------------------------- guesses
 

@@ -260,12 +260,14 @@
                         (recur (reduce (fn [walk _] (let [signal (pick signals)] (conj walk [signal (leads (peek (peek walk)) signal)]))) (conj walk [nil (if (empty? walk) from (peek (pick walk)))]) (range (+ 2 (rng/next-int! r 9)))))))))
 
 (deftest to-ask-again-where-it-belongs-never-makes-it-dearer
-  ;; whatever is asked, what is not asked and has to stay where it is counts as well
+  ;; whatever is asked, what is not asked and has to stay where it is counts as well. How much holds of what is alike is told by where
+  ;; all is, so that is asked of how it was in the same way
   (doseq [[name [world seed]] {"rooms" [@#'generative-test/house 1] "algebra" [@#'generative-test/numbers 5]}]
     (testing name
-      (let [settled @#'frames/settled cost @#'frames/all-surprise stands? #(= :stands (@#'frames/role %)) found (atom [])
+      (let [settled @#'frames/settled cost @#'frames/all-surprise stands? #(= :stands (@#'frames/role %)) found (atom []) telling @#'frames/telling
+            told (fn [asks level] (@#'frames/learned level [(telling (update asks :mine? complement) level) (telling asks level)]))
             watched (fn [asks level] (let [now (settled asks level) met (remove stands? (keys (:where level))) all (assoc asks :mine? (complement stands?))]
-                                       (when (some (:mine? asks) met) (swap! found conj [(boolean (some (or (:stays? asks) #{}) met)) (- (double (cost all now)) (double (cost all level)))])) now))]
+                                       (when (some (:mine? asks) met) (swap! found conj [(boolean (some (or (:stays? asks) #{}) met)) (- (double (cost all now)) (double (cost all (told asks level))))])) now))]
         (with-redefs [frames/settled watched]
           (reduce (fn [state [signal at]] (:state (frames/observe-transition state {:signal signal :shows {:look (walks/pattern ((:see world) at))}} {}))) frames/nothing (wandered world seed 60)))
         (is (= [false true] (sort (distinct (map first @found)))) "some had to stay, and some were free to go")
