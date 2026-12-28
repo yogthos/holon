@@ -33,24 +33,38 @@
 (defn- further "Where one comes from a place by what is gone after it, as the rules tell it (`rules/further`)." [known at way budget] (rules/further (:normal-forms known) at way budget (quicker known)))
 
 (defn- undoing
-  "What undoes each signal, {signal word}, as far as words that lead back tell: it
-  has to do so before it as well as after it."
+  "What undoes each signal, {signal word}, as far as the rules tell: it has to do so everywhere, and
+  before it as well as after it. If a word leads as far as one that can be undone, each of its
+  signals may be undone by the others and what undoes that one."
   [known]
-  (let [back? (fn [word] (empty? (:out (further known [] word 1000))))]
-    (reduce (fn [undone [signal & others]] (let [others (vec others)] (if (or (contains? undone signal) (not (back? (into [signal] others))) (not (back? (conj others signal)))) undone (assoc undone signal others))))
-            {} (for [word (sort rules/simpler (keep (fn [{:keys [left right]}] (cond (empty? right) (seq left) (empty? left) (seq right))) (rules-of known))) :let [word (vec word)] i (range (count word))] (rules/turned word i)))))
+  (let [back? (fn [word] (empty? (:out (further known [] word 1000)))) sides (sort-by identity (fn [[u v] [u' v']] (rules/simpler (into u v) (into u' v'))) (mapcat (fn [{:keys [left right]}] [[(vec left) (vec right)] [(vec right) (vec left)]]) (rules-of known)))]
+    (loop [undone {}]
+      (let [more (reduce (fn [undone [u v]]
+                           (if (or (every? undone u) (not-every? undone v)) undone
+                               (let [back (into [] (mapcat undone) (rseq v))]
+                                 (reduce (fn [undone i] (let [signal (nth u i) others (-> (subvec u (inc i)) (into back) (into (subvec u 0 i)))] (if (or (contains? undone signal) (not (back? (into [signal] others))) (not (back? (conj others signal)))) undone (assoc undone signal others))))
+                                         undone (range (count u))))))
+                         undone sides)]
+        (if (= more undone) undone (recur more))))))
+
+(defn- by-its-place
+  "Which signals lead somewhere with some looks only, {signal #{look}}: those that no rule names that holds everywhere, and the others
+  only as what comes first, so that it goes by what the place shows where the signal is given."
+  [known]
+  (let [{free true guarded false} (group-by rules/everywhere? (rules-of known)) further-on (into #{} cat (concat (mapcat (juxt :left :right) free) (mapcat (fn [{:keys [left right]}] [(rest left) (rest right)]) guarded)))]
+    (reduce (fn [told [signal guard]] (update told signal (fnil into #{}) guard)) {} (for [{:keys [guard left right]} guarded side [left right] :let [signal (first side)] :when (and signal (not (contains? further-on signal)))] [signal guard]))))
 
 (def ^:private so-many-places "Up to how many places it is told whether a frame is closed. With so many, one more or less is no matter." 200)
 
 (defn- closed
   "How many places there are if signals always lead back to one of them, as in a ring,
-  nil if there may be more."
+  nil if there may be more, or if two of them may be one as not all that follows is known."
   [known grid names]
   (if-let [{:keys [modulo]} grid]
     (when (= (count modulo) (count (compiler/origin grid))) (reduce * (map second modulo)))
     (loop [seen #{[]} [at & more] [[]]]
       (cond (nil? at) (count seen)
-            (< (long so-many-places) (count seen)) nil
+            (or (not (:complete? known)) (< (long so-many-places) (count seen))) nil
             :else (let [ends (map #(further known at [%] 1000) names)] (when-not (some :open? ends) (let [on (into #{} (comp (map :out) (remove seen)) ends)] (recur (into seen on) (into (vec more) on)))))))))
 
 (defn- laid
@@ -64,8 +78,9 @@
   [rules budget before]
   (let [{:keys [modules settled normal-forms] :as known} (compiler/compile-grid rules budget before)
         as-simple (fn [{:keys [left right where]}] (let [{:keys [out open?]} (further (assoc-in known [:normal-forms :shows] where) [] right 1000)] [left (if open? right out) where]))
-        [module & others :as all] (distinct (vals modules)) grid (when-not others (not-empty (:grid module))) names (into #{} (remove (fn [signal] (empty? (:out (further known [] [signal] 1000))))) (keys modules))]
-    (assoc known :grid grid :names names :with-looks (not-empty (into {} (mapcat (fn [{:keys [grid]}] (update-vals (:by-look grid) (fn [by] (reduce into #{} (vals by)))))) all)) :undone (undoing known) :closed (closed known grid names)
+        [module & others :as all] (distinct (vals modules)) grid (when-not others (not-empty (:grid module))) names (into #{} (remove (fn [signal] (empty? (:out (further known [] [signal] 1000))))) (keys modules))
+        undone (undoing known)]
+    (assoc known :grid grid :names names :with-looks (not-empty (by-its-place known)) :undone undone :closed (closed known grid names)
            :shape (or grid (into (into #{} (keep (comp not-empty :grid)) all) (comp (remove (fn [{:keys [left right]}] (contains? settled (or (first left) (first right))))) (map as-simple)) (vals (:rewrites normal-forms)))))))
 
 (defn by-rules "The topology of a frame with some rules, and what follows from them as far as the budget goes." [frame-id & [rules budget]] (laid (rules/ruleset frame-id rules) (or budget 0) nil))
@@ -98,11 +113,12 @@
   and no rule tells it of one like this. `:unknown` if that is not told within the budget, or if it is not known
   what some place shows (`showing`)."
   ([known at signal] (leads known at signal enough))
-  ([{:keys [grid modules normal-forms] :as known} at signal budget]
+  ([{:keys [grid normal-forms with-looks] :as known} at signal budget]
    (cond (not (names? known signal)) nil
          (and grid (<= (long budget) 0)) :unknown
          grid (compiler/step grid at signal (when (:by-look grid) (some-> (:shows normal-forms) (as-> shows (shows (by-word known at))))))
-         :else (let [{:keys [out open?]} (further known at [signal] budget) by-look (get-in modules [(peek out) :grid :by-look])] (cond open? :unknown (contains? by-look (peek out)) nil :else out)))))
+         :else (let [{:keys [out open?]} (further known at [signal] budget) told? (get with-looks signal) looks (when told? (some-> (:shows normal-forms) (as-> shows (shows at))))]
+                 (cond open? :unknown (or (nil? told?) (and (seq looks) (every? told? looks))) out (or (empty? looks) (some told? looks)) :unknown :else nil)))))
 
 (defn along "Where a way leads from a place by the rules, nil unless they tell that of each signal of it (`leads`)." [known at way]
   (reduce (fn [at signal] (let [to (leads known at signal)] (if (contains? #{nil :unknown} to) (reduced nil) to))) at way))
@@ -129,8 +145,9 @@
 
 (defn same? "Whether two frames have the same places, by their rules." [known other] (or (identical? known other) (= (:shape known) (:shape other))))
 
-(defn- so-by? "Whether a rule holds by what is known of a frame, where its signals are `called` otherwise. If it holds with some looks only that is asked where these are shown." [known called {:keys [guard left right] :as rule}]
-  (true? (equivalent? (if (rules/everywhere? rule) known (seen-from known {[] guard})) (mapv called left) (mapv called right) 1000)))
+(defn- holds "Whether a rule holds by what is known of a frame, where its signals are `called` otherwise: true, false, or `:unknown`. If it holds with some looks only that is asked where these are shown." [known called {:keys [guard left right] :as rule}]
+  (equivalent? (if (rules/everywhere? rule) known (seen-from known {[] guard})) (mapv called left) (mapv called right) 1000))
+(defn- so-by? "Whether it is known that a rule holds (`holds`)." [known called rule] (true? (holds known called rule)))
 
 (defn adds-to? "Whether the rules of some frame say all that those of another do, and more." [{:keys [shape] :as known} other]
   (and (not= shape (:shape other)) (every? (partial so-by? known identity) (rules-of other))))
@@ -184,7 +201,7 @@
 
 (declare inverse)
 
-(defn off "The place that lies at `at` if the origin lies at `by`, nil if that is not told." [{:keys [grid] :as known} at by]
+(defn off "The place that lies at `at` if the origin lies at `by`, nil if that is not told. It may be one before the origin, to which no `way` leads: a frame begins where it was begun." [{:keys [grid] :as known} at by]
   (cond (nil? by) at (map? by) (when-let [back (inverse known by)] (on (:source by) at back)) grid (compiler/within grid (mapv - at by))
         :else (when-let [back (back known (way known by))] (:out (further known (:out (further known [] back enough)) at enough)))))
 
@@ -215,7 +232,9 @@
   [known at to places]
   (if-let [by (between known at to)] [by] (filterv #(= to (on known at %)) places)))
 
-(defn again "A place as it is called once more, or less, is known." [before now place budget] (let [way (way before place)] (if (:grid now) (reduce #(or (along now %1 [%2]) %1) (origin now) way) (:out (further now [] way budget)))))
+(defn again "A place as it is called once more, or less, is known, nil if its way has a signal of which it is not told on a grid where that leads." [before now place budget]
+  (when-let [way (way before place)]
+    (if (:grid now) (along now (origin now) (remove #(and (contains? (:modules now) %) (not (names? now %))) way)) (:out (further now [] way budget)))))
 
 ;; -------------------------------------------------------------------- steps
 
@@ -240,28 +259,36 @@
   now. `:moved`, `:blocked` if it stayed, or `:unknown`. If it is a way into another
   frame, `:frame` tells which. The rules that this rests on are its `:proof`."
   [{:keys [rules table]} place signal shown budget]
-  (let [{:keys [out from open? steps]} (when (names? rules signal) (further (seen rules shown) (by-word rules place) [signal] budget))
-        to (when (and out (not open?)) (as-place rules out)) came (mostly table place signal shown)
-        told (led place came (constantly to))]
-    (assoc told :proof (if (and to (= to (:place told)) (or (nil? came) (= :step came))) {:from from :steps steps} {:from #{} :steps []}))))
+  (let [known (seen rules shown) to (leads known place signal budget) to (when-not (= :unknown to) to) came (mostly table place signal shown) told (led place came (constantly to))]
+    (assoc told :proof (if (and to (= to (:place told)) (or (nil? came) (= :step came))) (select-keys (further known (by-word rules place) [signal] budget) [:from :steps]) {:from #{} :steps []}))))
 
 ;; ---------------------------------------------------------------- alignments
 
 (defn- namings
   "What the signals of one frame may be called in another one, so that all its rules
   hold there: [[{signal name} ..] all?]. No two are called the same. If the budget
-  did not do, that is not `all?`."
+  did not do, or if it is not known of some names whether they fit, that is not `all?`."
   [source target budget]
-  (let [names (vec (sort-by str (keys (:modules target)))) signals (vec (sort-by str (keys (:modules source)))) place (zipmap signals (range))
+  (let [names (vec (sort-by str (keys (:modules target)))) signals (vec (sort-by str (keys (:modules source)))) place (zipmap signals (range)) apart? (compiler/apart (rules-of target))
         ;; each rule is asked as soon as all of its signals have a name
         due (group-by (fn [{:keys [left right]}] (reduce max -1 (map place (concat left right)))) (rules-of source))
-        size (fn [rules] (reduce + 1 (map #(+ (count (:left %)) (count (:right %))) rules)))]
-    (loop [[called & more :as open] (list {}) all [] left (long budget)]
-      (cond (empty? open) [all true]
-            (neg? left) [all false]
-            (= (count called) (count signals)) (recur more (conj all called) left)
-            :else (let [i (count called) with (map #(assoc called (nth signals i) %) (remove (set (vals called)) names)) asked (due i)]
-                    (recur (into more (filter (fn [called] (every? (partial so-by? target called) asked))) with) all (- left (* (count with) (long (size asked))))))))))
+        size (fn [rules] (reduce + 1 (map #(+ (count (:left %)) (count (:right %))) rules)))
+        fits (fn [called] (reduce (fn [so-far {:keys [left right] :as rule}]
+                                    (let [holds? (holds target called rule)]
+                                      (cond (true? holds?) so-far (or (false? holds?) (apart? (mapv called left) (mapv called right))) (reduced false) :else :unknown)))
+                                  true (due (dec (count called)))))]
+    ;; those of which something is not known come last. If one of them gets through nobody knows whether it fits
+    (loop [sure (list {}) open () all [] left (long budget)]
+      (let [called (or (first sure) (first open))]
+        (cond (nil? called) [all true]
+              (neg? left) [all false]
+              (= (count called) (count signals)) (if (seq sure) (recur (rest sure) open (conj all called) left) [all false])
+              :else (let [i (count called) with (map #(assoc called (nth signals i) %) (remove (set (vals called)) names)) {fit true unsure :unknown} (group-by fits with) left (- left (* (count with) (long (size (due i)))))]
+                      (if (seq sure) (recur (into (rest sure) fit) (into open unsure) all left)
+                          (recur sure (-> (rest open) (into fit) (into unsure)) all left))))))))
+
+(defn- one-place? "Whether two names are known to be of one place. They may be if not all has followed yet." [{:keys [grid complete?] :as known} at other]
+  (or (= at other) (boolean (when-not (or grid complete? (nil? at) (nil? other)) (let [[u v] (map (partial way known) [at other])] (and u v (true? (equivalent? known u v 1000))))))))
 
 (defn- ways-agree?
   "Whether each way that was seen to lead somewhere in a frame leads to the same
@@ -272,7 +299,7 @@
               (let [known (get (:table target) (lie at))]
                 (every? (fn [[[look signal] outs]]
                           (let [came (get known [look (called by signal)])]
-                            (or (empty? came) (every? (fn [[frame to]] (let [end (if (= frame here) [there (lie to)] [frame to])] (or (nil? (peek end)) (contains? (ends came) end)))) (ends outs)))))
+                            (or (empty? came) (every? (fn [[frame to]] (let [end (if (= frame here) [there (lie to)] [frame to])] (or (nil? (peek end)) (some (fn [[frame at]] (and (= frame (first end)) (if (= frame there) (one-place? (:rules target) at (peek end)) (= at (peek end))))) (ends came))))) (ends outs)))))
                         rows)))
             (:table source))))
 
@@ -281,7 +308,7 @@
   [source target seeds budget]
   (let [known (:rules source) there (:rules target) seeds (vec seeds) [all done?] (namings known there budget) places (distinct (cons (origin there) (keys (:table target))))]
     [(->> (for [signals all :let [seeds (mapv (fn [[at to]] [at to (lies there {:source known :origin (origin there) :signals signals} at)]) seeds)] by (distinct (mapcat (fn [[_ to at]] (when at (origins there at to places))) seeds))]
-            {:source known :origin by :signals signals :seeds (into {} (for [[at to is] seeds :when (and is (= to (on there is by)))] [at to]))})
+            {:source known :origin by :signals signals :seeds (into {} (for [[at to is] seeds :when (and is (one-place? there to (on there is by)))] [at to]))})
           (filter #(ways-agree? source target %)) (sort-by (comp - count :seeds)) (mapv #(assoc % :target there)))
      done?]))
 

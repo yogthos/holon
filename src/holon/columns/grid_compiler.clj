@@ -76,6 +76,19 @@
 
 (defn- signals-of [words] (vec (sort rules/by-name (distinct (apply concat words)))))
 
+(defn apart
+  "Whether two words can not lead to one place, whatever else follows from some rules, as a function of them: each time that a rule
+  is used signals come and go as often as it says, and no number of times makes the one word out of the other. If that may be it is
+  false, though they may be two all the same."
+  [rules]
+  (let [pairs (pairs-of rules) signals (signals-of (mapcat identity pairs)) n (count signals) own (solved (map (partial counted signals) pairs) n) known (set signals)]
+    (fn [u v]
+      (if (not-every? known (concat u v)) (not= (frequencies u) (frequencies v))
+          (loop [col (dec n) row (counted signals [u v])]
+            (if (neg? col) false
+                (let [here (long (nth row col)) by (get own col) each (if by (long (nth by col)) 1)]
+                  (cond (zero? here) (recur (dec col) row) (or (nil? by) (not (zero? (rem here each)))) true :else (recur (dec col) (less row (quot here each) by))))))))))
+
 (defn- as-shown
   "The grid with those signals that lead on it as their place shows, if that is all that some
   rules say which hold with some looks only: each of one such signal, that it leads as far as others

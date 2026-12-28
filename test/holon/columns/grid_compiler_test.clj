@@ -207,3 +207,13 @@
     (let [text (fn [file] (slurp (str "src/holon/columns/" file ".clj"))) calls? (fn [file name] (str/includes? (text file) name))]
       (is (not (calls? "frame_rules" "grid-compiler :as")))
       (is (= ["frame_topology"] (filter #(calls? % "/compile-grid") ["frames" "frame_rules" "frame_topology" "grid_compiler" "looks" "readings" "relations" "rule_proposals"]))))))
+
+(deftest words-that-no-rule-can-make-one-are-apart
+  ;; in groups and among words, with what follows from the rules as the measure
+  (doseq [[what pairs apart] [["orders of three" [[[:a :a] []] [[:b :b] []] [[:a :b :a] [:b :a :b]]] [[[:a] []] [[:a :b] [:a]]]] ["a turn by a quarter" [[[:on :back] []] [[:back :on] []] [[:turn :turn :turn :turn] []] [[:turn :turn :on] [:back :turn :turn]]] [[[:on] []] [[:turn :turn] []] [[:on :turn] []]]]
+                              ["once is as good as twice" [[[:c :c] [:c]] [[:a :b] []]] [[[:a] []] [[:a :a :b] [:b]]]] ["no rules" [] [[[:a] [:b]] [[:a :a] [:a]]]]]
+          :let [all (map (fn [[left right]] {:guard :all :left left :right right :provenance #{left}}) pairs) apart? (compiler/apart all) known (rules/ruleset nil all 2000) signals (distinct (mapcat (partial apply concat) (concat pairs apart)))
+                some-words (mapcat identity (take 4 (iterate (fn [some] (for [w some s signals] (conj w s))) [[]])))]]
+    (testing what
+      (is (every? (partial apply apart?) apart))
+      (is (= [] (for [u some-words v some-words :when (and (apart? u v) (true? (rules/equivalent? known u v 200)))] [u v])) "what is one is never apart"))))

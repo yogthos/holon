@@ -233,7 +233,9 @@
 
 (defn- with-rules [{:keys [frame-id parts] :as known} more]
   (let [more (map #(merge {:frame-id frame-id :guard :all :provenance #{}} %) more) rules (into (:rules known) more)]
-    (doseq [rule more :when (not= frame-id (:frame-id rule))] (throw (ex-info "A rule holds in its own frame only" {:frame-id frame-id :rule rule})))
+    (doseq [{:keys [guard] :as rule} more]
+      (when (not= frame-id (:frame-id rule)) (throw (ex-info "A rule holds in its own frame only" {:frame-id frame-id :rule rule})))
+      (when-not (or (= :all guard) (seq guard)) (throw (ex-info "A rule holds everywhere or with some look" {:rule rule}))))
     (-> known (update :version inc) (assoc :rules rules :parts (holon.columns.frame-rules/parts rules parts))
         (update :waiting into (map (fn [{:keys [guard left right provenance]}] {:left left :right right :where (if (= :all guard) {} {[] (set guard)}) :from provenance})) more))))
 

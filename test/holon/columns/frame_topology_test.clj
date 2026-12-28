@@ -4,8 +4,10 @@
   (:require [clojure.edn :as edn]
             [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.grid-compiler :as compiler]))
+            [holon.columns.grid-compiler :as compiler]
+            [holon.rng :as rng]))
 
 (def ^:private plenty 3000)
 (defn- undo [a b] [[[a b] []] [[b a] []]])
@@ -273,6 +275,14 @@
 
 ;; ------------------------------------- what is told without a proof is the same
 
+(deftest a-place-is-not-found-again-if-nothing-tells-where-its-way-leads-now
+  ;; x was a way of its own. Now nothing is told of it, or that it moves nothing, or that it goes by what is shown there
+  (let [before (of [[[:x :x] [:x]] [[:a :b] []] [[:b :a] []]]) at (gone before [:a :x]) again #(topology/again before % at plenty)]
+    (is (nil? (again (of (undo :a :b)))))
+    (doseq [none [[[:x] []] [[:a :x] [:a]]] :let [now (of (conj (vec (undo :a :b)) none))]] (is (= (gone now [:a]) (again now))))
+    (is (= [2] (again (of (conj (vec (undo :a :b)) [[:x] [:a]])))))
+    (is (nil? (again (where-shown (undo :a :b) [[[:x] [:a] #{1}]]))))))
+
 (deftest without-a-proof-a-step-leads-to-the-same-place
   (doseq [[what [pairs signals]] (assoc kinds "clearing" [clearing [:a :b :c :d :clear]] "one way" [[[[:a :b] []]] [:a :b]]) :let [known (of pairs)] budget [plenty 3 0]]
     (testing [what budget]
@@ -365,6 +375,90 @@
     (is (not (topology/adds-to? (with (x-is :a 1)) (with (x-is :c 1)))))
     (is (topology/adds-to? (with (x-is :a 1)) (of plane)))
     (is (= [true false] [(topology/adds-to? all (with (x-is :a 1))) (topology/adds-to? (with (x-is :a 1)) all)]) "and what holds everywhere holds there")))
+
+;; ------------------------------------------ nothing is told that no rule tells
+
+(deftest no-place-is-made-up-where-no-rule-tells-of-what-is-shown
+  ;; the same rule next to coordinates, next to words, and next to both. Without a rule for this look it is a link
+  (doseq [[what pairs] {"on a grid" (undo :a :b) "among words" [[[:a :a] [:a]]] "both, apart" (concat (undo :g :h) [[[:a :a] [:a]]]) "a grid next to words" (concat (undo :a :b) [[[:s :s] [:s]]])}
+          :let [known (where-shown pairs [[[:x] [:a] #{1}] [[:x] [:a :a] #{2}]])] way [[] [:a] [:a :a]] :let [here (gone known way) frame {:rules known :table {}}]]
+    (testing [what way]
+      (doseq [[look to] {1 (gone known (conj way :a)) 2 (gone known (into way [:a :a])) 3 nil} :let [shown {here #{look}} told {:place to :status (if to :moved :unknown)}]]
+        (is (= to (topology/leads (topology/showing known shown) here :x)) look)
+        (is (= (some? to) (topology/names? known :x look)) look)
+        (is (= [told told] [(topology/went frame here :x shown plenty) (dissoc (topology/step frame here :x shown plenty) :proof)]) look))))
+  (testing "it leads to a place of its own where a rule tells what comes next"
+    (let [known (where-shown [[[:a :a] [:a]]] [[[:x :b] [:c] #{1}]])]
+      (is (= [[:a :x] nil :unknown :unknown] (map #(topology/leads (topology/showing known {[:a] %}) [:a] :x) [#{1} #{3} #{1 3} nil])))
+      (is (= [:c] (topology/along (topology/showing known {[] #{1}}) [] [:x :b]))))))
+
+(deftest who-is-asked-by-steps-and-who-is-asked-with-a-proof-tell-the-same
+  ;; three to five rules by chance, and each place shows a look that goes by its name
+  (let [asked (atom 0)]
+    (is (= [] (for [seed (range 60) :let [r (rng/make-rng seed) pick (fn [some] (nth some (rng/next-int! r (count some)))) by-chance (fn [least more] (vec (repeatedly (+ least (rng/next-int! r more)) #(pick [:a :b :x]))))
+                                          known (where-shown (remove (partial apply =) [[(by-chance 1 3) (by-chance 0 2)]]) (for [_ (range (+ 1 (rng/next-int! r 3))) :let [u (by-chance 1 2) v (by-chance 0 2)] :when (not= u v)] [u v (pick [#{0} #{1} #{0 1}])]))
+                                          look (fn [at] #{(mod (reduce + 0 (map #(if (number? %) % (count (pr-str %))) (flatten [at]))) 3)}) seen (topology/showing known look)]
+                    way (ways [:a :b :x] 3) :let [at (topology/along seen (topology/origin known) way)] :when at signal [:a :b :x]
+                    :let [frame {:rules seen :table {}} to (topology/leads seen at signal) told (if (contains? #{nil :unknown} to) {:place nil :status :unknown} {:place to :status :moved})]
+                    :when (do (swap! asked inc) (not= [told told] [(topology/went frame at signal {} plenty) (dissoc (topology/step frame at signal {} plenty) :proof)]))]
+                [seed at signal to])))
+    (is (< 1000 @asked))))
+
+(deftest a-rule-holds-with-some-look
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"look" (where-shown (undo :a :b) [[[:x] [:a] #{}]]))))
+
+(deftest what-undoes-a-signal-may-follow
+  ;; that a signal can be undone need not be said of itself. If it can there is a way back from each place that it leads to
+  (doseq [[what [pairs grid? undone]] {"two at once" [(concat (undo :a :b) (undo :c :d) (swap :a :c) [[[:a :c] [:z]]]) true [:a :b :c :d :z]]
+                                       "by what undoes both" [(concat (swap :a :c) (swap :a :w) (swap :c :w) (undo :z :w) [[[:a :c] [:z]]]) true [:a :c :w :z]]
+                                       "among words" [[[[:a :a :a] []] [[:b :b] []] [[:b :a] [:z]]] false [:a :b :z]]
+                                       "told of one that is told later" [[[[:p] [:q]] [[:q :r :r] []] [[:r :q :r] []] [[:r :r :q] []] [[:s :s] [:s]]] false [:p :q :r]]
+                                       "on one side only" [(concat (undo :a :b) [[[:c :d] []]]) false [:a :b]]
+                                       "not all" [(concat (undo :a :b) (swap :a :c) (swap :b :c)) true [:a :b]]
+                                       "once is as good as twice" [(concat (undo :a :b) [[[:c :c] [:c]]]) false [:a :b]]}
+          :let [known (of pairs)]]
+    (testing what
+      (is (= grid? (some? (:grid known))))
+      (is (= undone (sort rules/by-name (keys (:undone known)))))
+      (doseq [way (ways undone 3) :let [at (gone known way)]]
+        (is (= at (gone known (topology/way known at))) "each place has a way there")
+        (is (= (topology/origin known) (topology/along known at (topology/way-from known at (topology/origin known)))) "and one back")))))
+
+(deftest a-place-before-the-origin-is-one-from-where-it-can-be-reached
+  ;; nothing leads back. With coordinates it is known where a place lies that leads to the origin, as that is only where the frame was begun, but there is no way there
+  (doseq [[what pairs signals] [["on a plane" (swap :a :c) [:a :c]] ["one can be undone" (concat (undo :a :b) (swap :a :c) (swap :b :c)) [:a :b :c]] ["among words" [[[:a :a] [:a]] [[:c :c] [:c]]] [:a :c]]]
+          :let [known (of pairs) origin (topology/origin known) some-ways (ways signals 2) some (into #{} (map (partial gone known)) some-ways)]]
+    (testing what
+      (doseq [at some to some :let [by (topology/between known at to) off (topology/off known at to)]]
+        (is (or (nil? by) (= to (topology/on known at by) (topology/along known by (topology/way known at)))) [at to])
+        (is (or (nil? off) (= at (topology/on known off to))) [at to]))
+      (is (= (some? (:grid known)) (some? (topology/between known (gone known [:c]) origin))))
+      (when (:grid known) (is (= (count some) (count (distinct (map #(topology/between known (gone known [:c]) %) some)))) "no two of them are one"))
+      (is (nil? (topology/way-from known (gone known [:c]) origin)) "and none leads back"))))
+
+(deftest a-frame-is-closed-only-if-all-that-follows-is-known
+  (doseq [[what pairs places] [["all orders of three" [[[:a :a] []] [[:b :b] []] [[:a :b :a] [:b :a :b]]] 6] ["four" [[[:a :b] [:c]] [[:b :b] []] [[:a :a] []] [[:c :c] []] [[:c :a] [:b]]] 4]] budget (range 0 200 3)
+          :let [{:keys [closed complete?]} (topology/by-rules :here (map (fn [[left right]] {:guard :all :left left :right right :provenance #{left}}) pairs) budget)]]
+    (is (= (when complete? places) closed) [what budget])))
+
+(deftest a-name-of-which-nobody-knows-whether-it-fits-stays-open
+  ;; x y y x leads where y x x y does, as with c and d, whose order does not matter. Whether that is so with a and b as well never comes to an end
+  (let [frame (fn [pairs] {:rules (topology/by-rules (gensym) (map (fn [[left right]] {:guard :all :left left :right right :provenance #{left}}) pairs) 100) :table {}}) braid [[:a :b :a] [:b :a :b]] source (frame [[[:x :y :y :x] [:y :x :x :y]]])
+        told (fn [& more] (let [target (frame (into [[[:c :d] [:d :c]]] more))] (topology/align source target (seeds source target [[] []] [[:x] [:c]]) 100000)))]
+    (is (= :unknown (topology/equivalent? (:rules (frame [braid])) [:a :b :b :a] [:b :a :a :b] 1000)))
+    (is (= [{:x :c :y :d} {:x :c :y :d}] (map :signals [(told [[:e :e] []]) (told braid)])))
+    (is (= [true false] (map :complete? [(told [[:e :e] []]) (told braid)])))
+    (testing "but one of which counting tells that it does not fit is out"
+      (is (:complete? (topology/align (frame [[[:x :x] [:y]]]) (frame [[[:c :c] [:d]] braid]) {[] []} 100000))))))
+
+(deftest what-may-be-one-place-is-no-reason-against-it
+  ;; p t leads where r s does. That follows, but in the other frame it was not looked at yet, and there the ways go by the other name
+  (let [frame (fn [id budget to door] (let [known (topology/by-rules id (map (fn [[left right]] {:guard :all :left left :right right :provenance #{left}}) [[[:p :q] [:r]] [[:q :s] [:t]]]) budget)] {:rules known :table {(topology/origin known) (if door {[5 :door] {[:to id to] 1}} {}) to {}}}))
+        here (frame 1 plenty [:p :t] true) names {:p :p :q :q :r :r :s :s :t :t} by-name (fn [there seeds] (filter #(= names (:signals %)) (topology/alignments here there seeds 100000)))]
+    (doseq [[what budget to kept] [["all is known" plenty [:p :t] 1] ["not all is known" 0 [:r :s] 1] ["it leads elsewhere" plenty [:q :q] 0]] :let [there (frame 2 budget to true)]]
+      (is (= kept (count (by-name there {[] []}))) what))
+    (let [there (frame 2 0 [:r :s] false)]
+      (is (= [{[] [] [:p :t] [:r :s]} {[] []}] (mapcat #(map :seeds (by-name there %)) [{[] [] [:p :t] [:r :s]} {[] [] [:p :t] [:q :q]}])) "once it is asked it shows"))))
 
 ;; -------------------------------------- places once the rules are other ones
 
