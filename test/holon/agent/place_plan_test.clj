@@ -490,6 +490,45 @@
         (is (seq (doall way)))
         (is (every? some? @asked) @asked)))))
 
+(def ^:private by-two
+  "Two worlds in which two call each place by names of their own: from where a signal leads, and to where. In the last case the
+  second does not know where that is."
+  [["rooms" :down {:eye :hall :ear :low} {:eye :kitchen :ear :high} {:eye :cellar :ear :deep} {:eye :cellar}]
+   ["numbers" :double {:mod-3 1 :mod-4 3} {:mod-3 2 :mod-4 2} {:mod-3 0 :mod-4 1} {:mod-3 0}]])
+
+(deftest what-only-one-knows-tells-nothing-of-the-other
+  ;; Two ways to see the world, as likely as each other, lead to places that look otherwise. That tells which it is, if
+  ;; both know where that is by either. If one of them does not by one way, nobody can tell what it would sense there
+  (doseq [[name signal from to other half-known] by-two]
+    (testing name
+      (let [told (fn [there] (let [version (fn [to look] {:shows {from {:look 0} to {:look look}} :outcomes (wanted-at to [from to]) :leads {from {signal to} to {signal to}}})
+                                   world {:a (version to 1) :b (version there 2)}]
+                               (get-in (rollout world (table/belief world [[0.5 from :a] [0.5 from :b]]) [signal] (merge wanted {:info-gain-weight 1.0})) [:candidate-scores signal :terms :info-gain])))]
+        (is (close? (Math/log 2.0) (told other)))
+        (is (close? 0.0 (told half-known)) (told half-known))))))
+
+(deftest a-way-is-asked-for-by-each-name-of-a-place
+  ;; Each tells by its own names how signals lead on and what that asks for. A step asks for all of it
+  (doseq [[name signal from to] by-two :let [[[one at] [two at-too]] (seq from) elsewhere [two :elsewhere]]]
+    (testing name
+      (let [world {nil {:shows {from {[one :look] 0 [two :look] 5} to {[one :look] 1 [two :look] 6}} :outcomes (wanted-at to [from to]) :leads {from {signal to} to {signal to}}}}
+            shows (fn [who & looks] {:shows {[who :look] (set looks)}}) asked (atom #{})
+            way (fn [links] (reset! asked #{})
+                  (let [{:keys [way ended]} (:focus (rollout world (table/belief world [[1.0 from]]) [signal] (assoc wanted :links (fn [_ named] (swap! asked conj named) (for [[on to guard] links :when (= on named)] {:signal signal :to to :guard guard})))))]
+                    [ended (mapv (juxt :place :guard :to) way)]))
+            on (fn [who] [who (from who)]) to-there (fn [who] [who (to who)])]
+        (is (= [:goal [[from (merge-with merge (shows one 0) (shows two 5 7)) to]]]
+               (way [[(on one) (to-there one) (shows one 0)] [(on two) (to-there two) (shows two 9)] [(on two) (to-there two) (shows two 5 7)]])))
+        (is (contains? @asked (on one)))
+        (is (every? (comp some? second) @asked) @asked)
+        (is (= [:goal [[from {:at #{from} :there {elsewhere {:look #{1}}}} to]]]
+               (way [[(on one) (to-there one) {:at #{(on one)}}] [(on two) (to-there two) {:at #{(on two)} :there {elsewhere {:look #{1}}}}]]))
+            "both hold at this place, which is what they ask for together")
+        (is (= [:goal [[from nil to]]] (way [[(on one) (to-there one) {:at #{[one :elsewhere]}}] [(on two) (to-there two) {:there {(on two) (:shows (shows two 9))}}]]))
+            "what is there goes by each name as well")
+        (doseq [[asked against?] [[(on two) true] [elsewhere false]]]
+          (is (= against? (boolean (@#'plan/asks-otherwise? [{:place to :guard {:there {asked {:look #{1}}}} :to to :shows {:look 1}}] from {:look 1} {:look 2}))) "and so it is if something else showed there"))))))
+
 (deftest what-differs-only-by-rounding-is-as-good
   ;; Which one is a little less then hangs on the order in which it was summed up. So it is the first, as if they were the same
   (doseq [[name [one other worse]] [["rooms" [:up :down :wait]] ["numbers" [:double :halve :negate]]] off [0.0 1.0e-12 -1.0e-12]

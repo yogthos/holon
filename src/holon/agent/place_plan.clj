@@ -166,6 +166,14 @@
 (def ^:private over "The number of what comes after the end." 2)
 (def ^:private hidden "The number of what is not told however much it looks at." 3)
 
+(defn each-look
+  "The ways in which what is shown may turn out, [[p features] ..], by `features` {sense {look p}}. Each of them is sure."
+  [features]
+  (reduce (fn [all [channel looks]]
+            (for [[p shown] all [look q] looks :when (pos? (double q))]
+              [(* (double p) (double q)) (assoc shown channel {look 1.0})]))
+          [[1.0 {}]] features))
+
 (defn- as-sensed
   "A hypothesis as situations, one for each way in which what is shown there may
   turn out, [[p situation] ..], with all that the next step is asked with."
@@ -173,11 +181,11 @@
   (if-not place
     [[1.0 unknown]]
     (let [here (dissoc (select-keys hypothesis frames/belief-keys) :weight)]
-      (for [[p shown] (reduce (fn [all [channel looks]]
-                                (for [[p shown] all [look q] looks :when (pos? (double q))]
-                                  [(* (double p) (double q)) (assoc shown channel {look 1.0})]))
-                              [[1.0 {}]] features)]
+      (for [[p shown] (each-look features)]
         [p (assoc here :features shown)]))))
+
+(defn- names-of "What a place goes by: its name, or if several call it by names of their own, {who name}, each [who name]." [place]
+  (if (map? place) (mapv vec place) [place]))
 
 (defn- numbered
   "The number of what goes by `as`, a `situation` with what is `sensed` there. What it is by itself, if not
@@ -394,8 +402,10 @@
     (for [likely told :let [each (/ (max 0.0 (- 1.0 (sum (vals likely)))) (double (inc (count (remove #(contains? likely %) values)))))]]
       (conj (mapv #(double (get likely % each)) values) each))))
 
-(defn- open? "Whether some of what may come is where nothing is known of. What shows there nobody can tell." [{:keys [situations]} [_ to]]
-  (nil? (:place (nth @situations to))))
+(defn- known-to
+  "Who knows where some of what may come is, by the names of that place, nil if nobody does. What shows there who does not know it can not tell."
+  [{:keys [situations]} [_ to]]
+  (when-let [place (:place (nth @situations to))] (if (map? place) (set (keys place)) :all)))
 
 (defn- finer
   "`groups` of ends, told apart by an outcome as `split` does with one of them, but no more than `apart` in all. If that is not
@@ -420,8 +430,8 @@
         ;; what was left out goes its own way, though nothing tells it from the unknown, and nothing is left to be told after the end
         kept-apart (fn [[[_ to] :as group]] (if (goes-on? plan to) [group] (vals (group-by second group))))
         shown (vals (group-by (fn [[_ to]] (nth @sensed to)) ends))
-        ;; That nothing is known of where it led is nothing that the agent notices
-        at-first (vals (group-by (partial open? plan) ends))]
+        ;; That nothing is known of where it led is nothing that the agent notices, nor that only some know it
+        at-first (vals (group-by (partial known-to plan) ends))]
     (loop [[likely & more] (concat (for [m (range (count modalities))] (partial map (fn [[_ _ _ came]] (nth (:rows came) m))))
                                    (for [what (distinct (mapcat (fn [[_ _ _ came]] (keys (:besides came))) ends))] (partial as-told-besides what)))
            groups shown before (unsure shown) told [(max 0.0 (- (double (unsure at-first)) (double (unsure shown))))]]
@@ -789,22 +799,30 @@
                  (sum (map (fn [preferred p] (if (= most preferred) p 0.0)) wanted row)))]
     (and (seq likely) (every? #(< 0.5 (double %)) likely))))
 
-(defn- told-by "What a situation tells to who asks whether a guard holds (`place/holds?`)." [{:keys [place overlay] :as situation}]
-  (let [shown (shown situation)] {:at place :shows shown :agent shown :there (assoc (:places overlay) place shown)}))
+(defn- told-by "What a situation tells to who asks by a `name` of the place whether a guard holds (`place/holds?`)." [{:keys [place overlay] :as situation} name]
+  (let [shown (shown situation)] {:at name :shows shown :agent shown :there (into (or (:places overlay) {}) (map #(vector % shown)) (names-of place))}))
 
 (defn- both "What two guards ask for together." [a b] (if (set? a) (set/intersection a b) (merge-with both a b)))
 
 (defn- asks
-  "What a step asks for: the guard of the link that it goes by, and those of the rules that tell what it changes. nil if there is none."
+  "What a step asks for: the guard of the link that it goes by, and those of the rules that tell what it changes. nil if there is none.
+  If the place goes by several names there is a link by each. Which places they ask for is told by those names, and this is the one that all mean."
   [links {:keys [place] :as here} signal {to :place} rules]
-  (let [now (told-by here) by? (fn [link] (and (= [signal to] [(:signal link) (:to link)]) (not (false? (place/holds? (:guard link) now)))))]
-    (not-empty (reduce both (:guard (when (and to (not= place to)) (first (filter by? (links place))))) (map second rules)))))
+  (let [several? (map? place) names (names-of place)
+        by (fn [name]
+             (let [to (if several? (some->> (get to (first name)) (vector (first name))) to) now (told-by here name)
+                   by? (fn [link] (and (= [signal to] [(:signal link) (:to link)]) (not (false? (place/holds? (:guard link) now)))))]
+               (when (and to (not= name to)) (first (filter by? (links name))))))
+        asked (reduce both nil (concat (keep (comp :guard by) names) (map second rules)))]
+    (not-empty (cond-> asked (and (next names) (:at asked)) (assoc :at #{place})))))
 
 (defn- held-back
-  "What a signal may want for to lead on: the guard of the likeliest link that it has there, unless one is known to hold."
+  "What a signal may want for to lead on: the guard of the likeliest link that it has there, unless one is known to hold, by each name of the place."
   [links {:keys [place] :as here} signal]
-  (let [now (told-by here) guards (for [link (links place) :when (and (= signal (:signal link)) (not= place (:to link)))] (:guard link))]
-    (when (not-any? #(true? (place/holds? % now)) guards) (first guards))))
+  (reduce both nil (for [name (names-of place)
+                         :let [now (told-by here name) guards (for [link (links name) :when (and (= signal (:signal link)) (not= name (:to link)))] (:guard link))]
+                         :when (not-any? #(true? (place/holds? % now)) guards)]
+                     (first guards))))
 
 (defn- why-over
   "Why a way goes no further than its last step, nil if it does. So many steps are `left`, nil if there is no end
@@ -869,7 +887,7 @@
                        (some (fn [[sense looks]]
                                (and (contains? shown sense) (= (get told sense) (get by-now sense)) (not= (get told sense) (shown sense)) (not (contains? looks (shown sense)))))
                              asked))]
-        (or (against? (:agent guard) had) (against? (get-in guard [:there at]) here) (and (= at place) (against? (:shows guard) here))
+        (or (against? (:agent guard) had) (some #(against? (get-in guard [:there %]) here) (names-of at)) (and (= at place) (against? (:shows guard) here))
             (recur (rest way) (if (= at to) shows here) shows))))))
 
 (defn follow
@@ -1141,7 +1159,9 @@
               answer, `:transition-novelty` [nats ..] tells the same of where the signal leads,
               and `:untold` how likely something may come of it that is not among the hypotheses.
               By which rules one came, `:applied-rules`, is only used to tell the `:focus`.
-    :links    what tells how signals lead on from a place, by the state and its name, for the
+              If several call a place by names of their own the `:place` is {who name}, of those who
+              know it, and a name is [who name] wherever else it is told of
+    :links    what tells how signals lead on from a place, by the state and each name, for the
               `:focus` as well, `frames/guarded-links` if not given.
     :by       :sweep, as if the agent always knew its situation, or :search, on beliefs
               only. That is for comparing the two ways to work it out."
