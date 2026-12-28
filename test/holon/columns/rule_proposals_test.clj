@@ -212,6 +212,13 @@
     (is (= 0 (left-out 40000)))
     (is (pos? (left-out 1000)))))
 
+(deftest what-can-be-said-shorter-is-not-gone-on-with
+  ;; five places in each of two directions, and four guesses that make as much of each way. That no order matters shows with four signals, and by then all but a few of the words are longer than they need to be
+  (let [signals [:a :b :c :d] world {:from [0 0] :signals signals :leads (fn [at signal] (mapv #(mod (+ %1 %2) 5) at ({:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]} signal)))}
+        [[_ table]] (all-steps world) [found left] (@#'proposals/ways-alike (repeat 4 [0.25 table]) signals 4 25) known (rules/ruleset nil (mapcat :rules found) plenty)]
+    (is (= 0 left))
+    (is (every? #(true? (rules/equivalent? known % [] plenty)) [[:a :a :a :a :a] [:c :c :c :c :c]]))))
+
 (deftest what-says-more-takes-the-place-of-what-is-held
   (let [world (get-in ordered/worlds ["heading and ahead" :places]) walk (paid (walks/wandered world 1 200)) of (fn [& pairs] (topology/by-rules nil (map (fn [[u v]] (rules/same u v :all)) pairs) plenty))
         best (fn [& held] (first (proposals/proposed walk 3 held))) price (fn [& all] (proposals/price (map topology/says all) 3)) {:keys [rules gain]} (best) part (of [[:on :back] []] [[:back :on] []]) other (of [[:turn :on] [:on :turn]]) near? (fn [a b] (< (abs (- a b)) 1.0e-6))]

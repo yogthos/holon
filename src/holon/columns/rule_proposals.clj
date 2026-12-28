@@ -339,12 +339,14 @@
   gone on with, as there were too many. Those that follow from shorter ones that hold are left out."
   [tables signals n seen & [looks]]
   (loop [size 1 known (rules/ruleset nil) shown known found []]
-    (let [longer (map :left (vals (:rewrites known))) words (vec (for [[share table] tables from (keys table)] [share (words-from table from size longer)]))
+    (let [longer (fn [known] (map :left (vals (:rewrites known)))) words (vec (for [[share table] tables from (keys table)] [share (words-from table from size (longer known))]))
           [known shown found] (reduce (fn [[known shown found :as so-far] {:keys [u v where] :as one}]
                                         (if (if where (follows-there? shown tables one) (alike? known u v)) so-far
                                             (let [{:keys [rules] :as one} (to-ask tables one) holds? (as-told? one)] [(if (and holds? (nil? where)) (with-all known rules signals) known) (if (and holds? (or where (not (follows-there? shown tables one)))) (with-all shown rules signals) shown) (conj found one)])))
                                       [known shown found] (of-one-size tables words size n seen looks))
-          all (reduce + (map (comp count second) words)) open (reduce + (map (fn [[_ words]] (count (filter #(= size (count (first %))) words))) words))]
+          all (reduce + (map (comp count second) words)) longer (longer known) ; by what was found just now as well
+          short? (memoize (fn [word] (or (empty? word) (and (not-any? (partial ends-in? word) longer) (recur (pop word))))))
+          open (reduce + (map (fn [[_ words]] (count (filter (fn [[word]] (and (= size (count word)) (short? word))) words))) words))]
       (cond (= size together) [found 0]
             (< (long so-many-words) (+ (long all) (* (long n) (long open)))) [found open]
             :else (recur (inc size) known shown found)))))
