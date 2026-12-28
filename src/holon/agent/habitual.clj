@@ -393,7 +393,8 @@
   Updates touch only traced weight entries in O(|traces|) with inline
   zero-pruning and share untouched rows; full sparse-map validation/coercion
   happens at validate/snapshot/restore boundaries, trace-cap/prune stay
-  bounded and snapshot/restore stays EDN-safe."
+  bounded and snapshot/restore stays EDN-safe. A step counts as one if it taught
+  something: with nothing active, now or before, it did not."
   ([habitual phi action reward next-phi done?]
    (learn habitual phi action reward next-phi done? nil))
   ([habitual phi action reward next-phi done? opts]
@@ -407,7 +408,6 @@
                              {:error :invalid-habitual :reward reward})))
          gamma (double (:gamma habitual))
          eta (* (double (:eta habitual)) (double (get opts :eta-scale 1.0)))
-         t (inc (long (:step habitual)))
          weights (sparse-map (:weights habitual) "weight")
          traces-in (sparse-map (:traces habitual) "trace")
          decay (* gamma (double (:lambda habitual 0.9)))
@@ -435,7 +435,7 @@
          (assoc :weights weights'
                 :traces traces'
                 :trace-shares (shares-in shares traces')
-                :step t
+                :step (cond-> (long (:step habitual)) (seq with-active) inc)
                 :last-td td
                 :last-q-delta td
                 :last-v-delta td)
@@ -548,14 +548,14 @@
   and divided by max(1, count distinct active features in `phi`) per active
   feature, matching `learn` feature-count normalization; untouched rows are
   shared and EDN-safe habitual state is returned. What an action is worth is
-  not touched."
+  not touched. Where nothing is active there is nothing to learn."
   [habitual phi selection opts]
   (let [opt (distill-options opts)
         target (when (pos? (:rate opt))
                  (normalize-target (or (:action-probs selection)
                                        (:probs selection))
                                    (long (:actions habitual))))]
-    (if (and (pos? (:rate opt)) (distill-gate opt selection target))
+    (if (and (seq phi) (pos? (:rate opt)) (distill-gate opt selection target))
       (distill-update habitual {:phi phi :selection selection
                                 :opt opt :target target})
       habitual)))
