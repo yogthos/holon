@@ -190,17 +190,29 @@
   (doseq [[domain world] worlds]
     (testing domain
       (let [runtime (made world) before (rt/begin runtime (peek (run runtime 7))) handed (atom nil) rollout plan/rollout
-            _ (with-redefs [plan/rollout (fn [known belief signals {:keys [step] :as options}] (reset! handed [belief #(step known [%1] %2 {})]) (rollout known belief signals options))] (rt/step runtime before))
-            [belief foretell] @handed rounded @#'elsewhere/rounded beside (juxt :transition-novelty :untold)
+            _ (with-redefs [plan/rollout (fn [known belief signals {:keys [step] :as options}] (reset! handed [belief #(step known [%1] %2 {:tries 3})]) (rollout known belief signals options))] (rt/step runtime before))
+            [belief foretell] @handed rounded @#'elsewhere/rounded beside (fn [{:keys [transition-novelty untold]}] (conj transition-novelty untold))
             numbers (fn [{:keys [hypotheses]}] (map (juxt :weight :outcome-dist :parameter-novelty) hypotheses))]
         (doseq [signal signals]
           (doseq [[column known] (maps before) [own theirs] (map vector (filter :place (frames/place-belief known)) (filter (comp #{column} first :place) belief))
-                  :let [own (frames/generative-step known [own] signal {}) theirs (foretell theirs signal)]]
+                  :let [own (frames/generative-step known [own] signal {:tries 3}) theirs (foretell theirs signal)]]
             (is (= (rounded ((juxt numbers beside) own)) (rounded ((juxt numbers beside) theirs))))
             (is (= (frequencies (in-belief (:hypotheses own))) (of-column column (in-belief (:hypotheses theirs))))))
-          (let [nowhere {:place nil :weight 1.0 :features {} :overlay {}} each (map #(frames/generative-step % [nowhere] signal {}) (vals (maps before))) all (foretell nowhere signal)]
+          (let [nowhere {:place nil :weight 1.0 :features {} :overlay {}} each (map #(frames/generative-step % [nowhere] signal {:tries 3}) (vals (maps before))) all (foretell nowhere signal)]
             (is (= (rounded (for [[weight & more] (mapcat numbers each)] (cons (* 0.5 (double weight)) more))) (rounded (numbers all))) "by all if nobody does")
+            (is (= [4 4] (map (comp count beside) each)) "what each of three tries teaches, and what is not told")
             (is (= (rounded (apply mapv (fn [one other] (* 0.5 (+ one other))) (map beside each))) (rounded (beside all))))))))))
+
+(deftest what-the-next-tries-teach-is-the-mean-of-each
+  (doseq [[domain teaches means] [["rooms" {:seeing [0.75 0.5 0.0] :hearing [0.25 0.0 0.0]} [0.5 0.25 0.0]]
+                                  ["algebra" {:seeing [1.0] :hearing [0.0] :feeling [0.5]} [0.5]]]]
+    (testing domain
+      (let [asked (fn [teaches]
+                    (with-redefs [frames/generative-step (fn [column _ _ _] {:hypotheses [{:place nil :weight 1.0 :features {} :overlay {}}] :transition-novelty (teaches column) :untold 0.0 :complete? true})]
+                      (@#'rt/foretold (zipmap (keys teaches) (keys teaches)) [{:place nil :weight 1.0 :features {} :overlay {}}] (first signals) {:tries (count means)})))]
+        (is (= means (:transition-novelty (asked teaches))))
+        (doseq [shorter [[] nil (conj means 0.0)]]
+          (is (= [:tries] (try (asked (assoc teaches :hearing shorter)) nil (catch Exception e (keys (ex-data e))))) "each has to tell it of as many"))))))
 
 (defn- without-handles [state] (update state :columns update-vals :map))
 

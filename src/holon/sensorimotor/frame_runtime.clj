@@ -116,11 +116,16 @@
     (:agent overlay) (update-in [:overlay :agent] (partial looks-called f))
     applied-rules (assoc :applied-rules (into #{} (map (fn [rule-id] (update rule-id 1 (partial guard-called f)))) applied-rules))))
 
-(defn- as-one "What several columns answered, each counting the same." [answers]
-  (let [share (/ 1.0 (count answers)) mean (fn [k] (* share (double (reduce + 0.0 (map #(double (get % k 0.0)) answers)))))]
+(defn- as-one
+  "What several columns answered, each counting the same. What the next tries teach is told by each
+  for as many of them, and the mean is taken of each try by itself."
+  [answers]
+  (let [share (/ 1.0 (count answers)) mean (fn [xs] (* share (double (reduce + 0.0 xs)))) lessons (map :transition-novelty answers)]
+    (when-not (and (every? some? lessons) (apply = (map count lessons)))
+      (sensory/fail! "Each column has to tell of as many tries what they teach" {:tries (mapv #(some-> % count) lessons)}))
     (if-not (next answers) (first answers)
             {:hypotheses (vec (for [{:keys [hypotheses]} answers h hypotheses] (update h :weight * share)))
-             :untold (mean :untold) :transition-novelty (mean :transition-novelty) :complete? (every? :complete? answers)})))
+             :untold (mean (map :untold answers)) :transition-novelty (apply mapv (fn [& tries] (mean tries)) lessons) :complete? (every? :complete? answers)})))
 
 (defn- foretold
   "What comes of a signal in one situation, as the column tells it whose it is. Where nothing is
