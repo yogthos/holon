@@ -240,6 +240,32 @@
   ^double [{:keys [gamma]} [step later]]
   (+ (double step) (* (double gamma) (double later))))
 
+(defn- weighed
+  "The sum of `f` over the places of `belief`, each by its probability."
+  ^double [f belief]
+  (double (reduce-kv (fn [a k p] (+ (double a) (* (double p) (double (f k))))) 0.0 belief)))
+
+(defn- with-group
+  "`sums`, a [step later] for each number of lessons counted before, with what it
+  comes to if `look` is sensed after an action, at one of the places of `group`.
+  `told` is how much of the `total` tells where the agent is. What arriving there
+  teaches is learned then, or left to be learned later."
+  [{:keys [cost teaches info-weight] :as plan} {:keys [total told steps]} sums [look group]]
+  (let [p (/ (mass group) (double total))
+        arriving (/ (weighed cost group) (double total))
+        tells (if (= ::untried look) 0.0 (* (double info-weight) p (Math/log (/ (mass group) (double told)))))
+        lesson (fn [k] (/ (weighed #(get-in teaches [(if (= ::untried look) look %) k]) group) (double total)))
+        later (still-to-come plan group look steps)
+        with (fn [[step ahead] taught onward]
+               [(+ (double step) (- arriving (double taught)) tells) (+ (double ahead) (* p (double onward)))])]
+    (into []
+          (map-indexed (fn [k sum]
+                         (let [idle (with sum 0.0 (nth later k)) fewer (nth later (inc (long k)) nil)]
+                           (if fewer
+                             (min-key (partial summed plan) idle (with sum (lesson k) fewer))
+                             idle))))
+          sums)))
+
 (defn- acting
   "Expected free energy of `action`, but for its own price, and of all that
   follows, not discounted yet, as [step later], for an agent that is at one of
@@ -250,28 +276,12 @@
   something by itself: what is sensed can only go on the map once the place is
   known. An agent that does not learn would only go to look at what makes no
   difference."
-  [{:keys [places firm cost teaches info-weight] :as plan} belief now action ^long steps]
+  [{:keys [places value firm] :as plan} belief now action ^long steps]
   (let [total (mass belief)
         by (fn [plan doubted?]
              (let [groups (split plan belief now action doubted?) told (- total (mass (::untried groups)))]
-               (reduce (fn [sums [look group]]
-                         (let [p (/ (mass group) total)
-                               over (fn [f] (/ (double (reduce-kv (fn [a to q] (+ (double a) (* (double q) (double (f to))))) 0.0 group)) total))
-                               arriving (over cost)
-                               tells (if (= ::untried look) 0.0 (* (double info-weight) p (Math/log (/ (mass group) told))))
-                               later (still-to-come plan group look (dec steps))
-                               with (fn [[step ahead] lesson onward]
-                                      [(+ (double step) (- arriving (double lesson)) tells) (+ (double ahead) (* p (double onward)))])]
-                           (into []
-                                 (map-indexed
-                                  (fn [k sum]
-                                    (let [left (with sum 0.0 (nth later k))]
-                                      (if-let [fewer (nth later (inc (long k)) nil)]
-                                        (min-key (partial summed plan) left
-                                                 (with sum (over #(get-in teaches [(if (= ::untried look) look %) k])) fewer))
-                                        left))))
-                                 sums)))
-                       (vec (repeat (count (:value plan)) [0.0 0.0])) groups)))
+               (reduce (partial with-group plan {:total total :told told :steps (dec steps)})
+                       (vec (repeat (count value) [0.0 0.0])) groups)))
         walls (by plan false)]
     ;; one wall in doubt may be tried in a plan, and does not have to be, as in
     ;; `sweep`
@@ -285,11 +295,25 @@
   says of it. As in `sweep`, by how many lessons were counted before."
   [{:keys [value price actions] :as plan} belief now ^long steps]
   (if (or (< steps 1) (= 1 (count belief)))
-    (mapv (fn [value]
-            (/ (double (reduce-kv (fn [a k p] (+ (double a) (* (double p) (double (value k))))) 0.0 belief)) (mass belief)))
-          value)
+    (mapv #(/ (weighed % belief) (mass belief)) value)
     (apply mapv min (map (fn [action] (mapv #(+ (double (price action)) (summed plan %)) (acting plan belief now action steps)))
                          actions))))
+
+(defn- lessons-at
+  "What arriving at every place teaches at the first try, at the second, and so on,
+  with `rows` of outcomes there and `unknown` where nothing is known. Going where
+  the map ends teaches what is there, too: as much as one does not know what a place
+  will look like. That is novelty of the map, as there is novelty of outcomes. A
+  step that was taken once is known, a place off the map is always another one."
+  [places rows unknown look-at curious]
+  (let [lessons (memoize (fn [rows] (mapv #(* (double curious) (double %))
+                                          (apply mapv + (map efe-math/dirichlet-lessons (vals rows))))))
+        looks (conj (vals (frequencies (map look-at (keys places)))) 1)
+        n (double (reduce + looks))
+        unseen (* (double curious) (fe/entropy (map #(/ (double %) n) looks)))]
+    (assoc (update-vals places (comp lessons rows))
+           :unmapped (mapv #(+ unseen (double %)) (lessons unknown))
+           ::untried (update (lessons unknown) 0 + unseen))))
 
 (defn outlook
   "For every action of `chart` (see `frame-tracker/chart`) what it leads to,
@@ -311,28 +335,16 @@
             plain (dissoc opts :costs :intrinsic-bonus)
             price (into {} (map (juxt identity #(efe-math/action-price opts (action-index %))))
                         (into #{} (mapcat (comp keys :next)) (vals places)))
+            look-at (memoize (fn [k] (let [sensed (:sensed (places k))] (or (look-of state sensed) sensed))))
+            counts-of (memoize (fn [sensed] (get-in state [:looks (look-of state sensed) :counts])))
             rows-of (concentrations state model)
             predict (predictor rows-of model prefs)
             curious (double (or (:parameter-novelty-weight opts) efe-math/default-parameter-novelty-weight))
-            counts-of (memoize (fn [sensed] (get-in state [:looks (look-of state sensed) :counts])))
             arriving (memoize (fn [counts] (total (predict counts (merge plain efe-math/no-parameter-learning)))))
-            lessons (memoize (fn [counts] (mapv #(* curious (double %))
-                                                (apply mapv + (map efe-math/dirichlet-lessons (vals (rows-of counts)))))))
-            look-at (memoize (fn [k] (let [sensed (:sensed (places k))] (or (look-of state sensed) sensed))))
-            ;; Going where the map ends teaches what is there: as much as one
-            ;; does not know what a place will look like. That is novelty of
-            ;; the map, as there is novelty of outcomes.
-            unseen (let [looks (conj (vals (frequencies (map look-at (keys places)))) 1)
-                         n (double (reduce + looks))]
-                     (* curious (fe/entropy (map #(/ (double %) n) looks))))
             cost (assoc (update-vals places #(arriving (counts-of (:sensed %))))
                         :unmapped (arriving nil))
-            ;; a step that was taken once is known, a place off the map is always
-            ;; another one
             teaches (when-not (zero? curious)
-                      (assoc (update-vals places #(lessons (counts-of (:sensed %))))
-                             :unmapped (mapv #(+ unseen (double %)) (lessons nil))
-                             ::untried (update (lessons nil) 0 + unseen)))
+                      (lessons-at places (comp rows-of counts-of :sensed) (rows-of nil) look-at curious))
             gamma (double (or (:gamma opts) efe-math/default-gamma))
             ;; once nothing is left to learn, off the map is as anywhere, and
             ;; one has to act there too
