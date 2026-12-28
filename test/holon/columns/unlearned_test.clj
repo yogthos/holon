@@ -119,3 +119,12 @@
             (is (= (read begun) (read (lived begun more only))) "of the rest of it")
             (is (= (read state) (read (lived state [[:a :nowhere false] [nil :elsewhere false]] only))) "of what was never seen")))
         (let [followed (lived state learned only)] (is (= (:here (frames/ways begun)) (:here (frames/ways followed))) "it is known where the agent is"))))))
+
+(deftest how-much-is-in-doubt-does-not-wait-for-the-end-of-a-visit
+  ;; what a place did in this visit goes on from what it did before. It is as much in doubt as once the visit is over
+  (doseq [[name world] worlds]
+    (testing name
+      (let [now (lived (known name) (visit world 4 14)) after (lived now [[nil (:from world) false]]) doubts (fn [state] (get-in (@#'frames/doubted state) [:memory :doubts]))]
+        (is (= 4 (count (doubts now)) (count (doubts after))))
+        (is (every? #(< (abs %) 1.0e-9) (map - (doubts now) (doubts after))))
+        (is (not= [0.25 0.25 0.25 0.25] (doubts now)))))))

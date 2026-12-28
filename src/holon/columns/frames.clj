@@ -578,8 +578,9 @@
 (defn- to-learn
   "What it would teach once more what comes of a row of a place by a guess, that being foretold in
   `groups`, and what to do so again and again, for as many `tries` as are asked for (`place/to-learn`)."
-  [{:keys [known memory tries]} guess place row groups]
-  (let [tried (reduce + 0 (mapcat vals [(get-in guess [:rows place row]) (get (known place) row)]))] (mapv #(place/to-learn memory row tried groups %) (range tries))))
+  [{:keys [known memory tries] :as state} {:keys [rows usual]} [id :as place] row groups]
+  (let [ways (place/tried (assoc state :usual usual :rules (rules-of state id)) memory (known place) (get rows place) row)]
+    (mapv (fn [before] (reduce + 0.0 (map (fn [[p times]] (* (double p) (place/to-learn memory row times groups before))) ways))) (range tries))))
 
 (defn- lies "How the piece where the agent is lies in its frame, by a guess." [{:keys [pieces]}] (peek (peek pieces)))
 (defn- was-at "Where the agent was at a moment, as the pieces of the guess lie now, nil if nobody saw it." [state {:keys [pieces way]} moment]
@@ -1145,11 +1146,11 @@
   that, and so is what the visit looks like by what followed (`cheaper`)."
   [{:keys [best memory most] :as state}]
   (if-not best state ; nothing was sensed yet
-    (let [;; the rows of all places, [rules to rows], each for itself. What stands at several of them has what came at all as one, and if one does something else that is not by chance.
+    (let [;; the rows of all places, [rules to rows], as they were filed and as they went on in this visit. What stands at several of them has what came at all as one, and if one does something else that is not by chance.
           ;; Nor is it if something else stands at a place when the agent comes again. How often that is so is learned for itself (`learned`), so what is shown then tells nothing here
-          all (concat (for [{:keys [table size rules]} (vals (:frames memory)) :when (:met size) rows (vals table)] [rules (fn [_ [_ id]] (into-filed memory id)) (resolved memory rows)])
-                      (for [[[id :as place] rows] (:rows best)] [(rules-of state id) (led-to state (:said best) place) rows]))
-          runs (for [[rules to rows] all :let [state (assoc state :rules rules)] [row outs] rows :when (not (or (place/several? row) (= ::place/first (second row))))] [row outs #(place/usually state to row %)])
+          filed (into {} (for [[id {:keys [table size]}] (:frames memory) :when (:met size) [at rows] table] [[id at] (resolved memory rows)]))
+          all (for [[[id :as place] rows] (reduce-kv (fn [all place rows] (update all place #(place/plus (or % {}) rows 1))) filed (:rows best))] [(rules-of state id) (led-to state (:said best) place) rows])
+          runs (for [[rules to rows] all :let [state (assoc state :rules rules)] [row came] (place/by-had rows) :when (not (or (place/several? row) (= ::place/first (second row))))] [state row came #(place/usually state to row %)])
           memory (cond-> (place/doubting memory runs) (not (place/alone? state)) (as-> memory (place/guarding state memory all)))
           state (-> state (assoc :memory memory) (update-in [:before :memory] merge (select-keys memory [:doubts :by-chance :guarded :news])))
           [others costs] (read-again state) guesses (weighed state (:guesses state)) more (weighed state others)

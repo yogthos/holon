@@ -127,6 +127,28 @@
       (is (close? 1.0 (reduce + (map first ways))) (pr-str had))
       (is (every? (fn [[_ _ outs]] (every? (fn [[out n]] (<= n (get outs out 0))) (known had))) ways) "each counts at least what came of that"))))
 
+(deftest what-was-tried-counts-whatever-else-the-agent-had
+  ;; the row tells what the agent had as well. If that makes no difference it was tried as often by who has something else
+  (let [state (assoc two :usual {} :looks {:looks {0 nil 1 nil}} :rules {:names #{}}) tried (fn [known had & [outs]] (place/tried state level (into {} (map (fn [[had outs]] [[:x :a had] outs])) known) (or outs {}) [:x :a had])) often (fn [ways] (reduce + (map (fn [[p n]] (* p n)) ways)))
+        same (by [:hand :mode] {[0 0] {:p 6} [1 0] {:p 6}}) apart (by [:hand :mode] {[0 0] {:p 6} [1 0] {:q 6}})]
+    (doseq [had [{:hand 0 :mode 0} {:hand 0 :mode 1}] known [same apart nil]] (is (close? 1.0 (reduce + (map first (tried known had))))))
+    (is (< 11.0 (often (tried same {:hand 0 :mode 0})) 12.0))
+    (is (< 11.0 (often (tried same {:hand 0 :mode 2})) 12.0) "nobody had that, and it is hardly new")
+    (is (< 5.9 (often (tried apart {:hand 0 :mode 0})) 7.0) "if it does make a difference only those count that had the same")
+    (is (= [[1.0 0.0]] (tried nil {:hand 0 :mode 0})))
+    (is (= [[1.0 3.0]] (place/tried (assoc state :its-own #{}) level {[:x :a] {:p 2}} {[:x :a] {:q 1}} [:x :a])))
+    (let [teaches (fn [known had] (first (@#'frames/to-learn (assoc state :known (constantly (into {} (map (fn [[had outs]] [[:x :a had] outs])) known)) :memory (assoc level :frames {}) :tries 1) {:usual {} :rows {}} [7 []] [:x :a had] [[0.9 1] [0.1 1]])))]
+      (is (< (teaches same {:hand 0 :mode 1}) (* 0.3 (teaches nil {:hand 0 :mode 1}))) "so there is as little to learn as if nothing had changed")
+      (is (< (* 1.5 (teaches same {:hand 1 :mode 0})) (teaches apart {:hand 2 :mode 0})) "but there is for who has what may matter"))))
+
+(deftest what-is-in-doubt-is-told-whatever-else-the-agent-had
+  ;; each of twenty places was tried twice, once with each of two things in hand. Who takes that for two first times learns nothing from it
+  (let [state (assoc two :usual {} :looks {:looks {0 nil 1 nil}} :rules {:names #{}}) doubts (fn [state by-had] (:doubts (place/doubting level (for [look (range 20)] [state [look :a] by-had (constantly 0.1)])))) sure #(+ (% 0) (% 1))]
+    (is (= (doubts one {nil {:p 2}}) (doubts state {{:hand 0 :mode 0} {:p 2}})))
+    (is (< 0.9 (sure (doubts state (by [:hand :mode] {[0 0] {:p 1} [0 1] {:p 1}})))) "it does the same each time")
+    (is (< (sure (doubts state (by [:hand :mode] {[0 0] {:p 1} [0 1] {:q 1}}))) 0.6) "or not, and then it is either that or by what the agent had")
+    (is (= [0.25 0.25 0.25 0.25] (mapv double (doubts state (by [:hand :mode] {[0 0] {:p 1}})))) "once tells nothing")))
+
 (deftest what-was-asked-before-is-not-worked-out-again
   ;; as long as the state has what was `:priced`. That is asked with all that it depends on: what came before and since, what is
   ;; likely if nothing is known, how often it matters, and how sure one may be of what came
@@ -153,7 +175,7 @@
     (is (close? 1.0 (/ (cost nil (times 40)) (reduce + (map #(cost (times %) run) (range 40))))))
     (is (< 3000.0 (cost nil (times 40)) 5000.0)))
   (testing "and it tells how much is in doubt"
-    (let [doubts (fn [n] (:doubts (place/doubting {} [[[:x :a] {:p n :q n} (constantly 0.5)]])))]
+    (let [doubts (fn [n] (:doubts (place/doubting {} [[one [:x :a] {nil {:p n :q n}} (constantly 0.5)]])))]
       (is (< 0.8 (peek (doubts 100)) (peek (doubts 2000)))))))
 
 (deftest how-often-it-matters-is-learned

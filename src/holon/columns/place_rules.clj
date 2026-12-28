@@ -50,7 +50,7 @@
 (defn bare "A row without what the agent showed, by which those go together that only differ in that." [row] (if (= 3 (count row)) (subvec row 0 2) row))
 (defn- of-agent? "Whether a row tells what became of the agent, and not of the place." [[look]] (and (vector? look) (= 3 (count look))))
 (defn brings? "Whether a row tells what a signal brought." [[look]] (and (vector? look) (= 2 (count look))))
-(defn- by-had "The rows that go together, with what came by what the agent showed: {[look signal] {had outs}}." [rows] (reduce-kv (fn [m row outs] (assoc-in m [(bare row) (nth row 2 nil)] outs)) {} rows))
+(defn by-had "The rows that go together, with what came by what the agent showed: {[look signal] {had outs}}." [rows] (reduce-kv (fn [m row outs] (assoc-in m [(bare row) (nth row 2 nil)] outs)) {} rows))
 (defn alone? "Whether what a signal does is only told by what the place shows, and rows have nothing else." [{:keys [its-own ties]}] (and (empty? its-own) (not-any? #(= :asks (first %)) ties)))
 (defn- of-other? "Whether something that the agent `had` is what another place shows, and nothing of its own." [sense] (vector? sense))
 (defn- asked-by "By what it may differ what comes of a signal: by all senses of the agent, and by other places." [{:keys [its-own]} hads] (into (set its-own) (comp (mapcat keys) (filter of-other?)) hads))
@@ -347,17 +347,35 @@
                     (for [[asked told] (list* [(:shows guard) shows] [(:agent guard) agent] (map (fn [[place asked]] [asked (when there (there place))]) (:there guard))) [sense looks] asked] (if-let [look (get told sense)] (contains? looks look) :unknown)))]
     (cond (some false? all) false (some #{:unknown} all) :unknown :else true)))
 
+(defn- by-doubt
+  "How likely all that came of a row is, {had outs}, for each of the `doubts`, as logarithms. What the
+  agent had may have made a difference or not."
+  [state level doubts by-had base]
+  (if (next by-had)
+    (mapv (fn [k] (- (all-cost state (assoc level :doubts (assoc (vec (repeat (count doubts) 0.0)) k 1.0)) nil by-had base (keys by-had)))) (range (count doubts)))
+    (runs-of doubts nil (val (first by-had)) base)))
+
 (defn doubting
-  "The memory with how likely each doubt is by all runs of outcomes, [[row outs base]
-  ..], and for each thing that signals bring by what they brought of it, `:by-chance`."
-  [level runs]
-  (let [none (fn [doubts] (mapv (constantly 0.0) doubts))
-        tell (reduce (fn [tell [row outs base]]
-                       (if (< 1.0 (total outs))
-                         (let [[what doubts] (if (brings? row) [(peek (first row)) of-chance] [nil doubts])] (update tell what (fn [sums] (mapv (fn [sum run] (+ (double sum) (double run))) (or sums (none doubts)) (runs-of doubts nil outs base)))))
+  "The memory with how likely each doubt is by all that came of rows, [[state row {had outs} base]
+  ..], and for each thing that signals bring by what they brought of it, `:by-chance`. The state is asked
+  for the senses of the agent."
+  [level rows]
+  (let [tell (reduce (fn [tell [state row by-had base]]
+                       (if (< 1.0 (double (reduce + (map total (vals by-had)))))
+                         (let [[what doubts] (if (brings? row) [(peek (first row)) of-chance] [nil doubts])] (update tell what (fn [sums] (mapv + (or sums (repeat 0.0)) (by-doubt state level doubts by-had base)))))
                          tell)) ; once tells nothing
-                     {nil (none doubts)} runs)]
+                     {nil (mapv (constantly 0.0) doubts)} rows)]
     (assoc level :doubts (fe/belief (tell nil)) :by-chance (update-vals (dissoc tell nil) (fn [sums] (fe/belief (mapv (fn [sum p] (+ (double sum) (Math/log (double p)))) sums rather-sure)))))))
+
+(defn tried
+  "How often a row of a place was tried by who has what the agent has now, [[how-likely times] ..], by the
+  rows `known` of the place and those since, `outs`. If what comes depends on something that the agent shows
+  only those tries count that had it (`told-apart`), and else all do."
+  [state level known outs row]
+  (if (alone? state) [[1.0 (+ (total (get known row)) (total (get outs row)))]]
+      (let [of-row (fn [rows] (get (by-had rows) (bare row))) had (nth row 2 nil) holds? (partial every? (fn [[sense looks]] (contains? looks (get had sense))))]
+        (for [[p guard known outs] (told-apart state (as-sure level row) (of-row known) (update (of-row outs) had #(or % {})) #(anywhere state (bare row) %)) :when (holds? guard)]
+          [p (+ (total known) (total outs))]))))
 
 (defn to-learn
   "What it would teach to see once more what comes of a row of a place, in nats, if that came
