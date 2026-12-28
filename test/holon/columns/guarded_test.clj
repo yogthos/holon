@@ -5,7 +5,9 @@
             [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
+            [holon.columns.looks :as looks]
             [holon.columns.ordered :as ordered]
+            [holon.columns.place-rules :as place]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
             [holon.columns.rules-by-look-test :as rules-by-look-test]
@@ -62,6 +64,47 @@
                        (if (nil? at) called (let [new (into {} (for [[[from signal] to] by :when (= from (called at)) :let [there (leads at signal)] :when (and (not= there at) (not (called there)))] [there to]))] (recur (into (vec more) (keys new)) (into called new)))))]
           (is (= (count (ordered/places world)) (count called) (count (distinct (vals called)))))
           (is (= [] (for [[[from given] to] by [at name] called :when (and (= name from) (not= to (called (leads at given))))] [at given to]))))))))
+
+(deftest what-goes-by-a-look-is-a-link-with-the-others
+  ;; with look 1 the rules tell where a signal leads, with look 2 it is a link. What usually comes of the one says nothing of the other
+  (doseq [[a b x there] [[:east :west :follow [:west]] [:more :less :other-one [:less]]]]
+    (testing x
+      (let [rules (topology/by-rules nil (concat (rules/back [a b]) [(rules/same [x] [a] #{1})]) 3000) state {:rules rules :looks {:looks {0 nil 1 nil 2 nil}} :usual (reduce (fn [usual [row out n]] (nth (iterate #(place/noted % rules row out) usual) n)) {} [[[1 x] :step 6] [[2 x] [:to 7 there] 3] [[2 x] 2 5]])}
+            likely (fn [look out] (place/anywhere state [look x] out)) sum (fn [look] (+ (likely look look) (likely look :step) (* 3.0 (likely look (if (= look 0) 1 0)))))]
+        (is (= {x {:step 6} [x] {:link 3 :same 5}} (:usual state)))
+        (is (= (:usual state) (place/usual-of (:usual state) rules {[1 x] {} [2 x] {}})))
+        (is (= [[x] [[x]]] (map #(keys (place/usual-of (:usual state) rules {[% x] {}})) [1 2])))
+        (is (< 0.8 (likely 1 :step)))
+        (is (< 0.5 (likely 2 2)))
+        (doseq [look [0 1 2]] (is (< (abs (- 1.0 (sum look))) 1.0e-9) "one of them comes"))
+        (is (= [1.0 0.0 0.0 1.0] (map (fn [[look out]] (@#'place/how state [look x] out)) [[2 [:to 7 there]] [2 :step] [0 :step] [0 [:to 7 there]]])))
+        (is (< 0.8 (@#'place/how state [1 x] :step)))
+        (is (= [0.25 0.75 0.75] (map #(@#'place/goes-along state {:along {true 0.25 false 0.75}} [% x]) [1 2 [:other x]])))))))
+
+(def ^:private half-known
+  "The states along a walk of an agent that knows from the start what holds with the first half of the looks, and is not to look for more, and the signal that goes by these."
+  (memoize (fn [kind]
+             (let [[one half] (@#'rules-by-look-test/half-by-chance kind) world (ordered/by-look kind) walk (ordered/explored world) [_ _ seen] (learned kind) looks (looks-of seen world walk)
+                   rules (remove (fn [{:keys [guard]}] (and (not= :all guard) (some (comp #{half} first) guard))) (topology/rules-of (@#'rules-by-look-test/true-by-look kind)))
+                   known (ruled/known-to (proposals/with-looks (topology/by-rules nil rules 3000) #(into #{} (keep looks) %)))]
+               [(vec (rest (reductions (fn [state [signal at]] (frames/observe state signal (sensed world at))) (assoc known :again 1000000) walk))) one]))))
+
+(deftest what-a-signal-usually-does-is-learned-apart-where-it-is-a-link
+  (doseq [kind kinds :let [[states one] (half-known kind) {:keys [usual]} (peek states) all (fn [counts] (reduce + 0 (vals counts)))]]
+    (testing kind
+      (is (< 5 (all (usual one))) "with the looks that the rules tell of. It may lead elsewhere than they say")
+      (is (< 5 (all (usual [one]))) "and with the others")
+      (is (nil? (:step (usual [one]))) "it is a link"))))
+
+(deftest what-is-foretold-of-a-link-with-some-looks-is-what-it-costs
+  ;; whoever asks how likely something is, all go by the same: whether the rules name the signal with the look that is shown
+  (doseq [kind kinds :let [[states one] (half-known kind) other (first (remove #{one} (:signals (ordered/by-look kind))))] moment [20 45 70] signal [one other]
+          :let [state (states moment) all (keys (:looks (:looks state))) {:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]]
+    (testing [kind moment signal]
+      (is (< (abs (- 1.0 (reduce + (map :weight hypotheses)))) 1.0e-6))
+      (is (= [] (for [look (conj (vec all) :never-met)
+                      :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (if (= :never-met look) (walks/pattern :never-met) (looks/pattern (:looks state) look))}} {}))) [named open] (walks/look-told state hypotheses all look)]
+                      :when (not (<= (- named 1.0e-6) comes (+ named open 1.0e-6)))] [look named comes open]))))))
 
 (deftest what-goes-by-a-look-is-not-known-where-that-is-not
   (doseq [kind kinds :let [signal (by-look kind)] :let [[world walk {:keys [guesses] :as state}] (learned kind) {:keys [frame at] :as guess} (apply min-key :cost guesses) here [frame at] state (@#'inference/asking state)

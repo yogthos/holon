@@ -262,7 +262,7 @@
   (let [{:keys [pieces way] :as best} (:best state) known (:memory state) filed-as (kept state best) where (:where filed-as)
         ;; what each place was filed as, which is no proof for the visit it comes from
         key-of (fn [[v k] at] (if (= v visit) (let [[frame _ shift] (pieces k)] [frame (topology/on (rules-of state frame) at shift)]) (let [[id shift] (where [v k])] [id (topology/on (get-in filed-as [:frames id :rules]) at shift)])))
-        nats (memoize (fn [names key rows] (standing-cost (assoc state :rules {:names names}) known key rows)))
+        nats (memoize (fn [names key rows] (standing-cost (assoc state :rules names) known key rows)))
         stands? #(= :stands (role %)) asked (remembering state) moments (into moments (map (fn [at] (when-let [[k own] at] [[visit k] own]))) way)
         asks (fn [memory]
                (let [around (fn [key] (get-in memory [:frames (first (if (stands? key) key (get-in memory [:where key]))) :rules])) ; of the frame it is in, or that it stands in
