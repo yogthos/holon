@@ -1500,7 +1500,7 @@
   two, and what leads back may show by now (`searched`). So may what is the agent's own."
   [{:keys [senses log] :as state}]
   (let [those (filterv (complement unsensed?) log) [senses seen] (senses/reconsider senses (mapv second those) (mapv #(nth % 2) those))]
-    (by-ways (assoc state :senses senses :log (seen-as log seen) :next-fit (* 2 (count log))) searched)))
+    (cond-> (assoc state :senses senses :log (seen-as log seen) :next-fit (* 2 (count log))) (seq those) (by-ways searched)))) ; nothing to go through if nobody ever sensed anything
 
 (defn- with-senses
   "The state with what comes by some senses for the first time. Those that `shows` tells are
@@ -1899,11 +1899,11 @@
 (defn- led-as-recalled
   "The `ways` of a signal that is recalled to have led there, {place p}: it does with that p, and
   what is missing to one goes by what is known. `shown` tells the looks of a place that no way is
-  known to."
+  known to. That it is recalled is no evidence, so to go there teaches as much as before."
   [ways there shown]
   (let [sum (fn [ps] (double (reduce + 0.0 ps))) all (max 1.0 (sum (vals there))) there (update-vals there #(/ (double %) all)) left (- 1.0 (sum (vals there)))
         known (reduce (fn [known [place looks]] (let [p (sum (vals looks))] (cond-> known (pos? p) (update place (fnil + 0.0) p)))) {} ways)]
-    (concat (for [[place looks link? signal] ways :let [by (+ left (if-let [p (known place)] (/ (double (get there place 0.0)) (double p)) 0.0))]] [place (update-vals looks #(* by (double %))) link? signal])
+    (concat (for [[place looks link? signal teaches] ways :let [by (+ left (if-let [p (known place)] (/ (double (get there place 0.0)) (double p)) 0.0))]] [place (update-vals looks #(* by (double %))) link? signal teaches])
             (for [[place p] there :when (not (known place))] [place (update-vals (shown place) #(* (double p) (double %))) true (peek (first ways))]))))
 
 (defn- foretold

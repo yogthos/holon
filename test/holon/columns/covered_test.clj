@@ -74,6 +74,14 @@
 
 ;; ----------------------------------------------------------- some tell nothing
 
+(deftest who-never-senses-anything-goes-on
+  ;; nor at the moment when all is gone through again. Then the first thing that it senses is the first that it knows
+  (doseq [[name signals] {"rooms" [:a :b] "algebra" [:next :before]} brought [nil {:food 1}]]
+    (testing [name brought]
+      (let [step (fn [state told] (:state (frames/observe-transition state told {}))) dark (reduce (fn [state n] (step state (cond-> {} (pos? n) (assoc :signal (signals (mod n 2))) (and brought (pos? n)) (assoc :outcome brought)))) frames/nothing (range 40)) seen (step dark {:signal (first signals) :shows {:look (walks/pattern [:there])}})]
+        (is (= 40 (count (:log dark)))) (is (= [{:place nil :weight 1.0}] (map #(select-keys % [:place :weight]) (frames/place-belief dark))))
+        (is (some? (:place (first (frames/place-belief seen)))))))))
+
 (deftest what-is-missing-is-no-look-of-its-own
   ;; next to one that missed nothing on the same way
   (doseq [[name world] worlds [what missing] {"one or the other" now-and-then "both" dark-at} seed [5 6]]
