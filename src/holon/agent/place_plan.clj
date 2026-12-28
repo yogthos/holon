@@ -754,11 +754,11 @@
 
 (defn- selection
   "The best of `candidates`, [[signal candidate] ..], the first of them if several
-  are as good, and how sure that is."
+  are as good but for rounding, and how sure that is."
   [candidates temperature]
   (let [efes (mapv (comp :efe second) candidates)
-        [chosen] (reduce (fn [best one] (if (< (double (:efe (second one))) (double (:efe (second best)))) one best)) candidates)
         [least following] (sort efes)
+        [chosen] (first (filter (fn [[_ {:keys [efe]}]] (<= (double efe) (+ (double least) 1.0e-9))) candidates))
         n (count efes)
         probs (vec (numeric/softmax-region n (double-array (map #(/ (- (double %)) (double temperature)) efes))))
         entropy (fe/entropy probs)]

@@ -490,6 +490,15 @@
         (is (seq (doall way)))
         (is (every? some? @asked) @asked)))))
 
+(deftest what-differs-only-by-rounding-is-as-good
+  ;; Which one is a little less then hangs on the order in which it was summed up. So it is the first, as if they were the same
+  (doseq [[name [one other worse]] [["rooms" [:up :down :wait]] ["numbers" [:double :halve :negate]]] off [0.0 1.0e-12 -1.0e-12]
+          :let [chosen (fn [efes] (:chosen (@#'plan/selection (mapv (fn [[signal efe]] [signal {:efe efe} 0]) efes) 1.0)))]]
+    (testing [name off]
+      (is (= one (chosen [[one 1.5] [other (+ 1.5 off)] [worse 1.6]])))
+      (is (= one (chosen [[worse 1.6] [one 1.5] [other (+ 1.5 off)]])))
+      (is (= other (chosen [[one (+ 1.5 1.0e-6)] [other 1.5]])) "but no more than by that"))))
+
 (deftest what-was-not-looked-for-tells-nothing
   ;; By both ways to see it a signal leads to one place with 0.6. By one nothing is
   ;; known of the rest, by the other that is left out, as only one hypothesis is
