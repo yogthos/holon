@@ -112,7 +112,8 @@ model and a single precision-weighted policy posterior:
 - **Control channel.** The active hierarchy option defines `G_l(c|p)` and a
   subgoal seed `V0` (stay uses `G_l`; reach blends target prior and empirical
   portal exit probabilities). `V0` diffuses backward with bounded Bellman-max
-  backup over action-model transition rows. Control precision is
+  backup over action-model transition rows, by the best action of each state:
+  `V_{k+1}(s) = max(V0(s), decay * max_a sum_t P(t|s,a) V_k(t))`. Control precision is
   `Pi_ctrl = Pi_l (1-u_plan) g_safe`, where `g_safe` combines shock attenuation,
   negative-recovery-velocity penalty, and the canonical
   `goals/attenuate-top-down-precision` drive/floor/urgency/surprise/escape gate.
@@ -133,7 +134,16 @@ model and a single precision-weighted policy posterior:
   (`:weight-scale`, from 0 to 1), once in each place: in the view of the action
   model that the temporal prior and the planner use, and in the emissions, ways
   out, transition rows, durations and risks that the inference pools itself.
-  Without any trust all is as if nothing had been recalled.
+  Without any trust all is as if nothing had been recalled. It counts for what
+  is decided only: the inference learns from what was sensed, and its next step
+  follows upon that.
+  What is recalled of a place without a state goes to the states of the action
+  model that are not used yet, which stand for all that is unknown. A model with
+  every state in use has none. Then that part is shared out by the learned row
+  (`transition-view-row`): a careful fallback that is not complete, as the row no
+  longer says that part of it is open. Phase 0 leaves that as it is. An open mass
+  that is kept at any capacity needs an entry of its own in the row, which is for
+  the engine on frames and places.
   Host-owned stores never enter snapshots. Bounded
   pure-EDN working entries hydrate normalized predictive overlays, which are
   weighted by pre-update expert log score and evicted on TTL/regime changes
@@ -211,31 +221,31 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`3cc19371edeab51584908bb53257e29552e11940254efa1e8589e85365bb6587`), written by
+`462b68eec7abe0f0a3afce509ea65df67ab0224e860b4a97899bffd18c1ea681`), written by
 the command above. All numbers of this section are read from it. Mean reward /
 success rate:
 
 | Scenario | hierarchical | frozen | random | no-habit-prior | shuffled-goal |
 |---|---:|---:|---:|---:|---:|
-| basic | 0.965 / 1.00 | 0.965 / 1.00 | 0.466 / 0.60 | 0.965 / 1.00 | 0.965 / 1.00 |
-| health_gathering | 0.990 / 1.00 | 0.990 / 1.00 | 0.964 / 1.00 | 0.990 / 1.00 | 0.990 / 1.00 |
-| defend_the_center | 0.974 / 1.00 | 0.974 / 1.00 | -0.065 / 0.60 | 0.974 / 1.00 | 0.974 / 1.00 |
-| wide_multiroom | 0.922 / 1.00 | 0.370 / 0.50 | 0.252 / 0.40 | 0.682 / 0.80 | 0.922 / 1.00 |
-| multi_room_sparse | 0.486 / 0.60 | 0.486 / 0.60 | 0.002 / 0.20 | 0.486 / 0.60 | 0.486 / 0.60 |
+| basic | 0.965 / 1.00 | 0.965 / 1.00 | 0.588 / 0.70 | 0.965 / 1.00 | 0.965 / 1.00 |
+| health_gathering | 0.990 / 1.00 | 0.990 / 1.00 | 0.950 / 1.00 | 0.990 / 1.00 | 0.990 / 1.00 |
+| defend_the_center | 0.977 / 1.00 | 0.977 / 1.00 | 0.715 / 0.90 | 0.977 / 1.00 | 0.977 / 1.00 |
+| wide_multiroom | 0.930 / 1.00 | 0.930 / 1.00 | -0.090 / 0.10 | 0.930 / 1.00 | 0.702 / 0.80 |
+| multi_room_sparse | 0.956 / 1.00 | 0.956 / 1.00 | 0.232 / 0.40 | 0.956 / 1.00 | 0.956 / 1.00 |
 
 Paired-seed hierarchical minus random-exploration contrasts: basic
-`+0.499 [0.122, 0.884]`, health_gathering `+0.026 [0.022, 0.030]`,
-defend_the_center `+1.039 [0.140, 2.072]`, wide_multiroom
-`+0.670 [0.214, 1.126]`, multi_room_sparse `+0.484 [0.000, 0.968]`.
-On wide_multiroom frozen inference (`+0.552 [0.544, 0.560]`) and
-`no-habit-prior` (`+0.240 [0.020, 0.460]`) are behind the full arm. All other
-ablations get the same reward as it from every seed, `shuffled-goal` and
-`zero-Pi` too: the top-down goal does no harm in these scenarios, and no good
-either. All capacity-cap checks (`coupling-entries`, `emission-bits`,
-`outer-sweeps`) are true. Hierarchical mean step latency is 2.97-13.31 ms across
-scenarios, within the 25 ms budget, and 3.62-9.70 ms with frozen inference, on a
-machine that was busy with other work. The highest is that of basic, which runs
-first and includes the warm-up of the process.
+`+0.377 [0.019, 0.833]`, health_gathering `+0.040 [0.022, 0.054]`,
+defend_the_center `+0.262 [0.065, 0.470]`, wide_multiroom
+`+1.020 [0.800, 1.130]`, multi_room_sparse `+0.724 [0.360, 1.080]`.
+On wide_multiroom `shuffled-goal` is behind the full arm
+(`+0.228 [0.000, 0.456]`): with a wrong goal two of the ten episodes do not get
+there. All other ablations get the same reward as the full arm from every seed,
+`zero-Pi` too: the right goal does no good in these scenarios. All capacity-cap
+checks (`coupling-entries`, `emission-bits`, `outer-sweeps`) are true.
+Hierarchical mean step latency is 3.50-11.38 ms across scenarios, within the
+25 ms budget, and 3.97-6.42 ms with frozen inference, on a machine that was busy
+with other work. The highest is that of basic with the full arm, which runs first
+and includes the warm-up of the process.
 
 ### Limitations
 
@@ -243,10 +253,10 @@ first and includes the warm-up of the process.
   like Doom/multi-room tasks; no ViZDoom simulator runs or external sidecar
   validation are claimed here.
 - The five seeds are not five independent runs. All arms but
-  `:random-exploration` get at most two different rewards from them on basic,
-  wide_multiroom and multi_room_sparse, and one on health_gathering, as the seed
-  does little more there than set the start of an episode. The intervals count
-  each seed as a run of its own and are narrower than that warrants.
+  `:random-exploration` get at most two different rewards from them on basic and
+  wide_multiroom, and one on health_gathering, as the seed does little more there
+  than set the start of an episode. The intervals count each seed as a run of its
+  own and are narrower than that warrants.
 - Short horizons make several mechanism ablations tie the full arm; the
   multi-level chain and F-growth routing are exercised by focused unit tests
   rather than long-horizon benchmark separation.
@@ -256,11 +266,14 @@ first and includes the warm-up of the process.
 - `:inference-gain?`, `:tm-motor-proposal?`, `:hierarchical-inference
   :ablate` and habitual-distillation rate thresholds remain opt-in controls;
   default behavior is the ablation-free single path. The `holon-qdz.10`
-  retirement ablation (`bench/results/retirement-ablation/summary.edn`) kept
-  the habit prior, arbiter and skill proposals (each beats removal) and kept
-  TD habitual learning ahead of opt-in posterior distillation; runtime
-  distillation now targets the unified policy posterior. Curiosity/credit and
-  TM/scope/lattice factors are explicitly justified retained streams; see
+  retirement ablation (`bench/results/retirement-ablation/summary.edn`) retires
+  no loop, but says little of what each is worth: only wide_multiroom tells the
+  arms apart by more than 0.02, and only with two of the five seeds. With those
+  the arbiter cost reward, the habit prior and the skill helped, and TD learning
+  with posterior distillation beside it did better than TD learning alone.
+  Distillation alone was not measured.
+  Runtime distillation targets the unified policy posterior. Curiosity/credit
+  and TM/scope/lattice factors are explicitly justified retained streams; see
   [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 
 ### Frozen pre-cutover Stage 4/5a evidence
