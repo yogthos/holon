@@ -216,6 +216,17 @@
     (is (not (topology/adds-to? rules other)))
     (is (near? (- (+ gain (price rules)) (- (price other rules) (price other))) (:gain (best other))) "what it does not say stays as it is, next to it")))
 
+(deftest one-thing-less-may-be-said-of-what-is-held
+  (let [of (fn [& all] (topology/by-rules nil (apply concat all) plenty)) in-any-order compiler/in-any-order one-way (fn [u v] [(rules/same u v :all)]) shapes (fn [some] (set (map :shape some)))
+        ab (of (rules/back [:a :b])) cd (of (rules/back [:c :d])) pairs (of (rules/back [:a :b]) (rules/back [:c :d])) ring (rules/back [:c :c :c]) clears [(rules/same [:a :o] [:o] :all) (rules/same [:b :o] [:o] :all)]]
+    (doseq [[what known less] [["on a grid each word, or that no order matters" (of (in-any-order [[:a :b] [:c :d]])) [pairs ab cd]]
+                               ["the others keep that no order matters" (of (in-any-order [[:a :b] [:c :d] [:e :f]])) (cons (of (mapcat rules/back [[:a :b] [:c :d] [:e :f]])) (map (comp of in-any-order) [[[:a :b] [:c :d]] [[:a :b] [:e :f]] [[:c :d] [:e :f]]]))]
+                               ["if the order matters each word" (of (rules/back [:a :b]) ring) [ab (of ring)]]
+                               ["or each other rule" (of (rules/back [:a :b]) (one-way [:c :a :c] [:b])) [ab (of (one-way [:c :a :c] [:b]))]]
+                               ["what follows from the others is not said, so it can not be left out" (of (rules/back [:a :b]) clears) [(of clears)]]
+                               ["one alone is not left out" ab []] ["and of nothing nothing is" (of) []]]]
+      (is (= (shapes less) (shapes (proposals/with-less known))) what))))
+
 (def ^:private undone "Worlds in which two pairs of signals undo each other, `:back`, in whichever order they come, and one more leads to the start from anywhere."
   (into {} (for [[kind from [[a b] [c d]] last places go] [[:places [1 1] [[:east :west] [:north :south]] :home (@#'ordered/cells 4 3) (fn [at signal] (mapv + at ({:east [1 0] :west [-1 0] :north [0 1] :south [0 -1]} signal)))]
                                                            [:algebra [1 0] [[:double :halve] [:more :less]] :clear (set (for [m [1 2 4 8] n (range 4)] [m n])) (fn [[m n] signal] (case signal :double [(* 2 m) n] :halve [(/ m 2) n] :more [m (inc n)] :less [m (dec n)]))]]]

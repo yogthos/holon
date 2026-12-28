@@ -358,6 +358,15 @@
   (let [back (:back (topology/says known)) all (topology/rules-of known)]
     (if grid [{:words back}] (cond-> [{:rules all}] (seq back) (conj {:words back :rules all})))))
 
+(defn with-less
+  "The rules of a frame with one thing less said of them each time, but not without any: one of the words that lead back or one
+  of the other rules, or that no order matters."
+  [{:keys [grid shape] :as known}]
+  (let [back (:back (topology/says known)) less (fn [all] (when (next all) (map #(filterv (partial not= %) all) all)))
+        some (if grid (cons {:rules (mapcat rules/back back)} (map (partial hash-map :words) (less back)))
+                 (map #(hash-map :rules (apply concat %)) (less (vec (vals (group-by :provenance (topology/rules-of known)))))))]
+    (into [] (remove #(= shape (:shape %))) (map (comp made-of vector) some))))
+
 (defn proposed
   "Rules that may make a walk [[signal look nats] ..] less surprising than it was by
   about as much as it takes to say them or more, [{:rules :gain} ..], best first.
