@@ -36,3 +36,13 @@
   (let [[places trail] (walked (worlds "a ring") 1 128) {:keys [same]} (readings/places (conj trail [:never :a]))]
     (is (= 4 (count (distinct (butlast same)))) "all is told of the way")
     (is (nil? (peek same)) "and not where a signal leads that was never tried")))
+
+(deftest where-nothing-was-seen-nothing-is-told
+  (doseq [[name world] worlds seed [1 2 3] :let [[places trail] (walked world seed 256) dark? #(zero? (mod (inc %) 9)) trail (vec (map-indexed (fn [i [signal look]] [signal (when-not (dark? i) look)]) trail)) {:keys [same apart]} (readings/places trail)]]
+    (testing (str name ", " seed)
+      (is (every? nil? (keep-indexed (fn [i first-there] (when (dark? i) first-there)) same)) "not of those moments")
+      (is (every? (fn [[at first-there]] (or (nil? first-there) (= at (places first-there)))) (map vector places same)) "what it takes for one place is one")
+      (is (not-any? (fn [[a b]] (= (places a) (places b))) apart) "and what it tells apart is not")))
+  (let [ways @#'readings/news]
+    (is (= {} (ways [nil :on :on] [:a nil :a])) "nor is it told what comes of a signal")
+    (is (= (ways [nil :on :on :on] [:a :b :a :b]) (ways [nil :on :on :on :on :on] [:a :b :a :b nil nil]) (ways [:on nil :on :on :on] [nil :a :b :a :b])))))

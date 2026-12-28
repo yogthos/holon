@@ -8,7 +8,8 @@
   first. Two are made one if the same signals led from both to what looks the
   same, for as far as that is known, those with the most in common first. Then
   the places they led to are one as well, and so on, which tells more about the
-  others.
+  others. Where nothing was seen nothing is told, neither of that moment nor of
+  the signals that led there and on.
 
   That something is the same only counts by how surprising it would be else. What
   the look and the signal foretell by themselves is no sign.")
@@ -17,7 +18,7 @@
   "How surprising it is which look came of a signal if only the look before it is
   known: {[look signal look] nats}."
   [signals looks]
-  (let [came (frequencies (map vector looks (rest signals) (rest looks))) tried (frequencies (map vector looks (rest signals))) kinds (double (count (distinct looks)))]
+  (let [ways (filter (fn [[from _ to]] (and from to)) (map vector looks (rest signals) (rest looks))) came (frequencies ways) tried (frequencies (map #(subvec % 0 2) ways)) kinds (double (count (distinct (remove nil? looks))))]
     (into {} (map (fn [[[look signal _ :as way] n]] [way (Math/log (/ (+ (double (tried [look signal])) 1.0) (+ (double n) (/ 1.0 kinds))))])) came)))
 
 (defn- top "The moment a place is named by." [up at] (loop [at (long at)] (let [to (long (nth up at))] (if (= at to) at (recur to)))))
@@ -30,7 +31,7 @@
     (if-let [[a b nats] (first todo)]
       (let [a (top up a) b (top up b) look (nth looks a)]
         (cond (= a b) (recur (rest todo) sum up out)
-              (not= look (nth looks b)) nil
+              (or (nil? look) (not= look (nth looks b))) nil
               :else (let [from-a (nth out a) from-b (nth out b)]
                       (recur (reduce-kv (fn [todo signal to] (if-let [also (get from-a signal)] (conj todo [also to (news [look signal (nth looks to)])]) todo)) (rest todo) from-b)
                              (+ sum (double nats)) (assoc up b a) (assoc out a (merge from-b from-a))))))
@@ -82,7 +83,7 @@
   one place, though they look the same, [earlier later]."
   [trail]
   (let [signals (mapv first trail) looks (mapv peek trail) n (count looks) of {:looks looks :news (news signals looks)}
-        {:keys [up] :as known} (->> {:up (vec (range n)) :out (mapv (fn [at] (if (< (inc at) n) {(nth signals (inc at)) (inc at)} {})) (range n))} (plain-ones of) (by-evidence of) (the-only-ones of))
+        {:keys [up] :as known} (->> {:up (vec (range n)) :out (mapv (fn [at] (let [to (inc at)] (if (and (< to n) (nth looks at) (nth looks to)) {(nth signals to) to} {}))) (range n))} (plain-ones of) (by-evidence of) (the-only-ones of))
         tops (mapv #(top up %) (range n)) many (frequencies tops) firsts (reduce (fn [m [at place]] (if (m place) m (assoc m place at))) {} (map-indexed vector tops))
         same (mapv #(when (< 1 (long (many %))) (firsts %)) tops)]
     {:same same
