@@ -2,6 +2,7 @@
   "Walks through worlds, for tests. A world is {:from place :signals [..] :leads (fn
   [place signal] place)}, and each of its places has a look of its own."
   (:require [holon.columns.frames :as frames]
+            [holon.columns.senses :as senses]
             [holon.rng :as rng]))
 
 (def pattern "What is sensed of something." (memoize (fn [seen] (vec (sort (rng/sample-indices (rng/make-rng (hash seen)) 150 10))))))
@@ -33,3 +34,26 @@
             (let [shown (:look features {}) by-it (or (get shown look) (/ (get shown :other 0.0) (inc (count (remove shown all)))))]
               (if place [(+ named (* weight by-it)) open] [named (+ open weight)])))
           [0.0 0.0] hypotheses))
+
+(defn as-told
+  "How likely the senses tell these looks, {sense look}, by some hypotheses, and how much more it may be, and how much of the first is
+  that some of it is not so: [named open wrong]. A hypothesis is of what there is, and any sense of the place may tell what is
+  not so. `likely` tells it of what is so."
+  [state hypotheses looks likely]
+  (let [states (@#'frames/as-asked state)
+        by-them (fn [wrong {:keys [weight] [_ k by :as reading] :reading}]
+                  (if-not reading (if (empty? wrong) weight 0.0)
+                          (let [{:keys [guesses its-own]} (states by) {:keys [usual]} (nth guesses k)]
+                            (reduce-kv (fn [weight sense look] (let [p (@#'senses/wrong usual sense)] (* weight (cond (contains? its-own sense) (if (wrong sense) 0.0 1.0) (wrong sense) (* p (@#'senses/instead state usual sense look)) :else (- 1.0 p))))) weight looks))))]
+    (reduce (fn [[named open not-so] wrong] (let [[p more] (likely (map #(assoc % :weight (by-them wrong %)) hypotheses) (reduce dissoc looks wrong))] [(+ named p) (+ open more) (if (seq wrong) (+ not-so p) not-so)]))
+            [0.0 0.0 0.0] (reduce (fn [sets sense] (into sets (map #(conj % sense)) sets)) [#{}] (keys looks)))))
+
+(defn look-told
+  "`as-told`, of the one sense `:look` that knows `all` these."
+  [state hypotheses all look]
+  (as-told state hypotheses {:look look} (fn [hypotheses {:keys [look]}] (if look (likely hypotheses all look) [(reduce + 0.0 (map :weight (filter :place hypotheses))) 0.0]))))
+
+(defn never-wrong
+  "What `f` finds out if it is known that senses tell what is so, as good as always. What a place shows is known then once it was seen."
+  [f]
+  (with-redefs [senses/at-times [1.0e-12]] (f)))

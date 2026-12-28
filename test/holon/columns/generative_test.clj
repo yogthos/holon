@@ -56,7 +56,7 @@
             asked (for [moment (range 5 91 17) signal signals :let [state (states moment) all (keys (:looks (:looks state)))]]
                     (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
                       [hypotheses (for [look (conj (vec all) :never-met)
-                                        :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (if (= :never-met look) (walks/pattern :never-met) (looks/pattern (:looks state) look))}} {}))) [named open] (walks/likely hypotheses all look)]]
+                                        :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (if (= :never-met look) (walks/pattern :never-met) (looks/pattern (:looks state) look))}} {}))) [named open] (walks/look-told state hypotheses all look)]]
                                     [moment signal look named comes open])]))]
         (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
         (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal look foretold costs left-open]")
