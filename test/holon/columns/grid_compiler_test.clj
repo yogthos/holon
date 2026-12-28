@@ -206,7 +206,7 @@
   (testing "and nobody else has one made"
     (let [text (fn [file] (slurp (str "src/holon/columns/" file ".clj"))) calls? (fn [file name] (str/includes? (text file) name))]
       (is (not (calls? "frame_rules" "grid-compiler :as")))
-      (is (= ["frame_topology"] (filter #(calls? % "/compile-grid") ["frames" "frame_rules" "frame_topology" "grid_compiler" "looks" "readings" "relations" "rule_proposals"]))))))
+      (is (= ["frame_topology"] (filter #(calls? % "/compile-grid") ["frame_memory" "frame_inference" "frame_filing" "frame_generative" "frame_api" "frame_rules" "frame_topology" "grid_compiler" "looks" "readings" "relations" "rule_proposals"]))))))
 
 (deftest words-that-no-rule-can-make-one-are-apart
   ;; in groups and among words, with what follows from the rules as the measure
