@@ -4,8 +4,8 @@
   (:require [holon.columns.composition :as composition]
             [holon.columns.frame-filing :refer [by-each ended how-likely if-never-asked in-all like told-last way ways-asked]]
             [holon.columns.frame-inference :refer [arrival as-shown asking at-moment by-now coming dearer evidence had-by in-groups in-the-dark? known-at led-to
-                      lies likelier may-stand met name-now name-of named numbers piece-at place-of reaches shows-there spread step-to
-                      that-may-stand tied-by to-learn told told-of unmet unseen-too unseen? ways-on]]
+                      lies likelier may-show may-stand met name-now name-of named numbers piece-at place-of reaches shows-there spread step-to
+                      tied-by to-learn told told-of unmet unseen-too unseen? ways-on]]
             [holon.columns.frame-memory :refer [alikes at-each lying resolved role row-there rules-of spot standing within]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.looks :as looks]
@@ -246,20 +246,20 @@
   agent at one place and not think the same of it, and for each way to explain what was sensed
   (`explanations`). `:features` tells how likely what is shown now, {sense {look p}}, by the
   place or by the agent. If the agent is in the dark that is what the place would show, and if several senses tell of that there is one
-  for each look. The `:overlay` has what has changed since that was not sensed yet: what
+  for each look. If a sense of the agent tells nothing now there is one for each that it may have. The `:overlay` has what has changed since that was not sensed yet: what
   other `:places` show, {place {sense look}}, which of them are `:unseen` since something was done
   there, #{place ..}, and what the `:agent` shows. Where the agent only was in the dark there may be no way to call it,
   then nothing is told of it. What was too unlikely
   to be asked, or to be followed, has no `:place`. Nor has anything as long as nothing was seen in a visit."
   [state]
   (vec (for [{:keys [reading weight state called] {:keys [frame at last unseen reached shows] :as guess} :guess} (readings state)
-             looks (if guess (apart state (or shows {(last [frame at]) 1.0})) [{}]) :let [p (double (reduce + 0.0 (vals looks)))] :when (or (nil? guess) (pos? p))]
+             looks (if guess (apart state (or shows {(last [frame at]) 1.0})) [{}]) [has q] (or (:mine guess) [[nil 1.0]]) :let [p (* (double q) (double (reduce + 0.0 (vals looks))))] :when (or (nil? guess) (pos? p))]
          (if-not guess {:place nil :weight weight :features {} :overlay {}}
                  (let [with-name (fn [place] (let [name (called place)] (when (every? some? name) name))) reached (into #{} (keep with-name) reached)
                        changed (into {} (keep (fn [[place was]] (when-let [name (when (not= was (get last place)) (with-name place))] [name (senses/shown state (last place))]))) unseen)]
                    {:place (called [frame at]) :weight (* (double weight) p) :reading reading
-                    :features (merge (senses/features state (update-vals looks #(/ (double %) p))) (update-vals (peek (peek (:trail state))) #(hash-map % 1.0)))
-                    :overlay (cond-> {} (seq changed) (assoc :places changed) (seq reached) (assoc :unseen reached))})))))
+                    :features (merge (senses/features state (update-vals looks #(/ (* (double q) (double %)) p))) (update-vals (or has (peek (peek (:trail state)))) #(hash-map % 1.0)))
+                    :overlay (cond-> {} has (into (when-let [other (not-empty (into {} (remove (partial contains? (set (told-last state (:trail state))))) has))] {:agent other})) (seq changed) (assoc :places changed) (seq reached) (assoc :unseen reached))})))))
 
 (defn- imagined
   "A guess with the agent at a place that shows a look, and with what is `changed`
@@ -323,12 +323,11 @@
   "What the agent may show after a signal by a guess, one after the other as each depends on
   what it had, and on what else is asked for, in `all`: [[guess {sense look} how-likely teaches] ..],
   with what it teaches to see that."
-  [{:keys [had known senses] :as state} {:keys [frame at last] :as guess} signal all]
+  [{:keys [had] :as state} {:keys [frame at last] :as guess} signal all]
   (reduce-kv (fn [ways sense was]
-               (for [[{:keys [usual] :as guess} gets p teaches] ways
-                     :let [place [frame at] own-row (place/row [(last place) sense was] signal (dissoc all sense)) [_ as-called :as row] (row-there own-row (lies guess)) nats (dearer state guess place row) rows (get-in guess [:rows place])
-                           may-be (into #{was} (mapcat keys) (list* (place/came rows row) (place/came (known place) row) (get usual [sense was as-called]) (map #(place/came % row) (that-may-stand state guess place))))]
-                     :let [n (senses/how-many state sense) shows (spread n may-be #(nats % nil)) more (to-learn state guess place row (in-groups n shows))]
+               (for [[guess gets p teaches] ways
+                     :let [place [frame at] own-row (place/row [(last place) sense was] signal (dissoc all sense)) row (row-there own-row (lies guess))
+                           shows (may-show state guess sense was row (dearer state guess place row)) more (to-learn state guess place row (in-groups (senses/how-many state sense) shows))]
                      [look likely] shows :when (pos? (double likely))]
                  [(told state guess row look [own-row look] 0.0) (assoc gets sense look) (* (double p) (double likely)) (mapv + teaches more)]))
              [[guess {} 1.0 (vec (repeat (:tries state) 0.0))]] had))

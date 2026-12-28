@@ -174,7 +174,7 @@
         (doseq [[place p] foretold' :when place] (is (as-thought? (get believed place 0.0) p) (pr-str place)))
         (is (< (get believed nil 0.0) (+ open 0.01)))
         (is (close? 1.0 (reduce + (vals believed))))
-        (is (every? (fn [{:keys [features reading]}] (and (= (reduce disj all (frames/own-senses in-the-dark reading)) (set (keys features))) (every? #(close? 1.0 (reduce + (vals %)) 1.0e-3) (vals features)))) (filter :place belief)) "what the place would show is foretold")
+        (is (every? (fn [{:keys [features]}] (and (= all (set (keys features))) (every? #(close? 1.0 (reduce + (vals %)) 1.0e-3) (vals features)))) (filter :place belief)) "what the place would show is foretold, and what the agent has if a sense is its own")
         (doseq [signal signals :let [w (leads (second (last dark)) signal) looks (look-of state (sensed world w #{})) [by left] (likely (thought begun (conj given signal)) looks) as-thought? (fn [p] (<= (- by 0.02) p (+ by left 0.02)))]]
           (is (as-thought? (first (likely (:hypotheses (frames/generative-step in-the-dark belief signal {})) looks))) (str "and what comes next of " signal))
           (is (as-thought? (Math/exp (double (:log-likelihood (step world in-the-dark [signal w]))))) (str "which is as surprising as that is unlikely, " signal)))
@@ -246,6 +246,18 @@
             begun (lived world state [[nil w] [use open all] [away gone]]) foretold' (how-likely (:hypotheses (frames/generative-step begun (frames/place-belief begun) back {})))]
         (is (< 0.4 foretold'))
         (is (close? foretold' (how-likely (frames/place-belief (lived world begun [[back open all]]))) 0.005))))))
+
+(deftest what-was-done-in-the-dark-is-told-by-no-row
+  ;; What a place shows after that is no more by chance than anything else, so nothing else is in doubt because of it.
+  ;; It is paid for by what may have come of it
+  (doseq [[name {:keys [leads signals from] :as world}] worlds]
+    (testing name
+      (let [[_ state] (known name world) all (set (senses-of world)) walk (visit world 5 24) dark (lived world state (map-indexed (fn [i [signal w]] [signal w (when (and (pos? i) (zero? (mod i 3))) all)]) walk)) full (lived world state walk)
+            done (fn [{:keys [best memory]}] (for [rows (concat (vals (:rows best)) (mapcat (comp vals :table) (vals (:frames memory)))) [[_ signal] _] rows :when (and (place/from? signal) (some #{::place/unseen} signal))] signal))
+            most (fn [state] (peek (:doubts (:memory (#'filing/doubted state)))))]
+        (is (some (comp nil? second) (:trail dark)))
+        (is (= [] (done dark)))
+        (is (<= (most dark) (+ 0.02 (most full))))))))
 
 (deftest where-it-only-passed-in-the-dark-nothing-is-said-to-have-changed
   (doseq [[name {:keys [leads signals from] :as world}] worlds :let [[away back] (to-and-fro world (:at from))]]

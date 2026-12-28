@@ -2,8 +2,8 @@
   "What was gone through becomes what is known: how a visit is filed, what is read again by what
   followed, and which rules, ties and senses of the agent's own explain all that was sensed at the least cost.
   `observe-transition` is all that learns."
-  (:require [holon.columns.frame-inference :refer [as-of-now as-shown asking at-moment both dearer elsewhere evidence far few first-moments found-at from-the-dark
-                      had-by in-part in-the-dark? known-at led-to lies likeliest met name-of numbers onward paid piece-at place-of
+  (:require [holon.columns.frame-inference :refer [as-of-now as-shown asking at-moment both dearer elsewhere evidence far few first-moments found-at from-the-dark goes-on
+                      had-by in-part in-the-dark? known-at led-to lies likeliest met name-of numbers once-gone-on onward paid piece-at place-of
                       reaching shows-now told was-at weighed what-counts]]
             [holon.columns.frame-memory :refer [counts-as entries filed in-frame links-only none nothing odds put-in remembering resolved role row-there
                       rules-had rules-of settled spot standing-cost taken-out within]]
@@ -61,6 +61,17 @@
   (let [new (reduce dissoc gets (keys had)) guess (reduce-kv (fn [guess sense was] (if-let [now (get gets sense)] (by-itself state guess [sense was] signal (dissoc all sense) (dissoc seen sense) now (and look (contains? so-much sense))) guess)) guess had)]
     (if (empty? new) guess (let [[nats usual] (place/found-with (assoc state :usual usual) new)] (assoc (paid guess nats) :usual usual)))))
 
+(defn- on-with
+  "The same if some of what the agent had tells nothing now, or did not when the signal came: [guess ways], as it `goes-on`.
+  The rows only have what was `seen`. All that came takes as much as it does by all that is supposed."
+  [{:keys [had gets brought] [look so-much] :seen :as state} {:keys [cost] :as guess} signal seen]
+  (let [ways (goes-on state guess signal) nats (- (Math/log (double (reduce + 0.0 (map #(nth % 2) ways)))))
+        filed (if-not look guess
+                      (as-> guess guess (reduce-kv (fn [guess sense was] (if-let [now (get gets sense)] (by-itself state guess [sense was] signal (dissoc seen sense) (dissoc seen sense) now true) guess)) guess (select-keys had (keys so-much)))
+                        (reduce-kv (fn [guess what value] (by-itself state guess [what] signal seen seen value true)) guess brought)))
+        filed (paid filed (- nats (- (double (:cost filed)) (double cost)))) new (reduce dissoc gets (keys had))]
+    [(if (empty? new) filed (let [[nats usual] (place/found-with (assoc state :usual (:usual filed)) new)] (assoc (paid filed nats) :usual usual))) ways]))
+
 (defn- bringing "The guess with what the signal `brought`, by where it was given, {what number}." [{:keys [brought] [look] :seen :as state} guess signal all seen]
   (reduce-kv (fn [guess what value] (by-itself state guess [what] signal all seen value (some? look))) guess brought))
 
@@ -78,13 +89,14 @@
   agent where it `may?` be. What is far less likely than the best is left out. Without a look
   the agent is in the dark. It may have been led anywhere then, and as nobody saw that it is no surprise.
   What came of the signal besides is, and tells where that was given."
-  [{:keys [most] [was] :seen :as state} guesses signal look may?]
+  [{:keys [most had gets] [was] :seen :as state} guesses signal look may?]
   (let [state (assoc state :given signal)
         asked (vec (for [guess guesses :let [saw? (and was (not (in-the-dark? guess))) state (cond-> (assoc state :saw? (and saw? look)) (not saw?) (assoc-in [:seen 0] nil))]
                          guess (if saw? [guess] (from-the-dark state guess)) guess (as-of-now state guess signal)
-                         :let [[all seen] (had-by state guess signal) {:keys [frame at] :as guess} (reaching state (bringing state (on-the-agent state guess signal all seen) signal all seen) signal)
-                               by (fn [had] (dearer state guess [frame at] (row-there (place/row (shows-now guess [frame at]) signal had) (lies guess))))]]
-                     [(cond-> (assoc state :had seen) (not= all seen) (assoc :by-seen (by seen))) guess (by all)]))
+                         :let [[all seen] (had-by state guess signal) missing? (some #(not (contains? gets %)) (keys had)) [on ways] (when (or missing? (:mine guess)) (on-with state guess signal seen))
+                               {:keys [frame at] :as guess} (reaching state (if ways on (bringing state (on-the-agent state guess signal all seen) signal all seen)) signal)
+                               by (fn [had] (dearer state guess [frame at] (row-there (place/row (shows-now guess [frame at]) signal had) (lies guess)))) by-seen (when (or ways (not= all seen)) (by seen)) [nats may-have] (if ways (once-gone-on ways by missing?) [(by all)])]]
+                     [(cond-> (assoc state :had seen) by-seen (assoc :by-seen by-seen) ways (assoc :may-have may-have)) guess nats]))
         on (into [] (mapcat (fn [[state guess nats]] (onward state guess nats signal look may?))) asked) costs (sort (map :cost on)) most (+ 1.0e-9 (min (+ (double far) (double (or (first costs) ##Inf))) (double (nth costs most ##Inf))))
         all (into on (mapcat (fn [[state guess nats]] (elsewhere state guess nats signal look may? most))) asked)]
     (if look all (let [left-out (- (evidence (map second asked)) (evidence all))] (mapv #(update (paid % left-out) :way conj nil) all)))))
