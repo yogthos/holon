@@ -74,7 +74,7 @@
 
 (defn- strange
   "All that a state holds and that is not allowed, [what, that]."
-  [{:keys [memory before rulesets held guesses best here its-own others given-up ties asked left-out log visit moments shares filed against gone apart ways outcomes over] :as state}]
+  [{:keys [memory before rulesets held guesses best here its-own others given-up ties asked left-out log visit moments shares filed against gone apart ways outcomes over kept] :as state}]
   (let [before (:memory before) word? (fn [word] (and (vector? word) (every? some? word)))
         ;; rules only say of words of signals that they lead to the same place, and where that holds
         rules? (fn [known frame] (every? (fn [{:keys [frame-id guard left right provenance] :as rule}] (and (= #{:frame-id :guard :left :right :provenance} (set (keys rule))) (= frame frame-id) (or (= :all guard) (set? guard)) (word? left) (word? right) (set? provenance))) (topology/rules-of known)))
@@ -107,7 +107,7 @@
                                           (= [nil ::place/left] row) (and (contains? ends row) (every? #(or (nil? %) (int? %) (since? int? %)) (keys outs))) ; nil if nobody saw what became of it
                                           :else (and (or (int? look) (contains? ends row)) (every? out? (keys outs)))))))
         ;; each frame has rules of its own
-        frame? (fn [id frame] (and (map? frame) (= #{:table :size :looks :rules} (set (keys frame))) (= id (topology/whose (:rules frame))) (rules? (:rules frame) id)))]
+        frame? (fn [id frame] (and (map? frame) (= #{:table :size :looks :rules} (disj (set (keys frame)) :at)) (= id (topology/whose (:rules frame))) (rules? (:rules frame) id)))]
     (concat
      (for [key (keys state) :when (not (#{:memory ; frames, each with its links and its rules
                                           :rulesets :held ; which rules a new one may begin with, and which of them some frame has
@@ -119,6 +119,7 @@
                                           :asked :ways :enough :left-out :unread ; how much is asked for at a time and followed, by how many guesses, and how much is not
                                           :outcomes ; what signals brought
                                           :over ; and what the last one did, if nobody saw where it led
+                                          :kept ; all this as it was before, if this visit is only followed
                                           :senses :looks :log :moments :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
        ["not told of the memory" key])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
@@ -143,7 +144,7 @@
                          "not known what for" (every? (fn [[[own ties :as way] [nats moment]]] (and (= 2 (count way)) (set? own) (vector? ties) (<= 0.0 nats) (< -1 moment (count log)))) given-up)} :when (not so?)] [what ways given-up]))
      (for [{:keys [frames with where size] :as memory} [memory before]
            :let [places (by-now frames) leads? (leads? memory) place? (fn [id at] (place? (get-in frames [id :rules]) at))]
-           it (concat (for [key (keys memory) :when (not (#{:frames :with :where :next :size :alike :doubts :by-chance :guarded :news} key))] ["not a part of a memory" key])
+           it (concat (for [key (keys memory) :when (not (#{:frames :with :where :next :size :alike :along :doubts :by-chance :guarded :news} key))] ["not a part of a memory" key])
                       (for [[what doubts] (:by-chance memory) :when (not (and (contains? outcomes what) (< (abs (- 1.0 (reduce + doubts))) 1.0e-9)))] ["is by chance, and never came" what doubts])
                       (for [[id frame] frames :when (not (and (int? id) (frame? id frame)))] ["not like the other frames" id (keys frame)])
                       (for [[id {:keys [table]}] frames at (keys table) :when (not (place? id at))] ["not a place" id at])
@@ -156,6 +157,7 @@
                       (let [many (reduce (fn [m [key [id]]] (-> m (update-in [id (if (piece? key) :met :stands)] (fnil inc 0)))) {} where)]
                         (concat (when-not (= many (update-vals frames :size)) [["counted wrong" many (update-vals frames :size)]])
                                 (when-not (= (apply merge-with + {} (vals many)) (into {} (remove (comp zero? val)) size)) [["counted wrong in all" size]])))
+                      (let [stand (reduce (fn [m [key [id]]] (if (piece? key) m (update m id (fnil conj #{}) key))) {} where)] (when-not (= stand (into {} (keep (fn [[id {:keys [at]}]] (when at [id at]))) frames)) [["does not stand where it is said to" stand]]))
                       (let [shown (reduce (fn [m [id {:keys [looks]}]] (reduce (fn [m look] (update m look (fnil conj #{}) id)) m (mapcat val looks))) {} frames)] (when-not (= shown with) [["found by a look that it does not show" (remove (set shown) with)]])))]
        it)
      ;; a guess is a way through frames, what it told, and what it is worth
@@ -168,6 +170,8 @@
      ;; the agent is at a place of a frame, one that is filed or one of its way
      (for [{:keys [frame at own pieces]} guesses :let [known (@#'frames/rules-of state frame)] :when (not (and (place? known at) (= at (topology/on known own (peek (peek pieces)))) (every? (fn [[id _ by]] (lies? (@#'frames/rules-of state id) by)) pieces) (or (contains? (:frames memory) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
      (mapcat strange others)
+     (for [state (cons kept others) :when (:kept state)] ["kept in what is one of several, or kept itself" (:kept state)])
+     (when kept (strange kept))
      (when-let [[key at] here] (when-not (place? (get-in memory [:frames (first (get-in memory [:where key])) :rules]) at) [["the agent was at no place" here]])))))
 
 (deftest all-that-is-known-is-frames

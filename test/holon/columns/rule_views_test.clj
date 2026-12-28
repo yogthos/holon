@@ -58,12 +58,15 @@
   (doseq [[name {:keys [alike change lead look] :as world}] worlds]
     (testing name
       (let [[state walk here] (put-back name) now (dec (count walk)) belief (filter :place (frames/place-belief state)) by-place (group-by :place belief)
-            ref #(frames/place-ref state (moment-at walk %)) shown (fn [at on] (look-of state (look {:at at :on on})))]
+            ref #(frames/place-ref state (moment-at walk %)) shown (fn [at on] (look-of state (look {:at at :on on})))
+            ;; by some the agent is there now, but was elsewhere when the signal was given
+            given-there (fn [at signal] (into #{} (comp (map :reading) (filter (fn [reading] (some #(= [signal (ref at)] [(:given %) (:from %)]) (frames/steps state reading (range 1 now)))))) (by-place (ref at))))]
         (is (every? #(< 0.2 (reduce + (map :weight (by-place (ref %))))) alike) "it may be at the one or at the other")
+        (is (every? #(< 2 (count (given-there % lead))) alike) "more than one reading had it there")
         (let [rules (frames/feature-rules state now)]
           (doseq [at alike :let [mine (filter #(and (get-in % [:guard :at]) (= change (:signal %)) (= (shown at #{}) (first (get-in % [:guard :shows :look]))) (= (shown at #{at}) (to-look %))) rules) readings (into #{} (mapcat (comp keys :readings)) mine)]]
             (is (seq mine) (str "what it does at " at))
-            (is (= (into #{} (map :reading) (by-place (ref at))) readings) "is told by those that have it there, and by no other")
+            (is (= (given-there at change) readings) "is told by those that have it there, and by no other")
             (is (every? #(= #{(ref at)} (get-in % [:guard :at])) mine))
             (is (every? (fn [[_ {:keys [provenance]}]] (and (seq provenance) (every? #(= [at change] [(:at (second (walk (dec %)))) (first (walk %))]) provenance))) (mapcat :readings mine)) "and by what was seen there")
             (is (< 0.1 (told mine) (reduce + (map :weight (by-place (ref at))))) "it is as likely as that the agent is there, at most")))
@@ -71,7 +74,7 @@
           (is (= (set (map ends alike)) (set (map :to links))) "it leads here or there. That the first visit was something else is hardly likely")
           (doseq [at alike :let [mine (filter #(= #{(ref at)} (get-in % [:guard :at])) links)]]
             (is (= #{(ends at)} (set (map :to mine))))
-            (is (= (into #{} (map :reading) (by-place (ref at))) (into #{} (mapcat (comp keys :readings)) mine)))
+            (is (= (given-there at lead) (into #{} (mapcat (comp keys :readings)) mine)))
             (is (every? #(< 0.1 (told %) (reduce + (map :weight (by-place (ref at))))) (vals (group-by (comp :shows :guard) mine))) "whatever the place shows")))))))
 
 (deftest what-comes-next-leaves-one-of-them
