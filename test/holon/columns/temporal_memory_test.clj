@@ -899,6 +899,18 @@
         (is (thrown-with-msg? Exception #"stale TM handle"
                               (tm/compute-pair pm0 [0 1] (long-array [4 5]) nil nil nil true)))
         (is (some? (tm/compute-pair pm1 [0 1] (long-array [4 5]) nil nil nil true)))))
+    (testing "nor is anything read of a stale handle that is in the connections"
+      (let [learned (fn [m] (tm/compute-pair m [0 1] (long-array [0 1 2 3]) nil nil nil true))
+            old (learned (tm/pair-memory {:column-count 16 :basal-input-size 32 :cells-per-column 2
+                                          :min-threshold 2 :activation-threshold 2 :reduced-basal-threshold 2
+                                          :sample-size 4 :initial-permanence 0.6 :seed 5}))
+            now (learned old)]
+        (doseq [[what f] {"basal" tm/get-basal-predicted-cells "apical" tm/get-apical-predicted-cells
+                          "next basal" tm/get-next-basal-predicted-cells "next apical" tm/get-next-apical-predicted-cells
+                          "context" tm/context-cells}]
+          (testing what
+            (is (thrown-with-msg? Exception #"stale TM handle" (f old)))
+            (is (some? (f now)))))))
     (testing "kill-cells! invalidates the old handle"
       (let [base (tm/compute (tm/compute (tm/sequence-memory {:column-count 64 :cells-per-column 4
                                                                :min-threshold 2 :activation-threshold 2

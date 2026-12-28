@@ -1099,6 +1099,7 @@
   makes, without learning. Columns with no matching segment give nothing.
   Call on a memory that has just been activated without learning."
   ^longs [tm]
+  (check-gen! tm)
   (let [cpc (long (param tm :cells-per-column))
         ^longs correct (as-arr (:predicted-active-cells tm))
         ^longs active-cols (long-array (sort (distinct (map #(quot (long %) cpc) (:active-cells tm)))))
@@ -1377,10 +1378,10 @@
 (defn get-matching-apical-segments [tm] (:matching-apical-segments tm))
 
 (defn get-basal-predicted-cells [tm]
-  (conn/map-segments-to-cells (:basal tm) (:active-basal-segments tm)))
+  (conn/map-segments-to-cells (:basal (check-gen! tm)) (:active-basal-segments tm)))
 
 (defn get-apical-predicted-cells [tm]
-  (conn/map-segments-to-cells (:apical tm) (:active-apical-segments tm)))
+  (conn/map-segments-to-cells (:apical (check-gen! tm)) (:active-apical-segments tm)))
 
 (defn get-next-basal-predicted-cells [tm] (get-basal-predicted-cells tm))
 (defn get-next-apical-predicted-cells [tm] (get-apical-predicted-cells tm))
