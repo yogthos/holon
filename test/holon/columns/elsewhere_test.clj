@@ -288,6 +288,20 @@
       {:signal signal :look look :foretold named :costs comes :open open :all (reduce + (map :weight hypotheses)) :unseen? (< 0.1 (reduce + (map :weight (filter (comp seq :places :overlay) belief))))})))
 (defn- otherwise "What costs something else than was foretold." [asked] (vec (take 3 (remove (fn [{:keys [foretold costs open]}] (<= (- foretold 1e-6) costs (+ foretold open 1e-6))) asked))))
 
+(deftest what-a-signal-does-to-what-nobody-knows-adds-up-to-one
+  ;; it may stay as it is as well, and that is likelier than any other look
+  (let [known (for [[kind worlds] {:opens worlds :levers levers :chains chains} [name {[_ given] :gives}] worlds
+                    :let [[state] (ready name 1 0 worlds) state (@#'frames/asking state) guess (first (:guesses state)) reaches (@#'frames/reaches state guess :does given)] :when (seq reaches)]
+                [[kind name] state guess reaches])]
+    (is (= #{"rooms" "algebra"} (set (map (comp second first) known))))
+    (is (<= 4 (count known)) "in some it is not known yet that the signal does something there")
+    (doseq [[name state guess reaches] known :let [[place] (keys reaches)] was [:other 0 1]
+            :let [ways (@#'frames/done-elsewhere state guess (assoc-in guess [:last place] was) {} reaches) shown (into {} (map (fn [[guess _ p]] [(get-in guess [:last place]) p])) ways)]]
+      (testing [name place was]
+        (is (< (abs (- 1.0 (reduce + (vals shown)))) 1.0e-9))
+        (is (= (count ways) (count shown)))
+        (is (contains? shown was) "that it stays is told")))))
+
 (deftest what-is-foretold-is-what-it-costs
   ;; at some moments of a walk, among them those at which it was not seen yet what a signal did elsewhere
   (doseq [worlds [worlds levers chains] name (keys worlds)]
@@ -428,7 +442,8 @@
 (defn- pressed "What the lever shows after a signal, {look p}, by what it showed. From 4 it went to 0 twice, and from 0 to 4 three times." [doubts showed]
   (reduce (partial merge-with +)
           (for [[look p] showed :let [[to times] ({4 [0 2] 0 [4 3]} look [nil 0])
-                                      gives (fn [out open] (reduce + (map (fn [w doubt] (* w (/ (+ (if (= out to) times 0) (* doubt open)) (+ times doubt)))) doubts doubts-asked)))
+                                      likely (fn [open outs] (reduce + (map #(* %1 (after-another %2 open outs)) doubts doubts-asked))) so-far (if to {to times} {})
+                                      gives (fn [out open] (/ (likely #(if (= out %) open 5/48) (update so-far out (fnil inc 0))) (likely (constantly 5/48) so-far)))
                                       there (into {} (for [out [0 4] :when (not= out look)] [out (gives out 5/48)])) stays (gives look 1/6)]]
             (update-vals (merge-with + (assoc there look stays) {:other (- 1.0 stays (reduce + (vals there)))}) #(* p %)))))
 
@@ -446,11 +461,15 @@
       (doseq [[what ways came] [["it never matters" [[1.0 [[0 4]]]] one-by-lever] ["it is one of these looks" [[(- 1.0 often) [[0 4]]] [often [[0] [4]]]] one-by-lever] ["it matters for sure" [[1.0 [[0] [4]]]] one-by-lever]
                                 ["one look counts twice" (by-lever often [0 4]) (update-in one-by-lever [:came 0 :stay] * 2)] ["and the other" (by-lever often [0 4]) (update-in one-by-lever [:came 4 :on] * 2)]]]
         (is (< 1.0e-3 (far (doubt-by ways came))) what)))
-    ;; of those that are there: from elsewhere it may come there by that signal too. After a third press this is .003 less than the engine has, as the lever may show what it
-    ;; never did by then, by .02, and what comes of that is not worked out as finely here
-    (doseq [presses [0 1 2] :let [signals (concat (repeat presses given) by) there-by-now (filter #(= (names there) (:place %)) (think state belief signals)) all (reduce + (map :weight there-by-now))
+    ;; of those that are there: from elsewhere it may come there by that signal too
+    (doseq [presses [0 1 2 3 4] :let [signals (concat (repeat presses given) by) there-by-now (filter #(= (names there) (:place %)) (think state belief signals)) all (reduce + (map :weight there-by-now))
                                     end (reduce leads w signals) goes-on (likely (think state (map #(update % :weight / all) there-by-now) [way]) #(= (names (:at (leads end way))) (:place %)))]]
-      (is (near? (ratio doubts presses) goes-on (if (= 2 presses) 5.0e-4 2.0e-3)) [presses (ratio doubts presses) goes-on]))
+      (is (near? (ratio doubts presses) goes-on 1.0e-3) [presses (ratio doubts presses) goes-on]))
+    (testing "what the lever shows by then"
+      (doseq [presses [0 1 2 3 4] :let [showed (fn [hs] (update-vals (group-by #(let [look (get-in % [:overlay :places [0 0] :look])] (if (some? look) look 4)) hs) (comp (partial reduce +) (partial map :weight))))
+                                        thought (showed (think state belief (repeat presses given))) all (reduce + (vals thought)) by-hand (nth (iterate (partial pressed doubts) {4 1.0}) presses)]]
+        (is (= (set (keys by-hand)) (set (keys thought))))
+        (is (every? (fn [[look p]] (near? p (/ (thought look 0.0) all) 1.0e-3)) by-hand) [presses by-hand thought])))
     (is (near? 0.9484 (ratio doubts 2) 1.0e-3))
     (is (< 1.0e-3 (- (ratio (doubt-by [[1.0 [[0] [4]]]] one-by-lever) 2) (ratio doubts 2))) "that was the .95")))
 

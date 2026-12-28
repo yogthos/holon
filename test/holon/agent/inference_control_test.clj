@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.efe :as efe]
             [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchical-inference-control :as hcontrol]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-option-planning :as planning]
@@ -202,14 +203,15 @@
         idx (fn [a s sp] (+ (* (+ (* (long a) 3) (long s)) 3) (long sp)))
         counts (-> (vec (repeat 18 0.0))
                    (assoc (idx 0 0 1) 3.0)
+                   (assoc (idx 0 0 2) 1.0)
                    (assoc (idx 1 0 2) 1.0))
         am (assoc am0 :transition-counts counts)
-        rows (var-get (resolve 'holon.agent.hierarchical-inference-control/transition-rows))]
-    (is (= {1 0.75 2 0.25} (get (rows am 3) 0))
-        "observed exits aggregate empirically without prior smearing")
-    (is (= {1 1.0} (get (rows am 3) 1))
+        rows (hcontrol/transition-rows-with-context am [:s0 :s1 :s2] {})]
+    (is (= [{1 0.75 2 0.25} {2 1.0}] (rows 0))
+        "each action leads where it was seen to, without prior smearing")
+    (is (= [{1 1.0} {1 1.0}] (rows 1))
         "unvisited state falls back to self loop, not uniform smearing")
-    (is (= {2 1.0} (get (rows am 3) 2)))))
+    (is (= [{2 1.0} {2 1.0}] (rows 2)))))
 
 (deftest flatten-potential-weights-by-learned-coupling
   (let [part {:micro->basin {:s0 :b0 :s1 :b0}
