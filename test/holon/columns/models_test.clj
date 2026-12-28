@@ -1,5 +1,6 @@
 (ns holon.columns.models-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [holon.bench.objects :as objects]
             [holon.columns.models :as models]
             [holon.rng :as rng]))
@@ -146,3 +147,28 @@
     (testing "nothing is claimed where no link is"
       (is (nil? (to (past 0) :right :spoon)))
       (is (nil? (to (visit :room same nil [0.0 0.0]) :right :table))))))
+
+(defn- seen-by
+  "What the guesses say was seen at the places of what they take the agent to be
+  at, and of all that ended before in the same account, each as [says seen]."
+  [{:keys [models hypotheses]}]
+  (for [h hypotheses
+        pair (loop [[{:keys [id path model]} & more] (conj (:ended h []) h) known (update-vals models :places) says []]
+               (if-not id
+                 says
+                 (let [seen (reduce (fn [places {:keys [at look]}] (update-in places [at look] (fnil inc 0))) (known id {}) path)]
+                   (recur more (assoc known id seen) (conj says [(:places model) seen])))))]
+    pair))
+
+(deftest a-guess-keeps-what-ended-before-in-it
+  ;; An action and the look that followed, "-" where the agent was put somewhere.
+  ;; In the last step the models are drawn anew, while some guesses are at the
+  ;; same thing for the second time
+  (doseq [[why steps] {"what was new was known after all"
+                       "-a 3b 0b 0b 3b 0b 0b 2b 2a 0a 2a 3b 2a 2a 0a 1c 2c 0a -a 2a 0a 2a 0a 3c 3a 1a 2a 2c -c 2c 3a 0c 0c 2a 1a 3a 2a 2c 1c"
+                       "two frames were one"
+                       "-d 2d 3b -d 3d -d 0d 2d 3b 0b 2d 0d 2d -b 2a 3b -b 1b -b 0d 0d -d 2b 3d 1b -d -d 3d 3d 1b 0d 2b -a 1a 3b 3b 2a 3b 3b 3b 3b -b 3d 0d 2b 3d 1b 1b -b 2a 2a 3a 3b 1b 1b 1b 2a 2a 0a 1a 0a 0a 1a -b 2a 3b 2a 0b 0b"}]
+    (testing why
+      (let [states (rest (reductions (fn [state [action look]] (models/observe state (when-not (= \- action) [action]) [look])) models/nothing (str/split steps #" ")))]
+        (is (some (fn [{:keys [hypotheses]}] (some #(some #{(:id %)} (map :id (:ended %))) hypotheses)) states) "a guess came back to the same thing")
+        (is (every? (fn [[says seen]] (= says seen)) (mapcat seen-by states)))))))
