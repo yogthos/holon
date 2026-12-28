@@ -899,6 +899,18 @@
         (is (thrown-with-msg? Exception #"stale TM handle"
                               (tm/compute-pair pm0 [0 1] (long-array [4 5]) nil nil nil true)))
         (is (some? (tm/compute-pair pm1 [0 1] (long-array [4 5]) nil nil nil true)))))
+    (testing "nor is anything read of a stale handle that is in the connections"
+      (let [learned (fn [m] (tm/compute-pair m [0 1] (long-array [0 1 2 3]) nil nil nil true))
+            old (learned (tm/pair-memory {:column-count 16 :basal-input-size 32 :cells-per-column 2
+                                          :min-threshold 2 :activation-threshold 2 :reduced-basal-threshold 2
+                                          :sample-size 4 :initial-permanence 0.6 :seed 5}))
+            now (learned old)]
+        (doseq [[what f] {"basal" tm/get-basal-predicted-cells "apical" tm/get-apical-predicted-cells
+                          "next basal" tm/get-next-basal-predicted-cells "next apical" tm/get-next-apical-predicted-cells
+                          "context" tm/context-cells}]
+          (testing what
+            (is (thrown-with-msg? Exception #"stale TM handle" (f old)))
+            (is (some? (f now)))))))
     (testing "kill-cells! invalidates the old handle"
       (let [base (tm/compute (tm/compute (tm/sequence-memory {:column-count 64 :cells-per-column 4
                                                                :min-threshold 2 :activation-threshold 2
@@ -1576,3 +1588,29 @@
         (is (empty? (vec (tm/get-predicted-active-cells seen))))
         (is (= after-a (vec (tm/context-cells seen))))))
     (is (empty? (after (vec (range 50 60)) x)) "an unknown context names nothing")))
+
+(deftest a-pair-memory-learns-in-proportion-to-the-weight
+  (let [params {:column-count 8 :cells-per-column 2 :basal-input-size 8 :action-input-size 2 :sample-size 4
+                :min-threshold 3 :activation-threshold 3 :reduced-basal-threshold 3
+                :connected-permanence 0.5 :initial-permanence 0.75 :permanence-increment 0.5
+                :permanence-decrement 0.25 :basal-predicted-segment-decrement 0.125 :seed 3}
+        came (fn [m columns place more]
+               (tm/compute-pair-action m (merge {:active-columns columns :basal-input place :action-sdr [0] :learn? true} more)))
+        ;; what each synapse of the one segment of a column has, by its input
+        permanences (fn [m column]
+                      (let [{:keys [seg-cell seg-head seg-count syn-pre syn-perm syn-next]} (:basal m)
+                            segment (first (filter #(= column (quot (long (aget ^longs seg-cell %)) 2)) (range seg-count)))]
+                        (loop [e (aget ^longs seg-head segment) so-far {}]
+                          (if (neg? e) so-far (recur (aget ^longs syn-next e) (assoc so-far (aget ^longs syn-pre e) (aget ^doubles syn-perm e)))))))
+        same (fn [inputs permanence] (zipmap inputs (repeat permanence)))
+        once (fn [weight] (came (tm/pair-memory params) [5] [0 1 2 3] {:weight weight}))]
+    (is (= (same [0 1 2 3 8] 0.375) (permanences (once 0.5) 5)) "where a permanence begins")
+    (is (= (same [0 1 2 3 8] 0.5) (permanences (came (once 0.5) [5] [0 1 2 3] {:weight 0.25}) 5)) "how much it gains")
+    (is (= (assoc (same [0 1 2 8] 0.5) 3 0.3125) (permanences (came (once 0.5) [5] [0 1 2] {:weight 0.25}) 5)) "how much one loses that was not on")
+    (is (= (same [0 1 2 3 8] 0.34375) (permanences (came (once 0.5) [6] [0 1 2 3] {:weight 0.25}) 5)) "and how much all lose that foretold something else")
+    (testing "without a weight it learns as much as with all of it"
+      (let [twice (fn [more] (-> (tm/pair-memory params) (came [5] [0 1 2 3] more) (came [6] [0 1 2 3] more)))]
+        (is (= (model-state-digest (twice {})) (model-state-digest (twice {:weight 1.0}))))))
+    (is (= (:params (tm/pair-memory params)) (:params (once 0.5))) "the next step goes by its own weight")
+    (doseq [weight [0.0 -0.5 1.5 ##NaN nil]]
+      (is (thrown-with-msg? Exception #"weight" (once weight)) (str "a weight can not be " weight)))))

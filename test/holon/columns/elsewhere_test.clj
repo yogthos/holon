@@ -111,17 +111,18 @@
   "What the agent saw in a visit until each of its moments, [[was n told] ..]. What the other place `was`
   when it left, how often the signal that does something there came since, and what it saw of both kinds:
   what it found by that when it came back, {[was n now] times}, and what the place showed when a signal
-  asked for it, {look times}, if it had seen that, and else nil."
-  [world look visit]
+  asked for it, {look times}, if it had seen that, and else nil. If it is `known?` from other visits it finds
+  something as well where it was not yet in this one, and then it is nil what it was."
+  [world look visit & [known?]]
   (let [{[given goal] :does [asking asked] :asks} (of-ties world) [_ from] (first visit)]
     (vec (reductions (fn [[was n told] [[_ from] [signal to]]]
                        (let [by [(:at from) signal] n (if (= given by) (inc n) n) at (:at to)
                              told (cond-> told
-                                    (and goal (= goal at) was (pos? n)) (update-in [:does [was n (look to)]] (fnil inc 0))
+                                    (and goal (= goal at) (or was known?) (pos? n)) (update-in [:does [was n (look to)]] (fnil inc 0))
                                     (= asking by) (update-in [:asks (when (zero? n) was)] (fnil inc 0)))]
                          (if (= (or goal asked) at) [(look to) 0 told] [was n told])))
                      [(when (= (or goal asked) (:at from)) (look from)) 0 {}] (partition 2 1 visit)))))
-(defn- as-seen "What it saw in all of a visit." [world look visit] (peek (peek (seen-by world look visit))))
+(defn- as-seen "What it saw in all of a visit." [world look visit & [known?]] (peek (peek (seen-by world look visit known?))))
 
 (defn- could-tell?
   "Whether that is enough to know what the other place shows: nothing came since it was seen, or it was seen
@@ -238,6 +239,31 @@
         (let [signals (concat (route world w #(= there (:at %))) [way]) end (reduce leads w signals)]
           (is (< 0.9 (likely (think state belief signals) #(= (names (:at end)) (:place %)))) "and so it knows whether there is a way on"))))))
 
+(defn- new-visit
+  "An agent that knows such a world from some visits that all began alike, and is where the signal is given in the next one. It
+  was not where that does something in this visit: [state world names]."
+  [name seed]
+  (let [{[here] :gives [there] :opens :keys [from] :as world} (worlds name) visits (map #(walked world (+ (long seed) (long %)) 40) (range 5)) walk (vec (apply concat visits)) state (peek (lived world (knowing world (first visits) true) walk))
+        path (route (update world :leads (fn [leads] (fn [w signal] (let [to (leads w signal)] (if (= there (:at to)) w to))))) from #(= here (:at %))) [state w] (went world (frames/observe state nil (sensed world from)) from path)]
+    [state w (into {} (map-indexed (fn [moment [_ {:keys [at]}]] [at (frames/place-ref state moment)])) (rseq walk))]))
+
+(deftest what-a-signal-does-where-the-agent-was-not-yet-is-known
+  ;; each visit begins with it as it was. Whoever knows that knows what a signal makes of it before ever going there
+  (doseq [name (keys worlds) seed [1 6]]
+    (testing (str name " " seed)
+      (let [{[here given] :gives [there] :opens :keys [leads] :as world} (worlds name) [state w names] (new-visit name seed) by (route world w #(= there (:at %))) belief (frames/place-belief state)
+            shows (fn [belief w] (reduce + 0.0 (map #(* (:weight %) (get-in % [:features :look (shown-as world state w)] 0.0)) belief)))]
+        (doseq [presses [0 1 2] :let [signals (concat (repeat presses given) by) end (reduce leads w signals)]]
+          (testing presses
+            (is (< 0.7 (shows (think state belief signals) end)) "in thought")
+            (let [[pressed w'] (went world state w (repeat presses given))]
+              (is (< 0.7 (shows (think pressed (frames/place-belief pressed) by) end)) "once it did it")
+              (is (= (sensed world end) (frames/expected (first (went world pressed w' (butlast by))) (last by))) "and when it comes there"))))
+        ;; so what it finds then is not how a visit begins
+        (let [[after] (went world state w (cons given by)) firsts (fn [state] (let [state (@#'frames/ended state) [frame at] (@#'frames/at-moment state nil (dec (count (:moments state))))] (get-in state [:memory :frames frame :table at [nil ::place/first]])))
+              [plain] (went world state w by)]
+          (is (= (inc (reduce + (vals (firsts after)))) (reduce + (vals (firsts plain))))))))))
+
 (deftest what-several-signals-do-together-is-not-said-to-be-known
   ;; in thought each does there what it does alone. If something was done there before and nobody saw what came of it that may be
   ;; otherwise, so then it is said that not all is told. It is the same if that was done for real
@@ -345,7 +371,7 @@
   (doseq [[kind by-name] {:gates worlds :levers levers :chains chains} [name world] by-name seed [1 3]]
     (testing (str kind " " name " " seed)
       (let [visits [(walked world seed 120) (walked world (inc seed) 40)] state (peek (lived world (knowing world (first visits) true) (apply concat visits)))
-            [first-seen then-seen] (map #(as-seen world (partial shown-as world state) %) visits)]
+            [first-seen then-seen] (map (partial as-seen world (partial shown-as world state)) visits [false true])]
         (is (some (comp (partial < 1) val) (or (:does first-seen) (:asks first-seen))))
         (is (= (merge-with (partial merge-with +) first-seen then-seen) (as-counted world state)))))))
 
@@ -405,10 +431,12 @@
 
 (deftest what-it-was-found-to-show-is-changed-as-well
   ;; it is put somewhere and never goes to see the lamp in this visit. By whether the way is open it knows what that shows. Then
-  ;; it gives the signal, and knows that it is the other way round
-  (doseq [[name [start seed]] {"rooms" [[1 0] 17] "algebra" [2 9]} on [0 1]]
+  ;; it gives the signal, and knows that it is the other way round. In the visits before it saw the lamp each time before it gave the signal
+  (doseq [[name start] {"rooms" [1 0] "algebra" 2} on [0 1]]
     (testing (str name " " on)
-      (let [{:keys [leads] :as world} (chains name) {[[here given] lamp] :does [[there way]] :asks} (of-ties world) visits (map #(walked (assoc-in world [:from :on] (mod % 2)) (+ (long seed) (long %)) 60) (range 4)) walk (vec (apply concat visits)) known (peek (lived world (knowing world (first visits) true) walk))
+      (let [{:keys [leads] :as world} (chains name) {[[here given] lamp] :does [[there way]] :asks} (of-ties world)
+            untouched? (fn [visit] (nil? (some #{[here given]} (map (fn [[[_ w] [signal]]] [(:at w) signal]) (partition 2 1 (take-while #(not= lamp (:at (second %))) visit))))))
+            visits (for [i (range 4)] (first (filter untouched? (map #(walked (assoc-in world [:from :on] (mod i 2)) % 60) (iterate inc (* 100 (inc i))))))) walk (vec (apply concat visits)) known (peek (lived world (knowing world (first visits) true) walk))
             blind (assoc world :leads (fn [w signal] (let [to (leads w signal)] (if (= lamp (:at to)) w to)))) to (fn [[state w] at] (went world state w (route blind w #(= at (:at %))))) beyond (peek (:opens world))
             leads-on (fn [[state]] (likely (think state (frames/place-belief state) [way]) #(= (frames/place-ref state (first (keep-indexed (fn [i [_ w]] (when (= beyond (:at w)) i)) walk))) (:place %))))
             begun {:at start :on on} [state w :as at-gate] (to [(frames/observe known nil (sensed world begun)) begun] there) [state w :as asked] (went world state w [way]) back-there (to asked there)
@@ -508,6 +536,30 @@
         (is (< 0.9 (:weight told)))
         (is (= (into #{} (map inc) (moments (fn [[[_ w] [signal w']]] (and (= [there way] [(:at w) signal]) (= to (:at w')))))) (get-in told [:readings sure :provenance])) "each time that it led on, and no other")
         (is (< (reduce + 0.0 (map :weight (if-so off))) 0.1) "if it is off there is no way")))))
+
+(deftest a-rule-tells-what-comes-if-the-other-place-was-not-seen
+  ;; in half of the visits the agent tries the way before it saw the lever. What came of that then is known as well
+  (doseq [[name {[here] :gives [there way beyond] :opens :keys [from leads] :as world}] levers]
+    (testing name
+      (let [visits (for [i (range 6)] (let [from (assoc from :on (if (= i 4) 1 0)) blind (assoc world :leads (fn [w signal] (let [to (leads w signal)] (if (= here (:at to)) w to)))) begun [[nil from]]]
+                                        (goes world (if (even? i) (goes world begun (conj (route blind from #(= there (:at %))) way)) begun) (map first (rest (walked (assoc world :from (second (peek (if (even? i) (goes world begun (conj (route blind from #(= there (:at %))) way)) begun)))) (+ 5 i) 40))))))
+            walk (vec (apply concat visits)) state (peek (lived world (knowing world (vec (apply concat (reverse visits))) false) walk))
+            moments (fn [so?] (keep-indexed (fn [i steps] (when (so? steps) i)) (partition-all 2 1 walk))) tie [:asks (last (moments (fn [[[_ w] [signal]]] (= [there way] [(:at w) signal])))) (last (moments (fn [[[_ w]]] (= here (:at w)))))]
+            state (peek (lived world (assoc (ruled/known-to (ruled/by-moves (:moves world))) :ties [tie]) walk)) ref (fn [place] (frames/place-ref state (first (moments (fn [[[_ w]]] (= place (:at w)))))))
+            blind (assoc world :leads (fn [w signal] (let [to (leads w signal)] (if (= here (:at to)) w to)))) [state] (went world (frames/observe state nil (sensed world from)) from (route blind from #(= there (:at %))))
+            ;; by the likeliest reading, whatever that calls the place
+            {:keys [place reading] :as sure} (first (sort-by (comp - :weight) (frames/place-belief state))) foretold (likely (think state [(assoc sure :weight 1.0)] [way]) #(and (:place %) (not= place (:place %))))
+            links (filter #(and (= way (:signal %)) (true? (place/holds? (dissoc (:guard %) :at) {:shows {:look (shown-as world state {:at there :on 0})} :agent {} :there (constantly {})}))) (frames/guarded-links state place)) weight (fn [links] (reduce + 0.0 (keep #(get-in % [:readings reading :weight]) links)))]
+        (is (< 0.01 foretold 0.95) "nobody can tell")
+        (is (< (abs (- foretold (weight links))) 0.05) "and the rules say so"))))
+  (testing "each look that the other place had by then has a rule, and so has that nobody saw it"
+    (with-redefs [place/place-rules (fn [& _] [{:signal :open :to :beyond :weight 0.3 :guard {:there {[::place/there 3] #{nil 5}}}}]) frames/at-moment (constantly :lever) frames/known-at (constantly nil)]
+      (is (= [{:lever {:look #{nil}}} {:lever {:look #{5}}}] (map #(get-in % [:guard :there]) (@#'frames/rules-there (assoc frames/nothing :senses {:look nil} :nats (constantly 0.0) :alike (constantly 0.0) :before {:memory (@#'frames/none)} :memory (@#'frames/none)) {:rows {} :said {} :usual {}} [0 []] (constantly true))))))))
+
+(deftest what-is-done-elsewhere-keeps-all-that-its-rule-asks-for
+  (with-redefs [frames/tied-by (fn [& _] [[:does :here :press :far [::place/from 3]]]) frames/rules-there (fn [_ _ place _] (when (= :far place) [{:signal [::place/from 3] :of 7 :weight 0.5 :guard {:at #{:far} :shows {:look #{1}} :agent {:hand #{2}} :there {:third {:look #{4}}}} :effects [{:target :current-place}]}]))]
+    (is (= [{:signal :press :weight 0.5 :guard {:at #{:here} :agent {:hand #{2}} :there {:third {:look #{4}} :far {:look #{1}}}} :effects [{:target :far}]}]
+           (@#'frames/rules-given {} {} :here)))))
 
 (deftest a-rule-tells-of-what-was-seen-and-not-of-what-came-since
   ;; the lamp was seen on, and the signal that changes it came since. That the way is open then does not tell what comes of it with the lamp on

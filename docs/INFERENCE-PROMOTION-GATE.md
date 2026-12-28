@@ -117,6 +117,13 @@ Per-scenario ablation contrasts and intervals are recorded in the artifact
   (tree free energy populates the hierarchy spawn window only when enabled),
   while the benchmark scenarios are short enough that level-2 spawning does
   not occur under the common `max-levels 2` task config.
+- The chances in these scenarios came from a generator that hardly moved from
+  one step to the next. So with a given seed the passage of
+  `:multi_room_sparse` that should stick in one of four tries stuck always or
+  never, a wrong shot hurt always or never, and the random control repeated one
+  action. The Stage 4 record was made with the same generator. Both are frozen
+  as they were. The single-path records are drawn from `holon.rng` since, and
+  only those tell how the arms compare with real chances.
 - No defaults changed in Stage 5a. The gate authorized Stage 5b
   (`holon-qdz.7`) to perform single-path promotion and legacy-seam removal,
   preserving the documented intentional control/safety/approximation modules;

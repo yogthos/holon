@@ -224,7 +224,9 @@ glue fixes:
   `pragmatic-cost = -E_Q[ln P_g(o)]`, `EFE = risk + ambiguity =
   pragmatic-cost - info-gain` plus additive action costs and discount
   `gamma`), traces for every rollout step, entropy-based planning uncertainty
-  and deterministic lowest-action tie break. Insufficient-evidence models
+  and deterministic lowest-action tie break. In a sweep, what is left to learn
+  about a row gets less with every try of it on the way, see
+  `holon.agent.efe-sweep`. Insufficient-evidence models
   (or `:fallback? true`) report `method = :posterior-payoff` and
   `:fallback? true` with finite posterior expected-utility scores instead of
   claiming info gain. Explicit `:action-space` returns one shared
@@ -259,6 +261,9 @@ glue fixes:
   place, the strongest need and the goals instead of the joint SDR
   (`habit-features` in the runtime), because the joint SDR is much the same for
   two places that look the same. Arbiter and skill keep the joint SDR.
+  On a thing that is new to the map, but for the first of all, the habit goes by
+  nothing and learns nothing until the agent has left that thing and the map
+  keeps a name for it. Until then its name is only that of the next new thing.
   `decide` calls `habitual/propose` with `:explore? true` by default (effective
   only when the habitual `:epsilon` is positive), returns the advanced
   `:habitual-state`, and the runtime writes that `:rng-state` back each step
@@ -815,10 +820,12 @@ v5/Doom/hierarchy artifacts remain unchanged.
   maps/vectors, `:scores`/`:means`/`:values`/`:probs` including arbiter and
   skill) and uses explicit keys `:log-habitual-weight` (ramped by
   `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision`,
-  `:log-efe-temperature`, `:log-arbiter-precision` on
-  absolute-precision-weighted centered arbiter scores (Thompson `:scores`
-  preferred over `:means`, overall precision scale preserved rather than
-  mean-normalized), `:log-skill-weight` and `:log-extra-weights` centered
+  `:log-efe-temperature`, `:log-arbiter-precision` on the vote of an arbiter
+  `(m_a - average m) / sqrt(v_a + v_prior)` with its posterior `:means` (Thompson
+  `:scores` only where there are none), so that a constant on all rewards changes
+  nothing, chance counts less the surer it is, and the vote is never more than
+  the lead in units of the prior spread, `:log-skill-weight` and
+  `:log-extra-weights` centered
   spreads, and `:log-prob-floor`; one softmax over logits gives combined
   probabilities, and `KL(combined||habitual)` with floor is
   `:policy-complexity`. The Stage 5b cutover removed the former linear
@@ -828,9 +835,12 @@ v5/Doom/hierarchy artifacts remain unchanged.
   clipped sparse update `delta_a = rate*(target_a - policy_a)` clipped to
   `:max-delta` total per action and divided by
   `max(1, distinct active phi count)` per active feature, gated by
-  `:min-confidence`, `:min-margin`, `:max-uncertainty` and `:max-delta`;
-  runtime `:habitual-distill-rate` defaults 0 and `ctx5` includes `:selection`
-  and `:efe` so distillation tracks high-confidence EFE posteriors.
+  `:min-confidence`, `:min-margin`, `:max-uncertainty` and `:max-delta`. It
+  writes `:choice-weights` and leaves the Q values in `:weights`, which reward
+  alone teaches; a proposal goes by the sum of both. The runtime distills in the
+  quiet consolidation only, with a `:habitual-distill-rate` of 0.15 if none is
+  given, and `ctx5` includes `:selection` and `:efe` so distillation tracks
+  high-confidence EFE posteriors.
 - **Read-only TM motor scoring (Stage 4):**
   `temporal-memory/score-action-sdrs` computes apical goal-depolarized cells
   once from the apical input and basal predicted cells per candidate action
@@ -877,8 +887,8 @@ the earlier stack:
   sojourn cost; runtime forwards top-level anti-dwell/distill config; graph
   diffusion and hierarchy portal diffusion use Bellman max backup; precision-gain
   scales learning rates not reward, with per-block channel precision/surprise;
-  log-linear fusion reads normalized proposals with absolute arbiter precision
-  (Thompson `:scores` preferred), habitual distill divides by active `phi`
+  log-linear fusion reads normalized proposals (an arbiter's `:means` before its
+  Thompson `:scores`), habitual distill divides by active `phi`
   count, TM action scores divide by predicted cells and preserve custom combine
   weights, and `make-policy` documents the unclipped current-step rho.
 
@@ -1085,13 +1095,16 @@ artifacts are unchanged.
   `validate-action-model`.
 - **Additive EFE (`holon.agent.efe-math` / `holon.agent.efe`):** for factored
   models EFE computes per-modality expected utility, pragmatic cost, risk,
-  ambiguity, entropy, state information gain and Dirichlet parameter novelty,
-  weights each by `:modality-weights` (or modality `:precision`, default 1.0)
-  and sums them additively. Aggregate identities remain
-  `pragmatic = kl + entropy`, `efe = risk + ambiguity = pragmatic - info-gain`
-  and `total-efe = efe + cost - parameter-novelty`; per-modality detail is
-  exposed in `:modality-terms`. `prepare-model` caches per-modality likelihood
-  and novelty rows and refreshes only touched rows.
+  ambiguity, entropy, state information gain and Dirichlet parameter novelty
+  and sums them additively. Those of what is wished for count by
+  `:modality-weights` (or modality `:precision`, default 1.0); what an outcome
+  tells about the state and what is left to learn do not. A modality tells what
+  those before it have not told (`told-by`), so all together never tell more than
+  there is to know. Aggregate identities remain `pragmatic = kl + entropy`,
+  `efe = pragmatic - info-gain`, with weights of 1.0 also
+  `efe = risk + ambiguity`, and `total-efe = efe + cost - parameter-novelty`;
+  per-modality detail is exposed in `:modality-terms`. `prepare-model` caches
+  per-modality likelihood and novelty rows and refreshes only touched rows.
 - **Dynamic preferences:** EFE accepts static per-modality preference maps and
   dynamic providers (`:preferences-fn` for a full map or `:modality-preferences-fns`
   keyed by modality id). Providers receive
@@ -1133,12 +1146,15 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   planner's persisted top-down potential/refresh for the hierarchy stage's own
   option planning; opt-in `:tm-motor-proposal?`, `:inference-gain?`,
   `:anti-dwell-*`, `:settle-weight`, `:habitual-distill-*` and nested
-  `:hierarchical-inference :ablate` switches. The `holon-qdz.10` retirement
-  ablation (`bench/results/retirement-ablation/summary.edn`) found the habit
-  prior, arbiter and skill proposals each outperform their removal and that
-  full TD habitual stays marginally ahead of opt-in posterior distillation;
-  those loops are explicitly retained and runtime distillation now targets the
-  unified policy posterior. See
+  `:hierarchical-inference :ablate` switches. In the `holon-qdz.10` retirement
+  ablation (`bench/results/retirement-ablation/summary.edn`) only one of five
+  scenarios, with two of five seeds, told the loops apart by more than 0.02.
+  There the agent got more reward without the arbiter, and more if the habit
+  learned distilled choices beside rewards, and less without the habit prior or
+  the skill proposal.
+  A habit that learns from distilled choices alone was not measured. The loops
+  are retained for now, and runtime distillation targets the unified policy
+  posterior. See
   [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 - **Snapshots/telemetry/tests:** `:inference` is a required-by-runtime
   validated state block carried through snapshot/restore/reset and EDN;

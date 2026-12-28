@@ -1,5 +1,7 @@
 (ns holon.agent.working-context-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.efe :as efe]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.working-context :as wc]
             [holon.region.belief :as belief]))
 
@@ -138,6 +140,54 @@
       (is (not (contains? stripped :context-transition-probs)))
       (is (not (contains? stripped :context-outcome-probs))))))
 
+
+(deftest what-is-recalled-of-a-place-without-a-state-is-unknown-while-there-is-room
+  ;; It has seen that the first action leads from `here` to the food `there`. It recalls that
+  ;; the second one led to `lost` and `gone`, and that it got nothing. It has no state for them
+  (doseq [[domain [here there lost gone]] {"rooms" [:kitchen :pantry :cellar :attic] "algebra" [6 3 12 24]}
+          [unused some-of-it all-of-it] [[[:slot-2 :slot-3] [0.0 0.25 0.375 0.375] [0.0 0.0 0.5 0.5]]
+                                         ;; Then it is shared out by what it knows itself. That is only a
+                                         ;; stand-in, as the row does not tell any more that it is unknown
+                                         [[] [0.375 0.625] [0.5 0.5]]]]
+    (testing (str domain " with " (count unused) " states not used yet")
+      (let [ids (into [here there] unused)
+            saw (fn [model [state action next-state outcome]]
+                  (belief/update-action-model model {:action action :state state :next-state next-state :outcome outcome}))
+            known (reduce saw (belief/make-action-model {:actions 2 :states (count ids) :outcomes 2 :prior 0.5 :forget 1.0
+                                                         :active-state-indices [0 1]})
+                          (take 18 (cycle [[0 0 1 0] [1 0 1 1] [1 1 0 0]])))
+            reminded #(wc/contextual-action-model known ids {:overlays {:transitions {[here 1] %} :outcomes {[here 1] {0 4.0}}}})
+            only-lost (reminded {lost 4.0})
+            in-doubt (wc/contextual-action-model known ids {:weight-scale 0.5 :overlays {:transitions {[here 0] {lost 2.0 there 1.0}}}})]
+        (is (= some-of-it (belief/transition-probs (reminded {lost 2.0 gone 1.0 there 1.0}) 1 0)))
+        (is (= all-of-it (belief/transition-probs only-lost 1 0)))
+        (is (= 1.0 (/ (Math/round (* 1.0e9 (reduce + (belief/transition-probs in-doubt 0 0)))) 1.0e9)))
+        (is (= 0 (:chosen (efe/select-action only-lost (merge efe-math/no-parameter-learning
+                                                              {:state 0 :horizon 4 :preferences [0.0 2.0] :costs 1.0}))))
+            "it goes to the food, and does not take it that nothing costs anything elsewhere")))))
+
+(deftest what-came-of-an-action-is-recalled-as-a-whole-or-refused
+  (doseq [[domain here] {"rooms" :kitchen "algebra" 6}]
+    (testing domain
+      (let [model (partial merge {:actions 1 :states 1 :prior 1.0 :forget 1.0})
+            flat (belief/make-action-model (model {:outcomes 2}))
+            factored (belief/make-action-model (model {:modalities [{:id :fed :K 3} {:id :seen :K 2}]}))
+            reminded (fn [model outcomes]
+                       (belief/outcome-probs
+                        (wc/contextual-action-model model [here] {:weight-scale 0.5 :overlays {:outcomes {[here 0] outcomes}}})
+                        0 0))
+            sixth (/ 1.0 6.0)]
+        (is (= [0.375 0.625] (reminded flat {0 1.0 1 3.0})))
+        (is (= {:fed [sixth sixth (* 4 sixth)] :seen [0.625 0.375]}
+               (reminded factored {{:fed 2 :seen 0} 3.0 {:fed 2 :seen 1} 1.0})))
+        ;; the parts have names, so an episode of less or more of them is right about each
+        (is (= {:fed [sixth sixth (* 4 sixth)] :seen [0.5 0.5]}
+               (reminded factored {{:fed 2} 1.0 {:fed 2 :heard 7} 1.0})))
+        (doseq [[model fits outcome] [[flat 0 2] [flat 0 -1] [flat 0 0.5] [flat 0 {:fed 1 :seen 0}]
+                                      [factored {:fed 1 :seen 1} {:fed 3 :seen 0}]
+                                      [factored {:fed 1 :seen 1} {:fed 1 :seen :much}]]]
+          (is (thrown-with-msg? Exception #"another outcome schema" (reminded model {fits 3.0 outcome 1.0}))
+              (pr-str outcome)))))))
 
 (deftest blend-weights-persist-and-scale-context-influence
   (let [entries [(entry "a" :s 1 [0])]

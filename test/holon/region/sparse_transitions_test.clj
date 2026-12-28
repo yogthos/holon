@@ -74,10 +74,16 @@
           :let [opts (merge {:actions 2 :states 6 :prior 0.5 :prior-table table
                              :active-state-indices [0 1 2]} spec)
                 seen (fn [i] (if (:outcomes spec) (mod i 2) {:x (mod i 2) :y (mod i 3)}))
-                m (reduce (fn [m i] (b/action-model-update m (mod i 2) (mod i 3) (mod (* i i) 3) (seen i)))
-                          (b/make-action-model opts) (range 20))
-                prep (efe/prepare-model (b/reset-prepared-cache m))]
+                taught (fn [m] (reduce (fn [m i] (b/action-model-update m (mod i 2) (mod i 3) (mod (* i i) 3) (seen i)))
+                                       m (range 20)))
+                m (taught (b/make-action-model opts))
+                prep (efe/prepare-model (b/reset-prepared-cache m))
+                refreshed (efe/prepare-model (taught (doto (b/make-action-model opts) efe/prepare-model)))]
           a (range 2) s (range 6)]
+    (doseq [path (cons [:transition-lessons a s]
+                       (if (:outcomes spec) [[:outcome-lessons a s]] [[:outcome-lessons :x a s] [:outcome-lessons :y a s]]))]
+      (is (close? (get-in prep path) (get-in refreshed path)) "refreshed with every step it says the same")
+      (is (apply > (get-in prep path)) "every try teaches less than the one before"))
     (if (:outcomes spec)
       (do (is (close? (b/outcome-probs m a s) (get-in prep [:outcome-likelihoods a s])))
           (is (close? [(efe-model/dirichlet-row-novelty m a s)] [(get-in prep [:parameter-novelty a s])])))

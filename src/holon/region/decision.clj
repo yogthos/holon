@@ -4,22 +4,17 @@
   combination live in holon.agent.decision."
   (:require [holon.region.schema :as schema]))
 
-(defn- head-confidence
-  "Inert confidence formula: margin * visits/(visits+1), where margin =
-  spread/(1+spread) and spread = max option value - min option value (for
-  two slots this is exactly |v0-v1|)."
+(defn head-confidence
+  "How sure a choice between `option-values` is after `visits`: lead/(1+lead) *
+  visits/(1+visits), the lead being that of the best over the second best. With
+  less than two values there is none."
   [option-values visits]
-  (let [vs (vec option-values)
-        n (count vs)
-        spread (cond
-                 (= n 2) (Math/abs (- (double (nth vs 0 0.0))
-                                      (double (nth vs 1 0.0))))
-                 (> n 2) (- (double (apply max (map double vs)))
-                             (double (apply min (map double vs))))
-                 :else 0.0)
-        m (/ spread (+ 1.0 spread))
-        visits (long visits)]
-    (* m (/ (double visits) (+ 1.0 (double visits))))))
+  (let [lead (loop [vs (seq option-values) best Double/NEGATIVE_INFINITY second-best Double/NEGATIVE_INFINITY]
+               (cond (nil? vs) (if (> second-best Double/NEGATIVE_INFINITY) (- best second-best) 0.0)
+                     (> (double (first vs)) best) (recur (next vs) (double (first vs)) best)
+                     :else (recur (next vs) best (Math/max second-best (double (first vs))))))
+        visits (double visits)]
+    (* (/ lead (+ 1.0 lead)) (/ visits (+ 1.0 visits)))))
 
 (defn make-head
   ([] (make-head {}))

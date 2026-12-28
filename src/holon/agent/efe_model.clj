@@ -18,12 +18,10 @@
   ^double [model action state]
   (fe/to-learn (belief/transition-alphas model action state)))
 
-(defn transition-table
-  "Rows and novelty of all transitions, as [action][state]."
-  [model]
-  (let [table (belief/transition-table model)]
-    {:transition-rows (mapv #(mapv :row %) table)
-     :transition-novelty (mapv (fn [rows] (mapv #(fe/to-learn (:alphas %)) rows)) table)}))
+(defn transition-row-lessons
+  "`lessons` of one transition row."
+  [model action state]
+  (math/lessons (belief/transition-alphas model action state)))
 
 (defn modality-dirichlet-row-novelty
   "Expected parameter information gain for one modality Dirichlet row."

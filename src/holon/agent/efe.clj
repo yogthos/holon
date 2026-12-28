@@ -40,29 +40,39 @@
 (defn- column [k table]
   (mapv #(mapv k %) table))
 
-(defn- novelty-column
-  "Rows with equal parameters, such as all unused ones, share the answer."
-  [table]
+(defn- learned-column
+  "`f` of the parameters of every row. Rows with equal ones, such as all unused,
+  share the answer."
+  [f table]
   (let [known (volatile! {})
-        novelty (fn [alphas]
-                  (or (get @known alphas)
-                      (let [n (math/dirichlet-novelty alphas)]
-                        (vswap! known assoc alphas n)
-                        n)))]
-    (mapv #(mapv (comp novelty :alphas) %) table)))
+        answer (fn [alphas]
+                 (or (get @known alphas)
+                     (let [x (f alphas)]
+                       (vswap! known assoc alphas x)
+                       x)))]
+    (mapv #(mapv (comp answer :alphas) %) table)))
+
+(defn- prepared-transitions [model]
+  (let [table (belief/transition-table model)
+        lessons (learned-column math/lessons table)]
+    {:transition-rows (column :row table)
+     :transition-novelty (column first lessons)
+     :transition-lessons lessons}))
 
 (defn- prepared-legacy-extras [model]
   (let [table (belief/outcome-table model)]
     {:schema-version 1
      :outcomes (long (:outcomes model))
      :outcome-likelihoods (column :probs table)
-     :parameter-novelty (novelty-column table)}))
+     :parameter-novelty (learned-column math/dirichlet-novelty table)
+     :outcome-lessons (learned-column math/dirichlet-lessons table)}))
 
 (defn- prepared-factored-extras [model]
   (let [tables (belief/outcome-table model)]
     {:schema-version 2 :mode :factored :modalities (:modalities model)
      :modality-outcome-likelihoods (update-vals tables #(column :probs %))
-     :parameter-novelty (update-vals tables novelty-column)}))
+     :parameter-novelty (update-vals tables #(learned-column math/dirichlet-novelty %))
+     :outcome-lessons (update-vals tables #(learned-column math/dirichlet-lessons %))}))
 
 (defn- build-prepared-model [model]
   (belief/validate-action-model model)
@@ -73,7 +83,7 @@
                        :observations (long (:observations model 0))
                        ;; which states share the `:known` probability of a row
                        :known? (mapv #(or (nil? active) (contains? active %)) (range S))}
-                      (efe-model/transition-table model))]
+                      (prepared-transitions model))]
     (if (belief/factored-action-model? model)
       (merge common (prepared-factored-extras model))
       (merge common (prepared-legacy-extras model)))))
@@ -97,6 +107,7 @@
       (assoc-in [:transition-rows a s] (belief/transition-row model a s))
       (assoc-in [:transition-novelty a s]
                 (efe-model/transition-dirichlet-row-novelty model a s))
+      (assoc-in [:transition-lessons a s] (efe-model/transition-row-lessons model a s))
       (assoc :observations (long (:observations model 0)))))
 
 (defn- update-legacy-rows [prep model a s]
@@ -104,7 +115,9 @@
       (assoc-in [:outcome-likelihoods a s]
                 (vec (belief/outcome-probs model a s)))
       (assoc-in [:parameter-novelty a s]
-                (efe-model/dirichlet-row-novelty model a s))))
+                (efe-model/dirichlet-row-novelty model a s))
+      (assoc-in [:outcome-lessons a s]
+                (math/dirichlet-lessons (belief/outcome-row-alphas model a s)))))
 
 (defn- update-factored-rows [prep model a s]
   (reduce (fn [p m]
@@ -113,7 +126,9 @@
                   (assoc-in [:modality-outcome-likelihoods mid a s]
                             (vec (belief/modality-outcome-probs model mid a s)))
                   (assoc-in [:parameter-novelty mid a s]
-                            (efe-model/modality-dirichlet-row-novelty model mid a s)))))
+                            (efe-model/modality-dirichlet-row-novelty model mid a s))
+                  (assoc-in [:outcome-lessons mid a s]
+                            (math/dirichlet-lessons (belief/modality-row-alphas model mid a s))))))
           prep (:modalities prep)))
 
 (defn update-prepared-cache

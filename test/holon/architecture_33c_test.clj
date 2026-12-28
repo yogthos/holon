@@ -387,5 +387,5 @@
       (is (= (:habitual a) (:habitual b))
           "top-level habitual distill config matches nested config behavior")
       (is (zero? (long (or (get-in a [:habitual :distill-step]) 0))))
-      (is (= (:weights (:habitual a))
-             (:weights (:habitual off)))))))
+      (is (= (select-keys (:habitual a) [:weights :choice-weights])
+             (select-keys (:habitual off) [:weights :choice-weights]))))))
