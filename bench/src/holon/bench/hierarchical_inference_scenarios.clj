@@ -11,13 +11,12 @@
 
 (set! *unchecked-math* true)
 
-(defn lcg [seed step salt]
-  (mod (+ (* 1103515245 (long seed)) (* 12345 (long step))
-          (* 7919 (long salt)) 12345)
-       2147483647))
-
-(defn- unit-rand [seed step salt]
-  (/ (double (lcg seed step salt)) 2147483647.0))
+(defn- unit-rand
+  "A number in [0,1) that tells nothing of the one of the next step."
+  [seed step salt]
+  (engine/call :next-double!
+               (engine/call :make-rng (+ (* 1103515245 (long seed)) (* 12345 (long step))
+                                         (* 7919 (long salt))))))
 
 (defn- clamp [lo hi x]
   (max (double lo) (min (double hi) (double x))))
@@ -365,10 +364,11 @@
         old-reached? (boolean (:episode-reached? env))
         action (long (:action action-ctx 0))
         step-in (long (or (:step-in-episode env) 0))
-        bs (branches kind state-id action seed step-in)
+        luck (+ (long seed) (* 1000 (long (:episode env 0))))
+        bs (branches kind state-id action luck step-in)
         total (reduce + 0.0 (map :prob bs))
         u (if (> (count bs) 1)
-            (* (double total) (unit-rand seed step-in 23))
+            (* (double total) (unit-rand luck step-in 23))
             0.0)
         chosen (loop [xs bs acc 0.0]
                  (let [b (first xs)
@@ -586,10 +586,23 @@
       (assoc-in h1 [:hierarchical-inference :ablate] (:ablate config))
       h1)))
 
+(defn- loop-config
+  "The config of those `loops` that a runtime has only if it is told to."
+  [{:keys [action-space descriptor feature-space] :as opts} seed loops]
+  (let [width (get-in (engine/call :effective-layout opts descriptor feature-space)
+                      [:descriptor :n])
+        actions (long (engine/call :joint-action-count action-space))]
+    (select-keys {:arbiter {:actions actions :feature-width width :prior-var 0.04
+                            :sigma2 0.02 :forget 0.99 :explore :greedy :tau 1.0
+                            :seed (+ 1000 (long seed))}
+                  :skill {:width width :actions actions :mode :event :horizon 1}
+                  :consolidation {:enabled? true}}
+                 loops)))
+
 (defn- random-decision [as seed]
   (fn [ctx]
     (let [A (long (engine/call :joint-action-count as))
-          a (mod (lcg seed (long (:step ctx 0)) 99) (max 1 A))
+          a (long (* (max 1 A) (double (unit-rand seed (:step ctx 0) 99))))
           av (engine/call :decode-joint-action as a)]
       {:action a :action-vector av
        :action-sdr (engine/call :encode-action-sdr as av)
@@ -621,6 +634,8 @@
               :factored? factored?}
         opts (merge base (inference-overrides config))
         opts (cond-> opts
+               (:loops config)
+               (update :config merge (loop-config opts seed (:loops config)))
                (:runtime-config config)
                (update :config merge (:runtime-config config))
                (:hinf config)

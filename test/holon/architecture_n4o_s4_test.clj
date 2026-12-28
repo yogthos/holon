@@ -1,5 +1,6 @@
 (ns holon.architecture-n4o-s4-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.hierarchy-goals :as goals]
             [holon.agent.inference-policy :as policy]
             [holon.sensorimotor :as sm]
             [holon.columns.checkpoint :as ck]
@@ -157,6 +158,17 @@
         (is (contains? (:proposal-scores sel) :tm-motor))
         (is (> (double (get-in sel [:weights :tm-motor])) 0.0))
         (is (number? (:policy-complexity sel)))))))
+
+(deftest what-is-recalled-tells-which-action-leads-there
+  (let [likeliest (fn [recalled]
+                    (:action (#'rt/tm-motor-proposal
+                              {:tm-motor-proposal? true}
+                              {:htm (motor-tm)
+                               :hierarchy {:goal-ids (goals/empty-registry 64 4)}
+                               :working-context {:recall-bits recalled}}
+                              (sm/action-space [{:id :act :actions 2}] {:bits-per-action 1}) 2)))]
+    ;; with an apical input of 8 bits these are the two goals it was trained with
+    (is (= [0 1] (map likeliest [[4 5] [0 1]])))))
 
 (deftest policy-posterior-keeps-action-vector-sdr-consistent
   (let [aspace (sm/action-space [{:id :act :actions 2}])

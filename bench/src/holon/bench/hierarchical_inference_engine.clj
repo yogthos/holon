@@ -35,8 +35,11 @@
    :make-state 'holon.region.state/make-state
    :make-scope-runtime 'holon.scope.runtime/make-runtime
    :make-head 'holon.region.decision/make-head
+   :effective-layout 'holon.agent.hierarchy-runtime/effective-layout
    :make-runtime 'holon.sensorimotor.runtime/make-runtime
    :step 'holon.sensorimotor.runtime/step
+   :make-rng 'holon.rng/make-rng
+   :next-double! 'holon.rng/next-double!
    :run-sweep 'holon.sweep/run-sweep
    :summarize-sweep 'holon.sweep/summarize-sweep
    :array-bytes 'holon.telemetry/array-bytes

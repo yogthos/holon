@@ -209,7 +209,16 @@
     gain))
 
 
-(defn- transition-view-row [model state-ids state action context]
+(defn- transition-view-row
+  "Where `action` leads from `state`, as learned and recalled together. What was
+  recalled of a place that has no state goes to the states not used yet, as all
+  that is not known.
+
+  Is there none, that part is shared out by what was learned. That is careful,
+  but not complete: the row does not tell any more that some of it leads to
+  something it has no state for. Only a row with an entry of its own for that
+  could, and this one has none."
+  [model state-ids state action context]
   (let [S (long (:states model))
         sidx (get (zipmap state-ids (range)) state)
         base (when sidx (* (+ (* (long action) S) (long sidx)) S))
@@ -222,9 +231,25 @@
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (trust context)})
+            unmapped (reduce + 0.0 (vals (apply dissoc pooled state-ids)))
+            used (set (or (:active-state-indices model) (range S)))
+            unused (keep-indexed (fn [i id] (when-not (used i) id)) state-ids)
+            instead (if (seq unused) (zipmap unused (repeat (/ 1.0 (count unused)))) param)]
         (when (seq pooled)
-          (mapv #(double (get pooled % 0.0)) state-ids))))))
+          (mapv #(+ (double (get pooled % 0.0)) (* unmapped (double (get instead % 0.0))))
+                state-ids))))))
+
+(defn- check-recalled
+  "The `recalled` counts of outcomes, for a model that has `n` of them. One that
+  it does not have was written under another schema. There the others mean
+  something else too, so nothing that is recalled can be told then."
+  [recalled n where]
+  (when-let [unknown (seq (remove #(and (integer? %) (< -1 (long %) (long n)))
+                                  (keys recalled)))]
+    (throw (ex-info "recalled episodes were written under another outcome schema"
+                    (assoc where :outcomes n :recalled (vec unknown)))))
+  recalled)
 
 (defn- outcome-view-row [model state-ids state action context]
   (let [S (long (:states model))
@@ -236,7 +261,8 @@
                        (range O)))
         param (when base
                 (zipmap (range O) (belief/outcome-probs model action sidx)))
-        ep (get-in context [:overlays :outcomes [state action]])]
+        ep (check-recalled (get-in context [:overlays :outcomes [state action]])
+                           O {:state state :action action})]
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
@@ -270,8 +296,10 @@
         param (when base
                 (zipmap (range K)
                         (get (belief/outcome-probs model action sidx) modality)))
-        ep (modality-ep-probs
-            (get-in context [:overlays :outcomes [state action]] {}) modality)]
+        ep (check-recalled
+            (modality-ep-probs
+             (get-in context [:overlays :outcomes [state action]] {}) modality)
+            K {:state state :action action :modality modality})]
     (when (and param (seq ep))
       (let [n-hot (reduce + 0.0 param-counts)
             pooled (hydrate-distribution
@@ -325,12 +353,12 @@
     model))
 
 (defn without-recall
-  "`ctx` as if nothing had been recalled: without overlays, and with action
-  models that know only what the agent has learned."
+  "`ctx` as if nothing had been recalled: without overlays and cues of episodes,
+  and with action models that know only what the agent has learned."
   [ctx]
   (reduce (fn [ctx owner]
             (if (get-in ctx [owner :action-model])
               (update-in ctx [owner :action-model] strip-context-view)
               ctx))
-          (update ctx :working-context dissoc :overlays)
+          (update ctx :working-context dissoc :overlays :recall-bits)
           [:beliefs :regions]))

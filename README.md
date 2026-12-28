@@ -162,9 +162,10 @@ unchanged:
   posterior (the former linear mixture was removed in the Stage 5b cutover):
   it normalizes every proposal first (bare maps/vectors,
   `:scores`/`:means`/`:values`/`:probs`, including arbiter and skill) and
-  combines the habitual prior, EFE likelihood, absolute-precision-weighted
-  arbiter value (preferring Thompson `:scores`, falling back to `:means`;
-  overall precision scale preserved) and skill/extra spread in log space with
+  combines the habitual prior, EFE likelihood, the vote of an arbiter (how far
+  its `:means` are above their average, over the spread it sees: the root of the
+  variance that is left plus the one before it learned) and skill/extra spread in
+  log space with
   explicit keys `:log-habitual-weight`, `:log-habitual-warmup`,
   `:log-efe-precision`, `:log-efe-temperature`,
   `:log-arbiter-precision`, `:log-skill-weight`, `:log-prob-floor`,

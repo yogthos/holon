@@ -1265,7 +1265,8 @@ top-down projection, default preferences, and accepted artifacts unchanged.
   backward-diffuses sparse potential over normalized transition `:rows` with
   Bellman max backup `V_{k+1}(s) = max(V0(s), decay * sum_t P(t|s) * V_k(t))`
   (bounded by `max V0`, so self-looping portals/targets cannot inflate
-  geometrically), deterministic state ordering and validation (`:steps`
+  geometrically; a state may have a row for each action, then the best of them
+  counts), deterministic state ordering and validation (`:steps`
   non-negative integer, `:decay` in [0,1]); `steps=0` returns the input
   potential unchanged. `:top-down :portal-diffusion-steps` (default 0) and
   `:portal-diffusion-decay` (default 0.85) are validated by
