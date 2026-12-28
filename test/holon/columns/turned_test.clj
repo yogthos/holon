@@ -55,6 +55,15 @@
         (is (every? peek (rest said)) (str "and where each way leads " (vec said)))
         (is (< (+ 10.0 (:surprise state)) (:surprise other)) "so it is less surprising, with what it takes to say how it lies")))))
 
+(deftest what-was-only-supposed-is-over-once-it-was-seen
+  ;; what is known of a frame may be supposed to show something by now. Then the agent is in one that seems new, and that turns out to be the same: what it saw there is no longer supposed
+  (doseq [[what [moves names]] domains]
+    (testing what
+      (let [{:keys [without id]} (met-again moves names) known (for [at (keys (get-in without [:memory :frames id :table]))] [id at]) [lie _ {:keys [guesses]}] (laid (update without :guesses (partial mapv #(assoc % :supposed (zipmap known (repeat [0 0 []]))))))
+            {:keys [supposed last]} (first (filter #(= lie (get-in % [:pieces 0 2])) guesses)) seen (set (keys last))]
+        (is (< 0 (count (filter seen known)) (count known)))
+        (is (= (set (remove seen known)) (set (keys supposed))))))))
+
 (deftest what-is-met-is-filed-there-however-it-lies
   (doseq [[what [moves names]] domains]
     (testing what

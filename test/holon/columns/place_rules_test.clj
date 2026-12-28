@@ -7,6 +7,7 @@
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
+            [holon.free-energy :as fe]
             [holon.rng :as rng]))
 
 (defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-11))
@@ -57,6 +58,26 @@
     (is (= rows (place/together tied more) (place/together tied rows)))
     (is (= #{:p :q} (place/shown more)))))
 
+;; --------------------------------------------------------- what more tries would teach
+
+(deftest what-a-second-try-teaches-is-told-after-the-first-one-came
+  ;; It was never tried, and there are two that may come. If a place mostly does the same it has
+  ;; shown by the first try what that is. Who took the second one for as open as the first would
+  ;; expect to learn 0.3066753849 from it, and go back for that
+  (let [half [[0.5 2]] near? (fn [a b] (< (abs (- a b)) 1.0e-9))]
+    (doseq [[what row level] [["what comes of it" [:p :a] (fn [doubts] {:doubts (subvec doubts 0 4)})]
+                              ["what it brings" [[:p :got] :a] (fn [doubts] {:doubts [0.0 0.0 0.0 1.0] :by-chance {:got doubts}})]]
+            :let [teaches (fn [doubts before] (place/to-learn (level doubts) row 0 half before)) sure [1.0 0.0 0.0 0.0 0.0 0.0] unsure [0.0 0.0 0.0 1.0 0.0 0.0]]]
+      (testing what
+        (is (every? true? (map near? [0.6923256141 0.0034749631 0.0018459458] (map (partial teaches sure) (range 3)))))
+        (is (near? 0.0034749631 (fe/to-learn [[1.0005 1] [0.0005 1]])) "as it is once one of them came")
+        (is (near? (teaches sure 1) (place/to-learn (level sure) row 1 [[(/ 1.0005 1.001) 1] [(/ 0.0005 1.001) 1]])) "in thought as it is after it was tried")
+        (is (near? 0.3066753849 (fe/to-learn [[0.5005 2]])))
+        (is (every? true? (map near? [0.3068528194 0.1760407835 0.1249133407] (map (partial teaches unsure) (range 3)))))
+        (is (every? true? (map near? [0.4995892168 0.0897578733] (map (partial teaches [0.5 0.0 0.0 0.5 0.0 0.0]) (range 2)))) "each doubt by how likely it is")))
+    (testing "by chance the second teaches as much as the first, which is next to nothing"
+      (is (every? true? (map near? [0.0049750012 0.0049259856] (map #(place/to-learn {:doubts [1.0 0.0 0.0 0.0] :by-chance {:got [0.0 0.0 0.0 0.0 0.0 1.0]}} [[:p :got] :a] 0 half %) (range 2))))))))
+
 ;; ------------------------------------------------ what depends on what the agent had
 
 ;; What the agent had is {sense look}, by the senses that are its own. Of a signal :p, :q or :r comes
@@ -106,13 +127,27 @@
       (is (close? 1.0 (reduce + (map first ways))) (pr-str had))
       (is (every? (fn [[_ _ outs]] (every? (fn [[out n]] (<= n (get outs out 0))) (known had))) ways) "each counts at least what came of that"))))
 
+(deftest what-was-asked-before-is-not-worked-out-again
+  ;; as long as the state has what was `:priced`. That is asked with all that it depends on: what came before and since, what is
+  ;; likely if nothing is known, how often it matters, and how sure one may be of what came
+  (let [cases [[one nil (by [:hand] {[0] {:p 1} [1] {:q 2}})] [one (by [:hand] {[0] {:p 1} [1] {:q 2}}) (by [:hand] {[2] {:q 1}})] [one (by [:hand] {[0] {:p 1}}) (by [:hand] {[1] {:q 2} [2] {:q 1}})]
+               [two (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3}}) (by [:hand :mode] {[0 1] {:q 1} [1 1] {:r 1}})] [three nil (by [:hand :mode :mood] {[0 1 1] {:q 1} [1 0 1] {:r 1} [1 1 0] {:p 4}})]]
+        run-cost place/run-cost worked-out (atom 0)]
+    (doseq [[state :as all] (vals (group-by first cases)) :let [kept (assoc (first state) :priced (volatile! {})) questions (for [[_ known came] all level [level (assoc level :guarded 0.3) (assoc level :doubts [0.4 0.3 0.2 0.1])] base [base {:p 0.2 :q 0.7 :r 0.1}]] [level known came base])
+                                                                 ask (fn [state] (mapv (fn [[level known came base]] (place/guarded-cost state level known came base)) questions)) plain (ask (first state))]]
+      (is (= (count questions) (count (distinct plain))) "each is another question")
+      (is (= plain (ask kept)) "to the last digit")
+      (with-redefs [place/run-cost (fn [& asked] (swap! worked-out inc) (apply run-cost asked))]
+        (is (= plain (ask kept)))
+        (is (= 0 @worked-out))))))
+
 (deftest how-often-it-matters-is-learned
   (let [state (assoc one :usual {} :looks {:looks {0 nil 1 nil}} :rules {:names #{}}) rows (fn [outs] (into {} (for [look (range 20) hand [0 1]] [[look :a {:hand hand}] {(outs hand) 3}]))) told #(:guarded (place/guarding state level [[{:names #{}} (constantly 0.5) (rows %)]]))]
     (is (< (told {0 0 1 0}) 0.05 0.25 (told {0 0 1 1})))))
 
 (deftest rows-are-read-as-rules
   (let [state (assoc one :senses {:hand {:looks {0 nil 1 nil 2 nil}} :eye {:looks {0 nil 1 nil 2 nil}}} :usual {} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{}}) far [:to 7 [:b]]
-        read-off (fn [rows] (sort-by (comp - :weight) (map #(update % :weight deref) (place/place-rules state (assoc level :alike 0.9) {:to (constantly 0.5) :other (constantly 1.0) :known rows} nil any?))))
+        read-off (fn [rows] (sort-by (comp - :weight) (map #(update % :weight deref) (place/place-rules state (assoc level :alike 0.9 :along {true 0.1 false 0.9}) {:to (constantly 0.5) :other (constantly 1.0) :known rows} nil any?))))
         likeliest (fn [rows] (dissoc (first (read-off rows)) :weight :of))]
     (testing "what changes a place"
       (is (= {:signal :a :guard {:shows {:eye #{0}}} :effects [{:target :current-place :before #{[:eye 0]} :after #{[:eye 1]}}]} (likeliest {[0 :a {:hand 1}] {1 6}})) "who always had the same is told of no guard")
@@ -134,11 +169,10 @@
   ;; the place, so there they make up all of it, to who has what was had then
   (doseq [[own hads] [[#{:hand} [{:hand 0} {:hand 1}]] [#{} [nil]]] seed (range 12)]
     (let [r (rng/make-rng seed) far [:to 7 [:b]] farther [:to 8 [:c]] ways [:step far farther] state {:its-own own :senses (zipmap (conj own :eye) (repeat {:looks {0 nil 1 nil 2 nil}})) :usual {:a {:step 3 :link 1 :same 2}} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{:a :b}}}
-          level {:doubts [0.1 0.2 0.3 0.4] :guarded 0.2 :alike 0.8} to (constantly 0.1) at (for [look [0 1] signal [:a :b] had hads] (place/row look signal had)) of-hand (when (seq own) (for [look [0 1] was [0 1]] [[look :hand was] :a]))
+          level {:doubts [0.1 0.2 0.3 0.4] :guarded 0.2 :alike 0.8 :along {true 0.3 false 0.7}} to (constantly 0.1) at (for [look [0 1] signal [:a :b] had hads] (place/row look signal had)) of-hand (when (seq own) (for [look [0 1] was [0 1]] [[look :hand was] :a]))
           roll (fn [places] (merge {[nil ::place/first] {0 1}} (by-chance r at (constantly places) 2) (by-chance r of-hand (constantly [0 1 2]) 2)))
-          known (when (even? seed) (roll (into [0 1 2] ways))) rows (roll (into [0 1 2] ways)) may-stand [[0.5 (roll [0 1 2 :out])] [0.2 (roll [0 1 2 :out])] [0.3 nil]]
-          by-it (fn [there rows] (reduce + (for [[[_ signal :as row] outs] (place/together state rows) :let [cost #((place/costs state) level % outs (fn [out] (place/anywhere state row out))) as-known (get (place/together state there) row)]]
-                                             (if (and as-known (not= ::place/first signal)) (place/either (:alike level) (cost as-known) (cost nil)) (cost nil)))))
+          known (when (even? seed) (roll (into [0 1 2] ways))) rows (roll (into [0 1 2] ways)) places (fn [n] (vec (repeatedly n #(roll [0 1 2 :out])))) may-stand [[0.5 (places (inc (mod seed 3)))] [0.2 (places 1)] [0.3 nil]] ; at each of so many places that stands
+          by-it (fn [there rows] (reduce + (for [[row outs] (place/together state rows)] (place/as-stands state level row (into [] (keep #(get (place/together state %) row)) there) outs))))
           each (fn [rows] (map (fn [[p there]] (* p (Math/exp (- (by-it there rows))))) may-stand)) whichever (fn [rows] (- (Math/log (reduce + (each rows))))) odds (let [all (each (place/plain rows))] (map #(/ % (reduce + all)) all))
           cost #(place/place-cost state level to whichever (place/together state known) %)
           rules (place/place-rules state level {:to to :other whichever :known known :standing (map (fn [i p [_ there]] [(delay p) i there]) (range) (butlast odds) may-stand)} rows any?)]

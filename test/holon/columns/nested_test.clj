@@ -87,15 +87,16 @@
         (is (not-any? #(< 0.5 (:likely %)) (frames/parts other)) "nothing is claimed of looks that only are the same")))))
 
 (deftest all-that-lie-at-a-place-are-told
-  ;; a door has a handle, and a tray stands half on a table. In the last hall there are such a door, a table and a tray, and all were seen alone before
+  ;; a door has a handle, and a tray stands half on a table. In the last hall there are such a door, a table and a tray, and all were seen alone before.
+  ;; The door stands free: at a wall it would go on at some of its sides only, and by one visit the hall might as well be the door's frame that goes on
   (doseq [[name grid] domains]
     (testing name
-      (let [pattern (patterns) handle (of-size [2 2] :handle) door (lying handle [1 1] (of-size [3 4] :door)) tray (of-size [3 2] :tray) hall (->> (of-size [9 5] :hall) (lying door [0 1]) (lying table [4 1]) (lying tray [6 2]))
-            walks [[handle 30] [door 100] [table 80] [tray 50] [hall 250]] states (rest (reductions (fn [state [seed [looks steps]]] (first (walked state grid (rng/make-rng (inc seed)) pattern looks [0 0] steps))) (moving grid) (map-indexed vector walks)))
-            state (@#'frames/ended (last states)) at-moment #(@#'frames/at-moment state nil %) [a-handle a-door a-table a-tray whole :as all] (map (comp first at-moment) (reductions + 0 (map (comp inc second) (butlast walks))))
+      (let [pattern (patterns) handle (of-size [2 2] :handle) door (lying handle [1 1] (of-size [3 4] :door)) tray (of-size [3 2] :tray) hall (->> (of-size [10 6] :hall) (lying door [1 1]) (lying table [5 1]) (lying tray [7 2]))
+            walks [[1 handle 30] [2 door 100] [3 table 80] [4 tray 50] [12 hall 250]] states (rest (reductions (fn [state [seed looks steps]] (first (walked state grid (rng/make-rng seed) pattern looks [0 0] steps))) (moving grid) walks))
+            state (@#'frames/ended (last states)) at-moment #(@#'frames/at-moment state nil %) [a-handle a-door a-table a-tray whole :as all] (map (comp first at-moment) (reductions + 0 (map (comp inc peek) (butlast walks))))
             in (fn [frame part] (let [[at likely] (lies grid state frame part)] (when (and likely (< 0.99 likely)) at)))]
         (is (= (set all) (set (keys (been state)))) "each is a frame of its own")
-        (is (= [[1 2] [0 1] [4 1] [6 2]] (map #(in whole %) [a-handle a-door a-table a-tray])) "it is told of each where it lies, however many others lie there")
+        (is (= [[2 2] [1 1] [5 1] [7 2]] (map #(in whole %) [a-handle a-door a-table a-tray])) "it is told of each where it lies, however many others lie there")
         (is (= [1 1] (in a-door a-handle)) "and what lies in one that lies there")
         (is (= (set (vals (been (nth states 3)))) (set (vals (dissoc (been state) whole)))) "they are only read: what they knew alone is all they know")
         ;; which places correspond is told as well, and the agent was at both of them
@@ -105,11 +106,12 @@
 
 (deftest which-one-it-is-stays-open-until-it-shows
   ;; two tables with the same first row. As long as only that is seen in the hall, it may be either. The agent was at each of
-  ;; them twice: had it been there once, it might as well be one table of which all but that row has changed
+  ;; them three times: had it been there once, it might as well be one table of which all but that row has changed, and that is
+  ;; hardly dearer after two, as long as it is open whether what a place shows tells where the signals lead from there
   (doseq [[name grid] domains]
     (testing name
       (let [pattern (patterns) one (of-size [3 3] :table) other (into one (for [x [1 2] y (range 3)] [[x y] [:other x y]])) hall (lying one [2 1] (of-size [6 5] :hall))
-            known (reduce (fn [state [seed looks steps]] (first (walked state grid (rng/make-rng seed) pattern looks [0 0] steps))) (moving grid) [[1 one 80] [2 other 80] [3 one 60] [4 other 60]])
+            known (reduce (fn [state [seed looks steps]] (first (walked state grid (rng/make-rng seed) pattern looks [0 0] steps))) (moving grid) [[1 one 80] [2 other 80] [3 one 60] [4 other 60] [5 one 60] [6 other 60]])
             ;; to where there was nothing when the table was alone, and back, from each place of that row
             signal (fn [step] (some (fn [[signal by]] (when (= by step) signal)) grid)) way [[2 1] [1 1] [2 1] [2 2] [1 2] [2 2] [2 3] [1 3] [2 3]]
             after (fn [& more] (first (led known grid pattern hall (concat way more)))) candidates (fn [state] (let [hall (showing state (pattern [:hall 1 1]))] (filter #(= hall (:frame %)) (frames/parts state))))
@@ -134,6 +136,17 @@
       (is (= (dissoc (:frames more) k) (:frames world)) "what one shows is filed there alone"))
     ;; so to see whether two are one, it is enough to know what they show if that is too dear with this off
     (is (< 1.0 (@#'frames/arranged (@#'frames/within state i) world i (@#'place/all-found (get-in world [:frames i :table])) {[4 0] 18 [5 0] 20 [5 1] 21}) (* 3 (Math/log 101.0))) "it saves no more than three of a hundred looks cost")))
+
+(deftest how-rare-a-part-is-goes-by-the-frames-there-are
+  ;; a frame begins at a place as often as there are frames for each place. That what stands at places was hardly ever new, or always, makes no difference to that
+  (let [known (ruled/by-moves {:a [1 0] :b [-1 0]}) put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::place/first] {look 1}})) known)) row (fn [looks] (into {} (map-indexed (fn [x look] [[x] look])) looks))
+        world (-> (reduce put (@#'frames/none) [[0 (row [0 1 2 3])] [1 (row [10 11 0 1])]]) (assoc-in [:size :stands] 8)) [part whole] (sort-by (fn [id] (contains? (get-in world [:frames id :looks [0]] #{}) 10)) (keys (:frames world)))
+        told (fn [world] (get (@#'frames/foreseen (@#'frames/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))})) {} (set (keys (get-in world [:frames whole :table]))) [whole [4]]) 2 0.0))
+        by-news (fn [odds] (told (assoc-in world [:news :stands] odds)))]
+    (is (< 0.7 (told world)) "two of its places tell the next one")
+    (is (< (abs (- (by-news [1.0 0.0 0.0 0.0]) (by-news [0.0 0.0 0.0 1.0]))) 1.0e-9))
+    (is (< (told (assoc-in world [:size :stands] 8000)) 0.3) "it is rarer the more places there are for each")
+    (is (< (abs (- (told world) (told (reduce put world (for [n (range 20)] [(+ 10 n) {[0] (+ 50 n)}]))))) 1.0e-9) "what has a single place begins nowhere")))
 
 (deftest all-that-may-come-is-one-thing
   ;; what is foretold by a frame that lies there is taken from what else may come. In a hall with a table, on the way to it, on it and off again

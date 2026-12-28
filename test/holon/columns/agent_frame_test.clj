@@ -2,14 +2,18 @@
   "What the agent shows itself goes where it goes. Nobody tells it which of its senses
   tell of that: what costs least is right. And what a signal does may depend on it,
   which is learned where it is needed and nowhere else."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.senses :as senses]
-            [holon.columns.walks :as walks]))
+            [holon.columns.structure-test :as structure-test]
+            [holon.columns.walks :as walks]
+            [holon.free-energy :as fe]
+            [holon.rng :as rng]))
 
 ;; ---------------------------------------------------------------- two domains
 
@@ -110,7 +114,7 @@
   ;; when all is gone through again they are asked roughly, and what is likely then is asked for good
   (doseq [[name seed] {"rooms" 2 "algebra" 6}]
     (testing name
-      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'frames/in-all (@#'frames/by-each (@#'frames/again (assoc state :asked {:rules 0 :ties 0 :readings 0}))))]
+      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'frames/in-all (@#'frames/by-each (@#'frames/again (assoc state :asked {:rules 0 :ties 0 :readings 0 :views 0}))))]
         (is (= #{#{:p} #{:q}} (set (map :its-own [one other]))))
         (is (<= 0.0 (- (@#'frames/in-all other) (@#'frames/in-all one)) 3.0))
         (is (= 4 (:enough other)) "so many it had at least")
@@ -140,6 +144,138 @@
           (is (= #{:q} (own state)))
           (is (certain? state) (pr-str (frames/carried state)))
           (is (= [(count (distinct (map (comp :at second) walk)))] (frames/outline state)) "one map, with the places from before"))))))
+
+;; ------------------------------------------------ what is left open of that
+
+(defn- all-ways "All ways to take some senses for the agent's own. One has to tell the places apart." [of]
+  (remove #(= (count of) (count %)) (reduce (fn [ways sense] (into ways (map #(conj % sense)) ways)) [#{}] of)))
+(defn- some-hints [r n] (into {} (map (fn [i] [(keyword (str "s" i)) (+ 0.02 (* 0.9 (rng/next-double! r)))])) (range n)))
+(defn- sum [some] (reduce + 0.0 some))
+
+(deftest all-ways-to-take-it-are-known-from-the-hints
+  ;; how likely all are to begin with that were never asked follows from those that were, and nobody has to go through them
+  (let [r (rng/make-rng 1)]
+    (doseq [n (range 1 7) _ (range 4) :let [hints (some-hints r n) all (all-ways (keys hints)) p (fn [own] (Math/exp (- (senses/believed hints own))))]]
+      (testing hints
+        (is (= (count all) (senses/ways-to-take n)))
+        (is (close? 1.0 (sum (map p all))))
+        ;; they explain what was sensed as well as each other, so the one is only dearer than the other for what it takes to say it
+        (doseq [asked [[] (take 1 all) (filter (fn [_] (< (rng/next-double! r) 0.5)) all)] :let [others (remove (set asked) all) left (sum (map p others)) [nats carried] (senses/never-asked hints (into {} (map (fn [own] [own [(senses/believed hints own) 0]])) asked))] :when (seq others)]
+          (is (close? left (Math/exp (- nats))))
+          (doseq [sense (keys hints)] (is (close? (/ (sum (map p (filter #(% sense) others))) left) (carried sense)))))
+        (is (nil? (senses/never-asked hints (into {} (map (fn [own] [own [0.0 0]])) all))) "nothing is open once all were asked")
+        (is (every? true? (map close? (sort (map #(senses/believed hints %) all)) (map first (senses/views hints {} #{} :all)))) "if all are asked the likeliest comes first")
+        (is (= (set all) (set (map second (senses/views hints {} #{} :all)))))))))
+
+(deftest the-less-the-others-explain-the-less-is-open
+  ;; what was never asked is taken to be as good as the best one, and with each that was asked and is not more like that one
+  (let [hints {:a 0.1 :b 0.1 :c 0.1 :d 0.1} all (all-ways (keys hints)) asked (fn [nats] (into {} (map (fn [own] [own [(+ (senses/believed hints own) (if (= #{:a} own) 0.0 nats)) 0]])) (take 8 all))) nats (fn [asked] (first (senses/never-asked hints asked)))]
+    (is (contains? (asked 0.0) #{:a}))
+    (is (close? (+ (nats (asked 0.0)) (Math/log 4.5)) (nats (asked 1000.0))) "one of eight that explains it, and one more to begin with: two of nine")
+    (is (apply < (map (comp nats asked) [0.0 1.0 2.0 5.0])))
+    (is (close? (- (nats (asked 5.0)) 3.0) (nats (update-vals (asked 5.0) (fn [[nats moment]] [(- nats 3.0) moment])))) "that is told by the same as all else")))
+
+(deftest each-way-to-take-it-is-asked-again-and-again
+  ;; however dear it seemed, as that was some time ago. What is followed and the best one so far are asked each time
+  (let [r (rng/make-rng 2)]
+    (doseq [n [4 5] more [1 4 7] :let [hints (some-hints r n) all (all-ways (keys hints)) dear (into {} (map (fn [own] [own (* 30.0 (rng/next-double! r))])) all) held (set (take 2 all))]]
+      (testing (str n " senses, " more " more at a time")
+        (is (= (conj held (second (first (senses/views hints {} held 0)))) (set (map second (senses/views hints {} held 0)))))
+        (loop [asked {} rounds []]
+          (let [now (map second (senses/views hints asked #{} more))]
+            (is (= (inc more) (count (distinct now))))
+            (when (seq asked) (is (= (key (apply min-key (comp first val) asked)) (first now))))
+            (if (< (count rounds) (* 5 (count all)))
+              (let [known (into asked (map (fn [own] [own [(dear own) (count rounds)]])) now) least (reduce min (map first (vals known)))] (recur (update-vals known (fn [[nats moment]] [(- nats least) moment])) (conj rounds now)))
+              (let [times (frequencies (apply concat rounds))]
+                (is (= (set all) (set (keys times))))
+                (is (every? #(< 1 %) (vals times)))))))))))
+
+(def ^:private threefold "What the agent has is told by three senses at once." {:p :place :q :has :r :has :s :has})
+(defn- from-scratch "One that is told how signals lead on in this world, and looks for what else holds." [world]
+  (let [{:keys [rulesets] :as state} (knowing world)] (assoc state :held rulesets :next-fit (:next-fit frames/nothing))))
+(defn- open "How likely it is by some explanations that it is one that was never asked for." [told] (sum (map :weight (remove :own told))))
+
+(defn- tried-out "A walk that gives the signal that was given the least often, wherever it is and whatever it has." [{:keys [from leads signals]} steps]
+  (loop [walk [[nil from]] given {}]
+    (if (= steps (count walk)) walk
+        (let [w (second (peek walk)) signal (first (sort-by #(get given [w %] 0) signals))] (recur (conj walk [signal (leads w signal)]) (update given [w signal] (fnil inc 0)))))))
+
+(deftest what-was-never-asked-stays-open
+  ;; to take one of the three, or two, for the agent's own helps nothing as long as the place still shows the third. That it is all
+  ;; three is not likely to begin with, and not asked for until all is gone through again. By then it shows
+  (doseq [[name steps] {"rooms" 72 "algebra" 72} :let [world (worlds name)]]
+    (testing name
+      (let [walk (tried-out world steps) truth #{:q :r :s} budget {:guesses 4 :asked {:rules 3 :ties 0 :readings 0}}
+            states (vec (rest (reductions (fn [state [signal w]] (:state (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} budget))) (assoc (from-scratch world) :next-fit steps) walk)))
+            [before now] [(pop states) (peek states)] told (frames/explanations now) weights (into {} (map (juxt :own :weight)) told)]
+        (doseq [state before :let [told (frames/explanations state) carried (frames/carried state)]]
+          (is (not-any? #(= truth (:own %)) told) "it is not asked")
+          (is (< 1.0e-3 (open told)) "so something is open")
+          (is (every? (fn [sense] (< (* 0.5 (open told)) (carried sense))) truth) "and nobody says that it is not so")
+          (is (<= (open told) (+ 1.0e-9 (sum (map :weight (remove :place (frames/place-belief state)))))) "nor where the agent is, as if that was all")
+          (is (every? (fn [[sense p]] (close? p (sum (map (fn [{:keys [own weight hints]}] (* weight (cond (nil? own) (hints sense) (own sense) 1.0 :else 0.0))) told)))) carried) "both tell the same of that")
+          (is (close? 1.0 (sum (map :weight told)))))
+        (is (not (truth (first (own (peek before))))) "what was held takes something else for the agent's own, or nothing")
+        (is (= truth (own now)) "and then it is found, with all three")
+        (is (< (sum (vals (dissoc weights truth nil))) 0.01 0.8 (weights truth)) "nothing else that was asked explains it")
+        (is (< 0.0 (weights nil) 0.2) "and what was not asked yet is told")
+        (is (= [(count (distinct (map (comp :at second) walk)))] (frames/outline now)) "in one map")
+        (is (= [] (into [] (comp (mapcat @#'structure-test/strange) (take 3)) (conj (vec (take-nth 16 before)) now))))))))
+
+(deftest each-way-to-take-it-has-rules-of-its-own
+  ;; the one that is held may have no use for any, or for others, so another one has to find them by itself before it is said to be
+  ;; too dear. Whoever takes the senses in one way only finds them, and then all together are to be as sure of it
+  (doseq [[name steps] [["rooms" 40] ["algebra" 40] ["algebra" 48]] :let [world (worlds name) budget {:guesses 8 :asked {:rules 3 :ties 0 :readings 0}} hints {:p 0.9 :q 0.1} walk (tried-out world steps)
+                                                                            through (fn [] (reduce (fn [state [signal w]] (let [{:keys [p q]} (sensed world {:p :place :q :has} w)] (:state (frames/observe-transition state {:signal signal :shows {:q q} :agent {:p p}} budget)))) (assoc frames/nothing :next-fit steps) walk))]]
+    (testing (str name " " steps)
+      (let [weights (into {} (map (juxt :own :weight)) (frames/explanations (through)))
+            nats (into {} (for [own (all-ways (keys hints))] [own (@#'frames/in-all (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))])) all (fe/log-sum-exp (map - (vals nats)))]
+        (doseq [[own nats] nats :let [alone (- (- nats) all)] :when (< -7.0 alone)] (is (< (abs (- (Math/log (max 1.0e-300 (double (weights own 0.0)))) alone)) 1.0) (str own " " (weights own) " " (Math/exp alone))))))))
+
+(deftest what-was-broken-off-is-taken-to-go-on-like-that
+  ;; so one that is dear from the beginning and one that was gone through to the end can be told apart
+  (let [log (vec (range 12)) dear (fn [through] (@#'frames/at-this-rate {:log log} {:log (subvec log 0 through) :before {:cost 10.0} :surprise 14.0 :hindsight 1.0}))]
+    (is (close? 30.0 (dear 4)) "a third of all took ten")
+    (is (close? 13.0 (dear 12)) "it took what it took, by what is known of it now")))
+
+(deftest to-ask-all-is-to-ask-each-alone
+  ;; one that takes the senses in one way only, for each of them, is as sure of it as all are together, if none is left out. Once all is
+  ;; gone through again they begin with what the likeliest had learned by then of how much is alike, and each alone with what itself had
+  (doseq [[name world] worlds]
+    (testing name
+      (let [walk (tried-out world 17) hints (zipmap (keys threefold) (repeat 0.1)) all {:ways :all :guesses 8 :asked {:views :all :rules 0 :ties 0 :readings 0}}
+            through (fn [] (vec (rest (reductions (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} all)) {:state (from-scratch world)} walk))))
+            in-all (fn [state] (- (fe/log-sum-exp (map (comp - @#'frames/in-all) (@#'frames/by-each state))))) together (through)
+            alone (into {} (for [own (all-ways (keys threefold))] [own (mapv (comp in-all :state) (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))]))]
+        (is (= 15 (count alone)))
+        (doseq [[moment off] {2 1.0e-6 9 1.0e-6 14 1.0e-6 16 0.05} :let [{:keys [state left-out]} (together moment) told (frames/explanations state) nats (update-vals alone #(nth % moment)) least (reduce min (vals nats)) likely (sum (map #(Math/exp (- least %)) (vals nats)))]]
+          (testing (str "after " moment)
+            (is (= [0 0] ((juxt :views :readings) left-out)))
+            (is (= (set (keys nats)) (set (map :own told))) "none is given up, and nothing is open")
+            (is (< (abs (- (in-all state) (- least (Math/log likely)))) off) "it is as surprising as by each of them")
+            (doseq [{:keys [own weight]} told] (is (< (abs (- (Math/log weight) (- least (nats own) (Math/log likely)))) (* 2 off)) (str own)))))))))
+
+(deftest what-is-not-asked-is-told
+  (doseq [[name world] worlds]
+    (testing name
+      (let [walk (tried-out world 17) through (fn [views] (reduce (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} {:guesses 8 :asked {:views views :rules 0 :ties 0}})) {:state (from-scratch world)} walk))
+            [few all] (map through [1 :all]) followed #(count (into #{} (map :its-own) (@#'frames/by-each (:state %))))]
+        (is (< 0 (:views (:left-out few)) 14) "of fifteen")
+        (is (= 0 (:views (:left-out all))))
+        (is (false? (:all-asked? few)))
+        (is (<= (followed few) (followed all)))))))
+
+(deftest what-is-open-is-kept
+  ;; what was asked when, how dear it was, and what was not are data like all else, so whoever goes on from there comes to the same
+  (doseq [[name world] worlds]
+    (testing name
+      (let [walk (tried-out world 34) [before since] (split-at 20 walk) state (peek (lived world threefold (from-scratch world) before)) kept (edn/read-string (pr-str (select-keys state [:hints :given-up :asked :left-out :ways]))) again (merge state kept) told (fn [state] (mapv frames/explanations (lived world threefold state since)))]
+        (is (seq (:given-up kept)))
+        (is (every? (fn [[[own ties] [nats moment]]] (and (set? own) (vector? ties) (<= 0.0 nats) (<= 0 moment 19))) (:given-up kept)) "by how much, and when")
+        (is (= (frames/explanations state) (frames/explanations again)))
+        (is (= (frames/carried state) (frames/carried again)))
+        (is (= (told state) (told again)))))))
 
 ;; ------------------------------------------------- what depends on what the agent has
 
