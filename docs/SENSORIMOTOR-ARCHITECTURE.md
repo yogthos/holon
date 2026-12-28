@@ -261,6 +261,9 @@ glue fixes:
   place, the strongest need and the goals instead of the joint SDR
   (`habit-features` in the runtime), because the joint SDR is much the same for
   two places that look the same. Arbiter and skill keep the joint SDR.
+  On a thing that is new to the map, but for the first of all, the habit goes by
+  nothing and learns nothing until the agent has left that thing and the map
+  keeps a name for it. Until then its name is only that of the next new thing.
   `decide` calls `habitual/propose` with `:explore? true` by default (effective
   only when the habitual `:epsilon` is positive), returns the advanced
   `:habitual-state`, and the runtime writes that `:rng-state` back each step

@@ -692,13 +692,19 @@
   the place and what the agent is after, its strongest need and the goals it
   has. Another place may look the same and ask for something else, and so may
   this one when the agent is after something else. Where the place is not known,
-  it is all of the joint features `phi`."
-  [chart {:keys [drives hierarchy]} phi]
-  (if-let [place (some (fn [[place p]] (when (< 0.5 (double p)) place)) (:here chart))]
-    [[place
-      (ffirst (sort-by (fn [[need drive]] [(- (double drive)) (str need)])
-                       (filter (comp pos? double val) drives)))
-      (:goal-sdrs hierarchy)]]
+  it is all of the joint features `phi`.
+
+  On something new it is nothing. All that is new is called the next until it is
+  left, and what was learned on one of them would come back on another. Only the
+  first thing of all is sure to keep that name."
+  [chart {:keys [drives hierarchy] {:keys [models next]} :frame-tracker} phi]
+  (if-let [[thing :as place] (some (fn [[place p]] (when (< 0.5 (double p)) place)) (:here chart))]
+    (if (some #{thing} (or (keys models) [next]))
+      [[place
+        (ffirst (sort-by (fn [[need drive]] [(- (double drive)) (str need)])
+                         (filter (comp pos? double val) drives)))
+        (:goal-sdrs hierarchy)]]
+      [])
     phi))
 
 (defn- habit-went-by
