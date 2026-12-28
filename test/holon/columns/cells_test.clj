@@ -46,6 +46,23 @@
         (is (= [true false] (place (first dark))) "by the way, and that led elsewhere if the signal did nothing")
         (is (= [true true] (place seen)))))))
 
+(deftest each-guess-tells-for-itself-what-a-name-means
+  ;; what a name is tied to is a moment, and no place. So nothing is decided by it: a guess that has the agent elsewhere then goes on, and has the name mean that
+  (doseq [[name {:keys [on back] :as world}] worlds]
+    (testing name
+      (let [now (begun world) [dark] (gone world now on false) id (peek (here dark)) [seen] (gone world (gone world (gone world now on false) back true) on true)
+            {:keys [guesses log] :as asked} (@#'frames/asking seen) moment (dec (count log)) then (fn [guess] (@#'frames/at-moment asked guess moment)) by-way (assoc asked :cells (:cells dark))
+            {there true elsewhere false} (group-by #(= (then %) (@#'frames/place-of by-way % id)) (filter then guesses)) [one other] (map first [there elsewhere])
+            found? (fn [p q] (= [moment []] (get-in (@#'frames/found-again (:cells dark) [[by-way one (then one) p] [by-way other (then other) q]] moment) [:ways id])))]
+        (is (and one other) "they do not agree")
+        (is (= [true false] [(found? 0.51 0.49) (found? 0.49 0.51)]) "it is tied to that by what is more likely than not")
+        (is (every? #(= (then %) (@#'frames/place-of asked % id)) (filter then guesses)))
+        (is (= (count guesses) (count (:guesses (edn/read-string (pr-str seen))))) "all guesses are still there")
+        (doseq [state [seen (edn/read-string (pr-str seen))] :let [turned (update state :guesses (fn [guesses] (vec (sort-by :cost (map #(assoc % :cost (if (= (select-keys % [:frame :at :way]) (select-keys other [:frame :at :way])) 0.0 (+ 30.0 (:cost %)))) guesses)))))]]
+          (is (= [0 id] (here state)))
+          (is (= (here turned) (frames/place-ref turned [0 id])) "whichever of them turns out to be right, by this name one finds where it was then. If that was known before it has the older name")
+          (is (not= (then one) (then other))))))))
+
 (deftest a-way-there-is-no-name
   ;; where the agent never was may be asked for, by the way there. That has no code, and once the agent comes there it is told by it
   (doseq [[name {:keys [on] :as world}] worlds]
