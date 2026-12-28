@@ -16,18 +16,20 @@
 (defn- in-order [senses] (sort-by str senses))
 
 (defn learn
-  "Learns what comes by each of the `senses` as the look it is, [senses {sense look}]. One of
-  which nothing is `sensed` tells that there is nothing."
+  "Learns what is `sensed` by some of the `senses` as the look it is, [senses {sense look}]. One that
+  tells that there is nothing, [], tells something. Of one that tells nothing nothing is learned."
   [senses sensed]
-  (reduce (fn [[senses seen] sense] (let [[known look] (looks/learn (get senses sense looks/nothing) (get sensed sense []))] [(assoc senses sense known) (assoc seen sense look)]))
-          [senses {}] (in-order (distinct (concat (keys senses) (keys sensed))))))
+  (reduce (fn [[senses seen] sense] (let [[known look] (looks/learn (get senses sense looks/nothing) (sensed sense))] [(assoc senses sense known) (assoc seen sense look)]))
+          [senses {}] (in-order (keys sensed))))
 
 (defn reconsider
   "Goes through all that was `sensed` again, [{sense sensation} ..], which was `seen` as those
-  looks, [{sense look} ..]: [senses seen], as `looks/reconsider` has it for each of them."
+  looks, [{sense look} ..]: [senses seen], as `looks/reconsider` has it for each of them, by all
+  that it told."
   [senses sensed seen]
   (reduce (fn [[senses seen] sense]
-            (let [[known names] (looks/reconsider (senses sense) (mapv #(get % sense []) sensed) (mapv #(get % sense) seen))] [(assoc senses sense known) (mapv #(assoc %1 sense %2) seen names)]))
+            (let [told (filterv #(contains? (seen %) sense) (range (count seen))) [known names] (looks/reconsider (senses sense) (mapv #(get-in sensed [% sense]) told) (mapv #(get-in seen [% sense]) told))]
+              [(assoc senses sense known) (reduce (fn [seen [at look]] (assoc-in seen [at sense] look)) seen (map vector told names))]))
           [senses seen] (in-order (keys senses))))
 
 ;; --------------------------------------------------------- whose what is sensed is
@@ -107,14 +109,15 @@
 
 (defn- new-together
   "What it takes to say which looks it is that never came together, of all that never did: they
-  are new to a sense, as often as something new came there, or came with others."
+  are new to a sense, as often as something new came there, or came with others. That a sense told
+  nothing is as one more of its looks."
   ^double [met together]
   (let [n (double (count met))
-        by-sense (into {} (map (fn [[sense look]]
+        by-sense (into {} (map (fn [sense]
                                  (let [came (frequencies (map #(get % sense) met)) odds (fe/belief (mapv (fn [new] (- (* (double (count came)) (Math/log (double new))) (fe/rising new n))) news))
                                        part (fn [c] (reduce + 0.0 (map (fn [p new] (* (double p) (/ (double (or c new)) (+ n (double new))))) odds news)))]
-                                   [sense (fn [look] (part (came look)))])) together))
-        likely (fn [looks] (reduce-kv (fn [p sense look] (* (double p) (double ((by-sense sense) look)))) 1.0 looks))
+                                   [sense (fn [look] (part (came look)))])) (distinct (mapcat keys (cons together met)))))
+        likely (fn [looks] (reduce (fn [p [sense likely]] (* (double p) (double (likely (get looks sense))))) 1.0 by-sense))
         it (double (likely together)) left (- 1.0 (double (reduce + 0.0 (map likely met))))]
     (- (Math/log (/ it (max it left))))))
 
@@ -122,12 +125,13 @@
   "What came at a moment to who takes the senses of the state that are `:its-own` for the agent's:
   [state look had], the look that the place shows and {sense look} of the agent. The `:looks` of
   the state are those that places are known to show. If it takes several senses to tell, their
-  `:cost` is what it took to say which of them come together. If nothing came nothing is shown."
+  `:cost` is what it took to say which of them come together. If none of those told anything there
+  is no look, nobody saw what the place shows then."
   [{:keys [senses its-own] :as state} seen]
   (let [of-place (reduce dissoc seen its-own) had (not-empty (select-keys seen its-own))]
     (cond
-      (empty? seen) [state nil nil]
-      (nil? (next of-place)) (let [[sense look] (first of-place)] [(assoc state :looks (senses sense)) look had])
+      (empty? of-place) [state nil had]
+      (nil? (next (remove its-own (keys senses)))) (let [[sense look] (first of-place)] [(assoc state :looks (senses sense)) look had])
       :else
       (let [{:keys [ids] :or {ids {}} :as met} (if (get-in state [:looks :ids]) (:looks state) {:looks {} :ids {} :cost 0.0})]
         (if-let [look (ids of-place)] [state look had]

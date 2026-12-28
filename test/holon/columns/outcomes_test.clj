@@ -141,10 +141,12 @@
         (is (< 0.95 (sum (map (fn [{:keys [weight outcome-dist]}] (* weight (get-in outcome-dist [:took 2] 0.0))) (:hypotheses (frames/generative-step state (frames/place-belief state) use {}))))))))))
 
 (deftest only-what-can-be-learned-is-taken
-  (let [look (walks/pattern :a) state (lived frames/nothing [{:shows {:look look}}])]
-    (doseq [[why state transition] [["nothing is brought by nothing" state {:shows {:look look} :outcome {:got 1}}] ["it takes a signal and something that came of it" state {:signal :a}] ["where nothing was sensed yet no signal can be given" frames/nothing {:signal :a :outcome {:got 1}}]
-                                    ["nobody knows from where it goes on once nothing was sensed" (lived state [{:signal :a :outcome {:got 1}}]) {:signal :a :shows {:look look}}]]]
-      (is (thrown? clojure.lang.ExceptionInfo (frames/observe-transition state transition {})) why))))
+  ;; what is brought is learned where the signal was given, if that was seen
+  (let [look (walks/pattern :a) begun {:shows {:look look}} given {:signal :a :outcome {:got 1}} state (lived frames/nothing [begun]) many (fn [state] (times (lived state [begun])))]
+    (is (thrown? clojure.lang.ExceptionInfo (frames/observe-transition state (assoc begun :outcome {:got 1}) {})) "nothing is brought by nothing")
+    (is (= 1 (many (lived state [given])) (many (lived state [given (merge given begun)]))) "nobody saw where that led, and from where it went on then")
+    (is (= 0 (many (lived frames/nothing [given])) (many (lived frames/nothing [given (merge given begun)]))) "where nothing was seen yet nothing is learned")
+    (is (= 2 (many (lived state [given (merge given begun) given]))) "and once it is that goes on")))
 
 ;; ------------------------------------------------------------------- by chance
 
@@ -371,9 +373,7 @@
               (is (= 41 (times after)) "as is all else that came")
               (is (= (leads-on without) (leads-on after)) "and that is all: where signals lead is what it was")
               (is (= 2 (:visit (lived after [next-one]))) "what comes next is another visit")
-              (if (= :unseen how)
-                (is (= [{:place nil :weight 1.0}] (map #(select-keys % [:place :weight]) (frames/place-belief state))) "nobody knows where it is then")
-                (is (< 0.5 (sum (map :weight (filter :place (frames/place-belief state)))))))
+              (is (< 0.5 (sum (map :weight (filter :place (frames/place-belief state))))) "it is known where it is then as well as where that signal leads")
               (is (= [] (into [] (comp (mapcat #'structure-test/strange) (take 3)) [state after])))
               (is (= [] (take 2 (#'structure-test/of-pieces (@#'frames/ended after))))))))))))
 
@@ -407,6 +407,10 @@
           (lived (assoc frames/nothing :next-fit 26) visits))
         (is (= [24] (map count (take 1 @asked))) "of 26 moments the last one of each visit is left out")
         (is (every? (fn [walk] (every? (comp some? second) walk)) @asked))))))
+
+(deftest what-is-proposed-goes-by-ways-that-were-seen
+  ;; a signal that was given in the dark led from nowhere that is known
+  (is (= [[nil 1 2.0] [:on 2 1.0] [nil 1 1.5] [:back 2 0.5]] (@#'frames/in-the-light [[nil 1 2.0] [:on 2 1.0] [:on nil 0.0] [:back nil 0.0] [:on 1 1.5] [:back 2 0.5]]))))
 
 (deftest no-place-is-tied-by-what-nobody-saw
   ;; a signal that led elsewhere than it did before may do so by what was done at another place. If nobody saw where it led it did not
