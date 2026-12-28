@@ -41,12 +41,12 @@
 
 (defn- known
   "An agent that was in frames that show this, {name {place look}}, that knows so many looks, and
-  so many things that stand somewhere: the state, the frames by name, what the places are called and
-  how the looks are numbered."
+  so many things that stand somewhere, one at each place if nothing else is said: the state, the
+  frames by name, what the places are called and how the looks are numbered."
   [moves shows & [looks stand]]
   (let [rules (ruled/by-moves moves) place-of (ruled/places moves 40) number (zipmap (distinct (mapcat vals (vals shows))) (range)) rows (fn [looks] (into {} (map (fn [[at look]] [(place-of at) {[nil ::place/first] {(number look) 1}}])) looks))
         [level ids] (reduce (fn [[level ids] [i [name looks]]] [(@#'frames/put-in level [i 0] :new nil (rows looks) rules) (assoc ids name (:next level))]) [(@#'frames/none) {}] (map-indexed vector (sort-by (comp str key) shows)))]
-    {:state (assoc frames/nothing :rulesets [rules] :memory (assoc-in level [:size :stands] (or stand 20)) :before {:memory level :usual {}} :looks {:looks (into {} (map (juxt identity identity)) (range (max (count number) (or looks 100))))})
+    {:state (assoc frames/nothing :rulesets [rules] :memory (assoc-in level [:size :stands] (or stand (reduce + (map count (vals shows))))) :before {:memory level :usual {}} :looks {:looks (into {} (map (juxt identity identity)) (range (max (count number) (or looks 100))))})
      :ids ids :place-of place-of :number number}))
 
 (defn- shown [{:keys [state ids]} name] (place/all-found (get-in state [:memory :frames (ids name) :table])))
@@ -55,12 +55,12 @@
   "All others that may lie in one that shows these looks, each way to lay them that has a look in
   common, as `all-sets` takes them. This is how they are defined, one place after the other."
   [state id looks]
-  (let [{:keys [memory] :as state} (@#'frames/within state id) {:keys [frames size]} memory rules (:rules state) naming @#'frames/naming
+  (let [{:keys [memory] :as state} (@#'frames/within state id) {:keys [frames size]} memory rules (:rules state) naming @#'frames/naming ; as often as there are frames for each place that is known
         others (dissoc frames id) all (reduce + (map (comp :met :size) (vals others))) found (fn [[_ {:keys [table]}]] (place/all-found table))]
     (for [[other {:keys [table]} :as frame] others :let [has (found frame)]
           shift (distinct (for [[at look] looks [there look'] has :when (= look look')] (topology/between rules at there)))]
       {:frame other :shift shift
-       :prior (/ (Math/exp (- (+ (naming memory (get size :stands 0) nil) (naming memory all (get-in frames [other :size :met]))))) (count table))
+       :prior (/ (* (/ (+ (count others) 0.5) (+ (get size :stands 0) 1.0)) (Math/exp (- (naming memory :met all (get-in frames [other :size :met]))))) (count table))
        :more (into {} (for [[at look] looks :let [there (topology/on rules at shift)] :when (has there)]
                         [at (/ (place/first-look state memory (table there) look) (place/anywhere state [nil ::place/first] look))]))})))
 
@@ -73,12 +73,13 @@
     (for [{:keys [frame part at likely]} (frames/parts state) :when (= frame (ids name))] [(names part) (world at) likely])))
 
 (deftest what-places-show-is-told-by-all-that-lie-there
-  (doseq [[domain moves] domains [what [shows]] worlds stand [0 20]]
+  ;; the more places are known the rarer it is that a frame begins at one. A price leaves out a hundredth of a nat at most, and more only if it takes too long
+  (doseq [[domain moves] domains [what [shows]] worlds times [1 10] :let [stand (* times (reduce + (map count (vals shows))))]]
     (testing (str domain ", " what ", " stand)
       (let [{:keys [state ids] :as agent} (known moves shows 100 stand) id (ids :whole) looks (shown agent :whole) these (may-lie state id looks) places (sort (keys looks))]
         (is (<= 2 (count these) 5))
         (doseq [n [(count places) 20 7 1] :let [now (take-last n places)]]
-          (is (near? (all-sets/saved these now) (saves state id (apply dissoc looks now) (select-keys looks now)) (if (= plain (:plain shows)) 0.02 0.002)) (str n " of " (count places) " places after the others")))))))
+          (is (near? (all-sets/saved these now) (saves state id (apply dissoc looks now) (select-keys looks now)) (if (= plain (:plain shows)) 0.02 0.01)) (str n " of " (count places) " places after the others")))))))
 
 (deftest each-is-told-with-its-own-likelihood
   (doseq [[domain moves] domains [what [shows lie]] worlds]

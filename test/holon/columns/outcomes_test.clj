@@ -259,7 +259,7 @@
 (deftest where-it-never-was-has-most-to-teach
   ;; a step to a place that it never saw, against one back to where it was
   (doseq [[name on back walk] [["rooms" :a :b [[nil [0 0]] [:a [0 1]] [:b [0 0]] [:c [1 0]] [:d [0 0]] [:c [1 0]] [:a [1 1]] [:b [1 0]] [:a [1 1]]]]
-                               ["algebra" :triple :third [[nil 1] [:double 2] [:halve 1] [:double 2] [:triple 6] [:third 2] [:triple 6]]]]]
+                               ["algebra" :triple :third [[nil 1] [:double 2] [:halve 1] [:double 2] [:triple 6] [:third 2] [:triple 6] [:third 2] [:triple 6]]]]]
     (testing name
       (let [state (lived (knowing (worlds name)) (came (worlds name) walk)) teaches (fn [signal] (:transition-novelty (frames/generative-step state (frames/place-belief state) signal {})))]
         (is (< (* 5.0 (teaches back)) (teaches on)) (pr-str (teaches back) (teaches on)))

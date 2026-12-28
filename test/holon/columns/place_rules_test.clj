@@ -126,7 +126,7 @@
 
 (deftest rows-are-read-as-rules
   (let [state (assoc one :senses {:hand {:looks {0 nil 1 nil 2 nil}} :eye {:looks {0 nil 1 nil 2 nil}}} :usual {} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{}}) far [:to 7 [:b]]
-        read-off (fn [rows] (sort-by (comp - :weight) (map #(update % :weight deref) (place/place-rules state (assoc level :alike 0.9) {:to (constantly 0.5) :other (constantly 1.0) :known rows} nil any?))))
+        read-off (fn [rows] (sort-by (comp - :weight) (map #(update % :weight deref) (place/place-rules state (assoc level :alike 0.9 :along {true 0.1 false 0.9}) {:to (constantly 0.5) :other (constantly 1.0) :known rows} nil any?))))
         likeliest (fn [rows] (dissoc (first (read-off rows)) :weight :of))]
     (testing "what changes a place"
       (is (= {:signal :a :guard {:shows {:eye #{0}}} :effects [{:target :current-place :before #{[:eye 0]} :after #{[:eye 1]}}]} (likeliest {[0 :a {:hand 1}] {1 6}})) "who always had the same is told of no guard")
@@ -148,11 +148,10 @@
   ;; the place, so there they make up all of it, to who has what was had then
   (doseq [[own hads] [[#{:hand} [{:hand 0} {:hand 1}]] [#{} [nil]]] seed (range 12)]
     (let [r (rng/make-rng seed) far [:to 7 [:b]] farther [:to 8 [:c]] ways [:step far farther] state {:its-own own :senses (zipmap (conj own :eye) (repeat {:looks {0 nil 1 nil 2 nil}})) :usual {:a {:step 3 :link 1 :same 2}} :looks {:looks {0 nil 1 nil 2 nil}} :rules {:names #{:a :b}}}
-          level {:doubts [0.1 0.2 0.3 0.4] :guarded 0.2 :alike 0.8} to (constantly 0.1) at (for [look [0 1] signal [:a :b] had hads] (place/row look signal had)) of-hand (when (seq own) (for [look [0 1] was [0 1]] [[look :hand was] :a]))
+          level {:doubts [0.1 0.2 0.3 0.4] :guarded 0.2 :alike 0.8 :along {true 0.3 false 0.7}} to (constantly 0.1) at (for [look [0 1] signal [:a :b] had hads] (place/row look signal had)) of-hand (when (seq own) (for [look [0 1] was [0 1]] [[look :hand was] :a]))
           roll (fn [places] (merge {[nil ::place/first] {0 1}} (by-chance r at (constantly places) 2) (by-chance r of-hand (constantly [0 1 2]) 2)))
-          known (when (even? seed) (roll (into [0 1 2] ways))) rows (roll (into [0 1 2] ways)) may-stand [[0.5 (roll [0 1 2 :out])] [0.2 (roll [0 1 2 :out])] [0.3 nil]]
-          by-it (fn [there rows] (reduce + (for [[[_ signal :as row] outs] (place/together state rows) :let [cost #((place/costs state) level % outs (fn [out] (place/anywhere state row out))) as-known (get (place/together state there) row)]]
-                                             (if (and as-known (not= ::place/first signal)) (place/either (:alike level) (cost as-known) (cost nil)) (cost nil)))))
+          known (when (even? seed) (roll (into [0 1 2] ways))) rows (roll (into [0 1 2] ways)) places (fn [n] (vec (repeatedly n #(roll [0 1 2 :out])))) may-stand [[0.5 (places (inc (mod seed 3)))] [0.2 (places 1)] [0.3 nil]] ; at each of so many places that stands
+          by-it (fn [there rows] (reduce + (for [[row outs] (place/together state rows)] (place/as-stands state level row (into [] (keep #(get (place/together state %) row)) there) outs))))
           each (fn [rows] (map (fn [[p there]] (* p (Math/exp (- (by-it there rows))))) may-stand)) whichever (fn [rows] (- (Math/log (reduce + (each rows))))) odds (let [all (each (place/plain rows))] (map #(/ % (reduce + all)) all))
           cost #(place/place-cost state level to whichever (place/together state known) %)
           rules (place/place-rules state level {:to to :other whichever :known known :standing (map (fn [i p [_ there]] [(delay p) i there]) (range) (butlast odds) may-stand)} rows any?)]

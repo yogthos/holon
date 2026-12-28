@@ -204,7 +204,7 @@
 (deftest what-was-never-asked-stays-open
   ;; to take one of the three, or two, for the agent's own helps nothing as long as the place still shows the third. That it is all
   ;; three is not likely to begin with, and not asked for until all is gone through again. By then it shows
-  (doseq [[name steps] {"rooms" 72 "algebra" 64} :let [world (worlds name)]]
+  (doseq [[name steps] {"rooms" 72 "algebra" 72} :let [world (worlds name)]]
     (testing name
       (let [walk (tried-out world steps) truth #{:q :r :s} budget {:guesses 4 :asked {:rules 3 :ties 0 :readings 0}}
             states (vec (rest (reductions (fn [state [signal w]] (:state (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} budget))) (assoc (from-scratch world) :next-fit steps) walk)))

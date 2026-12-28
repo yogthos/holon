@@ -81,16 +81,38 @@
         (is (every? (fn [[guess cost]] (< (abs (- cost (get costs' guess ##Inf))) 1e-9)) costs) "each goes on as likely as before")
         (is (< (abs (- surprise surprise')) 1e-9) "and so does the look")))))
 
-(deftest nothing-that-came-was-held-to-be-impossible
-  ;; How much is left open is learned by how likely all that came was if nothing else was known. Some
-  ;; of it tells only that the agent was gone, and then it is not asked how likely the place is where it went
-  (doseq [what ["doors" "powers" "rewriting"] :let [[walk] (walks what)]]
+(defn- asked-for-doubt
+  "What each step of a walk of two visits asks to learn how much doubt is due, [[given runs] ..]: `given`
+  is how many signals were given by then."
+  [walk known]
+  (let [asked (atom []) doubting place/doubting walk (map-indexed (fn [i [signal look]] [(when (not= i 40) signal) look]) walk)]
+    (with-redefs [place/doubting (fn [memory runs] (swap! asked conj runs) (doubting memory runs))]
+      (second (reduce (fn [[state all given] [signal :as came]]
+                        (reset! asked [])
+                        (let [now (on state came) given (cond-> given signal inc)] [now (into all (map (partial vector given)) @asked) given]))
+                      [(before walk known) [] 0] walk)))))
+
+(deftest all-that-came-tells-once-how-much-doubt-is-due
+  ;; What came at a place is known of it and also of what stands there, which may stand elsewhere too.
+  ;; These are not two things that came
+  (doseq [[what [walk true-rules]] (of-length 64) known [ruled/links-only true-rules] :let [asked (asked-for-doubt walk known)]]
+    (testing (str what (when (= known true-rules) ", as they do"))
+      (is (< 40 (first (peek asked))) "it is asked in the second visit too")
+      (is (every? (fn [[given runs]] (= given (reduce + (for [[[_ signal] outs] runs :when (some #{signal} (map first walk)) n (vals outs)] n)))) asked) "each signal that was given counts once")
+      (is (empty? (for [[_ runs] asked [row outs base] runs out (keys outs) :when (not (< 1.0e-6 (base out) 1.0))] [row out (base out)])) "nothing that came was held to be impossible"))))
+
+(deftest what-stands-there-by-now-is-no-doubt-about-what-signals-do
+  ;; it goes the same round again and again. Whenever it comes again something else stands at each other place, and all signals lead where they did
+  (doseq [[what [signals undone]] {"rooms" [[:c :c :a :d :d :b] [[:a :b] [:c :d]]] "algebra" [[:double :double :triple :halve :halve :third] [[:double :halve] [:triple :third]]]}]
     (testing what
-      (let [all (atom []) doubting place/doubting]
-        (with-redefs [place/doubting (fn [memory runs] (swap! all into runs) (doubting memory runs))]
-          (reduce on (before walk ruled/links-only) walk))
-        (is (some (fn [[_ outs]] (contains? outs :out)) @all) "some of it tells only that")
-        (is (empty? (for [[row outs base] @all out (keys outs) :when (not (< 1.0e-6 (base out) 1.0))] [row out (base out)])))))))
+      (let [after (fn [moved?]
+                    (let [walk (numbered (for [visit (range 6) step (range 13) :let [place (mod step 6)]] [(when (pos? step) (nth signals (mod (dec step) 6))) (if (and moved? (odd? (+ visit place))) [place visit] [place])]))]
+                      (:memory (reduce on (before walk (ruled/in-any-order (distinct signals) undone)) walk))))
+            doubt (fn [memory] (reduce + (map * (:doubts memory) [0.001 0.01 0.1 1.0]))) [as-it-was moved] (map after [false true])]
+        (is (< (doubt as-it-was) 0.05))
+        (is (< (doubt moved) 0.05) "nothing that a signal did was by chance")
+        (is (< 0.95 (:alike as-it-was)))
+        (is (< (:alike moved) 0.6) "but much is not any more as it was")))))
 
 (deftest how-much-doubt-is-due-by-now-counts-for-all-that-came
   ;; it is asked again when twice as much is known, and the guesses are weighed again then

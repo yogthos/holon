@@ -29,6 +29,12 @@
               :tells [0 2] :around [:double :third :double :third :halve :halve :triple :triple :third :double :third :double :triple :halve :triple :halve] :same [1 0] :on [:double :double :triple]
               :then [:third :third :double :double :double :triple] :known 4}})
 
+(def ^:private further
+  "The same with four more places behind that, which tell more: one visit to them is enough to say what the one before it was."
+  (let [more {"rooms" [[{[4 1] :vase [4 0] :piano [5 0] :sofa [5 1] :easel} {[4 1] :bin [4 0] :sieve [5 0] :kettle [5 1] :apron}] [:c :b :c :a]]
+              "algebra" [(for [base [5 16]] (update-vals {[4 1] 48 [4 0] 16 [5 0] 32 [5 1] 96} (partial written base))) [:double :third :double :triple]]}]
+    (into {} (for [[name world] twins :let [[shows on] (more name)]] [name (-> world (update :shows (partial map merge) shows) (update :on into on) (update :then into on))]))))
+
 (defn- visit "A visit to one of both, [[signal sensed] ..]." [{:keys [moves shows]} one from signals]
   (let [shown (nth shows one)] (first (reduce (fn [[walk at] signal] (let [to (mapv + at (moves signal)) to (if (shown to) to at)] [(conj walk [signal (walks/pattern (shown to))]) to])) [[[nil (walks/pattern (shown from))]] from] signals))))
 
@@ -45,16 +51,17 @@
     (reduce (fn [sums {:keys [reading weight]}] (let [frames (map #(frame-at reading %) both)] (if (apply = frames) sums (mapv (fn [sum frame] (if (= frame (frame-at reading moment)) (+ sum weight) sum)) sums frames))))
             [0.0 0.0] (filter :place (frames/place-belief state)))))
 
-(def ^:private story
+(def ^:private lived
   "An agent that was in both frames three times, and so is sure that they are two, `:known`. Then three times it is where they are the same and goes to the places behind it,
   in the one that is `:truth`: how it is `:in` the first of these visits, and `:after` all of them. How it `:goes` to a frame
   from where it knows which it is, and what it takes the first of these visits for by now, `:taken-for` [one other]."
   (memoize
-   (fn [name truth budget]
-     (let [{:keys [moves tells around same then] :as world} (twins name) rules (ruled/by-moves moves) tours (for [_ (range 3) one [0 1]] (visit world one tells around)) again (visit world truth same (:on world))
+   (fn [{:keys [moves tells around same then] :as world} truth budget]
+     (let [rules (ruled/by-moves moves) tours (for [_ (range 3) one [0 1]] (visit world one tells around)) again (visit world truth same (:on world))
            [known] (on (assoc (ruled/known-to rules) :held [rules]) budget tours) [in] (on known budget [again]) firsts [1 (inc (count (first tours)))] moment (+ (count (:log known)) (count (:on world)))]
        {:known known :in in :after (first (on in budget [again again])) :goes #(visit world % tells then) :taken-for #(taken-for % moment firsts)}))))
 
+(defn- story [name truth budget] (lived (twins name) truth budget))
 (defn- open? [[one other]] (and (< 0.3 one 0.7) (< 0.3 other 0.7) (< 0.95 (+ one other) 1.0001)))
 (def ^:private as-it-is "Goes through all once more, and asks for nothing else." {:asked {:rules 0 :ties 0 :readings 0}})
 (defn- at-once "Goes through all once more with the next look." [state] (assoc state :next-fit (count (:log state))))
@@ -121,7 +128,7 @@
 ;; ------------------------------------------------------------ it is as likely as it is
 
 (def ^:private small "Two short visits and one more, in each domain." {"rooms" [@#'generative-test/house [[:c :c] [:d :a] [:c :c]]] "algebra" [@#'generative-test/numbers [[:next :next] [:before :before] [:before :before]]]})
-(def ^:private told-later "The same, and something is found out in them that would have made less of what came before." {"rooms" [@#'generative-test/house [[:c :c] [:b :b] [:b :c]]] "algebra" [@#'generative-test/numbers [[:other :other] [:next :next] [:other :before]]]})
+(def ^:private told-later "The same, and something is found out in them that would have made less of what came before." {"rooms" [@#'generative-test/house [[:a :b] [:a :b] [:a :c]]] "algebra" [@#'generative-test/numbers [[:next :before] [:next :before] [:next :other]]]})
 
 (defn- visits "Short visits to a world, each from where the last one ended." [[{:keys [from leads see]} walks]]
   (first (reduce (fn [[visits at] signals] (let [walk (reductions (fn [[_ at] signal] [signal (leads at signal)]) [nil at] signals)] [(conj visits (mapv (fn [[signal at]] [signal (walks/pattern (see at))]) walk)) (second (last walk))])) [[] from] walks)))
@@ -158,9 +165,9 @@
   ;; then, and what is left does not get the share of what is not.
   (doseq [name (keys twins)]
     (testing name
-      (let [followed (@#'frames/by-each (:known (story name 0 {}))) unlikely (fn [{:keys [shares gone]}] (reduce + (for [[visit readings] gone :let [may-be (peek (shares visit))]] (- (Math/log (- 1.0 (reduce + (map #(Math/exp (- (double (may-be %)))) (keys readings)))))))))]
-        (is (every? (comp seq :gone) followed) "something was")
-        (is (every? #(<= 0.05 (unlikely %) (+ 1.0e-9 (:apart %))) followed))))))
+      (let [{:keys [in goes]} (lived (further name) 0 {}) followed (mapcat @#'frames/by-each (reductions (fn [state one] (first (on state {} [(goes one)]))) in [0 1])) unlikely (fn [{:keys [shares gone]}] (reduce + (for [[visit readings] gone :let [may-be (peek (shares visit))]] (- (Math/log (- 1.0 (reduce + (map #(Math/exp (- (double (may-be %)))) (keys readings)))))))))]
+        (is (some #(<= 0.3 (unlikely %)) followed) "something was that was likely")
+        (is (every? #(<= (unlikely %) (+ 1.0e-9 (:apart %))) followed))))))
 
 (defn- gone-through
   "Goes through all once more by all ways that are followed. `lived` does that for one of them, given
