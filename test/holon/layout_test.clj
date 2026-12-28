@@ -177,3 +177,19 @@
       (finally
         (doseq [file (reverse (file-seq (io/file tmp)))]
           (.delete ^java.io.File file))))))
+
+(defn- loaded-by
+  "All that is loaded with a namespace of the engine, besides itself."
+  [root ns-sym]
+  (loop [[one & more] [ns-sym] found #{}]
+    (if-not one
+      (disj found ns-sym)
+      (recur (into more (remove found (filter #(str/starts-with? (str %) "holon.") (required-ns-syms (ns-form (io/file root (ns->src-path one)))))))
+             (conj found one)))))
+
+(deftest who-plans-on-places-loads-nothing-of-the-regions
+  ;; P2-4.5. What is asked of a dense model is asked by `efe-model`, that is not needed here
+  (let [root (repo-root) loaded (loaded-by root 'holon.agent.place-plan)]
+    (is (contains? loaded 'holon.columns.frames) "it follows what is required")
+    (is (= [] (sort (filter #(str/starts-with? (str %) "holon.region.") loaded))))
+    (is (contains? (loaded-by root 'holon.agent.efe-model) 'holon.region.belief))))

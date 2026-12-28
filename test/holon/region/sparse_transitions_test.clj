@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.efe :as efe]
             [holon.agent.efe-math :as efe-math]
+            [holon.agent.efe-model :as efe-model]
             [holon.agent.grounding :as grounding]
             [holon.region.belief :as b]))
 
@@ -79,11 +80,11 @@
           a (range 2) s (range 6)]
     (if (:outcomes spec)
       (do (is (close? (b/outcome-probs m a s) (get-in prep [:outcome-likelihoods a s])))
-          (is (close? [(efe-math/dirichlet-row-novelty m a s)] [(get-in prep [:parameter-novelty a s])])))
+          (is (close? [(efe-model/dirichlet-row-novelty m a s)] [(get-in prep [:parameter-novelty a s])])))
       (doseq [id [:x :y]]
         (is (close? (b/modality-outcome-probs m id a s)
                     (get-in prep [:modality-outcome-likelihoods id a s])))
-        (is (close? [(efe-math/modality-dirichlet-row-novelty m id a s)]
+        (is (close? [(efe-model/modality-dirichlet-row-novelty m id a s)]
                     [(get-in prep [:parameter-novelty id a s])]))))))
 
 (deftest merging-forgetting-and-adding-work-on-sparse-counts
