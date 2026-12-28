@@ -48,11 +48,14 @@
       (is (< (+ 5.0 (:gain (first everywhere))) (:gain (first asked))) "and it tells more than all that holds everywhere"))))
 
 (deftest what-is-held-with-some-looks-is-no-news
-  (let [{:keys [signals] :as world} (:algebra ordered/by-look) truth (true-by-look :algebra) [seen guesses] (as-sensed world (ordered/explored world)) looks (count (distinct (map second seen))) best (fn [& held] (first (proposals/proposed seen (count signals) held guesses looks))) price (fn [known] (proposals/price [(topology/says known)] (count signals) looks))
+  (let [{:keys [signals] :as world} (:algebra ordered/by-look) truth (true-by-look :algebra) [seen guesses] (as-sensed world (ordered/explored world)) looks (count (distinct (map second seen))) proposed (fn [& held] (proposals/proposed seen (count signals) held guesses looks)) best (comp first proposed) price (fn [& known] (proposals/price (map topology/says known) (count signals) looks))
         half (topology/by-rules nil (remove (fn [{:keys [guard]}] (= guard (:guard (first (by-look truth))))) (topology/rules-of truth)) plenty)]
     (is (not= (:shape truth) (:shape (:rules (best truth)))))
     (is (topology/same? truth (:rules (best half))) "it goes on from a part of it")
-    (is (< (abs (- (+ (:gain (best)) (price half)) (:gain (best half)))) 1.0e-6) "and what that took to say is not paid once more")))
+    ;; a gain is what the walk takes less, without what it takes more to say the rules. Before there was a half that was to say that there are none, and that is ln 2
+    (is (< (abs (- (price) (Math/log 2.0))) 1.0e-9))
+    (let [[from-nothing] (filter #(topology/same? truth (:rules %)) (proposed))]
+      (is (< (abs (- (+ (:gain from-nothing) (- (price half) (price))) (:gain (best half)))) 1.0e-6) "and what that took to say is not paid once more"))))
 
 (deftest what-holds-with-each-look-takes-the-place-of-what-is-held-everywhere
   ;; that one signal does as another one does everywhere is half of the truth, and once it is held only the other half is a surprise
@@ -131,13 +134,31 @@
     (is (next found) kind)
     (is (apply distinct? (map (comp topology/says :rules) found)) kind)))
 
+(defn- that-none-goes-by-a-look
+  "What it takes to say of one frame that no rule holds with some looks only, worked out from all such rules there are of `n` signals. One whose words
+  have `size` signals together holds as seldom as 1 in 1 + 2^(3 + size) n^size. If that counts as `weight` tries, and none of those before it held that
+  are the same but for the names of the signals, it does not hold by (weight (1 - rare) + before) / (weight + before). The longer ones are
+  no more than 9/2 of 1/8 of 1/64. Which weight it is goes by how likely each makes the rules `said`."
+  [said n]
+  (let [words (fn [size] (reduce (fn [words _] (for [word words signal (range n)] (conj word signal))) [[]] (range size)))
+        shape (fn [pair] (let [[u v] (vec pair) called (fn [u v] (let [names (zipmap (distinct (concat u v)) (range))] [(mapv names u) (mapv names v)]))] (first (sort-by pr-str [(called u v) (called v u)]))))
+        alike (vec (for [size (range 1 7) [_ many] (frequencies (map shape (into #{} (for [all (words size) i (range (inc size)) :let [u (subvec all 0 i) v (subvec all i)] :when (not= u v)] #{u v}))))] [size many]))
+        none (fn [weight] (reduce + (/ 9.0 (* 2.0 8.0 64.0)) (for [[size many] alike :let [rare (/ 1.0 (+ 1.0 (* (Math/pow 2.0 (+ 3.0 size)) (Math/pow n size))))] before (range many)] (- (Math/log (/ (+ (* weight (- 1.0 rare)) before) (+ weight before)))))))
+        tries @#'proposals/tries of-each (@#'proposals/none-at-all n 1 false) each (mapv (fn [weight others] (with-redefs [proposals/tries [weight] proposals/none-at-all (constantly [others])] (proposals/price [said] n))) tries of-each)
+        likely (map #(Math/exp (- (reduce min each) %)) each)]
+    (- (Math/log (/ (reduce + (map (fn [p weight] (* p (Math/exp (- (none weight))))) likely tries)) (reduce + likely))))))
+
 (deftest what-a-place-shows-is-not-held-to-matter-if-it-does-not
   ;; the same places without the signal that goes by what is shown there
   (doseq [[kind world] ordered/by-look :let [{:keys [signals] :as world} (update world :signals pop) grid (topology/by-rules nil (filter rules/everywhere? (topology/rules-of (true-by-look kind))) plenty)] walk [(ordered/explored world) (walks/wandered world 1 256)]
           :let [[seen guesses] (as-sensed world walk) best (fn [& looks] (first (apply proposals/proposed seen (count signals) [] guesses looks)))]]
     (testing kind
       (is (topology/same? grid (:rules (best 8))))
-      (is (= (:gain (best)) (:gain (best 8)))))))
+      (is (= (topology/says (:rules (best))) (topology/says (:rules (best 8)))))
+      ;; that there are looks, and none of them matters, is said as well
+      (let [more (that-none-goes-by-a-look (topology/says (:rules (best 8))) (count signals))]
+        (is (< 0.1 more 0.2))
+        (is (< (abs (- (:gain (best)) (:gain (best 8)) more)) 1.0e-6))))))
 
 (deftest with-which-looks-two-ways-lead-to-one-place-is-told-by-those-with-which-they-were-seen-to
   (doseq [[kind {:keys [signals leads shows] :as world}] ordered/by-look
