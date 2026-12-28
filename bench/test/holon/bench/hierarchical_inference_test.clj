@@ -2,6 +2,8 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.bench.hierarchical-inference :as bench]
+            [holon.bench.hierarchical-inference-engine :as engine]
+            [holon.bench.hierarchical-inference-scenarios :as sc]
             [holon.canonical :as canon]))
 
 (defn- strip-latency [x]
@@ -63,6 +65,29 @@
               (is (number? (:hi c)))))
           (is (contains? sweep :configs))
           (is (contains? sweep :comparisons)))))))
+
+(deftest chances-are-drawn-anew-at-each-step
+  (doseq [seed [11 12 31 32]]
+    (testing seed
+      (let [tries (fn [kind state-id action happens?]
+                    (let [step (get-in (sc/runtime-opts kind {} seed) [:env :step])]
+                      (for [episode (range 20)]
+                        (for [n (range 12)]
+                          (happens? (step {:state-id state-id :episode episode :step-in-episode n}
+                                          {:action action}))))))
+            share (fn [episodes] (/ (count (filter true? (flatten episodes))) 240.0))
+            passed (tries :multi_room_sparse 1 2 #(= 2 (get-in % [:transition :next-state])))
+            hurt (tries :defend_the_center :left 1 #(contains? (:events %) :damage))
+            did (->> (engine/call :make-runtime (sc/runtime-opts :wide_multiroom {:random? true} seed))
+                     (iterate #(engine/call :step %))
+                     rest
+                     (take 240)
+                     (map #(get-in % [:decision :action]))
+                     frequencies)]
+        (is (< 0.6 (share passed) 0.9) "forward leads out of room 1 in three of four tries")
+        (is (< 0.15 (share hurt) 0.45) "a wrong shot hurts in three of ten")
+        (is (< 15 (count (distinct passed))) "one episode is not like the other")
+        (is (every? #(< 50 (get did % 0) 110) (range 3)) (pr-str "the random control" did))))))
 
 (deftest every-arm-gets-through-a-scenario-whose-basins-change
   (let [s (bench/run-all {:seeds [11] :scenarios [:wide_multiroom]})

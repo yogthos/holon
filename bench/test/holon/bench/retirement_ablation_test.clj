@@ -66,7 +66,7 @@
                                        (when (not= (:distill-step habit) (:distill-step learned))
                                          (call! [:learns :choices]))
                                        learned))]
-      (hi/run-matrix {:arms [arm] :seeds [(first ablation/seeds)]
+      (hi/run-matrix {:arms [arm] :seeds ablation/seeds
                       :episodes ablation/episodes :scenarios ablation/scenarios}))
     @calls))
 
