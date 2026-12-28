@@ -105,7 +105,7 @@
   (doseq [[name world] worlds]
     (testing name
       (let [state (peek (lived world {:p :place :q :has} frames/nothing (walks/wandered world 1 3))) belief (frames/place-belief state)]
-        (is (= #{#{} #{:p} #{:q}} (into #{} (map (comp first peek :reading)) belief)) "none, the one or the other is of the agent")
+        (is (= #{#{} #{:p} #{:q}} (into #{} (comp (filter :place) (map (comp first peek :reading))) belief)) "none, the one or the other is of the agent")
         (is (close? 1.0 (reduce + (map :weight belief))))
         (is (every? (fn [[_ p]] (< 0.001 p 0.5)) (frames/carried state)) "what is told of what is there is of the place, to begin with")
         (is (every? (fn [[sense p]] (close? p (reduce + 0.0 (map :weight (filter #(contains? (frames/own-senses state (:reading %)) sense) (filter :reading belief)))))) (frames/carried state)) "that is how the guesses are divided")))))
@@ -364,8 +364,8 @@
       (let [states (lived world of (assoc (knowing world) :again 1000000) (walks/wandered world 3 70)) ; only what the step itself costs is asked
             asked (for [moment (range 4 70 13) signal signals :let [state (states moment) all (update-vals (:senses state) (comp vec keys :looks)) pattern (fn [sense look] (looks/pattern (get-in state [:senses sense]) look))]]
                     (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
-                      [hypotheses (for [p (all :p) q (all :q) :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:p (pattern :p p) :q (pattern :q q)}} {}))) [named open] (likely hypotheses {:p p :q q})]]
-                                    [moment signal [p q] named comes open])]))]
+                      [hypotheses (for [p (all :p) q (all :q) :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:p (pattern :p p) :q (pattern :q q)}} {}))) [named open wrong] (walks/as-told state hypotheses {:p p :q q} likely)]]
+                                    [moment signal [p q] (- named wrong) comes (+ open wrong)])]))] ; to say which looks came together for the first time is paid as well if one of them is not so
         (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
         (is (every? (fn [[_ each]] (< (reduce + (map #(nth % 4) each)) 1.000001)) asked) "what was ever sensed is no more than all there is")
         (is (< (reduce max (map (comp :weight peek first) (take-last (count signals) asked))) 0.1) "in the end little is left open")

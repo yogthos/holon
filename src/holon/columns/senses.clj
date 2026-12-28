@@ -172,6 +172,36 @@
   [{:keys [senses looks]} look]
   (if (:ids looks) (when-let [together (get-in looks [:looks look])] (into {} (map (fn [[sense look]] [sense (looks/pattern (senses sense) look)])) together)) (looks/pattern looks look)))
 
+;; A sense may tell what is not so. How often each does, and what it tells then, goes by how often that was, `usual`: by
+;; [::wrong sense] {whether times}, and by [::instead sense] {look times}.
+
+(def ^:private at-times "How often a sense may tell what is not so. Each is as likely to begin with." [0.0001 0.001 0.01 0.1])
+
+(defn- wrong "How likely a sense tells what is not so." ^double [usual sense]
+  (let [{fails true holds false :or {fails 0 holds 0}} (get usual [::wrong sense])]
+    (double (reduce + 0.0 (map (fn [p rate] (* (double p) (double rate))) (fe/belief (map (fn [rate] (+ (* (long fails) (Math/log (double rate))) (* (long holds) (Math/log (- 1.0 (double rate)))))) at-times)) at-times)))))
+
+(defn- instead "How likely a sense tells this look if it tells what is not so: what it told then before, or any look, or one that is not known." ^double [state usual sense look]
+  (let [came (get usual [::instead sense]) known (count (:looks (get-in state [:senses sense]))) known (long (or (get-in state [:known-looks sense]) known))]
+    (/ (+ (double (get came look 0)) (/ 1.0 (inc known))) (+ (double (reduce + 0 (vals came))) 1.0))))
+
+(defn believed-of
+  "What it takes that of what is `told` of a place, {sense look}, this is so but for what those senses tell that are `wrongly`
+  in it, and what is `usual` then: [nats usual]."
+  [state usual told wrongly]
+  (reduce-kv (fn [[nats now] sense look]
+               (let [p (wrong usual sense) fails? (contains? wrongly sense) more (fn [now by out] (update-in now [by out] (fnil inc 0)))]
+                 [(- (double nats) (Math/log (if fails? (* p (instead state usual sense look)) (- 1.0 p)))) (cond-> (more now [::wrong sense] fails?) fails? (more [::instead sense] look))]))
+             [0.0 usual] told))
+
+(defn may-be-wrong
+  "Which senses may tell what is not so of what is `told`, and what that takes, [[nats #{sense ..}] ..], the likeliest first, but for those that take more than `most`."
+  [state usual told most]
+  (let [so (into {} (map (fn [sense] [sense (- (Math/log (- 1.0 (wrong usual sense))))])) (keys told)) all (double (reduce + 0.0 (vals so)))]
+    (take-while #(<= (double (first %)) (double most))
+                (map (fn [[nats senses]] [(+ (double nats) all) senses])
+                     (rest (cheapest (into {} (map (fn [[sense look]] [sense (- (- (Math/log (* (wrong usual sense) (instead state usual sense look)))) (double (so sense)))])) told)))))))
+
 ;; What a place shows, by sense and back. What was never met is `:other`.
 
 (defn shown "What a place shows as this look, {sense look}." [{:keys [senses its-own looks]} look]
