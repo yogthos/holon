@@ -19,6 +19,14 @@
 (defn- truth-as-seen "What holds in one of the worlds, said of the looks as the engine calls them." [kind state walk]
   (proposals/with-looks (@#'rules-by-look-test/true-by-look kind) #(into #{} (keep (looks-of state (ordered/by-look kind) walk)) %)))
 
+(defn- shortest-truth
+  "What holds there in as few words as can be. The other one of a pair is one more or one less, as the look tells. That is as much as to say
+  that it is one more with some looks, and that to take the other one twice leads back. Of the two it is the one that takes less to say."
+  [kind state walk]
+  (let [truth (truth-as-seen kind state walk) one-more (first (filter (comp #{[:more]} :right) (topology/rules-of truth)))]
+    (apply min-key #(@#'frames/to-say state [%])
+           (cond-> [truth] (= :algebra kind) (conj (topology/by-rules nil (concat (rules/back [:less :more]) (rules/back [:other-one :other-one]) [one-more]) 3000))))))
+
 (def ^:private kinds [:algebra :places])
 (def ^:private not-tried "Where the signal that goes by what is shown is not given. All else is tried once at each place."
   {:places #{[[1 2] :follow] [[3 1] :follow]} :algebra #{[6 :other-one] [15 :other-one]}})
@@ -31,7 +39,7 @@
       (if (= at to) way (let [on (for [[_ there :as step] (ways at) :when (not (seen there))] [there (conj way step)])] (recur (into (vec more) on) (into seen (map first) on)))))))
 
 (deftest what-a-signal-does-as-its-place-shows-is-learned-from-a-walk
-  (doseq [kind kinds :let [[{:keys [signals leads shows] :as world} walk {:keys [held] :as state}] (learned kind) truth (truth-as-seen kind state walk)]]
+  (doseq [kind kinds :let [[{:keys [signals leads shows] :as world} walk {:keys [held] :as state}] (learned kind) truth (shortest-truth kind state walk)]]
     (testing kind
       (is (some topology/guarded? held))
       (is (= [(topology/says truth)] (map topology/says held)))
@@ -87,7 +95,7 @@
   (doseq [kind kinds :let [[_ walk {:keys [held] :as state}] (learned kind) by-moments (@#'frames/by-moments state) guards (fn [{:keys [held]}] (set (map :guard (remove (comp #{:all} :guard) (mapcat topology/rules-of held)))))]]
     (testing kind
       (is (= (map topology/says held) (map topology/says (:held (@#'frames/by-looks by-moments)))))
-      (is (= #{(count walk)} (into #{} (map #(count (reduce into #{} %))) [(guards by-moments)])) "each moment is one of when that was shown")
+      (is (= (into #{} (map (fn [guard] (into #{} (keep-indexed (fn [moment look] (when (contains? guard look) moment))) (@#'frames/looks-then state)))) (guards state)) (guards by-moments)) "all moments when that was shown")
       (let [once (first (keep (fn [[_ all]] (when (< 2 (count all)) (first all))) (dissoc (group-by (@#'frames/looks-then state) (range (count walk))) nil))) mixed (@#'frames/said-of by-moments #(conj % once))]
         (is (= (map topology/says held) (map topology/says (:held (@#'frames/by-looks mixed))))) "a look that was mostly shown when it did not hold is none of them"))))
 
@@ -95,7 +103,7 @@
   (let [[world walk state] (learned :algebra) [signal at] [:less (dec (second (peek walk)))]
         now (:state (frames/observe-transition (assoc state :next-fit 1000000) {:signal signal :shows {:shows (sensed world at) :more (walks/pattern :new)}} {}))]
     (is (= [(count (ordered/places world))] (frames/outline now)))
-    (is (= [(topology/says (truth-as-seen :algebra now walk))] (map topology/says (:held now))))))
+    (is (= [(topology/says (shortest-truth :algebra now walk))] (map topology/says (:held now))))))
 
 (deftest what-goes-by-a-look-is-not-held-if-links-are-cheaper
   ;; by chance the agent stayed among eight numbers. That the other one of a pair comes there is true, but takes more to say than it saves
