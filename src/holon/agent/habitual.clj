@@ -7,7 +7,11 @@
   one indexed SDR. A feature is an index of that SDR, or the name of something
   that has none, as a place: any value but a number. `learn` applies normalized
   trace-enabled TD updates bounded by trace-cap/prune; all state is plain
-  EDN-safe maps/vectors."
+  EDN-safe maps/vectors.
+
+  What an action is worth is learned in `:weights`, from reward alone. What the
+  agent chose when it was sure is learned in `:choice-weights`, by `distill`. A
+  proposal goes by the sum of both."
   (:require [clojure.edn :as edn]
             [holon.agent.arbiter :as arbiter]
             [holon.numeric :as numeric]
@@ -84,6 +88,7 @@
      :trace-max tmax
      :rng-state (long seed)
      :weights {}
+     :choice-weights {}
      :traces {}
      :trace-shares {}
      :step 0}))
@@ -125,15 +130,15 @@
   (let [row (get weights (long action) {})]
     (reduce + 0.0 (map (fn [f] (double (get row f 0.0))) phi))))
 
-(defn- action-value [habitual phi action]
-  (sparse-action-value (:weights habitual) phi action))
-
 (defn action-values
-  "Read-only vector of Q values for every action on sparse features `phi`."
+  "Read-only vector of what speaks for every action on sparse features `phi`:
+  its Q value, and on top what the choices that were made there add."
   [habitual phi]
   (let [phi (check-phi habitual phi)
         A (long (:actions habitual))]
-    (mapv #(action-value habitual phi %) (range A))))
+    (mapv #(+ (double (sparse-action-value (:weights habitual) phi %))
+              (double (sparse-action-value (:choice-weights habitual) phi %)))
+          (range A))))
 
 (defn- policy-probs [habitual vals]
   (let [A (long (:actions habitual))
@@ -230,6 +235,7 @@
     (let [A (long A) n (long n)]
       (assoc habitual
              :weights (normalize-sparse-map (:weights habitual) A n "weight")
+             :choice-weights (normalize-sparse-map (:choice-weights habitual) A n "choice")
              :traces (normalize-sparse-map (:traces habitual) A n "trace")
              :trace-shares (normalize-sparse-map (:trace-shares habitual) A n
                                                  "trace share")))))
@@ -516,7 +522,7 @@
                            (- (double (nth target a))
                               (double (get probs a 0.0))))]
               (distill-row w a delta {:phi phi :max-delta max-delta})))
-          (or (:weights habitual) {})
+          (or (:choice-weights habitual) {})
           (range (long (:actions habitual)))))
 
 (defn- distill-update [habitual {:keys [phi selection opt target]}]
@@ -526,7 +532,7 @@
                  habitual {:probs probs :target target :phi phi
                            :rate (:rate opt) :max-delta (:max-delta opt)})]
     (assoc habitual
-           :weights weights
+           :choice-weights weights
            :distill-step (inc (long (or (:distill-step habitual) 0)))
            :last-distill {:confidence (double (apply max target))
                           :margin (double (or (:margin selection) 0.0))
@@ -536,11 +542,12 @@
   "Pure clipped policy distillation toward a confident unified policy posterior.
   `selection` supplies :action-probs (or :probs), :margin and :uncertainty;
   opts: :rate (default 0.0 no-op), :min-confidence, :min-margin,
-  :max-uncertainty gates, :max-delta per-update clip. Sparse weights update
-  by rate * (target_a - policy_a) clipped to max-delta total per action and
-  divided by max(1, count distinct active features in `phi`) per active
+  :max-uncertainty gates, :max-delta per-update clip. Sparse `:choice-weights`
+  update by rate * (target_a - policy_a) clipped to max-delta total per action
+  and divided by max(1, count distinct active features in `phi`) per active
   feature, matching `learn` feature-count normalization; untouched rows are
-  shared and EDN-safe habitual state is returned."
+  shared and EDN-safe habitual state is returned. What an action is worth is
+  not touched."
   [habitual phi selection opts]
   (let [opt (distill-options opts)
         target (when (pos? (:rate opt))

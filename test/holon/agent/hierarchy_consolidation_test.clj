@@ -1317,8 +1317,7 @@
         "spawned evidence preserves observed outcomes without fake uniform mass")
     (let [row (some #(when (= reach (:option %)) %)
                     (get-in pm [:rows-by-state (get (:basin-index pm) basin)]))
-          actual-novelty (efe-math/dirichlet-novelty-from-counts
-                          [1.0 0.0 0.0] 1.0)]
+          actual-novelty (efe-math/dirichlet-novelty [2.0 1.0 1.0])]
       (is (= {0 1.0} (:outcome-counts row)))
       (is (approx= actual-novelty (double (:parameter-novelty row)))
           "spawned option novelty follows real outcome evidence"))))

@@ -8,6 +8,7 @@
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
+            [holon.columns.senses :as senses]
             [holon.columns.walks :as walks]
             [holon.free-energy :as fe]))
 
@@ -281,3 +282,10 @@
     (dotimes [_ 20]
       (let [each (places-at-random r)]
         (is (every? #(< (abs (double %)) 1.0e-9) (map - (told nothing-usual level each each-look) (told (assoc nothing-usual :its-own #{:sign}) level (mapv with-had each) (mapv with-had each-look)))) (pr-str each))))))
+
+(deftest what-is-next-to-impossible-is-still-told
+  ;; both ways that it may be are less likely than any number can tell
+  (with-redefs [frames/met-there (fn [& _] #{}) senses/unmet? (constantly true) senses/as-one (fn [& _] [0.5 0.5])]
+    (is (< (abs (- 800.0 (@#'frames/still-the-other {} {} [0 []] [:some] :look (fn [_ _] 800.0)))) 1.0e-9)))
+  (with-redefs [frames/by-now (fn [_ guess & _] [[guess 0.5] [guess 0.5]]) frames/dearer (fn [& _] (fn [_ _] 800.0)) frames/arriving (fn [& _] 3.0)]
+    (is (< (abs (- 797.0 (:cost (@#'frames/found-now {} {:cost 0.0 :prior 0.0 :last {[0 []] {:was 1 :since [:a]}}} [0 []] :look)))) 1.0e-9))))

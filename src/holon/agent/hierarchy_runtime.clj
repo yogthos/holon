@@ -469,13 +469,14 @@
   "[result passes] of the inference step for `ctx`. If what was recalled made
   the last prediction worse, the present is inferred once more without it, from
   the same beliefs, and what explains it better is kept. Nothing remains of the
-  other, so what is sensed counts only once."
+  other, so what is sensed counts only once. Both learn the same, what is
+  decided by differs."
   [inf ctx]
   (let [res (hinf/step inf ctx)
         {:keys [rerun? overlays]} (:working-context ctx)]
     (if (and rerun? (seq overlays))
       (let [without (hinf/step inf (working-context/without-recall ctx))
-            energy #(double (get-in % [:metrics :tree-free-energy]))]
+            energy (comp double :free-energy)]
         [(if (< (energy res) (energy without)) res without) 2])
       [res 1])))
 

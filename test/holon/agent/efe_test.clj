@@ -225,18 +225,91 @@
         (is (= :posterior-payoff (:method d2)))))))
 
 
-(deftest efe-fallback-retains-epistemic-terms
+(deftest efe-fallback-claims-no-information-gain-but-has-all-to-learn
   (let [m (assoc (b/make-action-model
                   {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
                  :outcome-counts [10.0 0.0 0.0 10.0]
                  :observations 0)
         step (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] {})]
     (is (:fallback? step))
-    (is (> (double (get-in step [:terms :info-gain])) 0.0))
-    (is (< (double (get-in step [:terms :efe]))
-           (double (get-in step [:terms :pragmatic-cost])))
-        "fallback EFE still rewards state information gain")
-    (is (> (double (get-in step [:terms :parameter-novelty])) 0.0))))
+    (is (zero? (get-in step [:terms :info-gain])))
+    (is (= (get-in step [:terms :pragmatic-cost]) (get-in step [:terms :efe]))
+        "rows that nothing was observed of tell nothing about the state")
+    (is (> (double (get-in step [:terms :parameter-novelty])) 0.0))
+    (is (pos? (get-in step [:terms :outcome-novelty]))))
+  (testing "nor does any of several modalities"
+    (let [m (assoc (b/make-action-model
+                    {:actions 1 :states 2 :prior 1.0 :modalities [{:id :look :K 2} {:id :smell :K 2}]})
+                   :modality-counts {:look [10.0 0.0 0.0 10.0] :smell [10.0 0.0 10.0 0.0]}
+                   :observations 0)
+          {:keys [terms]} (efe/step-efe m 0 [0.5 0.5] {:look [0.0 0.0] :smell [0.0 0.0]} {})]
+      (is (every? zero? (cons (:info-gain terms) (map :info-gain (vals (:modality-terms terms))))))
+      (is (every? pos? (map :parameter-novelty (vals (:modality-terms terms))))))))
+
+;; `rows` are {signal [state outcome]}, how likely every outcome is.
+(defn- signals [n rows]
+  (assoc (b/make-action-model {:actions 1 :states n :prior 1.0e-6
+                               :modalities (mapv (fn [[id row]] {:id id :K (count (first row))}) rows)})
+         :observations 1000
+         :modality-counts (update-vals (into {} rows) (fn [row] (vec (mapcat (fn [ps] (map #(* 1.0e6 %) ps)) row))))))
+
+(defn- answers
+  "The rows of a signal that always answers `(f state)`, one of `k`."
+  [n k f]
+  (vec (for [s (range n)] (vec (for [o (range k)] (if (= o (f s)) 1.0 0.0))))))
+
+(deftest what-outcomes-say-together-is-told-once
+  ;; Two signals about one of two states, each right nine times in ten: the first tells
+  ;; ln 2 - H(.9) = 0.6931471806 - 0.3250829734 = 0.3680642072. It leaves 9 to 1, so the
+  ;; second shows H(.82) - H(.9) = 0.4713934868 - 0.3250829734 = 0.1463105134 more.
+  (let [often [[0.9 0.1] [0.1 0.9]]]
+    (doseq [[where n rows told]
+            [["colour, smell and echo of four rooms" 4
+              [[:colour (answers 4 2 #(quot % 2))] [:smell (answers 4 2 #(quot % 2))] [:echo (answers 4 2 #(mod % 2))]]
+              {:colour 0.6931471806 :smell 0.0 :echo 0.6931471806}]
+             ["two dim lights in two rooms" 2 [[:left often] [:right often]] {:left 0.3680642072 :right 0.1463105134}]
+             ["what a number leaves by two, then its digit" 10
+              [[:by-two (answers 10 2 #(mod % 2))] [:digit (answers 10 10 identity)] [:above-four (answers 10 2 #(quot % 5))]]
+              {:by-two 0.6931471806 :digit 1.6094379124 :above-four 0.0}]
+             ["two bad reckoners asked whether a number is odd" 2 [[:one often] [:other often]]
+              {:one 0.3680642072 :other 0.1463105134}]]
+            :let [m (signals n rows)
+                  prefs (into {} (map (fn [[id row]] [id (vec (range (count (first row))))])) rows)
+                  even (vec (repeat n (/ 1.0 n)))
+                  {:keys [terms]} (efe/step-efe m 0 even prefs {})
+                  by-modality (:modality-terms terms)
+                  weighed (:terms (efe/step-efe m 0 even prefs {:modality-weights (zipmap (map first rows) [3.0 0.2 0.0])}))]]
+      (testing where
+        (doseq [[id nats] told]
+          (is (approx= nats (get-in by-modality [id :info-gain])) id))
+        (is (approx= (reduce + (vals told)) (:info-gain terms)))
+        (testing "risk, ambiguity and entropy are those of all outcomes together"
+          (is (approx= (:efe terms) (+ (:risk terms) (:ambiguity terms))))
+          (is (approx= (:pragmatic-cost terms) (+ (:kl terms) (:entropy terms))))
+          (doseq [k [:risk :entropy]] (is (approx= (k terms) (reduce + (map k (vals by-modality)))) k)))
+        (testing "the weight of a preference changes neither what is told nor what is left to learn"
+          (is (not (approx= (:pragmatic-cost terms) (:pragmatic-cost weighed))))
+          (doseq [k [:info-gain :parameter-novelty :outcome-novelty]]
+            (is (approx= (k terms) (k weighed)) k))
+          (doseq [[id t] by-modality, k [:info-gain :parameter-novelty]]
+            (is (approx= (k t) (get-in weighed [:modality-terms id k])) [id k]))))))
+  (testing "a great many signals, more than can be gone through together"
+    ;; Each of 14 lights is on seven times in ten in one room and three times in ten in
+    ;; the other. How many are on says all that they tell, 0.5460505230 nats. So it is
+    ;; with 14 bad reckoners who say whether a number is even, right seven times in ten.
+    ;; What is left by two, three and four tells every number below nine, ln 9 nats,
+    ;; whatever 11 dice show.
+    (doseq [[where n rows at-least at-most]
+            [["lights in two rooms" 2 (for [i (range 14)] [[:light i] [[0.7 0.3] [0.3 0.7]]]) 0.47 0.5460505230]
+             ["reckoners asked whether a number is even" 2 (for [i (range 14)] [[:reckoner i] [[0.7 0.3] [0.3 0.7]]]) 0.47 0.5460505230]
+             ["dice, and what is left of a number" 9 (concat (for [i (range 11)] [[:die i] (vec (repeat 9 (vec (repeat 6 (/ 1.0 6)))))])
+                                                             (for [k [2 3 4]] [[:left k] (answers 9 k #(mod % k))]))
+              2.1972245773 2.1972245773]]
+            :let [rows (vec rows)
+                  told (get-in (efe/step-efe (signals n rows) 0 (vec (repeat n (/ 1.0 n)))
+                                             (into {} (map (fn [[id row]] [id (vec (repeat (count (first row)) 0.0))])) rows) {})
+                               [:terms :info-gain])]]
+      (is (< (- at-least 1.0e-6) told (+ at-most 1.0e-6)) where))))
 
 (deftest efe-dirichlet-parameter-novelty-and-beam-bounds
   (let [m0 (b/make-action-model {:actions 2 :states 1 :outcomes 2

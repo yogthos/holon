@@ -160,7 +160,9 @@
 ;; probability learns from an outcome what is left of the entropy of both
 ;; together after that of each:
 ;;   need   0.9347698979 - 0.6001660732 = 0.3346038247
-;;   event  0.6931471806 - 0.3250829734 = 0.3680642072
+;; The need leaves 9 to 1 for one of them in 10 of 11 cases and 1 to 1 in the other
+;; one. So the event tells beyond it
+;;   10/11 * (0.4713934868 - 0.3250829734) + 1/11 * (0.6931471806 - 0.3250829734) = 0.1664699401
 
 (defn- staying [schema at-a at-c belief]
   (let [cfg (base-cfg {:level-horizon 2})
@@ -183,12 +185,12 @@
         at (partial staying schema at-a at-c)
         info #(get-in % [:terms :info-gain])
         both (at {A 0.5 C 0.5})]
-    (testing "each by its weight"
-      (is (approx= 0.5186359283 (info both)) "0.3346038247 + 0.5 * 0.3680642072")
+    (testing "each what those before it have not told, whatever its weight"
+      (is (approx= 0.5010737648 (info both)) "0.3346038247 + 0.1664699401")
       (is (approx= 0.3346038247 (get-in both [:terms :modality-terms :need/energy :info-gain])))
-      (is (approx= 0.1840321036 (get-in both [:terms :modality-terms :event/hit :info-gain]))))
+      (is (approx= 0.1664699401 (get-in both [:terms :modality-terms :event/hit :info-gain]))))
     (testing "and that counts in the score"
-      (is (approx= (- (/ (+ (:efe (at {A 1.0})) (:efe (at {C 1.0}))) 2.0) 0.5186359283)
+      (is (approx= (- (/ (+ (:efe (at {A 1.0})) (:efe (at {C 1.0}))) 2.0) 0.5010737648)
                    (:efe both))))
     (testing "nothing is left to tell once the place is known"
       (is (zero? (info (at {A 1.0})))))
@@ -359,6 +361,43 @@
     (is (pos? (long (get-in row-bc [:duration :observations]))))
     (is (= (set (keys (:state-options model))) #{A B C})
         "all basins expose their own local options")))
+
+;; What one option shows in one basin was never seen, all else is as good as known. All
+;; three outcomes being as likely, that teaches ln 3 - 5/6 = 0.2652789553 nats. After
+;; one more the next has the chances 1/2, 1/4 and 1/4 and teaches 1.0397207708 - 5/6 =
+;; 0.2063874375, and after two of them it is
+;; (0.9502705392 + 1.0549201679) / 2 - 5/6 = 0.1692620202.
+(deftest what-is-left-to-learn-of-an-option-gets-less-with-every-try
+  (doseq [[where here there] [["to and fro between two rooms" [:basin :a] [:basin :b]]
+                              ["adding one, from even numbers to odd ones and back" [:numbers :even] [:numbers :odd]]]
+          :let [there-and-back (sm/reach-option-id here there)
+                again (sm/stay-option-id here)]
+          [oid leads-to horizon learned] [[there-and-back there 2 0.2652789553]
+                                          [there-and-back there 3 0.4716663928]
+                                          [again here 2 0.4716663928]
+                                          [again here 3 0.6409284131]]
+          :let [cfg (base-cfg {:level-horizon horizon :level-gamma 1.0})
+                level (levels/make-relational-level
+                       1 (singleton-partition [:x :y] [here there] {here #{there} there #{here}})
+                       {:config cfg :outcome-schema (outcome-schema)})
+                known (fn [m [state option next]]
+                        (-> m (assoc-in [:transition-counts [state option]] {next 1.0e9})
+                            (assoc-in [:outcome-counts [state option]] {0 1.0e9 1 1.0e9 2 1.0e9})))
+                level (-> (assoc level :config cfg :current (assoc (:current level) :basin here))
+                          (seed (fn [m]
+                                  (-> (reduce known m [[here again here] [here there-and-back there]
+                                                       [there (sm/stay-option-id there) there]
+                                                       [there (sm/reach-option-id there here) here]])
+                                      (assoc-in [:transition-counts [here oid]] {leads-to 1.0e9})
+                                      (update :outcome-counts dissoc [here oid])
+                                      (assoc :observations 1000)))))
+                idx (.indexOf (vec (planner/available-option-ids level here)) oid)
+                {:keys [efe trace]} (get-in (planner/select-option level (ctx [0.0 0.0 0.0] {}) cfg)
+                                            [:efe :candidate-scores (long idx)])]]
+    (testing (str where ", " horizon " steps")
+      (is (< (Math/abs (- (- (* horizon (Math/log 3.0)) learned) efe)) 1.0e-6))
+      (is (< (Math/abs (- learned (reduce + (map #(get-in % [:terms :parameter-novelty]) trace)))) 1.0e-6)
+          "and the trace shows it where it is counted"))))
 
 (deftest planner-single-basin-horizon-parity-with-efe
   (let [part (singleton-partition [:a] [A] {})

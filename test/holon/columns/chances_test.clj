@@ -90,7 +90,7 @@
   is how many signals were given by then."
   [walk known]
   (let [asked (atom []) doubting place/doubting walk (map-indexed (fn [i [signal look]] [(when (not= i 40) signal) look]) walk)]
-    (with-redefs [place/doubting (fn [memory runs] (swap! asked conj runs) (doubting memory runs))]
+    (with-redefs [place/doubting (fn [memory rows] (swap! asked conj (for [[_ row by-had base] rows outs (vals by-had)] [row outs base])) (doubting memory rows))]
       (second (reduce (fn [[state all given] [signal :as came]]
                         (reset! asked [])
                         (let [now (on state came) given (cond-> given signal inc)] [now (into all (map (partial vector given)) @asked) given]))

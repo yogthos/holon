@@ -8,7 +8,7 @@
   look. From such cases the agent learns how much its senses are to be
   believed, in general and for this very sensation. Once bad looks are the
   likelier explanation, the predicted sensation takes the place of the sensed
-  one, for everything downstream.
+  one for what the agent does. What it learns is what it sensed.
 
   In a world where the senses never fail, a misfit is never followed by what
   was expected from the predicted place, and nothing is ever filled in. Places

@@ -476,16 +476,17 @@
 
 (deftest what-is-wanted-comes-at-the-goal-and-nowhere-else
   ;; In the first two the goal has many names, one by each reading. In the last two one place stands for others as well, so
-  ;; most of the belief is where it came though the agent is not at the goal
+  ;; most of the belief is where it came though the agent is not at the goal. What is hardly believed may say something else:
+  ;; the map keeps readings that are nearly ruled out
   (doseq [[name hard?] [["hall" (fn [{:keys [goal? names]}] (and goal? (< 5 names)))] ["divisors" (fn [{:keys [goal? names]}] (and goal? (< 5 names)))]
                         ["ring" (fn [{:keys [goal? where-it-came]}] (and (not goal?) (< 0.5 where-it-came)))] ["slip-residues" (fn [{:keys [goal? where-it-came]}] (and (not goal?) (< 0.5 where-it-came)))]]
           :let [world (worlds name) {:keys [walk goal]} (given world 1 40) {:keys [nothing observe]} (new-path world)
                 asked (for [[{:keys [came] :as state} [_ at]] (map vector (rest (reductions observe nothing (map (partial told-of world goal) walk))) walk) :when came
                             :let [{:keys [known] :as state} (update state :known frames/in-thought) belief (filter :place (frames/place-belief known))]]
-                        {:goal? (= goal at) :told (set (map (wanted-there state) belief)) :names (count (distinct (map :place belief)))
+                        {:goal? (= goal at) :right (/ (sum (for [h belief :when (= (if (= goal at) 1.0 0.0) ((wanted-there state) h))] (:weight h))) (sum (map :weight belief))) :names (count (distinct (map :place belief)))
                          :where-it-came (sum (for [{:keys [place reading weight]} belief :when (some #(= place (frames/place-ref known reading %)) came)] weight))})]]
     (testing name
-      (is (every? (fn [{:keys [goal? told]}] (= told #{(if goal? 1.0 0.0)})) asked) "whatever the readings call it")
+      (is (every? (fn [{:keys [right]}] (< 0.98 right)) asked) [(reduce min (map :right asked)) "whatever the readings call it"])
       (is (some hard? asked)))))
 
 (deftest both-are-told-and-asked-the-same

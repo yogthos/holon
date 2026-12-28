@@ -127,18 +127,19 @@
    (let [before (long before)
          total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
          surprise (fn ^double [^double p] (if (pos? p) (- (* p (Math/log p))) 0.0))
+         all (rising total before)
          open (fn ^double [^double a]
                 (let [others (- total a)]
                   (if (pos? others)
                     ;; how likely it `came` so often by then, each time by the one before
                     (loop [came 0
-                           likely (double (loop [i 0 p 1.0] (if (< i before) (recur (inc i) (* p (/ (+ others i) (+ total i)))) p)))
+                           nats (rising others before)
                            acc 0.0]
-                      (let [acc (+ acc (* likely (double (surprise (/ (+ a came) (+ total before))))))]
+                      (let [acc (+ acc (* (Math/exp (- nats all)) (double (surprise (/ (+ a came) (+ total before))))))]
                         (if (= came before)
                           acc
                           (recur (inc came)
-                                 (* likely (/ (* (- before came) (+ a came)) (* (inc came) (+ others (- before came 1.0)))))
+                                 (+ nats (Math/log (/ (* (- before came) (+ a came)) (* (inc came) (+ others (- before came 1.0))))))
                                  acc))))
                     0.0)))]
      (max 0.0 (- (to-learn groups)
