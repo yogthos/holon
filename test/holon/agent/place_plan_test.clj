@@ -12,6 +12,7 @@
             [holon.agent.table-world :as table]
             [holon.columns.elsewhere-test :as elsewhere]
             [holon.columns.frames :as frames]
+            [holon.columns.generative-test :as generative]
             [holon.columns.looks :as looks]
             [holon.columns.walks :as walks]
             [holon.region.belief :as belief]
@@ -421,6 +422,19 @@
         (is (close? (+ 0.5168552576 (* 0.5 0.6668552576)) (comes-to 2)) (comes-to 2))
         (is (close? (+ 0.5168552576 (* 0.5 0.6668552576) (* 0.25 0.7068552576)) (comes-to 3)) (comes-to 3))
         (is (close? (+ 0.5168552576 (* 0.5 0.6668552576) (* 0.5 0.7068552576)) (comes-to nil)) (comes-to nil))))))
+
+(deftest what-is-recalled-is-nothing-to-learn
+  ;; To give a signal is not worth more as it is recalled where that led, or what a place showed. On maps that were learned
+  (doseq [name ["rooms" "algebra"]]
+    (testing name
+      (let [{:keys [state here looks world]} (@#'generative/back-again name) {:keys [signals]} world {:keys [place features] :as h} (assoc (apply max-key :weight (filter :place (frames/place-belief state))) :weight 1.0)
+            efes (fn [h weight] (:efes (plan/rollout state [h] signals {:preferences {} :parameter-novelty-weight weight :transition-novelty-weight weight :budget {:steps 1}})))
+            worth (fn [recalled] (let [h (cond-> h recalled (assoc :recalled recalled))] (merge-with - (efes h 0.0) (efes h 1.0)))) plain (worth nil) places (distinct (keep #(frames/place-ref state %) (range 200)))]
+        (is (some #(< 0.1 %) (vals plain)) "there is something to learn")
+        (doseq [signal signals to places p [0.5 1.0] :let [recalled (worth {:links {[place (update-vals features (comp key first)) signal to] p}})]]
+          (is (<= (recalled signal) (+ (plain signal) 1.0e-9)) [signal to p])
+          (is (every? (fn [other] (close? 1.0e-9 (plain other) (recalled other))) (remove #{signal} signals))))
+        (doseq [look looks :let [recalled (worth {:places {here look}})]] (is (every? #(<= (recalled %) (+ (plain %) 1.0e-9)) signals)))))))
 
 (deftest to-try-the-same-again-teaches-less
   ;; All that may come is as good, which is log 2 = 0.6931471806 for each step, 6.9314718056 for ever.
