@@ -1,4 +1,4 @@
-;; The worlds that maps.clj and searches.clj go through, loaded by both.
+;; The worlds that maps.clj, searches.clj and proposals.clj go through, loaded by each.
 ;;
 ;; stairs|call|clashes|fits|doors are those of links_test, powers|rewriting|clear|turn those of algebra_test. In
 ;; line|plane|hexagons|cube each place has a look of its own, in ring|squares|row|degree|room some have the same. rooms are

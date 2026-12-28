@@ -3,8 +3,10 @@
   dark, when the rules are found and the places get other coordinates, and when little is left of the log. Two that turn out to be one have the older name."
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
+            [holon.columns.ordered :as ordered]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]))
 
@@ -101,3 +103,48 @@
         (doseq [then (range 160 200 13) :let [old (nth states then)] moment (range (inc (long then))) :let [name (frames/place-ref old moment)] :when name]
           (is (= (at moment) (at (peek (frames/place-ref state name)))) [then moment]))
         (is (< (count (get-in (frames/observe state nil (walks/pattern (look (first at)))) [:cells :ids])) 60) "not each moment is a name")))))
+
+(def ^:private without-coordinates
+  "Worlds where the order of signals matters, so that no rules give coordinates, and some where a signal leads as its place shows, each
+  with what leads back there."
+  (let [ordered (get ordered/worlds "heading and ahead")]
+    {"in an order, places" (assoc (:places ordered) :back [[:on :back] [:back :on] [:turn :turn :turn :turn]] :ordered? true)
+     "in an order, algebra" (assoc (:algebra ordered) :back [[:more :less] [:less :more] [:negate :negate]] :ordered? true)
+     "by a look, places" (assoc (:places ordered/by-look) :back [[:east :west] [:west :east] [:north :south] [:south :north]])
+     "by a look, algebra" (assoc (:algebra ordered/by-look) :back [[:more :less] [:less :more]])}))
+
+(deftest a-place-without-coordinates-keeps-its-number
+  ;; all was tried before the rest of the rules is looked for, and until then no rule pays. So each place is a node of its own at first, and is told by a word after it
+  (doseq [[name {:keys [signals back ordered? shows] :or {shows identity} :as world}] without-coordinates]
+    (testing name
+      (let [walk (ordered/explored world #{}) n (dec (count walk)) at (mapv peek walk) known (topology/by-rules nil (map #(rules/same % [] :all) back) 3000)
+            states (reductions (fn [state [signal at]] (frames/observe state signal (walks/pattern (shows at)))) (assoc (ruled/known-to known) :next-fit (inc n) :usual (zipmap signals (repeat {:step 20 :same 5}))) walk)
+            [before after] (take-last 2 states) id-of (fn [state moment] (peek (frames/place-ref state moment))) then (mapv #(id-of before %) (range n)) now (mapv #(id-of after %) (range n))
+            ;; some places were taken for one that are two, and a number is that of the first of them
+            right? (fn [moment] (= (at moment) (at (then moment))))]
+        (is (empty? (:held before))) (is (seq (:held after)) "the rules were found")
+        (when ordered? (is (not-any? :grid (:held after)) "and they give no coordinates"))
+        (is (every? int? (concat then now)))
+        (is (= (count (distinct (take n at))) (count (distinct now))) "no two places have one number")
+        (is (= (map at (range n)) (map at now)) "and each has that of a moment there")
+        (is (= (map #(frames/place-ref after %) then) (map #(frames/place-ref after (frames/place-ref before %)) (range n))) "what was called something is found by that")
+        (is (< (* 0.6 n) (count (filter right? (range n)))))
+        (doseq [[place moments] (group-by at (range n)) :let [had (into #{} (comp (filter right?) (map then)) moments)] :when (seq had)]
+          (is (= #{(reduce min had)} (set (map now moments))) [place "is called as before, by the oldest number that it had"]))))))
+
+(deftest what-a-look-led-to-in-the-dark-keeps-its-number
+  ;; one signal does what the first or what the second does, as its place shows, and none can be undone
+  (doseq [[name [on up by-look]] {"rooms" [:east :north :as-the-arrow] "algebra" [:next :twice :by-its-kind]}]
+    (testing name
+      (let [known (topology/by-rules nil [(rules/same [on up] [up on] :all) (rules/same [by-look] [on] #{0 2 4}) (rules/same [by-look] [up] #{1 3 5})] 3000)
+            go (fn [state [signal look]] (:state (frames/observe-transition state {:signal signal :shows (if look {:look (walks/pattern look)} {})} {})))
+            state (reduce go (assoc (ruled/known-to known) :usual (zipmap [on up by-look] (repeat {:step 100 :same 1}))) [[nil :a] [on :b] [nil :a] [up :b]])
+            led (fn [state] (vals (get-in state [:cells :ways])))]
+        (testing "as it is called from where the frame began"
+          (let [dark (go state [by-look])]
+            (is (seq (led dark))) (is (int? (peek (here dark))))
+            (is (= (here dark) (frames/place-ref dark (here dark))) "what is shown is asked for when the numbers are")))
+        (testing "as it is called from the nearest place, if there is no way from where the frame began"
+          (let [from-there (update-in state [:cells :ids] (partial into [] (remove #{0}))) dark (go from-there [by-look])]
+            (is (seq (led dark)))
+            (is (not-any? #{by-look} (mapcat peek (led dark))) "where that leads is another place once it shows something else there")))))))
