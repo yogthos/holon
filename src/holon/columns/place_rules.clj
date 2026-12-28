@@ -200,25 +200,29 @@
 
 (defn- runs-of
   "How likely the outcomes of a row are, one after the other, if `known` came of
-  it before, for each of the `doubts`."
+  it before, for each of the `doubts`, as logarithms: a long run is less likely than any number can tell."
   [doubts known outs base]
   (let [n (total known) parts (reduce-kv (fn [parts out times] (conj parts [(double (get known out 0)) (double (base out)) (long times)])) [] outs)]
-    (if (and (= 1 (count parts)) (= 1 (long (peek (nth parts 0)))))
-      (let [[had open] (nth parts 0) had (double had) open (double open)] (mapv (fn [doubt] (let [doubt (double doubt)] (/ (+ had (* doubt open)) (+ n doubt)))) doubts))
-      (mapv (fn [doubt]
-              (let [doubt (double doubt)]
-                (loop [i 0 n n sum 0.0]
-                  (if (= i (count parts)) (Math/exp sum)
-                      (let [[had open times] (nth parts i)] (recur (inc i) (+ n (double times)) (+ sum (- (rising (+ (double had) (* doubt (double open))) times) (rising (+ n doubt) times)))))))))
-            doubts))))
+    (mapv (fn [doubt]
+            (let [doubt (double doubt)]
+              (loop [i 0 n n sum 0.0]
+                (if (= i (count parts)) sum
+                    (let [[had open times] (nth parts i)] (recur (inc i) (+ n (double times)) (+ sum (- (rising (+ (double had) (* doubt (double open))) times) (rising (+ n doubt) times)))))))))
+          doubts)))
+
+(defn- once-cost "The `run-cost` of a single outcome, which is most of what is asked." ^double [ws doubts known out base]
+  (let [n (total known) had (double (get known out 0)) open (double (base out))]
+    (loop [i 0 sum 0.0] (if (= i (count ws)) (- (Math/log sum)) (let [doubt (double (nth doubts i))] (recur (inc i) (+ sum (* (double (nth ws i)) (/ (+ had (* doubt open)) (+ n doubt))))))))))
 
 (defn run-cost
   "How surprising the outcomes of a row are after `known`, in a level. `base`
   tells how likely one is if nothing is known. The level has as many `:doubts` as are due
   for such a row (`as-sure`)."
   ^double [level known outs base]
-  (let [ws (:doubts level) runs (runs-of (if (= (count ws) (count doubts)) doubts of-chance) known outs base)]
-    (loop [i 0 sum 0.0] (if (= i (count runs)) (- (Math/log (max 1.0e-300 sum))) (recur (inc i) (+ sum (* (double (nth ws i)) (double (nth runs i)))))))))
+  (let [ws (:doubts level) doubts (if (= (count ws) (count doubts)) doubts of-chance) [out times] (when (= 1 (count outs)) (first outs))]
+    (if (= 1 times) (once-cost ws doubts known out base)
+        (let [runs (runs-of doubts known outs base) top (double (reduce max runs))]
+          (loop [i 0 sum 0.0] (if (= i (count runs)) (- (+ top (Math/log sum))) (recur (inc i) (+ sum (* (double (nth ws i)) (Math/exp (- (double (nth runs i)) top)))))))))))
 
 ;; --------------------------------------------- whether what the agent showed matters
 
@@ -280,7 +284,7 @@
   ^double [{:keys [priced] :as state} {:keys [guarded doubts] :as level} known outs base]
   (let [hads (distinct (concat (keys known) (keys outs)))]
     (if (nil? (next hads)) (run-cost level (get known (first hads)) (get outs (first hads)) base)
-        (let [open (into {} (map (juxt identity base)) (into #{} (mapcat keys) (concat (vals known) (vals outs)))) asked [known outs open guarded doubts]]
+        (let [by (asked-by state hads) open (into {} (map (juxt identity base)) (into #{} (mapcat keys) (concat (vals known) (vals outs)))) asked [known outs open guarded doubts (into {} (map (juxt identity #(senses/how-many state (when-not (of-other? %) %)))) by)]]
           (or (when priced (get @priced asked))
               (let [nats (- (all-cost state level known outs open hads) (all-cost state level known nil open hads))] (when priced (vswap! priced assoc asked nats)) nats))))))
 
@@ -350,7 +354,7 @@
   (let [none (fn [doubts] (mapv (constantly 0.0) doubts))
         tell (reduce (fn [tell [row outs base]]
                        (if (< 1.0 (total outs))
-                         (let [[what doubts] (if (brings? row) [(peek (first row)) of-chance] [nil doubts])] (update tell what (fn [sums] (mapv (fn [sum run] (+ (double sum) (Math/log (max 1.0e-300 (double run))))) (or sums (none doubts)) (runs-of doubts nil outs base)))))
+                         (let [[what doubts] (if (brings? row) [(peek (first row)) of-chance] [nil doubts])] (update tell what (fn [sums] (mapv (fn [sum run] (+ (double sum) (double run))) (or sums (none doubts)) (runs-of doubts nil outs base)))))
                          tell)) ; once tells nothing
                      {nil (none doubts)} runs)]
     (assoc level :doubts (fe/belief (tell nil)) :by-chance (update-vals (dissoc tell nil) (fn [sums] (fe/belief (mapv (fn [sum p] (+ (double sum) (Math/log (double p)))) sums rather-sure)))))))

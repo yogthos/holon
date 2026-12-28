@@ -710,8 +710,8 @@
   told then takes by itself (`arriving`)."
   [state guess place look]
   (if-not (or (place/since (get-in guess [:last place])) (get-in guess [:supposed place])) guess
-          (let [likely (fn [sum [guess p]] (+ (double sum) (* (double p) (Math/exp (- (double ((dearer state guess place [(first (get-in guess [:supposed place])) nil]) look nil)))))))
-                more (- (+ (Math/log (double (reduce likely 0.0 (by-now state guess place look)))) (arriving state guess place look)))]
+          (let [likely (fn [[guess p]] (- (Math/log (double p)) (double ((dearer state guess place [(first (get-in guess [:supposed place])) nil]) look nil))))
+                more (- (+ (double (fe/log-sum-exp (mapv likely (by-now state guess place look)))) (arriving state guess place look)))]
             (-> guess (paid more) (update :supposed dissoc place)))))
 
 (defn- arrived [state {:keys [frame at own pieces] :as guess} look nats]
@@ -848,7 +848,7 @@
   (let [met (when (senses/unmet? was) (met-there state guess place)) by (double (nats look nil))]
     (if (or (nil? met) (contains? met look)) by
         (let [[is else] (senses/as-one state was look met)]
-          (- (Math/log (+ (* (double is) (Math/exp (- (double (nats was nil))))) (* (double else) (Math/exp (- by))))))))))
+          (- (double (fe/log-sum-exp [(- (Math/log (double is)) (double (nats was nil))) (- (Math/log (double else)) by)])))))))
 
 (defn- staying
   "What a guess may become if the signal let the agent stay, and it shows the look, or any if nobody
@@ -1223,8 +1223,12 @@
         memory (settled (assoc (asks memory) :mine? stands?) (:memory state))]
     (assoc state :memory memory :before {:memory memory :usual (:usual state) :cost (in-hindsight state)})))
 
-(defn- ended "The state with the visit filed, that is over. There is nothing to file of one that was in the dark from beginning to end." [{:keys [best trail visit] :as state}]
-  (cond best (put-away (as-filed (doubted state)))
+(defn- ended
+  "The state with the visit filed, that is over. There is nothing to file of one that was in the dark
+  from beginning to end, and of what is not learned from only what was before (`gone-back`)."
+  [{:keys [best trail visit kept] :as state}]
+  (cond kept (recur kept)
+        best (put-away (as-filed (doubted state)))
         (seq trail) (let [none (mapv (constantly nil) trail)] (-> state (update :moments into none) (assoc-in [:shares visit] [none {none 0.0}]) (assoc :visit (inc (long visit)) :trail [] :parts {})))
         :else state))
 
@@ -2179,9 +2183,9 @@
   "The map as it leads: where the agent is, `:here`, and `:ways` [[from signal to]
   ..], one for each row that has it, by a step or by a link. A place is [frame
   coordinates], or a word if its rules know no coordinates. What is shown there is not
-  told."
+  told. The agent is nowhere on it if it is in a frame that it does not learn."
   [state]
-  (let [{:keys [memory here]} (ended state) [id shift] (get-in memory [:where (first here)])]
-    {:here [id (topology/on (get-in memory [:frames id :rules]) (second here) shift)]
+  (let [{:keys [memory here]} (ended state) [id shift] (get-in memory [:where (first here)]) {:keys [frame at]} (when (:kept state) (first (:guesses state)))]
+    {:here (if frame (when (get-in memory [:frames frame]) [frame at]) [id (topology/on (get-in memory [:frames id :rules]) (second here) shift)])
      :ways (vec (for [[id {:keys [table rules]}] (:frames memory) [at rows] table [[_ signal] outs] (resolved memory rows) out (keys outs) :when (or (= :step out) (vector? out))]
                   [[id at] signal (if (vector? out) (subvec out 1) [id (topology/leads rules at signal)])]))}))

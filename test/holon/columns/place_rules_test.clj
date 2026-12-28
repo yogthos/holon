@@ -141,6 +141,21 @@
         (is (= plain (ask kept)))
         (is (= 0 @worked-out))))))
 
+(deftest what-was-asked-of-another-agent-is-asked-again
+  ;; what the state has `:priced` goes by the senses that are the agent's own, and by how many looks each of them knows
+  (let [known (by [:hand :mode] {[0 0] {:p 3} [1 1] {:q 2}}) came (by [:hand :mode] {[0 1] {:p 1}}) more (assoc-in two [:senses :mode :looks] (zipmap (range 9) (repeat nil))) cost (fn [state] (place/guarded-cost state level known came base)) kept (volatile! {})]
+    (is (apply distinct? (map cost [one two more])))
+    (doseq [state [one two more one]] (is (= (cost state) (cost (assoc state :priced kept)))))))
+
+(deftest a-long-run-is-as-surprising-as-its-parts
+  ;; what came so often is less likely than any number can tell, but not how surprising it is
+  (let [sure {:doubts [0.0 0.0 0.0 1.0]} run {:p 40 :q 30 :r 30} cost (fn [known outs] (place/run-cost sure known outs base)) times (fn [n] (update-vals run #(* n %)))]
+    (is (close? 1.0 (/ (cost nil (times 40)) (reduce + (map #(cost (times %) run) (range 40))))))
+    (is (< 3000.0 (cost nil (times 40)) 5000.0)))
+  (testing "and it tells how much is in doubt"
+    (let [doubts (fn [n] (:doubts (place/doubting {} [[[:x :a] {:p n :q n} (constantly 0.5)]])))]
+      (is (< 0.8 (peek (doubts 100)) (peek (doubts 2000)))))))
+
 (deftest how-often-it-matters-is-learned
   (let [state (assoc one :usual {} :looks {:looks {0 nil 1 nil}} :rules {:names #{}}) rows (fn [outs] (into {} (for [look (range 20) hand [0 1]] [[look :a {:hand hand}] {(outs hand) 3}]))) told #(:guarded (place/guarding state level [[{:names #{}} (constantly 0.5) (rows %)]]))]
     (is (< (told {0 0 1 0}) 0.05 0.25 (told {0 0 1 1})))))
