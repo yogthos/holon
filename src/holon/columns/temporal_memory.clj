@@ -144,8 +144,9 @@
   ([] (sequence-memory {}))
   ([opts] (init-tm :sequence opts)))
 
-(defn- check-gen!
-  "One array read: reject a TM handle invalidated by a mutating call."
+(defn check-gen!
+  "One array read: reject a TM handle invalidated by a mutating call. The TM
+  if it is still good."
   [tm]
   (when-let [^longs c (:gen-cell tm)]
     (when (zero? (aget c 0))

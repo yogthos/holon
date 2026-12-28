@@ -5,6 +5,7 @@
   wrong, whatever it is called and whichever test it passes."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [holon.columns.column]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
             [holon.columns.place-rules :as place]
@@ -16,7 +17,7 @@
   (into #{} (comp (filter #(or (symbol? %) (keyword? %))) (mapcat #(re-seq #"[a-z]+" (name %)))) (tree-seq coll? seq form)))
 
 (deftest the-core-has-no-word-for-what-a-frame-is-of
-  (doseq [file ["frames" "frame-rules" "grid-compiler" "frame-topology" "rule-proposals" "place-rules" "composition" "senses" "readings" "looks"]
+  (doseq [file ["frames" "frame-rules" "grid-compiler" "frame-topology" "rule-proposals" "place-rules" "composition" "senses" "readings" "looks" "column"]
           :let [text (slurp (str "src/holon/columns/" (str/replace file "-" "_") ".clj")) core (the-ns (symbol (str "holon.columns." file)))]]
     (is (= [] (sort (filter #(re-matches #"(room|space|thing|object|door|stair|wall|floor|call|function|statement|power)s?" %) (words-in (binding [*ns* core] (read-string (str "[" text "\n]"))))))) file)))
 
