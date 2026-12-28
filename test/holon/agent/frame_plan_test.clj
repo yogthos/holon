@@ -135,6 +135,15 @@
     (is (< east west) "towards the edge of the map")
     (is (< (- west' east') (- west east)) "less so if nothing can be learned")))
 
+(defn- teaches
+  "What one more outcome teaches about these concentrations after `tries` others,
+  going through all that those may be."
+  [alphas tries]
+  (if (zero? tries)
+    (holon.agent.efe-math/dirichlet-novelty alphas)
+    (let [total (reduce + alphas)]
+      (reduce + (map-indexed (fn [o a] (* (/ a total) (teaches (update alphas o + 1.0) (dec tries)))) alphas)))))
+
 (deftest the-sweep-agrees-with-trying-every-path
   (let [r (rng/make-rng 3)
         places (into {} (for [i (range 6)]
@@ -144,14 +153,24 @@
         prefs {:need/energy (mapv #(Math/log %) [0.1 0.3 0.6])}
         opts {:preferences prefs :gamma 0.5}
         {:keys [here actions]} (fp/outlook outcomes {:here {0 1.0} :places places} model opts (zipmap names (range)))
-        cost (into {} (for [i (range 6) :let [c {:here {0 1.0} :places {0 {:sensed [0] :next {:north 0}} 1 {:sensed [i] :next {}}}}]]
-                        [i (get-in (fp/outlook outcomes (assoc-in c [:places 0 :next :north] 1) model opts {:north 0})
-                                   [:actions 0 :step :terms :total-efe])]))
-        ;; every path of eight actions; what comes later is at most 0.5^8 of it
-        best (fn best [price k depth]
-               (if (zero? depth) 0.0
-                   (reduce min (for [[a to] (get-in places [k :next])]
-                                 (+ (price a 0.0) (cost to) (* 0.5 (best price to (dec depth))))))))
+        arrive (fn [opts i]
+                 (get-in (fp/outlook outcomes {:here {0 1.0} :places {0 {:sensed [0] :next {:north 1}} 1 {:sensed [i] :next {}}}}
+                                     model opts {:north 0})
+                         [:actions 0 :step]))
+        cost (into {} (for [i (range 6)]
+                        [i (get-in (arrive (merge opts holon.agent.efe-math/no-parameter-learning) i) [:terms :total-efe])]))
+        ;; five outcomes were met at every place, and one more is held from before
+        lesson (into {} (for [i (range 6) :let [alphas (mapv #(* 6.0 %) (:need/energy (:outcome-dist (arrive opts i))))]]
+                          [i (mapv #(teaches alphas %) (range 4))]))
+        ;; every path of eight actions, and every way to count what they teach, the
+        ;; k-th lesson as after k others; what comes later is at most 0.5^8 of it
+        best (fn best
+               ([price at depth] (best price at depth 0))
+               ([price at depth k]
+                (if (zero? depth) 0.0
+                    (reduce min (for [[a to] (get-in places [at :next]) taught (if (< k 4) [nil (get-in lesson [to k])] [nil])]
+                                  (+ (price a 0.0) (cost to) (- (or taught 0.0))
+                                     (* 0.5 (best price to (dec depth) (if taught (inc k) k)))))))))
         largest (reduce max (map #(Math/abs (double %)) (vals cost)))]
     (is (= 4 (count actions)))
     (is (<= (Math/abs (- here (best {} 0 8))) (* largest 2.0 (Math/pow 0.5 8))))
@@ -359,6 +378,26 @@
   (weigh (into {} (for [twin [:a :b] [k entry] places]
                     [[twin k] (update entry :next update-vals #(vector twin %))]))
          (assoc opts :here {[:a 0] 0.5 [:b 0] 0.5})))
+
+(deftest what-there-is-to-learn-is-learned-once
+  ;; Nothing is known of what any place does, and there is nothing else to gain. The
+  ;; plan goes on for ever, but a place teaches less every time.
+  (let [lesson (mapv #(teaches [(/ 1.0 3) (/ 1.0 3) (/ 1.0 3)] %) (range 8))
+        in-all (fn [lessons] (reduce + (map * (iterate #(* 0.6 %) 1.0) lessons)))
+        learned (fn [on places] (map - (:efes (on places {})) (:efes (on places {:parameter-novelty-weight 1.0}))))
+        leads (fn [places] (update-vals places (fn [[sensed to]] {:sensed [sensed] :next {:left to :right to}})))]
+    (doseq [[where places] {"against a wall" {0 [0 0]}
+                            "to and fro between two rooms that look the same" {0 [0 1] 1 [0 0]}
+                            "adding zero" {0 [0 0]}
+                            "adding one by three, where only the sign shows" {0 [0 1] 1 [0 2] 2 [0 0]}}
+            on [weigh twice]]
+      (is (every? (partial close? (in-all (take 4 lesson))) (learned on (leads places))) where))
+    (testing "of two that differ more, but no more than there is"
+      (doseq [[where places] {"to and fro between two rooms" {0 [0 1] 1 [1 0]}
+                              "even and odd" {0 [0 1] 1 [1 2] 2 [0 3] 3 [1 0]}}
+              on [weigh twice]
+              nats (learned on (leads places))]
+        (is (<= (- (in-all (take 4 lesson)) 1.0e-6) nats (in-all (mapcat #(vector % %) lesson))) where)))))
 
 (deftest an-action-costs-the-same-whenever-it-is-taken
   (testing "one dear step now is better than one after the other later"

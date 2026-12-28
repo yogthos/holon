@@ -221,7 +221,7 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`462b68eec7abe0f0a3afce509ea65df67ab0224e860b4a97899bffd18c1ea681`), written by
+`b0c3dacbc7f49ebdbc7692c27fb704a1b41e2fb7f4da95b55c9900419dfd1da3`), written by
 the command above. All numbers of this section are read from it. Mean reward /
 success rate:
 
@@ -242,8 +242,8 @@ On wide_multiroom `shuffled-goal` is behind the full arm
 there. All other ablations get the same reward as the full arm from every seed,
 `zero-Pi` too: the right goal does no good in these scenarios. All capacity-cap
 checks (`coupling-entries`, `emission-bits`, `outer-sweeps`) are true.
-Hierarchical mean step latency is 3.50-11.38 ms across scenarios, within the
-25 ms budget, and 3.97-6.42 ms with frozen inference, on a machine that was busy
+Hierarchical mean step latency is 3.49-9.90 ms across scenarios, within the
+25 ms budget, and 3.86-6.52 ms with frozen inference, on a machine that was busy
 with other work. The highest is that of basic with the full arm, which runs first
 and includes the warm-up of the process.
 
@@ -268,9 +268,9 @@ and includes the warm-up of the process.
   default behavior is the ablation-free single path. The `holon-qdz.10`
   retirement ablation (`bench/results/retirement-ablation/summary.edn`) retires
   no loop, but says little of what each is worth: only wide_multiroom tells the
-  arms apart by more than 0.02, and only with two of the five seeds. With those
-  the arbiter cost reward, the habit prior and the skill helped, and TD learning
-  with posterior distillation beside it did better than TD learning alone.
+  arms apart by more than 0.02. There the habit prior helped, and the skill with
+  two of the five seeds, and neither the arbiter nor posterior distillation
+  beside TD learning made more than 0.02 of a difference.
   Distillation alone was not measured.
   Runtime distillation targets the unified policy posterior. Curiosity/credit
   and TM/scope/lattice factors are explicitly justified retained streams; see

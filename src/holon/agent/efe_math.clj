@@ -501,7 +501,7 @@
     (canon/check-nonneg-keyed-map (map :id mods) raw efe-input-fail)
     (into {} (for [m mods] [(:id m) (modality-weight m raw)]))))
 
-(def ^:private together "How many combinations of outcomes are gone through." 256)
+(def together "How many combinations of outcomes are gone through." 256)
 
 (defn told-by
   "What several outcomes are expected to tell about the state, in nats, as {id

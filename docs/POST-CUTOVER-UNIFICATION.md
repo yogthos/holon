@@ -29,7 +29,7 @@ jolt -A:bench -m holon.bench.retirement-ablation
 
 Canonical artifact:
 `bench/results/retirement-ablation/summary.edn` (SHA-256
-`c7e93320c414184278161b26652a70ff4c02be86d3ffb3e9adbe5222db9eaf86`;
+`014202329dd753357a19bd407c6437a26b76c0720d210890e8f7a0406a45c1cd`;
 latency fields host-specific). Protocol: held-out seeds `[31 32 33 34 35]`,
 twenty episodes per seed, deterministic offline pure-Jolt scenarios `:basic`,
 `:health_gathering`, `:defend_the_center`, `:wide_multiroom` and
@@ -40,7 +40,7 @@ within budget.
 
 The base `:hierarchical` has the TD habit, an arbiter, a skill and the quiet
 consolidation. A runtime has the last three only if its config asks for them.
-With its default gates the consolidation distilled none of the 813 choices that
+With its default gates the consolidation distilled none of the 1039 choices that
 it looked at in the base.
 
 Arms: `:frozen-hierarchical` (learns nothing), `:random-exploration`,
@@ -57,29 +57,37 @@ distillation moved into the quiet consolidation, which they did not have. When
 this was noticed, `:no-arbiter`, `:no-skill-influence` and `:posterior-distill`
 ran the same as the base, and `:no-skill-loop` did not start. The first run also
 had two episodes per seed. In so short a run the skill has a say in 8 of 132
-decisions, in twenty episodes in 252 of 1315.
+decisions, in twenty episodes in 196 of 1259.
+
+It was recorded again after shocks were found to be handled twice, at the step
+and once more with the next one. The base then threw away steps that had nothing
+to do with the shock: it looked at 813 choices. In `:wide_multiroom` that cost it
+reward with two of the five seeds, 0.630 instead of 0.913. The arms without an
+arbiter, with distillation or without learning did not lose as much, so they
+seemed to be better.
 
 ## Results (hierarchical minus arm; positive means the full path wins)
 
 | Arm | Aggregate mean [95% CI] | `:wide_multiroom` | `:multi_room_sparse` |
 |---|---:|---:|---:|
-| `:no-habit-prior` | +0.006 [+0.004, +0.009] | +0.030 [+0.016, +0.043] | +0.003 [+0.000, +0.006] |
-| `:no-arbiter` | -0.025 [-0.050, -0.000] | -0.120 [-0.239, -0.001] | 0 |
-| `:no-skill-influence` | +0.004 [+0.000, +0.008] | +0.020 [+0.000, +0.041] | 0 |
-| `:no-skill-loop` | +0.004 [+0.000, +0.008] | +0.020 [+0.000, +0.041] | 0 |
-| `:posterior-distill` | -0.018 [-0.037, +0.000] | -0.092 [-0.185, +0.000] | 0 |
-| `:frozen-hierarchical` | -0.024 [-0.048, -0.000] | -0.121 [-0.240, -0.001] | 0 |
-| `:random-exploration` | +0.481 [+0.429, +0.520] | +0.936 [+0.806, +1.066] | +0.717 [+0.674, +0.761] |
+| `:no-habit-prior` | +0.023 [+0.013, +0.034] | +0.113 [+0.064, +0.162] | +0.004 [+0.000, +0.008] |
+| `:no-arbiter` | -0.002 [-0.005, -0.000] | -0.007 [-0.012, -0.001] | 0 |
+| `:no-skill-influence` | +0.006 [+0.000, +0.012] | +0.030 [+0.000, +0.061] | 0 |
+| `:no-skill-loop` | +0.006 [+0.000, +0.012] | +0.030 [+0.000, +0.061] | 0 |
+| `:posterior-distill` | +0.000 [+0.000, +0.001] | +0.002 [+0.000, +0.004] | 0 |
+| `:frozen-hierarchical` | -0.001 [-0.003, -0.000] | -0.007 [-0.014, -0.001] | 0 |
+| `:random-exploration` | +0.504 [+0.467, +0.531] | +1.049 [+1.025, +1.074] | +0.717 [+0.674, +0.761] |
 
 In all scenarios but `:wide_multiroom` every arm but `:random-exploration`
 reaches the goal in each episode, and with no seed is it more than 0.02 from the
 base. The planner solves them with the model it starts with, so they tell next to
 nothing about the loops.
 
-In `:wide_multiroom` the seeds 32 and 34 make the difference. With them the base
-gets 0.630, 0.928 without the arbiter, 0.861 if it distills, 0.580 without the
-habit prior and 0.579 without the skill. An agent that learns nothing gets 0.930.
-With the other three seeds all of these arms get between 0.913 and 0.930.
+In `:wide_multiroom` the seeds 32 and 34 tell the arms apart most. With them the
+base gets 0.913, 0.928 without the arbiter, 0.908 if it distills, 0.727 without
+the habit prior and 0.837 without the skill. An agent that learns nothing gets
+0.930. With the other three seeds the base gets 0.929, 0.865 without the habit
+prior, and between 0.929 and 0.930 in the other arms.
 
 What this does not show:
 
@@ -98,12 +106,12 @@ What this does not show:
 ## Retained competing streams
 
 - **Habitual TD + policy prior:** both retained. The habit keeps what it learned
-  from rewards and from distilled choices apart. With both it did no worse than
-  with rewards alone, and better in one of the two runs that count. The reward
-  side stays as long as distilled choices alone are not shown to teach as well.
-  Distillation remains opt-in.
+  from rewards and from distilled choices apart. With both it did as well as with
+  rewards alone. The reward side stays as long as distilled choices alone are not
+  shown to teach as well. Distillation remains opt-in. Without the habit prior
+  the agent gets less reward in both of the runs that count.
 - **Arbiter:** retained until it is decided on, not for its results: it made no
-  difference or cost reward.
+  difference or cost a little reward.
 - **Skill:** retained as short-term event/lags action-outcome tables feeding the
   unified posterior. It helped a little in one of the two runs. Leaving it out
   does the same as giving it no weight.

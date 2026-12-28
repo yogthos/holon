@@ -208,6 +208,42 @@
                      (info (staying (grounding/make-outcome-schema hunger [] {:factored? true})
                                     {:need/energy 0} {:need/energy 1} belief))))))))
 
+(defn- candidate
+  "What `level` says of the option `oid` at A, with `more` in the context."
+  [level oid more]
+  (get-in (planner/select-option level (ctx [0.0 0.0 4.0] more) (:config level))
+          [:efe :candidate-scores (long (.indexOf (vec (planner/available-option-ids level A)) oid))]))
+
+(deftest what-is-reached-from-several-basins-tells-which-it-was
+  ;; To B it goes from A and from C, and what it pays differs.
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        to-b (sm/reach-option-id A B)
+        either (candidate level to-b {:inferred-belief {A 0.5 C 0.5}})
+        from-a (candidate level to-b {:inferred-belief {A 1.0}})]
+    (is (= {A 0.5 C 0.5} (:basin-weights either)))
+    (is (= {A 1.0} (:basin-weights from-a)))
+    (is (zero? (get-in from-a [:terms :info-gain])))
+    (is (< 0.1 (get-in either [:terms :info-gain])))))
+
+(deftest an-option-never-tried-draws-only-an-agent-that-learns
+  (let [level (make-level {:level-horizon 2 :option-exploration-weight 1.0})
+        to-b (sm/reach-option-id A B)]
+    (doseq [belief [nil {:inferred-belief {A 0.5 C 0.5}}]
+            :let [bonus #(get-in (candidate level to-b (merge belief %)) [:terms :intrinsic-bonus])]]
+      (is (= 1.0 (bonus {})))
+      (is (= 1.0 (bonus {:config {:learn? true}})))
+      (is (= 0.0 (bonus {:config {:learn? false}}))))))
+
+(deftest a-step-that-rests-on-nothing-tells-nothing-about-the-basin
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        stay #(candidate % (sm/stay-option-id A) {:inferred-belief {A 0.5 C 0.5}})
+        known (stay level)
+        unknown (stay (assoc-in level [:semimarkov :observations] 0))]
+    (is (= [false true] (map :fallback? [known unknown])))
+    (is (pos? (get-in known [:terms :info-gain])))
+    (is (zero? (get-in unknown [:terms :info-gain])))
+    (is (approx= (:efe unknown) (+ (:efe known) (get-in known [:terms :info-gain]))))))
+
 (deftest planner-multihop-planning-uses-actual-continuation-options
   (let [level (seed-multihop (make-level {:level-horizon 3}))
         res (planner/select-option level (ctx [0.0 0.0 4.0] {}) (:config level))

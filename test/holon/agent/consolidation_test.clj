@@ -13,7 +13,7 @@
   {:provenance :realized :tick i :active-columns [(mod i 8)]
    :action 0 :outcome 1 :expected-utility 0.5 :realized-utility 1.0
    :phi [(mod i 8)] :target-probs {0 0.75 1 0.25}
-   :macro-apical-bits [0] :surprise 0.1 :log-score-lift 0.2
+   :macro-apical-bits [0] :surprise 0.1
    :drive-reduction 0.3 :failure? false :shock? false})
 
 (deftest only-realized-trajectories-enter-bounded-queues
@@ -32,7 +32,7 @@
     (let [entry (last (:pending state))]
       (is (set/subset? #{:active-columns :action :outcome :expected-utility
                          :realized-utility :phi :target-probs :macro-apical-bits
-                         :surprise :log-score-lift :drive-reduction :failure? :shock?
+                         :surprise :drive-reduction :failure? :shock?
                          :consolidated-count :priors-consolidated?}
                        (set (keys entry)))))))
 
@@ -407,7 +407,7 @@
 
 (deftest failures-are-remembered-but-do-not-become-habits
   (let [bad (assoc (wing-trajectory 0) :damage 1.0 :failure? true :reward -1.0
-                   :realized-utility -1.0 :drive-reduction 0.0 :log-score-lift 0.0
+                   :realized-utility -1.0 :drive-reduction 0.0
                    :outcome 2)
         model (belief/make-action-model
                {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
@@ -455,7 +455,7 @@
 (deftest replay-uses-historical-baseline-buffer
   (let [trajectory (fn [id salience]
                      {:trajectory-id id :provenance :realized
-                      :surprise salience :log-score-lift salience
+                      :surprise salience
                       :drive-reduction salience
                       :steps [{:active-columns [0] :action-sdr [0]
                                :macro-apical-bits [0]}]})

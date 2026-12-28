@@ -8,6 +8,7 @@
             [holon.agent.credit :as credit]
             [holon.agent.decision :as decision]
             [holon.agent.episodic :as episodic]
+            [holon.agent.episodic-retrieval :as retrieval]
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.agent.emission :as emission]
@@ -16,6 +17,7 @@
             [holon.agent.habitual :as habitual]
             [holon.agent.skill :as skill]
             [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.graph :as graph]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
@@ -326,14 +328,19 @@
     (is (seq errors))
     (is (some pos? errors) "an untrained HTM is surprised by its input")))
 
-(deftest thompson-sampling-advances-between-steps
-  (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
-                       {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
-                        :explore :thompson :tau 1.0 :seed 7})
-        states (take 4 (iterate #(rt/step (rt/restore (rt/snapshot %)))
-                                (rt/make-runtime opts)))
-        rng-states (map #(vec (get-in % [:arbiter :rng])) states)]
-    (is (apply distinct? rng-states))))
+(deftest an-arbiter-votes-without-drawing
+  (let [states (fn [explore]
+                 (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
+                                      {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
+                                       :explore explore :tau 1.0 :seed 7})]
+                   (vec (take 8 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                         (rt/make-runtime opts))))))
+        selections (fn [states] (map #(select-keys (get-in % [:decision :selection]) [:chosen :scores])
+                                     (rest states)))
+        sampling (states :thompson)]
+    (is (= [[7]] (distinct (map #(vec (get-in % [:arbiter :rng])) sampling))))
+    (is (some #(seq (:feat %)) (vals (get-in (peek sampling) [:arbiter :active]))) "it has learned")
+    (is (= (selections (states :greedy)) (selections sampling)))))
 
 (deftest enabled-auxiliary-stack-integrates-end-to-end
   (let [trained (reduce (fn [sk [action reward]]
@@ -681,7 +688,7 @@
                           :env-observation {:state-id :room}
                           :grounding {:registry registry}
                           :beliefs {:action-model model}}
-                      0 0 0)]
+                      0 {:outcome 0} 0)]
     (is (contains? result :prequential-scores))
     (is (number? (:context-gain result)))))
 
@@ -701,7 +708,7 @@
                         :realized-transition {:state 2 :next-state 3
                                               :state-id :current :next-state-id :next
                                               :outcome 1}
-                        :selection {} :efe {} :env-result {}} 4)]
+                        :unaided {} :env-result {}} 4)]
     (is (= 2 (:state-index item)))
     (is (= 3 (:next-state-index item)))
     (is (= :current (:state-id item)))
@@ -724,9 +731,9 @@
 (deftest realized-trajectory-reads-efe-candidate-and-margin
   (let [realized (var-get (resolve 'holon.sensorimotor.runtime/realized-trajectory))
         item (realized {:action 1
-                        :selection {:scores {0 0.25 1 0.75}}
-                        :efe {:margin 0.4
-                              :candidate-scores {1 {:terms {:expected-utility 2.5}}}}
+                        :unaided {:selection {:scores {0 0.25 1 0.75}}
+                                  :efe {:margin 0.4
+                                        :candidate-scores {1 {:terms {:expected-utility 2.5}}}}}
                         :env-result {}}
                        7)]
     (is (= 2.5 (:expected-utility item)))
@@ -2401,6 +2408,19 @@
                               :holon.sensorimotor.runtime/collaborators))))))))
 
 
+(deftest the-coordinator-knows-which-action-leads-where
+  (let [spread (atom [])
+        original graph/diffuse-potential
+        opts (assoc-in (hierarchy-runtime-opts) [:config :hierarchy :top-down] {:portal-diffusion-steps 2})]
+    (with-redefs [graph/diffuse-potential (fn [rows & more] (swap! spread conj rows) (apply original rows more))]
+      (rt/advance (rt/make-runtime opts) 8))
+    (is (seq @spread))
+    (doseq [rows @spread]
+      (is (seq rows))
+      (is (every? #(and (vector? %) (every? (fn [row] (< (Math/abs (- 1.0 (reduce + (vals row)))) 1.0e-9)) %))
+                  (vals rows))
+          "a row for each action tried"))))
+
 (defn- hierarchy-threat-opts [health]
   (let [base (hierarchy-runtime-opts)
         base-observe (:observe (:env base))]
@@ -3392,7 +3412,7 @@
 (deftest recalling-is-judged-by-all-parts-of-an-outcome
   (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
         gain (fn [recalled weights]
-               (let [r (rt/step (rt/make-runtime (recalling-opts recalled weights)))]
+               (let [r (rt/step (rt/make-runtime (recalling-opts recalled weights {:payload {}})))]
                  (is (= came (get-in r [:grounding :last-grounded :outcome])))
                  (get-in r [:working-context :context-gain])))
         rounded #(/ (Math/round (* 1.0e6 (double %))) 1.0e6)
@@ -3409,6 +3429,42 @@
     (testing "but not if nothing was recalled about it"
       (is (= (rounded (+ three three))
              (rounded (gain (select-keys came [:need/ammo :reward/external]) {})))))))
+
+(deftest recalling-is-judged-by-where-an-action-led
+  ;; Of the two states of this model both are in use, so a place is one of two. What
+  ;; was recalled of it is all that is told apart here. An open step is judged as soon
+  ;; as it is known where it led.
+  (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
+        opts (fn [open? leads-to]
+               (let [stay (fn [env] (assoc env :room :scope/a))]
+                 (-> (recalling-opts came {} {:outcome nil :payload (if leads-to {:to-micro leads-to} {})})
+                     (update-in [:env :step] (fn [step] (fn [env action]
+                                                          (let [r (update (step env action) :env stay)]
+                                                            (if open?
+                                                              (update r :transition dissoc :state-id :next-state-id)
+                                                              (assoc-in r [:transition :next-state-id] :scope/a))))))
+                     (assoc-in [:config :grounding :registry]
+                               (reduce (fn [reg id] (first (grounding/ensure-state reg id)))
+                                       (grounding/make-state-registry {:max-active 2}) [:scope/a :scope/b]))
+                     (cond-> open? (update-in [:config :grounding] dissoc :next-state-fn)))))
+        weights (fn [open? leads-to]
+                  (let [r (cond-> (rt/step (rt/make-runtime (opts open? leads-to))) open? rt/step)]
+                    (get-in r [:working-context :blend-log-weights])))
+        lead (fn [[without with]] (- (double with) (double without)))]
+    (doseq [open? [false true]]
+      (testing (if open? "a step that is still open" "a step that is closed at once")
+        (is (= [0.0 0.0] (weights open? nil)) "nothing was recalled about it")
+        (is (pos? (lead (weights open? :scope/a))))
+        (is (neg? (lead (weights open? :scope/b))))))))
+
+(deftest what-was-recalled-under-another-schema-is-not-judged
+  ;; However little it is trusted, or the score would pass over it in silence
+  (doseq [outcome [{:need/health 7 :need/ammo 1 :event/alarm 1 :reward/external 1} 1]
+          trust [0.0 -3000.0]]
+    (is (thrown-with-msg? Exception #"another outcome schema"
+                          (rt/step (assoc (rt/make-runtime (recalling-opts outcome {}))
+                                          :working-context {:blend-log-weights [0.0 trust]})))
+        [outcome trust])))
 
 (deftest recalling-is-judged-whatever-the-place-was-called
   (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
@@ -3431,8 +3487,8 @@
                                                (grounding/make-state-registry {:max-active 2}) :scope/a))
                                        :redirects {:scope/before :scope/a}
                                        :redirect-order [:scope/before]))))))
-    (testing "in another run, where it looked the same"
-      (is (= as-usual (judged {:state-id 7 :cue-sdr looks :payload {:named-by 0}} identity))))
+    (testing "in another run, where it looked the same, but for where it led, as names mean nothing here"
+      (is (= (judged {:payload {}} identity) (judged {:state-id 7 :cue-sdr looks :payload {:named-by 0}} identity))))
     (testing "but not what another run says about another place of this name"
       (is (= as-usual
              (judged {} (fn [opts]
@@ -3829,12 +3885,16 @@
     (is (every? #(<= (count (:steps %)) 8)
                 (mapcat #(concat (get-in % [:consolidation :pending])
                                  (get-in % [:consolidation :baseline])) states)))
-    (is (= (range 8) (map :tick (steps (states 9)))) "the beginning of a long way is kept")
+    ;; a shock comes with the ninth step
+    (is (= (range 8) (map :tick (steps (states 8)))) "the beginning of a long way is kept")
     (is (some #{:reach} (map second (keys (get-in (peek states) [:consolidation :wing-statistics])))))))
 
 (deftest consolidation-keeps-working-over-many-frames
-  (let [opts (assoc-in (two-room-opts {}) [:config :reference-frames-fn]
-                       (fn [ctx] [(quot (get-in ctx [:env-result :env :step]) 3)]))
+  (let [opts (-> (two-room-opts {})
+                 ;; a shock would leave nothing to save
+                 (assoc-in [:config :regions-event-fn] (constantly {}))
+                 (assoc-in [:config :reference-frames-fn]
+                           (fn [ctx] [(quot (get-in ctx [:env-result :env :step]) 3)])))
         reasons (map #(get-in % [:consolidation :quiet-reason])
                      (take 31 (iterate rt/step (rt/make-runtime opts))))]
     (is (= 10 (count (filter #{:frame-change} reasons))))))
@@ -3934,20 +3994,25 @@
                 ;; the hierarchy counts from one
                 ended (into {} (for [{:keys [kind tick duration option-kind]} (get-in (peek runs) [:hierarchy :events])
                                      :when (#{:option-terminated :option-interrupted} kind)]
-                                 [(dec tick) [option-kind (when (= :option-terminated kind) duration)]]))]]
+                                 [(dec tick) [option-kind (when (= :option-terminated kind) duration)]]))
+                ;; what was known of durations before the shock is gone
+                shocked (get-in (peek runs) [:consolidation :shock-step])]]
     (testing (if deferred? "deferred" "immediate")
       (is (= (range 40) (sort (keys steps))))
       (is (< 5 (count (filter second (vals ended)))))
       (is (some (comp nil? second) (vals ended)) "one was cut short")
       (is (= ended (into {} (for [[tick {:keys [kind duration]}] steps :when (or duration (ended tick))]
                               [tick [kind duration]]))))
-      (is (= (frequencies (map first (filter second (vals ended))))
+      (is (= (frequencies (map first (filter second (vals (remove (comp (partial >= shocked) key) ended)))))
              (into {} (for [[[_ kind] {:keys [n]}] (get-in (peek runs) [:consolidation :wing-statistics])]
                         [kind n])))))))
 
 (deftest an-option-is-saved-before-the-surprise-that-follows-it
-  (let [run (fn [deferred?]
-              (let [opts (-> (hierarchy-runtime-opts)
+  (let [bias (fn [model] (get-in model [:prior-table :stay-bias]))
+        run (fn [deferred?]
+              (let [saved (atom [])
+                    save consolidation/consolidate!
+                    opts (-> (hierarchy-runtime-opts)
                              (assoc-in [:config :regions-event-fn] (constantly {}))
                              (update-in [:env :step]
                                         (fn [step-fn]
@@ -3956,21 +4021,28 @@
                                             (cond-> (step-fn env action)
                                               (= 7 (:step action)) (assoc :shock? true)))))
                              (assoc-in [:config :consolidation] {:enabled? true :min-interval 1}))]
-                (vec (take 11 (iterate rt/step (rt/make-runtime
-                                                (cond-> opts
-                                                  deferred? (update :env update :step drop-next-state-id))))))))
-        bias (fn [r] (get-in r [:beliefs :action-model :prior-table :stay-bias]))
-        [told seen] (map run [false true])]
+                [(with-redefs [consolidation/consolidate!
+                               (fn [components]
+                                 (let [after (save components)]
+                                   (when-not (:shock? components) (swap! saved conj (bias (:action-model after))))
+                                   after))]
+                   (vec (take 11 (iterate rt/step (rt/make-runtime
+                                                   (cond-> opts
+                                                     deferred? (update :env update :step drop-next-state-id)))))))
+                 @saved]))
+        [[told told-saved] [seen seen-saved]] (map run [false true])
+        bias (fn [r] (bias (get-in r [:beliefs :action-model])))]
     (is (some? (bias (told 7))))
     (is (nil? (bias (seen 7))) "it shows only now that the option ended")
+    (is (= [(bias (told 7))] told-saved seen-saved))
     (doseq [i [8 9 10]]
-      (is (= (bias (told 7)) (bias (told i)) (bias (seen i))) i)
+      (is (= nil (bias (told i)) (bias (seen i))) "the shock makes it doubtful")
       (is (empty? (get-in (seen i) [:consolidation :prior-evidence])) i)
       (is (= 1 (get-in (seen i) [:consolidation :counters :consolidations])) i))))
 
 (deftest a-shock-is-handled-in-the-regime-of-the-present-step
   ;; the agent sees a shock at step 3, and with that step the regime changes
-  (doseq [[quiet deferred? after] [[:idle true 5] [:frame-change false 4] [:frame-change true 5]]
+  (doseq [[quiet deferred? after] [[:idle true 5] [:frame-change false 5] [:frame-change true 5]]
           :let [opts (-> (route-opts [:a :b :c :a :b :c :a :b]
                                      {:deferred? deferred?
                                       :consolidation (when (= :idle quiet) {:min-interval 1 :idle-interval 4})})
@@ -3986,14 +4058,92 @@
                 (:consolidation (rt/advance (rt/make-runtime opts) (inc after)))]]
     (testing (str quiet (when deferred? " deferred"))
       (is (= quiet quiet-reason))
-      (is (= [[after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
-          "nothing is left of what was before"))))
+      (is (= [[4 1] [after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
+          "nothing is left of what was before, and what came after it is saved"))))
+
+;; The names of the places are all that a domain is here
+(def ^:private rounds
+  {"rooms" [:porch :hall :kitchen :stairs :cellar] "algebra" [1 2 4 8 7 5]})
+
+(defn- shocked-opts
+  "An agent that is led round `route`. `shocks`, {step what}, come with the :result of
+  the step, with the :look or in a :region. It has a map, a :hierarchy, or :neither."
+  [route {:keys [has from deferred? shocks consolidation]}]
+  (let [came (fn [at m step] (cond-> m (= at from) (merge (shocks step))))
+        opts (-> (route-opts route {:deferred? deferred? :consolidation consolidation})
+                 (cond-> (= :map has) (assoc :spatial-layout (online/make-map {:n-max 8}))
+                         (= :hierarchy has) (assoc-in [:config :hierarchy]
+                                                      (get-in (hierarchy-runtime-opts) [:config :hierarchy])))
+                 (update-in [:env :initial] assoc :now 0)
+                 (update-in [:env :observe] (fn [look] (fn [env] (came :look (look env) (:now env)))))
+                 (update-in [:env :step]
+                            (fn [act] (fn [env action]
+                                        (-> (came :result (act env action) (:step action))
+                                            (assoc-in [:env :now] (inc (:now env))))))))
+        learn (:regions (::rt/collaborators (rt/make-runtime opts)))]
+    (cond-> opts
+      (= :region from)
+      (assoc :collaborators
+             {:regions (fn [state ctx]
+                         (cond-> (learn state ctx)
+                           (shocks (:step ctx)) (assoc-in [:channel-calibration :c] {:regime :shock :at (:step ctx)})))}))))
+
+(deftest a-shock-is-handled-once
+  (doseq [[domain route] rounds
+          has [:map :hierarchy :neither]
+          deferred? [false true]
+          [from what] [[:result {:shock? true}] [:look {:shock? true}] [:region {:shock? true}]
+                       [:result {:damage 0.5}] [:result {:shock-residual 100.0}] [:look {:shock-residual 100.0}]
+                       [:result {:shock? true :damage 0.5}]]
+          [steps left] [[[5] 4.0] [[5 6] 2.0] [[4 7] 2.0]]
+          :let [start (rt/make-runtime (shocked-opts route {:has has :from from :deferred? deferred?
+                                                            :shocks (zipmap steps (repeat what))}))
+                r (rt/advance (assoc-in start [:inference :learner :model :pi0] 16.0) 11)]]
+    (testing (str domain ", " has (when deferred? ", deferred") ", " from " " what " at " steps)
+      (is (= left (get-in r [:inference :learner :model :pi0])) "what is trusted is halved once for each, in logarithms")
+      (is (= [] (filter #(<= % (peek steps))
+                        (for [t (get-in r [:consolidation :pending]) step (or (:steps t) [t])] (:tick step))))
+          "nothing that waited is left"))))
+
+(deftest a-regime-begins-with-what-the-shock-brought
+  (doseq [[domain route] rounds
+          deferred? [false true]
+          [from asks-from] [[:look 5] [:result 6]]]
+    (testing (str domain (when deferred? ", deferred") ", with the " from)
+      (let [store (episodic/memory-episodic-store)
+            asked (atom [])
+            retrieve retrieval/retrieve-context]
+        (with-redefs [retrieval/retrieve-context
+                      (fn [store state {:keys [tick frame regime-epoch] :as request}]
+                        (swap! asked conj [tick (:regime-epoch frame) regime-epoch])
+                        (retrieve store state request))]
+          (rt/advance (rt/make-runtime
+                       (assoc-in (shocked-opts route {:has :hierarchy :from from :deferred? deferred?
+                                                      :shocks {5 {:shock? true}}})
+                                 [:config :episodic-store] store))
+                      9))
+        (is (= (for [tick (range 9) :let [epoch (if (< tick asks-from) 0 1)]] [tick epoch epoch]) @asked))
+        (let [kept (into (sorted-map) (map (juxt :end-tick :regime-epoch)) (store/query-episodes store {:level 0}))]
+          (is (= 1 (kept 5)) "the step with the shock")
+          (is (= #{0} (set (vals (dissoc (into {} (take-while #(< (key %) 5) kept)) 5))))))))))
+
+(deftest a-shock-takes-back-what-was-saved
+  (doseq [[domain route] rounds
+          has [:map :hierarchy :neither]
+          deferred? [false true]]
+    (testing (str domain ", " has (when deferred? ", deferred"))
+      (let [opts (shocked-opts route {:has has :from :result :deferred? deferred? :shocks {12 {:shock? true}}
+                                      :consolidation {:min-interval 1 :idle-interval 4}})
+            told (juxt #(get-in % [:beliefs :action-model :prior-table])
+                       #(not-empty (get-in % [:consolidation :wing-statistics])))
+            runs (vec (take 14 (iterate rt/step (rt/make-runtime opts))))]
+        (is (some? (first (told (runs 12)))))
+        (is (= [nil nil] (told (runs 13))))))))
 
 (deftest a-shock-does-the-same-to-steps-however-they-wait
   ;; In one trajectory, as they do, or each by itself. With a layout each was in a
-  ;; wing, and without one in a regime, that changes in the step after the shock,
-  ;; or one later if that is still open
-  (doseq [[wings? deferred? left] [[true false [7]] [true true [7]] [false false [6 7]] [false true [7]]]
+  ;; wing, and without one in a regime. What came after the shock is not doubtful
+  (doseq [[wings? deferred? left] (for [wings? [true false] deferred? [false true]] [wings? deferred? [6 7]])
           :let [run (fn [at-most]
                       (rt/advance
                        (rt/make-runtime

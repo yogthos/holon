@@ -123,7 +123,8 @@
                                      {:steps 20 :decay 0.85})]
     (is (= {C 1.0} v0))
     (is (not (contains? v1 A)))
-    (is (approx? (* 0.85 (double (get-in rows [B C] 0.0))) (get v1 B) 1e-12))
+    (is (approx? 0.85 (get v1 B) 1e-12)
+        "one option leads there for sure, and that the other one stays takes nothing from it")
     (is (pos? (double (get v2 A))))
     (is (<= (apply max (vals v6)) (+ 1.0 1e-12))
         "Bellman-max diffusion never exceeds initial potential bound")

@@ -185,7 +185,8 @@
                (reminded factored {{:fed 2} 1.0 {:fed 2 :heard 7} 1.0})))
         (doseq [[model fits outcome] [[flat 0 2] [flat 0 -1] [flat 0 0.5] [flat 0 {:fed 1 :seen 0}]
                                       [factored {:fed 1 :seen 1} {:fed 3 :seen 0}]
-                                      [factored {:fed 1 :seen 1} {:fed 1 :seen :much}]]]
+                                      [factored {:fed 1 :seen 1} {:fed 1 :seen :much}]
+                                      [factored {:fed 1 :seen 1} 1]]]
           (is (thrown-with-msg? Exception #"another outcome schema" (reminded model {fits 3.0 outcome 1.0}))
               (pr-str outcome)))))))
 

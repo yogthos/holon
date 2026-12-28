@@ -205,7 +205,10 @@
     (is (false? (get-in calm [:metrics :shock?])))
     (is (true? (get-in shocked [:metrics :shock?])))
     (is (< (get-in shocked [:metrics :g-safe])
-           (get-in calm [:metrics :g-safe])))))
+           (get-in calm [:metrics :g-safe])))
+    (is (= (select-keys (:metrics calm) [:shock? :shock-sources :g-safe])
+           (select-keys (:metrics (learn/observe-step (:learner shocked) {:log-psi psi})) [:shock? :shock-sources :g-safe]))
+        "an alarm is over with the step that raised it, also if the next one brings no residual")))
 
 (deftest innovation-weighted-counts-and-dwelling
   (let [psi [[0.2 -0.1] [-0.3 0.4]]

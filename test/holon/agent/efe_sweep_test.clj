@@ -132,6 +132,46 @@
           a (range 2)]
     (is (close? (exact m prefs opts start a horizon) (efes a)) [seed horizon a (some? recognition)])))
 
+(deftest states-that-count-as-one-are-recognized-together
+  ;; Of eight places three are in use. Any may be taken for another, those never met
+  ;; for each other just as well as for themselves.
+  (let [recognition (vec (for [i (range 8)]
+                           (vec (for [k (range 8)]
+                                  (cond (= i k 0) 0.7 (= i k) (if (< i 3) 0.5 0.1) (and (< 2 i) (< 2 k)) 0.1
+                                        (= 0 i) (/ 0.3 7) :else (/ 0.5 (if (< i 3) 7 3)))))))]
+    (is (every? #(close? 1.0 (reduce + %)) recognition))
+    (doseq [seed (range 3) horizon [2 3]
+            :let [m (nth (iterate (let [rng (java.util.Random. seed)]
+                                    #(b/action-model-update % (.nextInt rng 2) (.nextInt rng 3) (.nextInt rng 3) (.nextInt rng 2)))
+                                  (b/make-action-model {:actions 2 :states 8 :outcomes 2 :active-state-indices [0 1 2]}))
+                         15)
+                  opts {:gamma 0.9 :recognition recognition :horizon horizon}
+                  start (into [0.5 0.3 0.2] (repeat 5 0.0))
+                  {:keys [efes]} (efe/rollout m (merge opts everything {:state-belief start :preferences [0.0 1.0]
+                                                                       :look-ahead (dec horizon)}))]
+            a (range 2)]
+      (is (close? (exact m [0.0 1.0] opts start a horizon) (efes a)) [seed horizon a]))))
+
+(deftest what-the-first-step-tells-is-told-in-full-and-in-nats
+  (doseq [seed (range 3)
+          [what spec prefs] [["one outcome of forty" {:outcomes 40} (vec (repeat 40 0.0))]
+                             ["three outcomes, 60 together"
+                              {:modalities [{:id :x :K 3} {:id :y :K 4} {:id :z :K 5}]}
+                              {:x [0.0 1.0 0.0] :y [0.5 -0.5 0.0 0.0] :z [0.0 0.0 0.0 0.0 0.0]}]]
+          weight [1.0 0.3]
+          :let [m (random-model seed (merge {:actions 2 :states 3} spec))
+                recognition [[0.8 0.2 0.0] [0.3 0.5 0.2] [0.0 0.1 0.9]]
+                start [0.5 0.3 0.2]
+                {:keys [candidate-scores]} (efe/rollout m {:state-belief start :preferences prefs :horizon 2
+                                                           :recognition recognition :info-gain-weight weight})]
+          a (range 2)
+          :let [{:keys [info-gain efe total-efe pragmatic-cost parameter-novelty]} (get-in candidate-scores [a :terms])
+                told (- (entropy start) (sum (fn [[p before]] (* p (entropy before))) (seen m recognition start a)))]]
+    (testing (str what ", weight " weight)
+      (is (close? told info-gain))
+      (is (close? (- pragmatic-cost (* weight told)) efe))
+      (is (close? (- efe parameter-novelty) total-efe)))))
+
 (deftest leaving-things-out-never-makes-a-plan-look-better
   (doseq [seed (range 8) width [1 2 3] mass [0.3 0.7 1.0]
           :let [m (random-model seed {:actions 2 :states 3 :outcomes 3})
@@ -291,7 +331,10 @@
           :let [efes (fn [opts] (:efes (efe/rollout (never-tried n goes #{0}) (merge only-what-is-learned {:horizon horizon} opts))))]]
     (is (close? (- learned) ((efes {}) 0)) (str where ", " horizon " steps"))
     (is (close? (- learned) ((efes {:modality-weights {:shown 7.0}}) 0))
-        (str where ", " horizon " steps, however much is wished for what is shown"))))
+        (str where ", " horizon " steps, however much is wished for what is shown"))
+    (when (<= horizon 5)
+      (is (close? (- learned) ((efes {:open-loop? true :beam-width 1000}) 0))
+          (str where ", " horizon " steps, all sequences")))))
 
 ;; What the agent sees of the place it gets to tells it for good where it was. It was
 ;; nearly sure of that, so this is H(.95) = 0.1985152433 nats.
@@ -314,6 +357,18 @@
                 learned (fn [places] (- ((:efes (efe/rollout (never-tried 4 goes places) (merge only-what-is-learned {:horizon 3}))) 0)))]]
     (is (close? 0.1931471806 (learned one)) where)
     (is (close? 0.3296613489 (learned two)) where)))
+
+;; The agent is at either of two places and does not move. A place teaches what is
+;; left after the tries that it is likely to have had: half of one after one step.
+;;   ln 2 - 1/2 + (0.1931471806 + 0.1365141683) / 2 = 0.3579778550
+(deftest what-may-have-been-tried-teaches-less-in-a-sequence-too
+  (doseq [[where places] [["two rooms" #{0 1}] ["even and odd" #{0 1 2 3}]]
+          :let [n (count places)
+                efes (:efes (efe/rollout (never-tried n (fn [_ s] s) places)
+                                         (merge (dissoc only-what-is-learned :state)
+                                                {:horizon 2 :open-loop? true :info-gain-weight 0.0
+                                                 :state-belief (into [0.5 0.5] (repeat (- n 2) 0.0))})))]]
+    (is (close? -0.3579778550 (efes 0)) where)))
 
 (deftest never-claims-a-lesson-twice
   ;; Against counting the tries of every action in every state along each way
