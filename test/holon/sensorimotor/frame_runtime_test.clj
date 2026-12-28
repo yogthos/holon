@@ -5,6 +5,8 @@
             [holon.agent.place-plan :as plan]
             [holon.columns.elsewhere-test :as elsewhere]
             [holon.columns.frames :as frames]
+            [holon.columns.outcomes-test :as outcomes]
+            [holon.columns.senses :as senses]
             [holon.sensorimotor.frame-runtime :as rt]
             [holon.sensorimotor.told-sensor :as sensor]))
 
@@ -261,6 +263,75 @@
         (is (= (logs begun) (logs ended)))
         (is (true? (= before after)) "the memories are as they were")
         (is (false? (= after (learned later))) "from the next one on it learns")))))
+
+;; How an episode ends is told by the world, never by what is missing. The four ways are in the `worlds`
+
+(defn- noted "What `f` gives, and all that maps were told meanwhile, one after the other." [f]
+  (let [told (atom []) observe frames/observe-transition]
+    [(with-redefs [frames/observe-transition (fn [state transition budget] (swap! told conj transition) (observe state transition budget))] (f)) @told]))
+
+(defn- endings
+  "The steps with which episodes of an agent end: the agent `:before` and `:after` each, how it `:ends`, whether the last look
+  was `:seen`, and the `:next` episode begun, with what the maps were `:told` of the step and then of the beginning."
+  [world runtime n & [state]]
+  (:found (reduce (fn [{:keys [now found]} _]
+                    (let [before (rt/begin runtime now) [after of-step] (noted #(rt/step runtime before)) {:keys [ends signal]} (:last after)]
+                      (if-not ends {:now after :found found}
+                              (let [[next-one of-next] (noted #(rt/begin runtime after))]
+                                {:now next-one :found (conj found {:before before :after after :ends ends :seen (:seen (led world (:env before) signal)) :next next-one :told [of-step of-next]})}))))
+                  {:now (or state (rt/start runtime)) :found []} (range n))))
+
+(deftest what-ends-an-episode-is-told-once-with-the-step-that-did
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [log (atom []) runtime (made world {:policy anywhere :env (merge (env world) (noting log (select-keys (env world) [:step]))) :htm (merge rt/a-column (noting log (select-keys rt/a-column [:begin])))})
+            found (endings world runtime 12)]
+        (is (= [[:terminal? true] [:truncated? true] [:terminal? false] [:truncated? false]] (map (juxt :ends (comp some? :seen)) found)))
+        (is (= (concat (repeat 2 :begin) (mapcat (fn [_] [:step :step :step :begin :begin]) (range 4))) (map first @log)) "no signal is given between an end and the next beginning")
+        (doseq [{:keys [before after ends seen told] on :next} found :let [signal (get-in after [:decision :signal]) [of-step of-next] told outcome {:food ((:brings world) (get-in before [:env :at]) signal) :over (= :terminal? ends)}]]
+          (testing (str ends (if seen " with" " without") " a last look")
+            (is (= [[signal outcome] [signal outcome]] (map (juxt :signal :outcome) of-step)) "each map is told once, and that it is over only if the world says that")
+            (is (= [(some? seen) (some? seen)] (map #(boolean (or (:shows %) (:agent %))) of-step)))
+            (is (= [[nil nil] [nil nil]] (map (juxt :signal :outcome) of-next)) "the next one begins without a signal, and nothing came of that")
+            (is (= [true false] (map :begins? [after on])))
+            (is (= {:eye 1 :ear 1} (update-vals (:sensors on) :step)) "the sensors begin anew")
+            (is (= on (rt/begin runtime on)) "it begins once")))))))
+
+(defn- led-on "How often it is filed that a signal led on from somewhere, wherever that was." [known]
+  (reduce + 0 (for [{:keys [table size]} (vals (:frames (:memory known))) :when (:met size) rows (vals table) [[look signal] outs] rows :when (and (int? look) signal) n (vals outs)] n)))
+
+(deftest what-nobody-saw-leaves-only-what-the-last-signal-brought
+  ;; as long as not all is gone through again. That may find something better at any time, whatever came last
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [runtime (made world {:policy anywhere}) found (endings world runtime 24 (update (rt/start runtime) :columns update-vals #(assoc-in % [:map :next-fit] 1000000))) unseen (remove :seen found) over (reductions + (map #(if (= :terminal? (:ends %)) 1 0) found))
+            times (fn [known] (reduce + 0 (for [[_ _ what value n] (@#'outcomes/rows-of known) :when (and (= :over what) (true? (get-in known [:outcomes :over :values value])))] n)))
+            what-is-kept (fn [moments known] [((juxt frames/outline :rulesets :held :ties led-on) known) (map #(frames/place-ref known %) (range moments))])]
+        (is (= [:terminal? :truncated? :terminal? :truncated?] (map :ends unseen)))
+        (doseq [[{on :next} over] (map vector found over) known (vals (maps on))] (is (= over (times known)) "each end counts once, by the signal that brought it"))
+        (doseq [{:keys [before after ends] on :next} unseen id (keys (:columns before))
+                :let [[known then filed] (map #(get (maps %) id) [before after on]) moment (count (:log known))]]
+          (testing (str domain " " ends " " id)
+            (is (= [(inc moment) (+ 2 moment)] (map (comp count :log) [then filed])))
+            (is (= (what-is-kept moment known) (what-is-kept moment then)) "the maps are what they were")
+            (is (= [nil nil] (map #(frames/place-ref % moment) [then filed])) "that is no place")
+            (is (= (count (for [[n [signal]] (map-indexed vector (:log filed)) :when (and signal (frames/place-ref filed n))] n)) (led-on filed)) "no signal leads there, nor from there to the next beginning")))))))
+
+(deftest only-the-world-ends-an-episode
+  ;; nothing at all is sensed when so many steps are left, also at the last look of the first two episodes
+  (doseq [[domain world] worlds dark [#{2} #{1} #{1 2} #{3} #{0} #{0 1 3}]]
+    (testing (str domain ", dark with " dark " left")
+      (let [log (atom []) as-lit (env world) covered (fn [left look] (cond-> look (and look (dark left)) (assoc :inputs {})))
+            in-the-dark (assoc as-lit :observe (fn [{:keys [left] :as now}] (covered left ((:observe as-lit) now)))
+                               :step (fn [now did] (cond-> ((:step as-lit) now did) (= 1 (:left now)) (update :final-observation (partial covered 0)))))
+            runtime (made world {:policy anywhere :env (merge in-the-dark (noting log (select-keys in-the-dark [:step])))}) [states told] (noted #(run runtime 12))
+            of-one (take-nth 2 told) begins? (comp nil? :signal)]
+        (is (= (for [episode (range 4) left [3 2 1]] [episode left]) (map (fn [[_ {:keys [episode left]}]] [episode left]) @log)) "each signal goes to the episode that it was meant for")
+        (is (= (take 12 (cycle [false false true])) (map :begins? (rest states))) "it goes on after a step in the dark")
+        (is (= (take 16 (cycle [true false false false])) (map begins? of-one)))
+        (is (= [2 14] [(count (filter (comp true? :over :outcome) of-one)) (count (remove (comp true? :over :outcome) of-one))]))
+        (is (= (for [episode (range 4) left [3 2 1 0] :when (or (dark left) (and (= 0 left) (< 1 episode)))] [episode left])
+               (keep-indexed (fn [n {:keys [shows agent]}] (when-not (or shows agent) [(quot n 4) (- 3 (rem n 4))])) of-one)))))))
 
 (deftest what-is-covered-is-told-to-nobody
   ;; At some places something is in the way of what is far, and at some the other sensor has nothing
