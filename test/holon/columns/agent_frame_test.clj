@@ -4,8 +4,10 @@
   which is learned where it is needed and nowhere else."
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
+            [holon.columns.grid-compiler :as compiler]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
@@ -31,17 +33,19 @@
                 (if (= [0 0] at) (assoc w :has ({:nothing :key :key :nothing} has)) w)
                 (let [to (mapv + at (moves signal))] (if (or (ats to) (and (= [[2 1] [3 1]] [at to]) (= :key has))) (assoc w :at to) w))))}))
 
-(def ^:private powers
-  "Numbers with no other factors than 2 and 3, up to 36, of which only the rest by 7 is seen,
+(defn- numbers
+  "Numbers that are so many `twos` and `threes` multiplied, of which only the rest by 7 is seen,
   so that 1 looks like 8 and 36. There are two modes, which :flip changes at 3. In one of
-  them 4 can be doubled once more."
-  (let [ats #{1 2 4 3 6 12 9 18 36}]
-    {:from {:at 1 :has 0} :signals [:double :halve :triple :third :flip] :moves {:double [1 0] :halve [-1 0] :triple [0 1] :third [0 -1]} :takes [3 :flip] :opens [4 :double 8] :has [0 1]
+  them the highest one without a 3 can be doubled once more."
+  [twos threes]
+  (let [times (fn [n by] (reduce * (repeat n by))) ats (set (for [i (range (inc twos)) j (range (inc threes))] (* (times i 2) (times j 3)))) last-one (times twos 2) one-more (* 2 last-one)]
+    {:from {:at 1 :has 0} :signals [:double :halve :triple :third :flip] :moves {:double [1 0] :halve [-1 0] :triple [0 1] :third [0 -1]} :takes [3 :flip] :opens [last-one :double one-more] :has [0 1]
      :place (fn [{:keys [at]}] (mod at 7)) :sound (fn [{:keys [at]}] (mod at 5))
      :leads (fn [{:keys [at has] :as w} signal]
               (if (= :flip signal)
                 (if (= 3 at) (assoc w :has (- 1 has)) w)
-                (let [to (case signal :double (* 2 at) :halve (/ at 2) :triple (* 3 at) :third (/ at 3))] (if (or (ats to) (and (= [4 8] [at to]) (= 1 has))) (assoc w :at to) w))))}))
+                (let [to (case signal :double (* 2 at) :halve (/ at 2) :triple (* 3 at) :third (/ at 3))] (if (or (ats to) (and (= [last-one one-more] [at to]) (= 1 has))) (assoc w :at to) w))))}))
+(def ^:private powers "Up to 36, and 8." (numbers 2 2))
 
 (def ^:private worlds {"rooms" key-and-door "algebra" powers})
 
@@ -201,10 +205,20 @@
     (if (= steps (count walk)) walk
         (let [w (second (peek walk)) signal (first (sort-by #(get given [w %] 0) signals))] (recur (conj walk [signal (leads w signal)]) (update given [w signal] (fnil inc 0)))))))
 
+(def ^:private in-order "What the signals of `powers` do, and that no order matters or only what undoes what."
+  (let [pairs [[:double :halve] [:triple :third]]] {:any (topology/by-rules nil (compiler/in-any-order pairs) 3000) :as-given (topology/by-rules nil (mapcat rules/back pairs) 3000)}))
+(defn- in-two-ways "How many numbers a walk reached in one more way: as many as it went more ways between two of them than it takes to reach each once." [walk]
+  (let [ats (map (comp :at second) walk)] (- (inc (count (into #{} (comp (map set) (filter next)) (partition 2 1 ats)))) (count (distinct ats)))))
+
 (deftest what-was-never-asked-stays-open
   ;; to take one of the three, or two, for the agent's own helps nothing as long as the place still shows the third. That it is all
   ;; three is not likely to begin with, and not asked for until all is gone through again. By then it shows
-  (doseq [[name steps] {"rooms" 72 "algebra" 72} :let [world (worlds name)]]
+  ;;
+  ;; That the order of :double and :triple does not matter takes 12.03 nats to say. If that is not known, each number that is reached in one
+  ;; more way is taken for a new one, and what that shows is one of 6 looks. In `powers` the walk reaches 4 numbers so, that is 7.2 nats, and
+  ;; the map without an order is the cheaper one. The larger algebra has 25 numbers and the walk reaches 15 so, that is 26.9 nats, more
+  ;; than twice what it takes to say. In 173 steps it tries the same share of all that can be tried as in the smaller one, two of three
+  (doseq [[name steps world] [["rooms" 72 key-and-door] ["algebra" 72 powers] ["larger algebra" 173 (numbers 3 5)]]]
     (testing name
       (let [walk (tried-out world steps) truth #{:q :r :s} budget {:guesses 4 :asked {:rules 3 :ties 0 :readings 0}}
             states (vec (rest (reductions (fn [state [signal w]] (:state (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} budget))) (assoc (from-scratch world) :next-fit steps) walk)))
@@ -220,7 +234,15 @@
         (is (= truth (own now)) "and then it is found, with all three")
         (is (< (sum (vals (dissoc weights truth nil))) 0.01 0.8 (weights truth)) "nothing else that was asked explains it")
         (is (< 0.0 (weights nil) 0.2) "and what was not asked yet is told")
-        (is (= [(count (distinct (map (comp :at second) walk)))] (frames/outline now)) "in one map")
+        (if (= name "algebra")
+          (testing "in a map without an order, as long as that is cheaper"
+            (let [in-all (fn [known] (double (first (@#'frames/with-rules (assoc now :others []) nil [known] nil)))) held (:held now)]
+              (is (= [(:shape (:as-given in-order))] (map :shape held)))
+              (is (< (in-all (:as-given in-order)) (in-all (:any in-order))) "if not, all is to be in one map here as well")))
+          (is (= [(count (distinct (map (comp :at second) walk)))] (frames/outline now)) "in one map"))
+        (when-not (= name "rooms")
+          (let [said (fn [known] (@#'frames/to-say now [(known in-order)])) looks (count (distinct (map (comp (:place world) second) walk))) saves (* (in-two-ways walk) (Math/log looks)) costs (- (said :any) (said :as-given))]
+            (is (= (= name "larger algebra") (< (* 2.0 costs) saves) (< costs saves)) [name saves costs])))
         (is (= [] (into [] (comp (mapcat @#'structure-test/strange) (take 3)) (conj (vec (take-nth 16 before)) now))))))))
 
 (deftest each-way-to-take-it-has-rules-of-its-own
