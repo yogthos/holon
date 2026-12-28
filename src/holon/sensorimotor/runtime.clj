@@ -2112,14 +2112,20 @@
                (:spatial-layout runtime)
                (assoc :spatial-layout (:spatial-layout runtime)))
         sp-fn (require-collab collab :spatial-pooler)
-        [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
-        spatial-cols (or (:active-columns sp-info) features)
-        ;; what follows upon what is learned from the senses that matter
-        sequence-cols (relevant-columns runtime sp' spatial-cols)
-        seen (fill-in-sensation ecfg runtime features sequence-cols)
+        pool (fn [ctx]
+               (let [[pooler info] (stage-result (sp-fn (:spatial-pooler runtime) ctx))]
+                 [pooler info (or (:active-columns info) features)]))
+        fills-in? (and (:context-split? ecfg) (learning? ecfg))
         ;; What was filled in was not seen. It tells what to do, but nothing is
-        ;; learned from it. The copy has to go before the memories learn in place.
-        led (when (and (:filled? seen) (learning? ecfg)) (step-as-filled-in runtime env-obs))
+        ;; learned from it. The copy has to go before anything learns in place.
+        unlearned (when fills-in? (pool (assoc-in ctx0 [:config :learn?] false)))
+        ;; what follows upon what is learned from the senses that matter
+        relevant (fn [[pooler _ columns]] (relevant-columns runtime pooler columns))
+        seen (when fills-in? (fill-in-sensation ecfg runtime features (relevant unlearned)))
+        led (when (:filled? seen) (step-as-filled-in runtime env-obs))
+        [sp' sp-info spatial-cols :as pooled] (pool ctx0)
+        sequence-cols (relevant pooled)
+        seen (if fills-in? seen (fill-in-sensation ecfg runtime features sequence-cols))
         seen (cond-> seen led (select-keys [:state]))
         features (:features seen features)
         spatial-cols (if (:filled? seen)
@@ -2560,7 +2566,10 @@
                       :scope scope'
                       :regions regions-final
                       :beliefs beliefs-final
-                      :decision (:decision led decision')
+                      ;; what was done, but the agent goes on from what was sensed
+                      :decision (if led
+                                  (merge (:decision led) (select-keys decision' [:head :action-rng-state]))
+                                  decision')
                       :habitual habitual-final
                       :env env'
                       :needs needs'
