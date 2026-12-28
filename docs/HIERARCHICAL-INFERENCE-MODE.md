@@ -137,6 +137,13 @@ model and a single precision-weighted policy posterior:
   Without any trust all is as if nothing had been recalled. It counts for what
   is decided only: the inference learns from what was sensed, and its next step
   follows upon that.
+  What is recalled of a place without a state goes to the states of the action
+  model that are not used yet, which stand for all that is unknown. A model with
+  every state in use has none. Then that part is shared out by the learned row
+  (`transition-view-row`): a careful fallback that is not complete, as the row no
+  longer says that part of it is open. Phase 0 leaves that as it is. An open mass
+  that is kept at any capacity needs an entry of its own in the row, which is for
+  the engine on frames and places.
   Host-owned stores never enter snapshots. Bounded
   pure-EDN working entries hydrate normalized predictive overlays, which are
   weighted by pre-update expert log score and evicted on TTL/regime changes

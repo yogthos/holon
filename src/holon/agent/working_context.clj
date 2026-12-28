@@ -212,7 +212,12 @@
 (defn- transition-view-row
   "Where `action` leads from `state`, as learned and recalled together. What was
   recalled of a place that has no state goes to the states not used yet, as all
-  that is not known. Is there none, what was learned has to do instead."
+  that is not known.
+
+  Is there none, that part is shared out by what was learned. That is careful,
+  but not complete: the row does not tell any more that some of it leads to
+  something it has no state for. Only a row with an entry of its own for that
+  could, and this one has none."
   [model state-ids state action context]
   (let [S (long (:states model))
         sidx (get (zipmap state-ids (range)) state)

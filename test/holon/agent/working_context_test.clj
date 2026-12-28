@@ -141,12 +141,13 @@
       (is (not (contains? stripped :context-outcome-probs))))))
 
 
-(deftest what-is-recalled-of-a-place-without-a-state-is-not-lost
+(deftest what-is-recalled-of-a-place-without-a-state-is-unknown-while-there-is-room
   ;; It has seen that the first action leads from `here` to the food `there`. It recalls that
   ;; the second one led to `lost` and `gone`, and that it got nothing. It has no state for them
   (doseq [[domain [here there lost gone]] {"rooms" [:kitchen :pantry :cellar :attic] "algebra" [6 3 12 24]}
           [unused some-of-it all-of-it] [[[:slot-2 :slot-3] [0.0 0.25 0.375 0.375] [0.0 0.0 0.5 0.5]]
-                                         ;; then what it knows itself has to do
+                                         ;; Then it is shared out by what it knows itself. That is only a
+                                         ;; stand-in, as the row does not tell any more that it is unknown
                                          [[] [0.375 0.625] [0.5 0.5]]]]
     (testing (str domain " with " (count unused) " states not used yet")
       (let [ids (into [here there] unused)
