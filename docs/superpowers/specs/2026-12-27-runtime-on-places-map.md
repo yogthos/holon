@@ -24,7 +24,7 @@ and what is still open.
    belong to the state that `step` gave last, and no thought gets hold of them.
 6. An ending must not count as nothing in the plan. Else the agent ends it all where that
    is the shortest way out (section 2).
-7. Missing in the engine is the way after a bad look (M12). H7, H9, H10 and T6 do not hold in all, and
+7. The engine finds its way after a bad look by now (M12), so H7 holds. H9, H10 and T6 do not hold in all, and
    `waiting` in `frame_runtime_cases_test.clj` has the steps at which they go wrong.
 
 ## 1. The design
@@ -236,7 +236,7 @@ without using it. To cut that is for Phase 6 as well.
 | M2 | a last step without a look, and an ending as an outcome | there | T1 T2 T5, which hold, and T4 |
 | M2 | an ending in `rollout` | there. The runtime always tells the plan that nothing follows what is `:over` | `it-does-not-go-on-in-thought-from-where-it-is-over`, which holds |
 | M3 | following without learning | there | T4, which holds, and every score of an agent that is frozen |
-| M12 | the way after a bad look | to come (1.3) | H7 |
+| M12 | the way after a bad look | there (`feat/place-rules` 1f15176, b8a6e69) | H7 |
 | M14 | a sense that is missing, or all of them | there, but what a missing sense was foretold to show gets lost where one place shows several looks in turn | H9 H10, which hold in the rooms but for one thing |
 | M13 | rules that were read from text go on as they were | with who has `frame_rules` | an agent that is stored |
 | M15 | how much there is to learn from a step | there | no case |
@@ -277,8 +277,8 @@ sequence memory and the links of the vote would go on learning. So the runtime h
 as long as a map has something `:kept`.
 
 **M12.** If all is one place whose look is changed by what is done, a look that was never seen
-before leaves nothing to go by. In both worlds of H7 `frames` foretells nothing after any of the
-bad looks, with 8 guesses, with 16, and without a budget.
+before left nothing to go by. In both worlds of H7 `frames` foretold nothing after any of the
+bad looks, with 8 guesses, with 16, and without a budget. Since `feat/place-rules` b8a6e69 it does.
 
 **M14.** `observe-transition` takes a sense that it is not told of for one that found nothing.
 In H9 it then holds a place for another one, or for none that it knows, and loses its way after
@@ -325,7 +325,7 @@ H1 to H10 are met by an agent that only counts, and each finds one that gets wro
 is about. That is tested in `cutover_places_test.clj`, which the suite runs.
 
 The first version is asked T1 to T6, H1, H2 and H7 to H10 (`frame_runtime_cases_test.clj`), and the
-suite runs that, with the real column. T1 to T5, H1, H2 and H8 hold. H7, H9, H10 and T6 are in a list
+suite runs that, with the real column. T1 to T5, H1, H2, H7 and H8 hold. H9, H10 and T6 are in a list
 there with all that is wrong. The test fails as soon as one of them holds, so that it gets off the
 list, or if something else goes wrong.
 
@@ -367,7 +367,7 @@ Beside them the runtime has tests of its own:
 | H4 | `what-was-kept-at-a-place-is-recalled-there` | R1 R2 R4 | with recall, needs M5 |
 | H5 | `what-misleads-is-trusted-less` | R3 | with recall, needs M4 and M5 |
 | H6 | `each-step-is-gone-through-once` | K1 K3 | with the habit, needs `distill` and `frames-at`. `:taken-in` is what `distill` was given |
-| H7 | `a-bad-look-is-not-learned-as-seen` | S2 | **asked**, waits for M12. The first of its two parts holds |
+| H7 | `a-bad-look-is-not-learned-as-seen` | S2 | **asked**, holds |
 | H8 | `restored-it-goes-on-as-it-was` | W1 | **asked**, and holds. With the column of 1.0 it asks that of its pooler and its memory as well |
 | H9 | `what-is-missing-is-not-what-is-there` | S1 | **asked**. It holds in the rooms, and in the algebra but for step 50. The runtime of today stops with an error if a sensor has no input |
 | H10 | `what-is-covered-is-only-gone-past` | S1 | **asked**. Each step holds in the rooms, and in the algebra but for step 26, the second of two in the dark. What it knows at the end is less than if it had seen all |

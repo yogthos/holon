@@ -192,12 +192,12 @@
       (let [path (in-brief on-places) chosen (map (comp :action first) (@#'cases/of-its-own world (@#'cases/walked path world {})))]
         (is (= (repeat 8 0) chosen) "nothing follows the last look, so only the long way leads to what is good")))))
 
+(deftest a-bad-look-is-not-learned-as-seen (cases/a-bad-look-is-not-learned-as-seen on-places))
+
 (def ^:private waiting
   "What does not hold yet, and why, [case path where], `where` being all that is wrong, so nothing else can go wrong unnoticed. The
   runtime does not work around it: it tells the maps what was sensed, and leaves out what was covered."
-  {"a look that was never seen before leaves nothing to go by"
-   [cases/a-bad-look-is-not-learned-as-seen on-places (set (for [domain ["rooms" "algebra"] step (range 60 86 5)] [domain (str "step " step)]))]
-   "a sense that the map takes for the agent's own is missing, and it is taken to be what it was, though the signal changes it"
+  {"a sense that the map takes for the agent's own is missing, and it is taken to be what it was, though the signal changes it"
    [cases/what-is-missing-is-not-what-is-there on-places #{["algebra" "step 50, without above"]}]
    "the same if all are, and what was done in the dark counts for nothing once all is gone through again, so less is known then"
    [cases/what-is-covered-is-only-gone-past on-places #{["algebra" "step 26, without above and odd"] ["rooms"] ["algebra"]}]
