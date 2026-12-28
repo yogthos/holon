@@ -1071,6 +1071,86 @@
     (is (apply = (best-at (on-a-map opts (map (constantly nil) way))))
         "without a map both are one to it")))
 
+;; What is new is called the next by the map, and that name is given back if it was
+;; something known after all.
+
+(deftest a-place-has-a-habit-once-the-thing-has-a-name-that-lasts
+  (doseq [[domain [known new]] {"rooms" [[0 {[0] [0] [1] [1]} [1.0 2.0] 5] [1 {[0] [0] [1] [1]} [1.0 2.0] 5]]
+                                "algebra" [[0 {[0] [1] [1] [0]} [3.0] 7] [1 {[0] [1] [1] [0]} [3.0] 7]]}]
+    (testing domain
+      (let [;; the second thing is left after four steps, and is met again after that
+            observe (fn [{:keys [log] :as tracker} action sensed & _]
+                      (assoc tracker :log (conj log [action sensed])
+                             :models (if (< (count log) 4) {0 {}} {0 {} 1 {}})
+                             :next (if (< (count log) 4) 1 2)))
+            steps (with-redefs [models/observe observe]
+                    (on-a-map (synthetic-opts) (map #(hash-map % 1.0) [known new new known new new new])))
+            speaks (fn [step place] (vals (:scores (habitual/propose (:habitual step) [[place :drive nil]]))))]
+        (is (= [[[known :drive nil]] [] [] [[known :drive nil]]] (mapv habit-went-by (take 4 steps)))
+            "what is new has no habit yet, though the same place of the other thing has one")
+        (is (every? zero? (speaks (steps 4) new)) "nor was anything learned under its name")
+        (is (= (repeat 3 [[new :drive nil]]) (map habit-went-by (drop 4 steps))) "it has one once it is known by name")
+        (is (some pos? (speaks (peek steps) new)) "and what is done there is learned")
+        (is (some pos? (get-in (peek steps) [:decision :habitual-proposal :values])) "and counts there")))))
+
+(defn- led
+  "The agent after each step of `visits` to a world, each as the place it begins at and what
+  is done there, with the `::map` it decided by. All that it does pays. `looks` are those of
+  the places, and `go` tells where an action leads."
+  [{:keys [looks go visits]}]
+  (let [decided-by (atom nil)
+        begin (fn [visit] {:visit visit :t 0 :at (first (get visits visit [0]))})
+        see (fn [{:keys [at]}]
+              {:inputs {:cam (vec (for [y (range 4) x (range 4)]
+                                    (if (or (and (< y 2) (odd? (looks at))) (and (< x 2) (< 1 (looks at)))) 0.9 0.1)))}
+               :drives {:drive 0.8}})
+        opts (-> (synthetic-opts)
+                 (assoc-in [:initial :frame-tracker] models/nothing)
+                 (update :env assoc :initial (begin 0) :observe see
+                         :step (fn [{:keys [visit t at] :as env} {:keys [action]}]
+                                 (let [there (assoc env :at (go at action) :t (inc t))
+                                       over? (= (inc t) (count (second (visits visit))))]
+                                   {:env (if over? (begin (inc visit)) there) :reward 1.0 :outcome 1
+                                    :terminal? false :truncated? over? :final-observation (when over? (see there))
+                                    :transition {:action action :state 0 :next-state 0 :outcome 1}}))))
+        decide (:decision (rt/standard-collaborators (select-keys opts [:action-space :descriptor :config])))
+        opts (assoc-in opts [:collaborators :decision]
+                       (fn [{:keys [env] :as ctx}]
+                         (let [a (get-in visits [(:visit env) 1 (:t env)])]
+                           (reset! decided-by (:frame-tracker ctx))
+                           (assoc (decide ctx) :action a :action-vector [a]))))]
+    (vec (rest (reductions (fn [r _] (let [r (rt/step r)] (assoc r ::map @decided-by)))
+                           (rt/make-runtime opts) (mapcat second visits))))))
+
+(deftest what-was-learned-on-something-new-does-not-speak-at-another-place
+  (doseq [[domain {:keys [visits go first-time again] :as world}]
+          {"rooms" {:looks [1 0 0 1 0 2] :go (fn [at a] (max 0 (min 5 (+ at ([-1 1] a)))))
+                    :visits [[1 [1 0 1 0 0 0 1]] [2 [1 0 1 1 1 1 1]] [0 [1 0 1 1 0 1 1]] [1 [0 0 0 1 0 1 0]]
+                             [1 [1 1 0 0 0 0 0]] [2 [1 1 1 1 1 1 0]] [4 [1 0 1 1 0 1 0]]]
+                    :first-time [4 1] :again [6 2]}
+           ;; 1 2 4 8 7 5, doubled or halved, where 9 is 0. It only sees whether that is less than 5
+           "algebra" {:looks [0 0 0 1 1 1] :go (fn [at a] (mod (+ at ([-1 1] a)) 6))
+                      :visits [[4 [1 1 1 1 1]] [5 [0 1 1 0 0]] [5 [1 1 1 1 1]] [0 [0 0 1 1 0]] [0 [0 0 0 1 0]]]
+                      :first-time [3 3] :again [4 4]}}]
+    (testing domain
+      (let [steps (led world)
+            moments (for [[visit [_ acts]] (map-indexed vector visits) t (range (count acts))] [visit t])
+            at (zipmap moments steps)
+            really (fn [[visit t]] (let [[from acts] (visits visit)] (reduce go from (take t acts))))
+            place (fn [step] (some (fn [[k p]] (when (< 0.5 p) k)) (:here (atlas/chart (::map step)))))
+            lasting? (fn [step] (contains? (:models (::map step)) (first (place step))))
+            placed (filter place steps)]
+        (testing "the map has one name for two places"
+          (is (some? (place (at first-time))))
+          (is (= (place (at first-time)) (place (at again))))
+          (is (not= (really first-time) (really again)))
+          (is (not (lasting? (at again)))))
+        (is (every? zero? (get-in (at again) [:decision :habitual-proposal :values]))
+            "what was done at the first says nothing about the second")
+        (is (every? #(= (place %) (ffirst (habit-went-by %))) (filter lasting? placed)) "what has its name has its habit")
+        (is (some (fn [step] (and (lasting? step) (some pos? (get-in step [:decision :habitual-proposal :values])))) placed)
+            "and that is learned and used")))))
+
 (deftest what-the-environment-says-will-follow-is-no-place
   (let [seen (atom [])
         original habitual/learn
@@ -3581,18 +3661,27 @@
 )
 
 (deftest terminal-replay-does-not-learn-recalled-apical-context
-  (let [item ((var-get #'holon.sensorimotor.runtime/realized-trajectory)
-              {:working-context {:recall-bits [3 4 5]}} 0)
-        motor (fn [] (holon.columns.temporal-memory/sequence-memory
-                     {:column-count 2 :cells-per-column 1
-                      :apical-input-size 2 :action-input-size 2}))
-        digest (fn [m] (let [encoded (ck/encode-tm m)]
-                         [(:meta encoded) (vec (:data encoded))]))
-        plain (holon.columns.temporal-memory/replay-trajectory
-               (motor) (assoc item :macro-apical-bits []))
-        recalled (holon.columns.temporal-memory/replay-trajectory (motor) item)]
-    (is (empty? (:macro-apical-bits item)))
-    (is (= (digest plain) (digest recalled)))))
+  (let [motor (fn [] (tm/sequence-memory
+                      {:column-count 2 :cells-per-column 1 :min-threshold 1
+                       :activation-threshold 1 :reduced-basal-threshold 1
+                       :apical-input-size 512 :action-input-size 2}))
+        saved (fn [recalled]
+                (#'rt/realized-trajectory
+                 {:htm (motor) :spatial-columns [0] :action-sdr [0]
+                  :hierarchy {:goal-sdrs {0 [0 1 2 3]}}
+                  :working-context {:recall-bits recalled}} 0))
+        replayed (fn [step]
+                   (let [{:keys [meta data]}
+                         (ck/encode-tm (tm/replay-trajectory
+                                        (motor) {:steps [step step step]}
+                                        {:create-new-segments? true}))]
+                     [meta (vec data)]))
+        [plain recalled] (map saved [[] [3 4 5]])]
+    (is (= [0 1 2 3] (:macro-apical-bits plain)) "what it is after itself is learned")
+    (is (= plain recalled))
+    (is (= (replayed plain) (replayed recalled)))
+    (is (not= (replayed plain) (replayed (update recalled :macro-apical-bits conj 200)))
+        "one more bit would be learned")))
 
 
 (deftest poor-prequential-score-reduces-context-influence-and-is-checked-by-one-rerun
@@ -3780,7 +3869,7 @@
   (let [learned (fn [runtime]
                   {:evidence (select-keys (:consolidation runtime) [:prior-evidence :wing-statistics])
                    :model (get-in runtime [:beliefs :action-model])
-                   :habits (get-in runtime [:habitual :weights])})
+                   :habits (select-keys (:habitual runtime) [:weights :choice-weights])})
         ;; how often each room was left alone, and how often left
         rooms {:a [2.0 2.0] :b [4.0 2.0] :c [0.0 2.0]}]
     (doseq [[route end stays] [[[:a :a :b :b :b :c :a] :truncated? rooms]
@@ -3899,6 +3988,31 @@
       (is (= quiet quiet-reason))
       (is (= [[after 1]] (map (juxt :tick :regime-epoch) (concat baseline pending)))
           "nothing is left of what was before"))))
+
+(deftest a-shock-does-the-same-to-steps-however-they-wait
+  ;; In one trajectory, as they do, or each by itself. With a layout each was in a
+  ;; wing, and without one in a regime, that changes in the step after the shock,
+  ;; or one later if that is still open
+  (doseq [[wings? deferred? left] [[true false [7]] [true true [7]] [false false [6 7]] [false true [7]]]
+          :let [run (fn [at-most]
+                      (rt/advance
+                       (rt/make-runtime
+                        (-> (route-opts [:a :b :c :a :b :c :a :b]
+                                        {:deferred? deferred? :consolidation {:max-replay-steps at-most}})
+                            (cond-> wings? (assoc :spatial-layout (online/make-map {:n-max 4}))
+                                    (not wings?) (assoc-in [:config :hierarchy]
+                                                           (get-in (hierarchy-runtime-opts) [:config :hierarchy])))
+                            (update-in [:env :step]
+                                       (fn [act] (fn [env action]
+                                                   (cond-> (act env action)
+                                                     (= 5 (:step action)) (assoc :shock? true)))))))
+                       8))
+                waiting (fn [r] (for [t (get-in r [:consolidation :pending]) step (or (:steps t) [t])] (:tick step)))
+                model (fn [r] (get-in r [:beliefs :action-model]))
+                [single in-one] (map run [0 64])]]
+    (testing (str (if wings? "wings" "regimes") (when deferred? ", deferred"))
+      (is (= left (waiting single) (waiting in-one)))
+      (is (= (model single) (model in-one))))))
 
 (deftest a-deferred-step-tells-the-hierarchy-what-an-ordinary-one-does
   (let [;; by step: what came of the action, the alarm of the scope, and the look.

@@ -25,6 +25,7 @@
             [holon.agent.grounding :as grounding]
             [holon.bench.learning :as learning]
             [holon.region.belief :as belief]
+            [holon.sensorimotor.cutover-places :as places]
             [holon.sensorimotor.runtime :as rt]
             [holon.spatial.online :as online]))
 
@@ -94,7 +95,15 @@
 
 (defn a-name-folded-away-is-used-nowhere
   "Once a name stands for another one, all that was known by it is known by that
-  other one, and nothing uses it any more."
+  other one, and nothing uses it any more.
+
+  An agent that goes by places comes to that by itself. What it saw on two ways is
+  two pieces to it, each with names of its own, until a way leads from one into the
+  other. Then the pieces are laid on each other, and where they meet two names are
+  one place. Or it goes through all that it lived once more, and reads a visit that
+  is over in another way, as one to places that it had met before. `from-both-ends`
+  has both, as the agent finds only later that what it met from one end is what it
+  met from the other. The earlier name stays, and the later one stands for it."
   [{:keys [start fold without folded kept] :as path}]
   (testing "when there are more names than there is space for"
     (let [agents (run path (start (rooms 4)) 40)]
@@ -112,6 +121,12 @@
           "nothing that was known is dropped with the name")
       (testing "and the world goes on using it"
         (is (= [] (leftovers path (run path after 12)))))))
+  (testing "when the agent finds out by itself that two places are one"
+    (doseq [[domain {:keys [acts] :as world}] places/from-both-ends]
+      (testing domain
+        (let [agents (run path (start world) (count acts))]
+          (is (seq (folded (peek agents))))
+          (is (= [] (leftovers path agents)))))))
   (testing "when a sense does not count any more"
     (let [agent (without (start corridor) :touch)]
       (is (seq (folded agent)))
@@ -179,7 +194,10 @@
                   [expected met] (map - (expectations after) (expectations runtime))]
               {:runtime after :came? (when (pos? expected) (pos? met))}))
           (registry [agent] (get-in agent [:runtime :grounding :registry]))]
-    {:start (fn [world] {:runtime (begin world)})
+    {:start (fn [{:keys [leads] :as world}]
+              {:runtime (if leads
+                          (places/begin world {:remembers? true :replays? true :config {:curiosity {} :credit {}}})
+                          (begin world))})
      :step step
      :fold (fn [agent from to] (update agent :runtime @#'rt/fold-states {from to}))
      ;; it finds out by itself that a sense tells nothing

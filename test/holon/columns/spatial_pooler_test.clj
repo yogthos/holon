@@ -487,14 +487,18 @@
               :proximal {:grow? true :max-synapse-count 300 :new-synapse-count 12}}
         gen (fn [seed] (long-array (vec (rng/sample-indices (rng/make-rng seed) 256 20))))
         p0 (sp/make-sp opts)
-        [p1 _] (sp/step! p0 (gen 1) true)]
+        [p1 _] (sp/step! p0 (gen 1) true)
+        [p2 _] (sp/step! p1 (gen 2) true)]
     (is (thrown-with-msg? Exception #"stale connection handle"
                           (sp/step! p0 (gen 2) true))
         "learning through a stale SP handle throws instead of hanging")
-    (is (some? (first (sp/step! p1 (gen 2) true)))
-        "the returned handle keeps learning")
-    (is (some? (sp/active-columns p0 (gen 3)))
-        "inference reads through the old handle remain allowed")
+    (doseq [[what f] {"which columns are active" #(sp/active-columns % (gen 3))
+                      "a step that learns nothing" #(sp/step! % (gen 3) false)
+                      "what a column is connected to" #(sp/column-receptive-field-size (:proximal-sg %) (:input-topography %) 0 0.2)
+                      "how far columns inhibit" #(sp/inhibition-radius (:proximal-sg %) (:column-topography %) (:input-topography %) 0.2)}]
+      (testing what
+        (is (thrown-with-msg? Exception #"stale connection handle" (f p0)) "is not read from arrays that were changed since")
+        (is (some? (f p2)))))
     (is (thrown-with-msg? Exception #"stale connection handle" (sp/encode-sp p0))
         "but it is not stored: its arrays are what came afterwards by now, and its numbers are not")))
 

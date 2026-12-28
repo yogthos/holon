@@ -67,3 +67,15 @@
     (is (< (abs (- likely (/ (reduce + (map with sets)) all))) (+ left-out 1.0e-9)))
     (is (<= 0.0 likely 1.0)) (is (< left-out 1.0e-3))
     (when (empty? denies) (is (< (abs (- likely (/ odds (+ 1.0 odds)))) 1.0e-9) "as likely as if there were no others"))))
+
+(deftest what-a-place-shows-next-is-told-by-all-that-may-lie-there
+  (doseq [often [0.3 0.7] seed (range 60) :let [these (some-frames seed 4 often) told (composition/tells these 3 {:rounding 1.0e-7 :most 100000}) has? #(contains? (:more %) 3)
+                                               ;; by the sum over all sets, if the place showed what only this one tells of it
+                                               by (fn [m] (Math/exp (all-sets/saved (map-indexed (fn [i one] (cond-> one (has? one) (assoc-in [:more 3] (m i)))) these) [3])))]]
+    (is (= (count these) (count told)))
+    (doseq [[i one so-much] (map vector (range) these told)]
+      (is (if (has? one) (< (abs (- so-much (- (by #(if (= i %) 1.0 0.0)) (by (constantly 0.0))))) 1.0e-6) (= 0.0 so-much)) [often seed i]))
+    (is (<= 0.0 (reduce + told) 1.0)))
+  (testing "two that have only this place in common are each as likely as if alone, and none of them takes from the other"
+    (let [one (fn [at] {:prior 0.05 :more {at 20.0 :next 1.0}}) [a b] (composition/tells [(one :left) (one :right)] :next) [alone] (composition/tells [(one :left)] :next) [odds share] (composition/alone {:prior 0.05 :more {:left 20.0}}) p (* share (/ odds (inc odds)))]
+      (is (< (abs (- alone p)) 1.0e-6)) (is (= a b)) (is (< (* 1.2 p) (+ a b) (* 2.0 p))))))

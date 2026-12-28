@@ -161,6 +161,18 @@
          [all out] (explained these budget) [before out'] (explained (map (fn [one] (update one :more #(apply dissoc % now))) these) budget)]
      [(- (double all) (double before)) (+ (double out) (double out'))])))
 
+(defn tells
+  "How much of what the place `at` shows next is told by each of `these` that has it, if any of them may
+  lie there by what all other places show: [so-much ..]. The rest is told by none of them. Of several
+  that lie there each tells it as often as the others."
+  ([these at] (tells these at {:rounding 1.0e-4 :most 2000}))
+  ([these at budget]
+   (let [these (vec these) has (filterv #(contains? (:more (these %)) at) (range (count these)))
+         ;; how likely it is that the place is told by one of `some`, or by none
+         by (fn [some] (Math/exp (double (first (saved (reduce (fn [these i] (assoc-in these [i :more at] (if (some i) 1.0 0.0))) these has) [at] budget)))))
+         none (double (by #{})) each (mapv (fn [i] (max 0.0 (- (double (by #{i})) none))) has) all (double (reduce + none each))]
+     (reduce (fn [told [i so-much]] (assoc told i (/ (double so-much) all))) (vec (repeat (count these) 0.0)) (map vector has each)))))
+
 (defn alone
   "How likely one lies there against that it does not if there are no others, which is
   told up to e^690, and how much of it holds then: [odds share]."

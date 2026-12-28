@@ -106,3 +106,25 @@
       (let [[now after] (map #(visit world % 14) [4 7]) [begun more] (split-at 6 now) state (lived (known name) begun only) copy (binding [*read-eval* false] (read-string (pr-str state)))]
         (is (= (map :log-likelihood (reductions (fn [{:keys [state]} now] (step state now only)) {:state state} more)) (map :log-likelihood (reductions (fn [{:keys [state]} now] (step state now only)) {:state copy} more))))
         (is (= (lived state after) (lived copy after)))))))
+
+(deftest nobody-is-told-of-what-was-not-learned
+  ;; whoever reads the map in the midst of such a visit finds what was learned, and where the agent is by what is known
+  (doseq [[name world] worlds]
+    (testing name
+      (let [state (known name) readings {:outline frames/outline :shows frames/shows :rulesets frames/rulesets :links frames/links :parts frames/parts :ways (comp :ways frames/ways)}
+            [learned more] (split-at 6 (visit world 4 14)) begun (lived state learned)]
+        (doseq [[what read] readings]
+          (testing what
+            (is (= (read state) (read (lived state (concat learned more) only))) "of the whole visit")
+            (is (= (read begun) (read (lived begun more only))) "of the rest of it")
+            (is (= (read state) (read (lived state [[:a :nowhere false] [nil :elsewhere false]] only))) "of what was never seen")))
+        (let [followed (lived state learned only)] (is (= (:here (frames/ways begun)) (:here (frames/ways followed))) "it is known where the agent is"))))))
+
+(deftest how-much-is-in-doubt-does-not-wait-for-the-end-of-a-visit
+  ;; what a place did in this visit goes on from what it did before. It is as much in doubt as once the visit is over
+  (doseq [[name world] worlds]
+    (testing name
+      (let [now (lived (known name) (visit world 4 14)) after (lived now [[nil (:from world) false]]) doubts (fn [state] (get-in (@#'frames/doubted state) [:memory :doubts]))]
+        (is (= 4 (count (doubts now)) (count (doubts after))))
+        (is (every? #(< (abs %) 1.0e-9) (map - (doubts now) (doubts after))))
+        (is (not= [0.25 0.25 0.25 0.25] (doubts now)))))))

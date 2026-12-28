@@ -70,4 +70,9 @@
     (doseq [alphas [[0.5 0.5] [0.0005 0.0005] [2.0 1.0 0.3] [12.0 3.0] [0.001 40.0 0.2 0.2]] before (range 6)]
       (is (< (abs (- (by-all alphas before) (fe/to-learn (alone alphas) before))) 1.0e-9) (str alphas before)))
     (is (< (abs (- (by-all [0.3 0.3 0.3 2.0] 3) (fe/to-learn [[0.3 3] [2.0 1]] 3))) 1.0e-9) "so many that are alike are as if each was told"))
-  (is (= [0.0 0.0] (map #(fe/to-learn [[3.0 1]] %) [0 2])) "where there is only one there is nothing to learn"))
+  (is (= [0.0 0.0] (map #(fe/to-learn [[3.0 1]] %) [0 2])) "where there is only one there is nothing to learn")
+  (testing "also after many draws, and by who has seen one value all the time"
+    (doseq [[a b before] [[1.0 1.0 1500] [500.0 1.0 1500] [4000.0 30.0 2500] [0.001 700.0 1200]]
+            :let [ways (reductions (fn [nats i] (+ nats (Math/log (/ (- before i) (inc i))))) 0.0 (range before))
+                  by-all (reduce + (map-indexed (fn [came nats] (* (Math/exp (+ nats (fe/log-evidence-of came before a b))) (fe/to-learn [[(+ a came) 1] [(+ b (- before came)) 1]]))) ways))]]
+      (is (< (abs (- by-all (fe/to-learn [[a 1] [b 1]] before))) (* 1.0e-6 by-all)) (str [a b before])))))

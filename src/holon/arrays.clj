@@ -25,6 +25,12 @@
     (instance? int-array-class x) (aclone ^ints x)
     :else x))
 
+(defn- none-like
+  "What a copy of the map or set `x` begins with: `plain`, or if `x` is sorted, one that
+  sorts alike."
+  [x plain]
+  (if (sorted? x) (with-meta (empty x) nil) plain))
+
 (defn- clone-value* [x seen]
   (cond
     (primitive-array? x) (clone-array x)
@@ -37,16 +43,17 @@
           (dotimes [i (alength a)]
             (aset c i (clone-value* (aget a i) seen)))
           c)))
-    (map? x) (into {} (for [[k v] x] [k (clone-value* v seen)]))
+    (map? x) (into (none-like x {}) (for [[k v] x] [k (clone-value* v seen)]))
     (vector? x) (mapv #(clone-value* % seen) x)
     (list? x) (apply list (map #(clone-value* % seen) x))
-    (set? x) (set (map #(clone-value* % seen) x))
+    (set? x) (into (none-like x #{}) (map #(clone-value* % seen)) x)
     :else x))
 
 (defn clone-value
   "Recursively copy maps/vectors/sets and primitive/object arrays; other
-  immutable values are carried as-is. Object arrays are cloned depth-first
-  with identity-map cycle protection. Used for snapshot/restore isolation."
+  immutable values are carried as-is. What is sorted stays sorted, and no
+  metadata is carried. Object arrays are cloned depth-first with identity-map
+  cycle protection. Used for snapshot/restore isolation."
   [x]
   (clone-value* x (java.util.IdentityHashMap.)))
 
