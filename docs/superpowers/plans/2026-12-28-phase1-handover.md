@@ -14,7 +14,7 @@ edit). At the end of the phase: send `PHASE GATE REACHED — Stage 0/Phase 1` on
 | `wip/factored-senses` | this branch | first version of factored place senses. NOT ready, see below |
 | `feat/frame-runtime` | `f2249b8` | planner and runtime, P2-1 to P2-4. Old planner, 3 red checks in place-plan-test |
 | `wip/planner-situations` | `cc21cfa` | new planner table, 2 red checks, see below |
-| `fix/usual-by-look` | see the end | what is usual of a signal where a rule holds with some looks only |
+| `fix/usual-by-look` | `30a375d` | what is usual of a signal where a rule holds with some looks only. guarded-test green, not merged, see below |
 
 ## Where fixplan stands
 
@@ -34,16 +34,27 @@ A sense that tells again after a gap is priced as telling for the first time.
 Measured on two walks of 75 steps, old and new: surprise in rooms 80.7 and 89.3, in algebra 81.3 and 85.7; sure of the right place
 .98 and .94, .99 and .81; same map; 14 to 50 s and 21 to 72 s. With one sense the chains world gives the same numbers as before.
 
-Known to be wrong:
-1. A sense that goes by chance makes new places in rooms: 10 frames instead of 2. The old code did not do that. With half copies
-   the place is .37 sure instead of .89.
-2. One copied sense makes a wrong frame in rooms (`[2 7 9]`).
-3. Whole-state hashes of `split/parity` differ, more in algebra than the dropped `:parts` key explains. Not looked into.
-4. `all-that-some-senses-may-tell-adds-up-to-one` and the test with a sense gone for good have given no result yet.
-5. Speed: 3.5 times slower.
-Not run on it: covered-test, missing-own-test, place-rules-test, rules-by-look-test, and the engine list.
+`by_senses_test`, checks passed and failed. The draft is worse than the old code in two of the three that ran on both:
 
-Next: find why a chance sense splits places (compare step by step with the old code, look at what `standing` and `joined` say), before anything else.
+| Test | Old code | Draft |
+|---|---|---|
+| who is told the same again knows no more | 9 / 3 | 3 / 9 |
+| what goes by chance tells nothing of the place | 7 / 1 | 1 / 7 |
+| a sense that is gone for good | 3 / 3, 1 error | 7 / 5 |
+| all that may be told adds up to one | no result | stopped early, 4 failures by then |
+
+(The third is better in what passes, but not green.)
+
+Known to be wrong:
+1. The sums are not one. Look here first, as a wrong sum spoils all else.
+2. A sense that goes by chance makes new places in rooms: 10 frames instead of 2.
+3. One copied sense makes a wrong frame in rooms (`[2 7 9]`).
+4. covered-test had 38 failures and place-rules-test 1 when they were stopped. Some may be calls of functions whose arguments changed.
+5. Whole-state hashes of `split/parity` differ, more in algebra than the dropped `:parts` key explains. Not looked into.
+6. Speed: 3.5 times slower.
+Not run on it: missing-own-test (stopped), rules-by-look-test, the engine list.
+
+Next: the sums, then why a chance sense splits places (compare step by step with the old code, look at what `standing` and `joined` say), before anything else.
 
 ## Planner (`wip/planner-situations`)
 
@@ -55,10 +66,21 @@ situations, `left-along` up to .51 where .2 is allowed; the way taken is the sho
 The architect does not allow looser limits (#251), so this needs a repair or a ruling. A decision takes 2.4 to 4.8 s there, before .2 s.
 Not done: the 8 damaged copies, the cases test on the last state.
 
+## Rules that hold with some looks only (`fix/usual-by-look`)
+
+guarded-test 140/0; the two new tests were red before (14 of 28 checks); parity identical where no rule goes by a look. No other namespace was run.
+False rules on the walk `wandered 2 256`: algebra now holds the true looks (148.57 nats; with the odd look 259.11). Places drops the two false rules but
+holds `[:follow]=[:east]` everywhere at 309.27 (links only 368.91), which is false at the north places. Whether a cheaper true set exists was not priced:
+run `fixed.clj places`. If one is cheaper the search misses it, and that is a defect.
+Not done: 7 damages for the port, 11 for OR-4, the change in nats, the engine list. Merge only after these.
+
 ## Engine list
 
-91 parts on a frozen copy of `feat/soft-senses` as it was at 17:30. After 41 parts: place-plan-test 3 failures (above) and one error in
-grid-compiler-test, which read the old file name and is repaired in `e3c3e51`. The other 50 parts have not reported.
+91 parts on a frozen copy of `feat/soft-senses` as it was at 17:30. After 51 parts: place-plan-test 3 failures (above) and one error in
+grid-compiler-test, which read the old file name and is repaired in `e3c3e51`. The other 40 were still running when this was written; results go to
+`/private/tmp/claude-501/s/993404456867/scratchpad/gates/sf3/results.txt`, which a reboot may clear. The jobs are in `dev/phase1/sf3.jobs`.
+
+Scripts are in `dev/phase1/`, as they were used: they have paths of the scratch folder in them. Remove them before this branch is merged.
 
 ## To tell the architect (thread 181, last event 251, nothing sent since 250)
 
