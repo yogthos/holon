@@ -169,6 +169,7 @@
 (deftest an-ending-is-learned (steps/an-ending-is-learned (in-brief on-steps)))
 (deftest it-acts-from-where-it-is (steps/it-acts-from-where-it-is (in-brief as-it-decided)))
 (deftest what-is-learned-is-kept-once (steps/what-is-learned-is-kept-once (in-brief on-steps)))
+(deftest a-step-between-unseen-places-is-learned (steps/a-step-between-unseen-places-is-learned (in-brief on-steps)))
 
 (deftest what-is-right-is-done-at-each-place (cases/what-is-right-is-done-at-each-place (in-brief on-places)))
 (deftest what-is-planned-learned-and-done-is-one-action
@@ -200,9 +201,7 @@
   {"a sense that the map takes for the agent's own is missing, and it is taken to be what it was, though the signal changes it"
    [cases/what-is-missing-is-not-what-is-there on-places #{["algebra" "step 50, without above"]}]
    "the same if all are, and what was done in the dark counts for nothing once all is gone through again, so less is known then"
-   [cases/what-is-covered-is-only-gone-past on-places #{["algebra" "step 26, without above and odd"] ["rooms"] ["algebra"]}]
-   "a place that was come to once by each of two ways is taken for two"
-   [steps/a-step-between-unseen-places-is-learned on-steps #{["4 steps, room for 4"]}]})
+   [cases/what-is-covered-is-only-gone-past on-places #{["algebra" "step 26, without above and odd"] ["rooms"] ["algebra"]}]})
 
 (deftest what-waits-for-the-engine
   (doseq [[why [case path where]] waiting :let [wrong (set (map :where (missed case path)))]]

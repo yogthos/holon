@@ -24,7 +24,7 @@ and what is still open.
    belong to the state that `step` gave last, and no thought gets hold of them.
 6. An ending must not count as nothing in the plan. Else the agent ends it all where that
    is the shortest way out (section 2).
-7. The engine finds its way after a bad look by now (M12), so H7 holds. H9, H10 and T6 do not hold in all, and
+7. The engine finds its way after a bad look by now (M12), so H7 holds, and T6 as well. H9 and H10 do not hold in all, and
    `waiting` in `frame_runtime_cases_test.clj` has the steps at which they go wrong.
 
 ## 1. The design
@@ -325,7 +325,7 @@ H1 to H10 are met by an agent that only counts, and each finds one that gets wro
 is about. That is tested in `cutover_places_test.clj`, which the suite runs.
 
 The first version is asked T1 to T6, H1, H2 and H7 to H10 (`frame_runtime_cases_test.clj`), and the
-suite runs that, with the real column. T1 to T5, H1, H2, H7 and H8 hold. H9, H10 and T6 are in a list
+suite runs that, with the real column. T1 to T6, H1, H2, H7 and H8 hold. H9 and H10 are in a list
 there with all that is wrong. The test fails as soon as one of them holds, so that it gets off the
 list, or if something else goes wrong.
 
@@ -351,7 +351,7 @@ Beside them the runtime has tests of its own:
 | T3 | `an-ending-is-learned` | P1 P2 P6 P10 W1 | **asked**, and holds |
 | T4 | `what-is-learned-is-kept-once` | P1 P8 P9 W1 W2 | **asked**, and holds. `:kept` looks for maps in all of the agent, and there must be one |
 | T5 | `it-acts-from-where-it-is` | P1 P4 D1 W1 | **asked**, and holds. The likeliest place of the belief that the plan was made from, by what the map took the places for then |
-| T6 | `a-step-between-unseen-places-is-learned` | P1 P4 P5 | **asked**, and one of its steps goes wrong: a place that was come to once by each of two ways is taken for two. The engine does so since `2dc6726`. A step that is only told has to come with a look at both ends, as a visit of its own |
+| T6 | `a-step-between-unseen-places-is-learned` | P1 P4 P5 | **holds**. For a while a place that was come to once by each of two ways was taken for two, from `2dc6726` until the rules of places were repaired (P1-4). A step that is only told has to come with a look at both ends, as a visit of its own |
 | F1 | `a-name-folded-away-is-used-nowhere` | S3 P5 P7 R5 D6 D7 K1 L1 | its first part wants names that were folded for want of room, and its second folds two from outside. Places do neither. In the third two places turn out to be one by themselves: two pieces are laid on each other, or a visit that is over is read anew. The fourth is about M10 |
 | F2 | `what-was-expected-can-be-met-without-a-sense` | S2 S3 | is about M10. Or the sense is one that the agent finds to be its own |
 | G1 G2 | `a-goal-that-is-a-state-is-its-place`, `a-goal-that-is-a-basin-is-all-of-its-places` | R1 L1 | need M8. A basin is a frame |
