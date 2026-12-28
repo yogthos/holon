@@ -74,7 +74,7 @@
 
 (defn- strange
   "All that a state holds and that is not allowed, [what, that]."
-  [{:keys [memory before rulesets held guesses best here its-own others given-up ties asked left-out log visit moments shares filed against gone apart ways outcomes over] :as state}]
+  [{:keys [memory before rulesets held guesses best here its-own others given-up ties asked left-out log visit moments shares filed against gone apart ways outcomes over kept] :as state}]
   (let [before (:memory before) word? (fn [word] (and (vector? word) (every? some? word)))
         ;; rules only say of words of signals that they lead to the same place, and where that holds
         rules? (fn [known frame] (every? (fn [{:keys [frame-id guard left right provenance] :as rule}] (and (= #{:frame-id :guard :left :right :provenance} (set (keys rule))) (= frame frame-id) (or (= :all guard) (set? guard)) (word? left) (word? right) (set? provenance))) (topology/rules-of known)))
@@ -119,6 +119,7 @@
                                           :asked :ways :enough :left-out :unread ; how much is asked for at a time and followed, by how many guesses, and how much is not
                                           :outcomes ; what signals brought
                                           :over ; and what the last one did, if nobody saw where it led
+                                          :kept ; all this as it was before, if this visit is only followed
                                           :senses :looks :log :moments :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
        ["not told of the memory" key])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
@@ -169,6 +170,8 @@
      ;; the agent is at a place of a frame, one that is filed or one of its way
      (for [{:keys [frame at own pieces]} guesses :let [known (@#'frames/rules-of state frame)] :when (not (and (place? known at) (= at (topology/on known own (peek (peek pieces)))) (every? (fn [[id _ by]] (lies? (@#'frames/rules-of state id) by)) pieces) (or (contains? (:frames memory) frame) (and (vector? frame) (some #(= frame (first %)) pieces)))))] ["the agent is at no place" frame at])
      (mapcat strange others)
+     (for [state (cons kept others) :when (:kept state)] ["kept in what is one of several, or kept itself" (:kept state)])
+     (when kept (strange kept))
      (when-let [[key at] here] (when-not (place? (get-in memory [:frames (first (get-in memory [:where key])) :rules]) at) [["the agent was at no place" here]])))))
 
 (deftest all-that-is-known-is-frames

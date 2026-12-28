@@ -440,7 +440,12 @@
         (is (= (map #(dissoc % :moment) (pop (vec (of :seen)))) (map #(dissoc % :moment) (pop (vec (of :unseen))))) "all that came before is the same")
         (let [[seen unseen] (map (comp peek vec of) [:seen :unseen])]
           (is (= (dissoc seen :to :shows) (dissoc unseen :to :shows)))
-          (is (= [nil {}] ((juxt :to :shows) unseen)) "nobody saw where the last one led"))))))
+          (is (= [nil {}] ((juxt :to :shows) unseen)) "nobody saw where the last one led"))
+        (testing "by the likeliest reading, also if nobody knows where the agent is by now"
+          (let [seen (lived (knowing world) (:seen all)) unseen (lived (knowing world) (:unseen all)) moments (range 1 41)]
+            (is (= (frames/steps seen (:reading (first (frames/place-belief seen))) moments) (frames/steps seen moments)))
+            (is (= (map #(dissoc % :to :shows) (frames/steps seen moments)) (map #(dissoc % :to :shows) (frames/steps unseen moments))))
+            (is (= (map (partial frames/place-ref unseen) (range 40)) (map :from (frames/steps unseen moments))))))))))
 
 (deftest it-is-kept-with-all-else
   (doseq [[name world] worlds]
