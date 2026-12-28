@@ -91,12 +91,15 @@
   coordinates, which ones are `:settled` by that, and for all others the `:normal-forms`,
   the rules with what follows from them. That is `:complete?` if nothing more follows.
   It is of this `:version` of the rules, and rests on those that its `:proof` tells.
-  Modules of `before` whose rules are the same still are taken as they are."
+  Modules of `before` whose rules are the same still are taken as they are. A signal of
+  which nothing is told but what follows without it is in no module, and does not keep
+  the others from having coordinates."
   [{:keys [parts version] :as rules} budget & [before]]
   (let [known (into {} (map (juxt :rules identity)) (vals (:modules before))) made (into {} (map (fn [{:keys [rules] :as part}] [rules (or (known rules) (with-grid part))])) (distinct (vals parts)))
         on-grids (fn [modules] (into #{} (keep (fn [[signal {:keys [grid]}]] (when grid signal))) modules)) said (update-vals parts (comp made :rules)) followed (rules/completed rules budget {:settled (on-grids said)})
         modules (update-vals said (comp (into {} (map (juxt :rules (partial as-it-follows followed))) (distinct (vals said))) :rules)) settled (on-grids modules)]
-    {:version version :modules modules :settled settled :normal-forms followed :complete? (rules/decided? followed (keys parts) {:settled settled}) :proof {:from (into #{} (mapcat :provenance) (:rules rules))}}))
+    (if (< (count (:parts followed)) (count parts)) (recur followed budget [before])
+        {:version version :modules modules :settled settled :normal-forms followed :complete? (rules/decided? followed (keys parts) {:settled settled}) :proof {:from (into #{} (mapcat :provenance) (:rules rules))}})))
 
 ;; ------------------------------------------------------------ words on a grid
 

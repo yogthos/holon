@@ -51,6 +51,32 @@
       (is (= on (:names known)))
       (is (= on (set (filter #(topology/leads known (topology/origin known) %) (distinct (flatten pairs)))))))))
 
+(deftest what-follows-from-other-rules-names-no-signal
+  ;; that :a and :b lead back says all that [:a :b :x] = [:x] does, whatever :x is. So nothing is told of :x: it is a link, as if nobody had said that,
+  ;; the others keep their coordinates, and there is no more to say
+  (doseq [[what pairs more] [["a line" (undo :a :b) [[[:a :b :x] [:x]]]] ["a plane" plane [[[:x :b :a] [:x]] [[:x :a :c] [:x :c :a]]]] ["to turn and go on" turning [[[:x :on :back] [:x]]]] ["one that does it alone" plane [[[:x :x] [:x :x]]]]
+                             ["to add and to take off" (undo :add :take-off) [[[:empty :add :take-off] [:empty]]]] ["factors" (concat (undo :times-2 :over-2) (undo :times-3 :over-3) (swap :times-2 :times-3)) [[[:negate :times-2 :times-3] [:negate :times-3 :times-2]]]]
+                             ["statements" rewriting [[[:x :expand :swap] [:x :inside :expand]] [[:y :x :swap :swap] [:y :x]]]] ["nothing" [] [[[:x :y] [:x :y]]]]]
+          :let [known (of pairs) others (remove (:names known) (distinct (flatten more)))]
+          [how with] {"at last" (of (concat pairs more)) "at first" (of (concat more pairs)) "one after the other" (reduce #(topology/with-rule %1 {:left (first %2) :right (second %2) :provenance #{%2}} plenty) (of more) pairs)}]
+    (testing [what how]
+      (is (seq others))
+      (is (= (:names known) (:names with)))
+      (is (= (repeat (count others) nil) (map #(topology/leads with (topology/origin with) %) others)))
+      (when (:complete? known) (is (topology/same? known with)))
+      (is (apply = (map #(count (distinct (map % (ways (vec (:names known)) 4)))) [(partial gone known) (partial gone with) (juxt (partial gone known) (partial gone with))])) "the same ways lead to one place")
+      (is (= (topology/grid known) (topology/grid with)))
+      (is (= (topology/says known) (topology/says with)))
+      (is (= (:closed known) (:closed with)))
+      (is (= (map :left (topology/rules-of known)) (filter (set (map first pairs)) (map :left (topology/rules-of with)))) "and none of the rules has it")))
+  (testing "once it does not follow any more it tells something again"
+    (doseq [[[a b] x] [[[:a :b] :x] [[:add :take-off] :empty]] :let [known (of (conj (vec (undo a b)) [[x a b] [x]])) less (topology/without known [[a b] []] plenty)]]
+      (is (= #{a b} (:names known)))
+      (is (= #{a b x} (:names less)))
+      (is (= (:shape (of [[[b a] []] [[x a b] [x]]])) (:shape less)))
+      (is (= [(gone less [x]) false] [(gone less [x a b]) (= (gone less []) (gone less [a b]))]))
+      (is (= #{a b} (:names (topology/with-rule (topology/for-frame less :there) {:left [a b] :right [] :provenance #{:again}} plenty))) "in a frame of its own as well"))))
+
 (deftest by-coordinates-or-by-words-it-is-the-same-place
   (doseq [[what pairs signals] [["a plane" plane [:a :b :c :d]] ["a torus" torus [:a :b :c :d]] ["swap and inside" (concat [[[:swap :swap] []] [[:inside :inside] []]] (swap :swap :inside)) [:swap :inside]]]
           ;; one more rule that has nothing to do with the others, and there are no coordinates for all

@@ -142,7 +142,7 @@
   "The ruleset with one more rewrite. It has yet to be compared with those that have a
   signal in common with it. If it makes the left side of one of them simpler, that is
   no rewrite any more but waits as what it says, and so does what is known of words."
-  [{:keys [with next] :as known} {:keys [left where] :as rewrite}]
+  [{:keys [next] :as known} {:keys [left where] :as rewrite}]
   (let [beside (fn [known] (map (juxt identity (:rewrites known)) (into (sorted-set) (mapcat (:with known)) left)))
         hit (into {} (filter (fn [[_ other]] (some #(holds? where (:where other) (fn [way] (into (subvec (:left other) 0 %) way))) (begins-in (:left other) left)))) (beside known))
         known (if (empty? hit) known (-> known (only (reduce dissoc (:rewrites known) (keys hit))) (update :waiting into (vals hit)))) pair (fn [a b size] [size a b (first left)])]
@@ -184,9 +184,20 @@
                                            [known both left] (overlaps (rewrites a) (rewrites b)))]
               (if more (recur (-> more (update :pending disj pair) (assoc-in [:joined pair] from)) (dec (long less))) known))))))
 
-(defn completed "The ruleset with more of what follows from its rules, as far as the budget goes."
+(defn- of-those-told
+  "The ruleset with the parts of those signals only of which it tells something. What
+  rules say of others follows from those that do not name them, as [:a :b :x] = [:x]
+  does if :b undoes :a. That would hold for any signal, so it tells nothing of this one."
+  [{:keys [rules parts rewrites waiting] :as known}]
+  (let [told (into #{} (mapcat (fn [{:keys [left right]}] (when (not= left right) (concat left right)))) (concat (vals rewrites) waiting))]
+    (if (every? told (keys parts)) known
+        (assoc known :parts (holon.columns.frame-rules/parts (filter (fn [{:keys [left right]}] (every? told (concat left right))) rules) parts)))))
+
+(defn completed
+  "The ruleset with more of what follows from its rules, as far as the budget goes. A
+  signal of which nothing is told then is in none of its `:parts`."
   ([known budget] (completed known budget nil))
-  ([known budget {:keys [settled]}] (follow known budget (or settled {}))))
+  ([known budget {:keys [settled]}] (of-those-told (follow known budget (or settled {})))))
 
 (defn decided?
   "Whether all that can be said of the signals of a word by the rules is known."
