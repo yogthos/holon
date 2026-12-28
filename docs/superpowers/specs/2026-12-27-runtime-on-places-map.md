@@ -78,15 +78,28 @@ that yet.
 add up to one, so the vote also tells how much each column counts. `:links` is what the vote has
 learned of how the columns go together. That is its own, and it is asked once for each real step.
 
-`rollout` gets the hypotheses of all columns side by side. The names in each, of places, senses and
-readings, say whose they are, `[column name]`, and what comes of a signal by it is asked of the
-`generative-step` of that column. Where nothing is known all are asked. That needs no change in the
-planner. With one column it comes to the very scores of its own belief, and means the same way.
+All columns are in one world, so `rollout` gets what may be the case for all of them at once (P2-3).
+Such a hypothesis has one of each column, and its place is `{column place}`, of those that know it.
+All other names in it, of places, senses and readings, say whose they are, `[column name]`. Each
+column goes on believing just what it did. What comes of a signal is asked of the `generative-step`
+of each column that knows where it is, or of all if none does. What the signal brings comes once, by
+the mean of these. With one column it comes to the very scores of its own belief, and means the same
+way.
+
+Which hypothesis of one goes with which of another is told by `:links`, if they are
+`{#{[column place] [column place]} p}`, how likely the two are together. What is left goes by an
+assumption: the likeliest go together, and of those that are as likely the names decide. That errs
+to one side. It leaves about the least doubt there may be, so to find out where the agent is seems
+worth too little and never too much. Two columns that each tell half leave 0.66 nats too few for five
+rooms around a corner, and 0.80 for ten numbers by what is left if they are divided by 3 and by 4
+(`two-that-each-tell-half-seem-to-know-more-than-they-do`). Phase 4 has that to beat. To take them for
+independent errs to the other side, by 0.29 and 0.15 there, and counts what several columns know alike
+once for each.
 
 If no vote is handed in, each column goes on believing what it does, and counts as much as any
 other. For one column that is its own belief. For several it is what is left once all links are
-cut, and Phase 4 has that to compare with. It is no good way to decide, as the scores are about the
-mean of all, and one that knows little and hopes for much has its way.
+cut, and Phase 4 has that to compare with. It is no good way to decide, as nothing but the assumption tells
+how the columns go together.
 
 ### Who owns the pooler and the sequence memory
 

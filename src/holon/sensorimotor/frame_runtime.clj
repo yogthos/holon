@@ -26,6 +26,7 @@
   and what proposes a signal in another way, as a habit does, goes to the policy."
   (:require [holon.agent.inference-policy :as policy]
             [holon.agent.place-plan :as plan]
+            [holon.canonical :as canonical]
             [holon.columns.column :as column]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
@@ -73,7 +74,8 @@
     :vote         tells what the columns agree on, `each-by-itself` if not given. It is asked once in each
                   step for {:agreed {column [hypothesis ..]} :links l}, the weights adding up to one, by
                   {:heard {column {:belief :sensed?}} :links :attention :learn?}. What it learned
-                  is in the `:links`, and it gets those that it gave the last time
+                  is in the `:links`, and it gets those that it gave the last time. The plan goes by them
+                  if they are {#{[column place] [column place]} p}, how likely the two are together
     :outcomes     (outcomes needs answer) tells what a step brought, {what n}, by the needs before and
                   what the world answered. The maps learn that, and besides whether the episode was
                   `:over` by it. So nothing else can be called that
@@ -101,8 +103,8 @@
 
 ;; ---- names ----
 
-;; Side by side the beliefs of several columns have to say whose they are. So each name in them, of a
-;; place, a sense or a reading, is [column name] there. `f` puts the column to a name, or takes it off.
+;; What several columns believe has to say whose it is. So each name in it, of a place, a sense or a
+;; reading, is [column name] there. `f` puts the column to a name, or takes it off.
 
 (defn- looks-called [f looks] (update-keys looks f))
 (defn- places-called [f places] (into {} (map (fn [[place looks]] [(f place) (looks-called f looks)])) places))
@@ -129,33 +131,130 @@
     recalled (update :recalled (partial recalled-called f))
     applied-rules (assoc :applied-rules (into #{} (map (fn [rule-id] (update rule-id 1 (partial guard-called f)))) applied-rules))))
 
-(defn- as-one
-  "What several columns answered, each counting the same. What the next tries teach is told by each
-  for as many of them, and the mean is taken of each try by itself."
-  [answers]
-  (let [share (/ 1.0 (count answers)) mean (fn [xs] (* share (double (reduce + 0.0 xs)))) lessons (map :transition-novelty answers)]
-    (when-not (and (every? some? lessons) (apply = (map count lessons)))
-      (sensory/fail! "Each column has to tell of as many tries what they teach" {:tries (mapv #(some-> % count) lessons)}))
-    (if-not (next answers) (first answers)
-            {:hypotheses (vec (for [{:keys [hypotheses]} answers h hypotheses] (update h :weight * share)))
-             :untold (mean (map :untold answers)) :transition-novelty (apply mapv (fn [& tries] (mean tries)) lessons) :complete? (every? :complete? answers)})))
+;; ---- one world ----
 
-(defn- foretold
-  "What comes of a signal in one situation, as the column tells it whose it is. Where nothing is
-  known all are asked."
-  [maps [{[column] :place :as here}] signal budget]
-  (as-one (for [column (if column [column] (keys maps))]
-            (update (frames/generative-step (maps column) [(called peek here)] signal budget)
-                    :hypotheses (partial mapv (partial called (partial vector column)))))))
+(defn- in-order "The columns in an order that does not change, as the first of several that are as good is taken." [columns]
+  (sort-by (comp str key) columns))
+
+;; All columns are in the same world at once. So the plan goes by what may be the case for all of them together: one
+;; hypothesis of each, whose place is {column place}, of those that know it. A column that does not is left out of that
+
+(defn- as-world
+  "What `each` of some columns believes, {column hypothesis}, as one hypothesis, without how likely that is."
+  [each]
+  (let [known (for [[column h] each :when (:place h)] (called (partial vector column) h)) recalled (keep :recalled known)]
+    (cond-> {:place (not-empty (into {} (map :place) known)) :features (into {} (mapcat :features) known) :overlay (or (apply merge-with into (map :overlay known)) {})}
+      (seq known) (assoc :reading (into {} (keep :reading) known))
+      (seq recalled) (assoc :recalled (apply merge-with into recalled))
+      (some :applied-rules (vals each)) (assoc :applied-rules (into #{} (mapcat :applied-rules) known)))))
+
+(defn- as-column
+  "What such a hypothesis says of a `column`, in the names of that. If it does not know where it is that is all."
+  [{:keys [place reading features overlay recalled]} column]
+  (if-not (contains? place column)
+    {:place nil :weight 1.0 :features {} :overlay {}}
+    (let [own? (fn [name] (= column (first name))) looks (partial into {} (filter (comp own? key))) {:keys [places unseen agent]} overlay]
+      (called peek (cond-> {:place [column (place column)] :weight 1.0 :features (looks features)
+                            :overlay (into {} (filter (comp seq val)) {:places (looks places) :unseen (into #{} (filter own?) unseen) :agent (looks agent)})}
+                     (contains? reading column) (assoc :reading [column (reading column)])
+                     recalled (assoc :recalled (cond-> recalled (:places recalled) (update :places looks) (:links recalled) (update :links (partial into {} (filter (comp own? first key)))))))))))
+
+(defn- in-looks
+  "The hypotheses of a column as [[weight hypothesis] ..], one for each way in which what is shown may turn out, the weights
+  adding up to one. The order is that of what they say, so it does not hang on that in which they come."
+  [hypotheses]
+  (let [each (for [{:keys [place weight features] :as h} hypotheses [p shown] (if place (plan/each-look features) [[1.0 {}]]) :let [w (* (double weight) (double p))] :when (pos? w)]
+               [w (assoc (dissoc h :weight) :features shown)])
+        all (double (reduce + 0.0 (sort (map first each))))]
+    (mapv (fn [[w h]] [(/ (double w) all) h]) (sort-by (fn [[_ {:keys [place reading] :as h}]] (mapv canonical/canonical-edn [place reading h])) each))))
+
+(def ^:private hardly "A weight that only comes of rounding." 1.0e-12)
+
+(defn- fitted
+  "How likely pairs [i j] are together by what `links` tell, {[i j] p}, so that no more than `these` and `those` come of it, the
+  weights of all i and of all j."
+  [links these those]
+  (let [sums (fn [side pairs] (reduce (fn [m [pair p]] (update m (nth pair side) (fnil + 0.0) p)) {} pairs))
+        scaled (fn [side weights most pairs] (let [all (sums side pairs)] (into (sorted-map) (for [[pair p] pairs :let [i (nth pair side)]] [pair (* (double p) (min (double most) (/ (double (nth weights i)) (double (all i)))))]))))]
+    ;; to make the one side right makes the other a little wrong again, and less so each time if there is a way at all
+    (scaled 0 these 1.0 (nth (iterate #(scaled 1 those Double/POSITIVE_INFINITY (scaled 0 these Double/POSITIVE_INFINITY %)) (into (sorted-map) links)) 100))))
+
+(defn- paired
+  "How likely each of `these` weights goes with each of `those`, {[i j] p}, so that both stay what they are: first by what `links`
+  tell of a pair, and what is left of them the likeliest with the likeliest. Of those that are as likely the first is taken."
+  [links these those]
+  (let [so-far (if (seq links) (fitted links these those) (sorted-map))
+        less (fn [side weights] (reduce (fn [left [pair p]] (update left (nth pair side) - p)) weights so-far))
+        rounded (fn [w] (Math/round (/ (double w) (double hardly)))) most (fn [left] (reduce (fn [best i] (if (< (rounded (nth left best)) (rounded (nth left i))) i best)) (range (count left))))]
+    (loop [these (less 0 these) those (less 1 those) pairs so-far]
+      (let [i (most these) j (most those) p (min (double (nth these i)) (double (nth those j)))]
+        (if (<= p (double hardly))
+          (into (sorted-map) (filter (fn [[_ p]] (< (double hardly) (double p)))) pairs)
+          (recur (update these i - p) (update those j - p) (update pairs [i j] (fnil + 0.0) p)))))))
+
+(defn- together
+  "What may be the case for several columns at once, [[weight {column hypothesis}] ..], by what each believes by itself, {column
+  [[weight hypothesis] ..]} (`in-looks`). Every column goes on believing just that. These are no more than all their hypotheses
+  together, if the links tell nothing.
+
+  Which hypothesis of one goes with which of another nobody told if there are no `links`, {#{[column place] [column place]} how
+  likely these are together}. Then the likeliest are taken to go together. THAT IS AN ASSUMPTION, AND IT ERRS TO ONE SIDE: of all
+  that may be so it leaves about the least doubt. So columns that each know something else seem to know more together than they do, and
+  to find out where the agent is seems worth too little, but never too much. To take them for independent would err to the other
+  side: what several columns know alike would count once for each."
+  [links beliefs]
+  (let [[[column belief] & more] (in-order beliefs) told (if (map? links) links {})]
+    (reduce (fn [so-far [column belief]]
+              (let [tells (fn [each {:keys [place]}] (when place (seq (for [[other {there :place}] each :let [p (when there (told #{[other there] [column place]}))] :when p] p))))
+                    links (when (seq told) (into {} (for [[i [_ each]] (map-indexed vector so-far) [j [_ h]] (map-indexed vector belief) :let [p (some->> (tells each h) (reduce *))] :when (and p (pos? (double p)))] [[i j] (double p)])))]
+                (vec (for [[[i j] p] (paired links (mapv first so-far) (mapv first belief))] [p (assoc (second (nth so-far i)) column (second (nth belief j)))]))))
+            (mapv (fn [[w h]] [w {column h}]) belief) more)))
+
+(defn- mean
+  "The mean of what is told, [[share x] ..], each x a number, or several by order or by name. What one does not tell is nothing."
+  [told]
+  (let [x (some second told) of (fn [f] (mean (for [[share x] told] [share (f x)])))]
+    (cond (nil? (next told)) (second (first told))
+          (map? x) (into {} (for [k (distinct (mapcat (comp keys second) told))] [k (of #(get % k))]))
+          (vector? x) (mapv (fn [n] (of #(nth % n nil))) (range (reduce max (map (comp count second) told))))
+          :else (reduce + 0.0 (map (fn [[share x]] (* (double share) (double (or x 0.0)))) told)))))
+
+(defn- believed
+  "Where the agent may be by what is `agreed`, as hypotheses of one world, and how much each column `:counts`. That goes for what
+  they tell of what a signal brings, as there is only one of it, and not for where they take themselves to be."
+  [links agreed]
+  (let [counts (into {} (for [[column belief] agreed :let [all (reduce + 0.0 (sort (map :weight belief)))] :when (pos? (double all))] [column all]))]
+    {:counts counts
+     :belief (if (next counts)
+               (mapv (fn [[weight each]] (assoc (as-world each) :weight weight)) (together links (into {} (for [column (keys counts)] [column (in-looks (agreed column))]))))
+               (vec (for [column (keys counts) h (agreed column)] (assoc (as-world {column h}) :weight (:weight h)))))}))
+
+(defn- telling
+  "What tells what comes of a signal by a hypothesis of one world: a function of the maps, the belief, the signal and the budget, as
+  the plan asks it. Those columns tell it that know where they are by that, or all if none does, each once for the same."
+  [links counts maps]
+  (let [several? (next counts)
+        tell (memoize (fn [column h signal budget]
+                        (cond-> (frames/generative-step (maps column) [h] signal budget) several? (update :hypotheses in-looks))))]
+    (fn [_ [{:keys [place] :as here}] signal budget]
+      (let [columns (map key (in-order (or place counts))) answers (into {} (for [column columns] [column (tell column (as-column here column) signal budget)]))
+            all (reduce + 0.0 (map counts columns)) of-all (fn [f] (mean (for [column columns] [(/ (double (counts column)) (double all)) (f column)])))
+            lessons (map (comp :transition-novelty answers) columns)
+            as-told (fn [each] (assoc (as-world each) :outcome-dist (of-all #(get-in each [% :outcome-dist])) :parameter-novelty (of-all #(get-in each [% :parameter-novelty]))))
+            ends (if several? (together links (update-vals answers :hypotheses)) (for [[column {:keys [hypotheses]}] answers h hypotheses] [(:weight h) {column h}]))]
+        (when-not (and (every? some? lessons) (apply = (map count lessons)))
+          (sensory/fail! "Each column has to tell of as many tries what they teach" {:tries (mapv #(some-> % count) lessons)}))
+        {:hypotheses (mapv (fn [[weight each]] (assoc (as-told each) :weight weight)) ends)
+         :transition-novelty (of-all (comp :transition-novelty answers)) :complete? (every? :complete? (vals answers))
+         ;; what one of them did not look for the others may not know of
+         :untold (reduce + (reduce max (map :untold (vals answers)))
+                         (for [[weight each] ends :when (and (some :place (vals each)) (some (fn [[column h]] (not (or (:place h) (:complete? (answers column))))) each))] weight))}))))
 
 (defn- links-from "How signals lead on from a place, as its column tells it. Nobody can tell that of where nothing is known." [maps [column place]]
   (let [f (partial vector column)]
     (for [link (when place (frames/guarded-links (maps column) place))] (cond-> (update link :guard (partial guard-called f)) (:to link) (update :to f)))))
 
 ;; ---- the stages ----
-
-(defn- in-order "The columns in an order that does not change, as the first of several that are as good is taken." [columns]
-  (sort-by (comp str key) columns))
 
 (defn- learns?
   "Whether anything is learned now. If a map only follows an episode, as nothing was learned of some step in it, nothing else
@@ -166,11 +265,11 @@
 (defn- decide
   "Takes the signal that the policy draws by how good each is by the plan. That knows that all is over if the
   world says so, and there is nothing to find out of the world for who does not learn."
-  [{:keys [signals preferences plan policy] :as runtime} {:keys [columns agreed needs random] :as state}]
-  (let [belief (vec (for [[column belief] (in-order agreed) h belief] (called (partial vector column) h)))
+  [{:keys [signals preferences plan policy] :as runtime} {:keys [columns agreed links needs random] :as state}]
+  (let [known (update-vals columns (comp frames/in-thought :map)) {:keys [belief counts]} (believed links agreed)
         {:keys [scores focus] :as planned}
-        (plan/rollout (update-vals columns (comp frames/in-thought :map)) belief signals
-                      (cond-> (assoc plan :step foretold :links links-from :ending (assoc (:ending plan) :over #{true})
+        (plan/rollout known belief signals
+                      (cond-> (assoc plan :step (telling links counts known) :links links-from :ending (assoc (:ending plan) :over #{true})
                                      :preferences (if (fn? preferences) (preferences needs) preferences))
                         ;; what it is told of where it is counts all the same, as that is nothing learned
                         (not (learns? runtime state)) (assoc :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0)))

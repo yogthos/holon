@@ -149,13 +149,14 @@
                             [(rt/start runtime) #{}] (range 12))]
         (is (contains? (peek differs) false) "a column was told that all others take it to be elsewhere")))))
 
-(defn- in-guard "The names in a guard." [{:keys [at shows agent there]}] (concat at (mapcat keys [shows agent there]) (mapcat keys (vals there))))
+(defn- by-column "What each column calls a place or a reading of one world, [column name]." [name] (if (map? name) (map vec name) [name]))
+(defn- in-guard "The names in a guard." [{:keys [at shows agent there]}] (concat (mapcat by-column at) (mapcat keys [shows agent there]) (mapcat keys (vals there))))
 (defn- in-belief "The names in a belief." [belief]
   (mapcat (fn [{:keys [place reading features applied-rules] {:keys [places unseen agent]} :overlay}]
-            (concat [place reading] unseen (mapcat keys (into [features places agent] (vals places))) (mapcat (comp in-guard second) applied-rules)))
+            (concat (by-column place) (by-column reading) unseen (mapcat keys (into [features places agent] (vals places))) (mapcat (comp in-guard second) applied-rules)))
           belief))
 (defn- in-way "The names in a way that is meant, and in what it is meant for." [{:keys [way] goal :for}]
-  (mapcat (fn [{:keys [place to shows guard]}] (concat [place to] (keys shows) (in-guard guard))) (conj (vec way) goal)))
+  (mapcat (fn [{:keys [place to shows guard]}] (concat (by-column place) (by-column to) (keys shows) (in-guard guard))) (conj (vec way) goal)))
 (defn- of-column "How often there is each of some names, without the column that it says it is of. If that is another one or none, or there is no name, it is nil." [column names]
   (frequencies (for [name names] (when (and (vector? name) (= column (first name))) (peek name)))))
 
@@ -183,28 +184,140 @@
             (is (= (select-keys alone told) (select-keys decision told)))
             (is (= (frequencies (in-belief belief)) (of-column :only (in-belief @given))) "each name says whose it is")
             (is (= (frequencies (in-way focus)) (of-column :only (in-way (:way decision)))))
-            (is (= focus (walk/postwalk (fn [x] (if (and (vector? x) (= :only (first x))) (peek x) x)) (:way decision))))))
+            (is (= focus (walk/prewalk (fn [x] (cond (and (map? x) (= [:only] (keys x))) (:only x) (and (vector? x) (= :only (first x))) (peek x) :else x)) (:way decision))))))
         (testing "of two that believe the same it is that"
           (let [{:keys [chosen efes]} (alone near) twins (decided near {:one 0.5 :other 0.5})]
             (is (= chosen (:chosen twins)))
             (is (every? (fn [signal] (< (abs (- (efes signal) ((:efes twins) signal))) 1.0e-9)) signals) [efes (:efes twins)])))))))
 
+(defn- doubt "How unsure it is which of some that are so likely it is, in nats." [weights]
+  (let [all (reduce + 0.0 weights)] (- (reduce + 0.0 (for [w weights :when (pos? w) :let [p (/ w all)]] (* p (Math/log p)))))))
+
+(defn- by-itself "What a column believes that finds these places so likely, {place p}." [likely]
+  (@#'rt/in-looks (for [[place p] likely] {:place place :weight p :reading [0 0] :features {:look {place 1.0}} :overlay {}})))
+
+(defn- named "Pairs of what several columns believe, by the places, {{column place} p}." [pairs]
+  (reduce (fn [m [p each]] (update m (update-vals each :place) (fnil + 0.0) p)) {} pairs))
+
+(def ^:private each-half
+  "Where an agent may be, each as likely, and what two columns tell of it: rooms around a corner by how far they are to the one
+  side and to the other, and numbers by what is left if they are divided. What is true of both together is `:true-doubt`, in nats."
+  {"rooms" {:all [[0 0] [0 1] [0 2] [1 0] [2 0]] :halves {:across first :along second} :true-doubt 1.6094379124 :too-low 0.6591673732 :too-high 0.2911031660}
+   "algebra" {:all (range 10) :halves {:by-3 #(mod % 3) :by-4 #(mod % 4)} :true-doubt 2.3025850930 :too-low 0.7977968093 :too-high 0.1524737299}})
+
+(deftest two-that-each-tell-half-seem-to-know-more-than-they-do
+  ;; How wrong it is to pair the likeliest with the likeliest where no links are known, against all that may be, counted one by
+  ;; one. Whoever learns how columns go together has to do better than `:too-low`. To take them for independent errs the other way
+  (doseq [[domain {:keys [all halves true-doubt too-low too-high]}] each-half]
+    (testing domain
+      (let [each (/ 1.0 (count all)) of (fn [f] (reduce (fn [m at] (update m (f at) (fnil + 0.0) each)) {} all)) beliefs (update-vals halves (comp by-itself of)) [one other] (keys halves)
+            true-pairs (reduce (fn [m at] (update m (update-vals halves #(% at)) (fnil + 0.0) each)) {} all)
+            left (fn [links] (doubt (map first (@#'rt/together links beliefs)))) alone (reduce + (map (comp doubt vals of) (vals halves)))]
+        (is (< (abs (- true-doubt (doubt (vals true-pairs)))) 1.0e-9))
+        (is (< (abs (- too-low (- true-doubt (left nil)))) 1.0e-9) [(- true-doubt (left nil))])
+        (is (< (abs (- too-high (- alone true-doubt))) 1.0e-9) "if they were independent")
+        (is (every? #(<= % (+ (left nil) 1.0e-9)) (map (comp doubt vals of) (vals halves))) "but both know no more than one of them does")
+        (testing "and with links that tell how it is it is right"
+          (let [links (into {} (for [[pair p] true-pairs] [(into #{} (map vec) pair) (* 40 p)])) found (named (@#'rt/together links beliefs))]
+            (is (< (abs (- true-doubt (left links))) 1.0e-9) [(left links)])
+            (is (every? (fn [[pair p]] (< (abs (- p (found pair 0.0))) 1.0e-9)) true-pairs))))))))
+
+(deftest every-column-believes-in-one-world-what-it-did
+  (doseq [[domain places] {"rooms" [[0 0] [0 1] [1 0] [1 1] [2 0]] "algebra" [1 2 4 5 3]}
+          [what & likely] [["alike" [0.4 0.3 0.2 0.1] [0.4 0.3 0.2 0.1] [0.4 0.3 0.2 0.1]] ["otherwise" [0.5 0.3 0.2] [0.7 0.1 0.1 0.1] [0.35 0.35 0.3]]
+                           ["as likely as each other" [0.25 0.25 0.25 0.25] [0.2 0.2 0.2 0.2 0.2] [0.5 0.5]] ["one is sure" [1.0] [0.6 0.4] [0.25 0.75]]]
+          links [nil {#{[:a (first places)] [:b (second places)]} 1.0} {#{[:a (first places)] [:b (first places)]} 0.0 #{[:b (first places)] [:c (second places)]} 0.5 #{[:a (first places)] [:c (first places)]} 0.2}]]
+    (testing [domain what links]
+      (let [beliefs (into {} (map (fn [column ps] [column (by-itself (map vector places ps))]) [:a :b :c] likely)) pairs (@#'rt/together links beliefs)]
+        (doseq [[column belief] beliefs :let [now (reduce (fn [m [p each]] (update m (:place (each column)) (fnil + 0.0) p)) {} pairs)]]
+          (is (every? (fn [[p {:keys [place]}]] (< (abs (- p (now place 0.0))) 1.0e-9)) belief) [column now]))
+        (when-not links
+          (is (<= (count pairs) (- (reduce + (map count (vals beliefs))) 2)))
+          (is (every? (fn [belief] (<= (- (doubt (map first belief)) 1.0e-9) (doubt (map first pairs)))) (vals beliefs)))
+          (when (= "alike" what) (is (every? (fn [[_ each]] (apply = (map :place (vals each)))) pairs)) (is (= (count pairs) (count (:a beliefs))))))))))
+
+(deftest which-goes-with-which-hangs-on-no-order
+  ;; Those that are as likely are taken by what they are called
+  (doseq [[domain places] {"rooms" [[0 0] [0 1] [1 0] [1 1]] "algebra" [1 2 4 5]}
+          links [nil {#{[:a (first places)] [:b (peek places)]} 0.5 #{[:b (second places)] [:c (first places)]} 0.5}]]
+    (testing [domain links]
+      (let [of (fn [ps] (vec (mapcat (fn [place p] (for [k [0 1]] {:place place :weight (/ p 2.0) :reading [3 k] :features {:look {place 0.5 :other 0.5}} :overlay {}})) places ps)))
+            agreed {:a (of [0.25 0.25 0.25 0.25]) :b (of [0.3 0.3 0.3 0.1]) :c (conj (of [0.2 0.2 0.2 0.2]) {:place nil :weight 0.2 :features {} :overlay {}})}
+            told (@#'rt/believed links agreed)]
+        (is (< 4 (count (:belief told))))
+        (doseq [n (range 6) :let [turned (fn [xs] (let [k (mod n (count xs)) [a b] (split-at k xs)] (vec (if (odd? n) (reverse (concat b a)) (concat b a)))))]]
+          (is (= told (@#'rt/believed links (apply array-map (mapcat identity (for [[column belief] (turned (vec agreed))] [column (turned belief)])))))))))))
+
+(deftest columns-that-disagree-are-overruled-by-nobody
+  ;; Links say which places are one. A column that takes the agent to be where the other does not goes on doing so, and
+  ;; only as much of that is paired against the links as there has to be
+  (doseq [[domain [here there]] {"rooms" [[0 0] [0 1]] "algebra" [1 2]}]
+    (testing domain
+      (let [links {#{[:a here] [:b here]} 1.0 #{[:a there] [:b there]} 1.0} pairs (fn [p q] (named (@#'rt/together links {:a (by-itself {here p there (- 1.0 p)}) :b (by-itself {here q there (- 1.0 q)})})))
+            is? (fn [wanted found] (and (= (set (keys wanted)) (set (keys found))) (every? (fn [[k p]] (< (abs (- p (found k))) 1.0e-9)) wanted)))]
+        (is (is? {{:a here :b here} 0.4 {:a there :b there} 0.6} (pairs 0.4 0.4)) "as they agree the likeliest do not come first")
+        (is (is? {{:a here :b here} 0.1 {:a there :b there} 0.1 {:a here :b there} 0.8} (pairs 0.9 0.1)))
+        (is (< (doubt [0.9 0.1]) (doubt (vals (pairs 0.9 0.1)))) "so the agent is less sure where it is")))))
+
+(defn- wholly "All that a plan tells of each signal, and of what is meant." [plan] (select-keys (update plan :candidate-scores update-vals #(dissoc % :trace)) [:chosen :efes :candidate-scores :left-out :left-along :uncounted :stopped :complete? :situations :beliefs]))
+
+(defn- as-decided "What the plan of an agent came to if its columns have these maps and this is agreed, and what the step made of the state."
+  [runtime state known agreed & [links]]
+  (let [seen (atom nil) rollout plan/rollout columns (into {} (for [[id map] known] [id {:map map}])) state (assoc state :columns columns :agreed agreed :links links :random 1)
+        after (with-redefs [plan/rollout (fn [& given] (reset! seen (apply rollout given)))] (@#'rt/decide runtime state))]
+    {:plan @seen :before state :after after}))
+
+(deftest copies-of-a-column-know-no-more-than-it-does
+  ;; and one column alone comes to the very numbers of its own map. What nobody else sees counts the same if another is lost
+  (doseq [[domain world] worlds learn? [true false]]
+    (testing [domain (if learn? "learns" "is frozen")]
+      (let [runtime (assoc (made world) :learn? learn?) {:keys [columns] :as state} (rt/begin runtime (peek (run runtime 7))) known (:map (:seeing columns)) belief (frames/place-belief known)
+            of (fn [names] (as-decided runtime state (zipmap names (repeat known)) (zipmap names (repeat (mapv #(update % :weight / (double (count names))) belief)))))
+            options (cond-> (assoc short-sighted :preferences {} :ending {:over #{true}}) (not learn?) (assoc :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0))
+            thought (frames/in-thought known) alone (plan/rollout thought belief signals options)
+            ;; what is summed up first hangs on the names, so for the last bit they have to say whose they are
+            of-only (partial mapv (partial @#'rt/called (partial vector :only)))
+            tagged (plan/rollout thought (of-only belief) signals (assoc options :step (fn [_ [h] signal budget] (update (frames/generative-step thought [(@#'rt/called peek h)] signal budget) :hypotheses of-only))))
+            close? (fn [one other] (every? (fn [signal] (every? (fn [path] (< (abs (- (get-in one path) (get-in other path))) 1.0e-9)) [[:efes signal] [:candidate-scores signal :terms :info-gain]])) signals))]
+        (is (= (wholly tagged) (wholly (:plan (of [:only])))) "bit for bit")
+        (doseq [names [[:one :other] [:one :other :third]] :let [{:keys [plan]} (of names)]]
+          (is (close? alone plan) [names (:efes alone) (:efes plan)])
+          (is (= (:chosen alone) (:chosen plan))))
+        (let [lost (as-decided runtime state {:knows known :lost known} {:knows (mapv #(update % :weight * 0.5) belief) :lost [{:place nil :weight 0.5 :features {} :overlay {}}]})]
+          (is (close? alone (:plan lost)) "who knows nothing neither tells nor takes anything"))))))
+
+(deftest what-is-decided-changes-no-column-and-hangs-on-no-order
+  (doseq [[domain world] worlds :let [runtime (made world)]]
+    (testing domain
+      (let [{:keys [agreed] :as state} (rt/begin runtime (peek (run runtime 7))) known (maps state) [[a [p]] [b [q]]] (seq (update-vals agreed (fn [belief] (keep :place belief)))) links {#{[a p] [b q]} 1.0}]
+        (doseq [links [nil links]]
+          (let [{:keys [plan before after]} (as-decided runtime state known agreed links)
+                turned (as-decided runtime state (into (array-map) (reverse (seq known))) (into (array-map) (for [[id belief] (reverse (seq agreed))] [id (vec (reverse belief))])) links)]
+            (is (= (dissoc before :decision :random) (dissoc after :decision :random)))
+            (is (= (wholly plan) (wholly (:plan turned))))
+            (is (= (:decision after) (:decision (:after turned))))))))))
+
 (deftest what-comes-of-a-signal-is-told-by-who-knows-the-place
+  ;; Each column goes where its own map says. What the signal brings comes once, by the mean of those that know the place
   (doseq [[domain world] worlds]
     (testing domain
       (let [runtime (made world) before (rt/begin runtime (peek (run runtime 7))) handed (atom nil) rollout plan/rollout
             _ (with-redefs [plan/rollout (fn [known belief signals {:keys [step] :as options}] (reset! handed [belief #(step known [%1] %2 {:tries 3})]) (rollout known belief signals options))] (rt/step runtime before))
-            [belief foretell] @handed rounded @#'elsewhere/rounded beside (fn [{:keys [transition-novelty untold]}] (conj transition-novelty untold))
-            numbers (fn [{:keys [hypotheses]}] (map (juxt :weight :outcome-dist :parameter-novelty) hypotheses))]
-        (doseq [signal signals]
-          (doseq [[column known] (maps before) [own theirs] (map vector (filter :place (frames/place-belief known)) (filter (comp #{column} first :place) belief))
-                  :let [own (frames/generative-step known [own] signal {:tries 3}) theirs (foretell theirs signal)]]
-            (is (= (rounded ((juxt numbers beside) own)) (rounded ((juxt numbers beside) theirs))))
-            (is (= (frequencies (in-belief (:hypotheses own))) (of-column column (in-belief (:hypotheses theirs))))))
-          (let [nowhere {:place nil :weight 1.0 :features {} :overlay {}} each (map #(frames/generative-step % [nowhere] signal {:tries 3}) (vals (maps before))) all (foretell nowhere signal)]
-            (is (= (rounded (for [[weight & more] (mapcat numbers each)] (cons (* 0.5 (double weight)) more))) (rounded (numbers all))) "by all if nobody does")
-            (is (= [4 4] (map (comp count beside) each)) "what each of three tries teaches, and what is not told")
-            (is (= (rounded (apply mapv (fn [one other] (* 0.5 (+ one other))) (map beside each))) (rounded (beside all))))))))))
+            [belief foretell] @handed rounded @#'elsewhere/rounded known (maps before) nowhere {:place nil :weight 1.0 :features {} :overlay {}}
+            brought (fn [{:keys [hypotheses]}] (reduce (fn [m [path p]] (update m path (fnil + 0.0) p)) {} (for [{:keys [weight outcome-dist parameter-novelty]} hypotheses [kind each] [[:outcome outcome-dist] [:novelty parameter-novelty]] [what told] each [n p] (if (map? told) told (map-indexed vector told))] [[kind what n] (* weight p)])))
+            mean (fn [each] (update-vals (apply merge-with + each) #(/ % (count each))))
+            alike? (fn [one other] (every? (fn [k] (< (abs (- (get one k 0.0) (get other k 0.0))) 1.0e-9)) (concat (keys one) (keys other))))
+            led (fn [hypotheses place-of] (reduce (fn [m [place p]] (update m place (fnil + 0.0) p)) {} (for [{:keys [weight features] :as h} hypotheses [p shown] (if (:place h) (plan/each-look features) [[1.0 {}]])] [(place-of h shown) (* weight p)])))]
+        (is (some (comp #{2} count :place) belief) "of some both know where that is")
+        (doseq [signal signals {:keys [place] :as here} (conj (vec (filter :place belief)) nowhere)
+                :let [theirs (foretell here signal) who (or (keys place) (keys known)) own (into {} (for [column who] [column (frames/generative-step (known column) [(@#'rt/as-column here column)] signal {:tries 3})]))]]
+          (doseq [[column {:keys [hypotheses]}] own :let [mine? (comp #{column} first key)]]
+            (is (alike? (led hypotheses (fn [{:keys [place]} shown] [place shown]))
+                        (led (:hypotheses theirs) (fn [{:keys [place]} shown] [(get place column) (into {} (comp (filter mine?) (map (fn [[[_ sense] look]] [sense look]))) shown)])))))
+          (is (alike? (mean (map brought (vals own))) (brought theirs)))
+          (is (= (rounded (apply mapv (fn [& tries] (/ (reduce + tries) (count tries))) (map :transition-novelty (vals own)))) (rounded (:transition-novelty theirs))))
+          (is (<= (reduce max (map :untold (vals own))) (:untold theirs) 1.0))
+          (is (= (every? :complete? (vals own)) (:complete? theirs))))))))
 
 (deftest whose-a-name-is-stands-with-each-of-them
   ;; P2-3. Two columns may call different places the same. That goes for what is recalled as well
@@ -233,10 +346,25 @@
     (testing domain
       (let [asked (fn [teaches]
                     (with-redefs [frames/generative-step (fn [column _ _ _] {:hypotheses [{:place nil :weight 1.0 :features {} :overlay {}}] :transition-novelty (teaches column) :untold 0.0 :complete? true})]
-                      (@#'rt/foretold (zipmap (keys teaches) (keys teaches)) [{:place nil :weight 1.0 :features {} :overlay {}}] (first signals) {:tries (count means)})))]
+                      ((@#'rt/telling nil (zipmap (keys teaches) (repeat 0.5)) (zipmap (keys teaches) (keys teaches))) nil [{:place nil :weight 1.0 :features {} :overlay {}}] (first signals) {:tries (count means)})))]
         (is (= means (:transition-novelty (asked teaches))))
         (doseq [shorter [[] nil (conj means 0.0)]]
           (is (= [:tries] (try (asked (assoc teaches :hearing shorter)) nil (catch Exception e (keys (ex-data e))))) "each has to tell it of as many"))))))
+
+(deftest what-one-column-did-not-look-for-is-not-told
+  ;; the others know where they are then, so nothing else would tell that something is left out
+  (doseq [[domain [from to]] {"rooms" [[0 0] [0 1]] "algebra" [1 2]}]
+    (testing domain
+      (let [so (fn [place p] {:place place :weight p :reading (when place [0 0]) :features {} :overlay {}})
+            told (fn [answers] (with-redefs [frames/generative-step (fn [column _ _ _] (merge {:transition-novelty [0.0] :untold 0.0 :complete? true} (answers column)))]
+                                 ((@#'rt/telling nil {:one 0.5 :other 0.5} {:one :one :other :other}) nil [{:place {:one from :other from} :weight 1.0 :reading {} :features {} :overlay {}}] (first signals) {:tries 1})))
+            sure {:hypotheses [(so to 1.0)]} half {:hypotheses [(so to 0.7) (so nil 0.3)]} close? (fn [x y] (< (abs (- x y)) 1.0e-9))]
+        (is (= [0.0 true] ((juxt :untold :complete?) (told {:one sure :other half}))) "nobody knows it, and all that is known is told")
+        (let [{:keys [untold complete?]} (told {:one sure :other (assoc half :complete? false)})] (is (close? 0.3 untold)) (is (not complete?)))
+        (let [{:keys [untold hypotheses]} (told {:one (assoc half :complete? false) :other (assoc half :complete? false)})]
+          (is (= [0.0 2] [untold (count hypotheses)]))
+          (is (close? 0.3 (:weight (first (remove :place hypotheses)))) "that is told by the one without a place"))
+        (is (close? 0.25 (:untold (told {:one (assoc sure :untold 0.25) :other (assoc sure :untold 0.1)}))))))))
 
 (defn- without-handles [state] (update state :columns update-vals :map))
 
