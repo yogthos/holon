@@ -254,9 +254,36 @@
   ^double [ctx step]
   (double (or (:duration-discount step) (:gamma ctx))))
 
+(defn- lesson-after
+  "What the next try teaches after `tries`, a number that need not be whole."
+  ^double [lessons ^double tries]
+  (let [k (long tries) more (- tries k)]
+    (+ (* (- 1.0 more) (double (nth lessons k 0.0)))
+       (* more (double (nth lessons (inc k) 0.0))))))
+
+(defn- left-to-learn
+  "`prep` with what `action` still teaches in every state, if it was tried there as
+  often as `tried` says."
+  [prep action tried]
+  (let [left (fn [lessons] (mapv lesson-after (get lessons action) tried))]
+    (cond-> (assoc-in prep [:transition-novelty action] (left (:transition-lessons prep)))
+      (= :factored (:mode prep))
+      (update :parameter-novelty
+              (fn [tables] (into {} (for [[id table] tables]
+                                      [id (assoc table action (left (get-in prep [:outcome-lessons id])))]))))
+      (not= :factored (:mode prep))
+      (assoc-in [:parameter-novelty action] (left (:outcome-lessons prep))))))
+
+(defn- tried-too
+  "`tried`, how often every action was likely taken in each state so far, with one
+  more try of `a` in `belief`."
+  [tried a belief]
+  (update tried a #(if % (mapv + % belief) belief)))
+
 (defn- beam-step-result [ctx path a step]
   (let [d (double (:discount path))]
     {:state (:next-state-belief step)
+     :tried (tried-too (:tried path) a (:state path))
      :total (+ (double (:total path))
                (* d (double (get-in step [:terms :total-efe]))))
      :discount (* d (discount-after ctx step))
@@ -267,16 +294,16 @@
   (assoc (dissoc (:opts ctx) :intrinsic-bonus :root-costs :root-action-durations)
          :depth (long depth) :horizon (:horizon ctx) :gamma (:gamma ctx)))
 
-(defn- continuation-step [ctx action state depth]
+(defn- continuation-step [ctx action {:keys [state tried]} depth]
   (math/step-efe-prepared
-   (:prep ctx)
+   (cond-> (:prep ctx) (get tried action) (left-to-learn action (get tried action)))
    {:action action :state-belief state :preferences (:prefs ctx)
     :opts (step-options ctx depth)}))
 
 (defn- expand-beam [ctx beam depth]
   (vec
    (for [path beam a (:cont-actions ctx)
-         :let [step (continuation-step ctx a (:state path) (inc (long depth)))]]
+         :let [step (continuation-step ctx a path (inc (long depth)))]]
      (beam-step-result ctx path a step))))
 
 (defn- beam-best-continuation
@@ -284,12 +311,13 @@
   over `remaining` option steps. Continuation options strip the root
   :intrinsic-bonus, :root-costs and :root-action-durations. Each step is
   discounted by all those before it, but not by the root step, see
-  `build-candidate`."
-  [ctx b remaining]
+  `build-candidate`. It teaches what is left to learn after those before it and
+  after what the root step `tried`."
+  [ctx b tried remaining]
   (if (<= (long remaining) 0)
     {:total 0.0 :sequence [] :steps [] :evaluated 0}
     (loop [depth 0
-           beam [{:state b :total 0.0 :discount 1.0 :sequence [] :steps []}]
+           beam [{:state b :tried tried :total 0.0 :discount 1.0 :sequence [] :steps []}]
            evaluated 0]
       (if (= (long depth) (long remaining))
         (best-beam-result beam evaluated)
@@ -393,7 +421,7 @@
                   :cont-actions (:cont-actions ctx)
                   :prefs (:prefs ctx) :opts (:opts ctx)
                   :gamma (:gamma ctx) :beam-width (:beam-width ctx)}
-        cont (beam-best-continuation cont-ctx (:next-state-belief step)
+        cont (beam-best-continuation cont-ctx (:next-state-belief step) (tried-too {} a (:b ctx))
                                      (dec (long (:horizon ctx))))]
     (vswap! (:evaluated ctx) + (inc (long (:evaluated cont))))
     (build-candidate ctx a step cont)))
