@@ -185,6 +185,7 @@
                                   (assoc ctx :next-need-values
                                          (:need-values ctx)))
           :grounding (:grounding ctx)
+          :action-model (hmodel/action-model-of ctx)
           :outcome-schema (outcome-schema-of state ctx)})
         state))))
 
@@ -229,6 +230,7 @@
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
     :beliefs (:beliefs ctx)
+    :action-model (hmodel/action-model-of ctx)
     :learn? (get-in ctx [:config :learn?] true)
     ;; a frozen agent recalls but does not add to its memory
     :episodic-store (when (get-in ctx [:config :learn?] true)

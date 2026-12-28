@@ -17,6 +17,7 @@
             [holon.agent.habitual :as habitual]
             [holon.agent.skill :as skill]
             [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.graph :as graph]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
@@ -2406,6 +2407,19 @@
                               :holon.sensorimotor.runtime/config
                               :holon.sensorimotor.runtime/collaborators))))))))
 
+
+(deftest the-coordinator-knows-which-action-leads-where
+  (let [spread (atom [])
+        original graph/diffuse-potential
+        opts (assoc-in (hierarchy-runtime-opts) [:config :hierarchy :top-down] {:portal-diffusion-steps 2})]
+    (with-redefs [graph/diffuse-potential (fn [rows & more] (swap! spread conj rows) (apply original rows more))]
+      (rt/advance (rt/make-runtime opts) 8))
+    (is (seq @spread))
+    (doseq [rows @spread]
+      (is (seq rows))
+      (is (every? #(and (vector? %) (every? (fn [row] (< (Math/abs (- 1.0 (reduce + (vals row)))) 1.0e-9)) %))
+                  (vals rows))
+          "a row for each action tried"))))
 
 (defn- hierarchy-threat-opts [health]
   (let [base (hierarchy-runtime-opts)
