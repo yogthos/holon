@@ -7,6 +7,7 @@
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
+            [holon.free-energy :as fe]
             [holon.rng :as rng]))
 
 (defn- close? [a b] (< (abs (- (double a) (double b))) 1.0e-11))
@@ -56,6 +57,26 @@
     (is (= rows (place/plain more) (place/plain rows)))
     (is (= rows (place/together tied more) (place/together tied rows)))
     (is (= #{:p :q} (place/shown more)))))
+
+;; --------------------------------------------------------- what more tries would teach
+
+(deftest what-a-second-try-teaches-is-told-after-the-first-one-came
+  ;; It was never tried, and there are two that may come. If a place mostly does the same it has
+  ;; shown by the first try what that is. Who took the second one for as open as the first would
+  ;; expect to learn 0.3066753849 from it, and go back for that
+  (let [half [[0.5 2]] near? (fn [a b] (< (abs (- a b)) 1.0e-9))]
+    (doseq [[what row level] [["what comes of it" [:p :a] (fn [doubts] {:doubts (subvec doubts 0 4)})]
+                              ["what it brings" [[:p :got] :a] (fn [doubts] {:doubts [0.0 0.0 0.0 1.0] :by-chance {:got doubts}})]]
+            :let [teaches (fn [doubts before] (place/to-learn (level doubts) row 0 half before)) sure [1.0 0.0 0.0 0.0 0.0 0.0] unsure [0.0 0.0 0.0 1.0 0.0 0.0]]]
+      (testing what
+        (is (every? true? (map near? [0.6923256141 0.0034749631 0.0018459458] (map (partial teaches sure) (range 3)))))
+        (is (near? 0.0034749631 (fe/to-learn [[1.0005 1] [0.0005 1]])) "as it is once one of them came")
+        (is (near? (teaches sure 1) (place/to-learn (level sure) row 1 [[(/ 1.0005 1.001) 1] [(/ 0.0005 1.001) 1]])) "in thought as it is after it was tried")
+        (is (near? 0.3066753849 (fe/to-learn [[0.5005 2]])))
+        (is (every? true? (map near? [0.3068528194 0.1760407835 0.1249133407] (map (partial teaches unsure) (range 3)))))
+        (is (every? true? (map near? [0.4995892168 0.0897578733] (map (partial teaches [0.5 0.0 0.0 0.5 0.0 0.0]) (range 2)))) "each doubt by how likely it is")))
+    (testing "by chance the second teaches as much as the first, which is next to nothing"
+      (is (every? true? (map near? [0.0049750012 0.0049259856] (map #(place/to-learn {:doubts [1.0 0.0 0.0 0.0] :by-chance {:got [0.0 0.0 0.0 0.0 0.0 1.0]}} [[:p :got] :a] 0 half %) (range 2))))))))
 
 ;; ------------------------------------------------ what depends on what the agent had
 
@@ -186,7 +207,10 @@
        (walks/wandered {:from [[0 0] false] :signals (vec (sort (conj (keys moves) by)))
                         :leads (fn [[place changed?] signal] (if (= signal by) [place (if (= place at) (not changed?) changed?)] (let [to (mapv + place (moves signal))] [(if (places to) to place) changed?])))} seed steps)))
 
-(defn- tried-both-ways? [{:keys [by at]} walk] (= #{[at true] [at false]} (set (keep (fn [[[_ from] [signal]]] (when (and (= signal by) (= at (first from))) from)) (partition 2 1 walk)))))
+(defn- tried-both-ways?
+  "Whether the agent changed it and changed it back, each more than once: what it saw only once may not have been so."
+  [{:keys [by at]} walk]
+  (let [tried (frequencies (keep (fn [[[_ from] [signal]]] (when (and (= signal by) (= at (first from))) from)) (partition 2 1 walk)))] (every? #(< 1 (get tried [at %] 0)) [true false])))
 
 (deftest what-changes-at-a-place-is-no-way-in-the-frame
   (doseq [[name {:keys [places moves by at] :as world}] worlds seed (take 2 (filter #(tried-both-ways? world (wandered world % 200)) (range 1 50)))]

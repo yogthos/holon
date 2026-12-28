@@ -360,10 +360,14 @@
   `tried` times so far and is foretold as `groups` tell, [[p how-many] ..] for so many outcomes that
   are as likely as each other. If it was never tried there that is all that is uncertain about it.
   Once it was, what the place does by itself is known, or it is by chance, and more tries tell how
-  likely that is, but not what will come."
-  ^double [level row tried groups]
-  (let [groups (filter (fn [[p]] (pos? (double p))) groups)]
-    (double (reduce + 0.0 (map (fn [weight doubt] (let [all (+ (double tried) (double doubt))] (* (double weight) (fe/to-learn (map (fn [[p many]] [(* all (double p)) many]) groups))))) (:doubts (as-sure level row)) of-chance)))))
+  likely that is, but not what will come. With `before` it is the one after so many more that are
+  only thought of, on average over all that may come of those."
+  (^double [level row tried groups] (to-learn level row tried groups 0))
+  (^double [level row tried groups before]
+   (let [groups (filter (fn [[p]] (pos? (double p))) groups)]
+     (double (reduce + 0.0 (map (fn [weight doubt] (let [all (+ (double tried) (double doubt)) counts (map (fn [[p many]] [(* all (double p)) many]) groups)]
+                                                     (* (double weight) (if (zero? (long before)) (fe/to-learn counts) (fe/to-learn counts before)))))
+                                (:doubts (as-sure level row)) of-chance))))))
 
 (defn first-look "How likely a place of a frame shows the look when the agent comes for the first time." ^double [state level rows look] (Math/exp (- (run-cost level (get rows [nil ::first]) {look 1} #(anywhere state [nil ::first] %)))))
 

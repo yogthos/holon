@@ -217,7 +217,7 @@
     (testing [name never]
       (let [[{:keys [use look moves go] :as world} _ state] (known name never seed #{}) now (by-now world state never)]
         (doseq [[signal at on?] (concat [[use never true] [use never false]] (map (fn [signal] [signal (go never signal) false]) (keys moves)))
-                :let [shows (look at on?) [told open] (walks/likely (after now signal) (keys (:looks (get-in now [:senses :look]))) (number now shows))
+                :let [shows (look at on?) [told open] (walks/look-told now (after now signal) (keys (:looks (get-in now [:senses :look]))) (number now shows))
                       comes (Math/exp (:log-likelihood (frames/observe-transition now {:signal signal :shows {:look (walks/pattern shows)}} {})))]]
           (is (<= (- told 1.0e-6) comes (+ told open 0.02)) (pr-str signal at on? told open comes)))))))
 

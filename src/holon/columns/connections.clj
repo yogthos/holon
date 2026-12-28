@@ -102,10 +102,11 @@
      :cell-seg-count (long-array num-cells)
      :gen-cell (long-array [1])}))
 
-(defn- check-conn!
+(defn check-conn!
   "One array read: reject a connection handle invalidated by an earlier
   call that returned a new connection map (capacity growth, synapse or
-  segment creation/deletion). Readers do not call this."
+  segment creation/deletion). Readers do not call this, but who stores the
+  connections has to."
   [conn]
   (when-let [^longs c (:gen-cell conn)]
     (when (zero? (aget c 0))

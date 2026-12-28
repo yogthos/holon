@@ -55,3 +55,19 @@
     (is (< 0.99 (/ (fe/to-learn [[0.001 2]]) (Math/log 2.0)) 1.0))
     (is (apply > (map #(fe/to-learn [[% 2]]) [0.1 1.0 10.0 100.0])))
     (is (< 0.95 (* 4.0 50.0 (fe/to-learn [[50.0 2]])) 1.05))))
+
+(deftest what-a-later-draw-teaches-is-what-it-would-by-all-that-may-come-before-it
+  ;; Of two values as likely as each other the first draw teaches log 2 - 1/2. Then one of them came,
+  ;; 2 to 1, and the next one is entropy (2/3 1/3) - 1/2 = 0.6365141683 - 0.5
+  (doseq [[before teaches] (map-indexed vector [0.1931471806 0.1365141683 0.1059391566 0.0867070453])]
+    (is (< (abs (- teaches (fe/to-learn [[1.0 2]] before))) 1.0e-9) before))
+  (let [alone (fn [alphas] (map #(vector % 1) alphas))
+        ;; everything that so many draws can show, one by one, as likely as it is
+        by-all (fn by-all [alphas draws]
+                 (if (zero? draws)
+                   (fe/to-learn (alone alphas))
+                   (reduce + (map-indexed (fn [i a] (* (/ a (reduce + alphas)) (by-all (update alphas i inc) (dec draws)))) alphas))))]
+    (doseq [alphas [[0.5 0.5] [0.0005 0.0005] [2.0 1.0 0.3] [12.0 3.0] [0.001 40.0 0.2 0.2]] before (range 6)]
+      (is (< (abs (- (by-all alphas before) (fe/to-learn (alone alphas) before))) 1.0e-9) (str alphas before)))
+    (is (< (abs (- (by-all [0.3 0.3 0.3 2.0] 3) (fe/to-learn [[0.3 3] [2.0 1]] 3))) 1.0e-9) "so many that are alike are as if each was told"))
+  (is (= [0.0 0.0] (map #(fe/to-learn [[3.0 1]] %) [0 2])) "where there is only one there is nothing to learn"))

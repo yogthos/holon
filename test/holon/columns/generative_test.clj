@@ -56,7 +56,7 @@
             asked (for [moment (range 5 91 17) signal signals :let [state (states moment) all (keys (:looks (:looks state)))]]
                     (let [{:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) signal {})]
                       [hypotheses (for [look (conj (vec all) :never-met)
-                                        :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (if (= :never-met look) (walks/pattern :never-met) (looks/pattern (:looks state) look))}} {}))) [named open] (walks/likely hypotheses all look)]]
+                                        :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (if (= :never-met look) (walks/pattern :never-met) (looks/pattern (:looks state) look))}} {}))) [named open] (walks/look-told state hypotheses all look)]]
                                     [moment signal look named comes open])]))]
         (is (every? (fn [[hypotheses]] (close? 1.0 (reduce + (map :weight hypotheses)))) asked) "all that may come together")
         (is (= [] (take 3 (remove (fn [[_ _ _ named comes open]] (<= (- named 1.0e-6) comes (+ named open 1.0e-6))) (mapcat second asked)))) "[moment signal look foretold costs left-open]")
@@ -242,6 +242,17 @@
                 shown (fn [recalled] (mapv #(showing (in-thought now recalled [({:c :d :before :next} past)]) here %) looks))]
             (is (< 0.95 (apply max (shown nil))))
             (is (every? (fn [look] (every? #(< (abs %) 0.02) (map - (shown nil) (shown {:places {here look}})))) looks) "but for the few cases where it was somewhere else")))))))
+
+(deftest what-is-recalled-takes-nothing-from-what-there-is-to-learn
+  ;; that a signal led there once is recalled, where it leads there by what is known as well. It is as little known as before
+  (doseq [name (keys worlds)]
+    (testing name
+      (let [{:keys [state way]} (back-again name) signal (first way) {:keys [place] :as here} (assoc (apply max-key :weight (filter :place (frames/place-belief state))) :weight 1.0) now (update-vals (:features here) (comp key first))
+            step (fn [links] (frames/generative-step state [(cond-> here links (assoc :recalled {:links links}))] signal {})) teaches (comp first :transition-novelty step) plain (teaches nil)
+            there (:place (apply max-key :weight (:hypotheses (step nil))))]
+        (is (< 0.01 plain))
+        (doseq [to [there] p [1.0e-9 0.01]] (is (< (* (- 1.0 (* 2.0 p)) (- plain 1.0e-6)) (teaches {[place now signal to] p}))))
+        (is (< (* 0.9 plain) (teaches {[place now signal there] 1.0})))))))
 
 (deftest a-signal-leads-where-it-is-recalled-to-have-led-with-that-chance
   ;; what is missing to one goes by what is known, and it counts only while all senses tell what they did then

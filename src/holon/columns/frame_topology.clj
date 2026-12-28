@@ -18,8 +18,10 @@
   origin lies on the origin.
 
   What is not told by the rules, or not within the `budget`, is `:unknown`."
-  (:require [holon.columns.frame-rules :as rules]
-            [holon.columns.grid-compiler :as compiler]))
+  (:require [holon.canonical :as canonical]
+            [holon.columns.frame-rules :as rules]
+            [holon.columns.grid-compiler :as compiler]
+            [holon.rng :as rng]))
 
 (def ^:private enough "What a single step may take. It is as much as thousands of signals read." 10000)
 
@@ -316,3 +318,21 @@
   [first-one next-one]
   (let [all (vec (distinct (for [a (:all first-one) b (:all next-one)] (assoc (then (:target b) (dissoc a :target :seeds) (dissoc b :target :seeds)) :target (:target b) :seeds {}))))]
     (agreed {:table (:places first-one)} all (and (:complete? first-one) (:complete? next-one)))))
+
+;; ------------------------------------------------------------------ places as codes
+
+(def code-size "How many bits the code of a place has, and how many of them are active." {:width 1024 :active 20})
+
+(defn cell->sdr
+  "The code of a place for the memories of a column, a sorted vector of active bits. It
+  is drawn from the name that the map has for the place and from nothing else, and
+  nothing is read from that name. Coordinates change when rules are compiled again,
+  and what was learned by them would then be said of other places. So two places that
+  are near each other share no more bits than any other two.
+
+  A name is of one map, and so is its code. Who mixes places of several maps has to
+  put the column before the name."
+  [place]
+  (let [{:keys [width active]} code-size
+        drawn (reduce (fn [drawn letter] (rng/set-state! drawn (bit-xor (rng/next-long! drawn) (long (int letter))))) (rng/make-rng 0) (canonical/canonical-edn place))]
+    (vec (sort (rng/sample-indices drawn width active)))))
