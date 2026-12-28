@@ -242,7 +242,6 @@
 ;; the agent was is told by a few guesses, each as far as it is likely, [[share [place ..]] ..], a place for each moment. If there are
 ;; none a place is what it shows. By each of them there is a table of where the signals led, from each place while it showed the same.
 
-(def ^:private together "Of how many signals two words are at most that are asked whether they lead to the same place." 8)
 (def ^:private so-many-words "How many words are looked at for that at most." 40000)
 (def ^:private plenty "What is spent on what follows from some rules." 3000)
 
@@ -322,12 +321,17 @@
         (when (and (seq same) (seq other) (or (not (both? peek)) (pos? (:other (with where (ended tables (pop u) (pop v)))))))
           (assoc (merge one (with where ends)) :where where))))))
 
+(defn- worth-it?
+  "Whether it might save about what it takes to say that two words of so many signals together lead to one place, if they did from
+  so many places and each time one of so many looks that were `seen` was foreseen. It may be so many times `rarer`."
+  [size n seen places & [rarer]] (< (- (at-least size n rarer) near) (* (double places) (Math/log (inc (double seen))))))
+
 (defn- of-one-size
   "Which two words of so many signals together may lead to the same place, [{:u :v :where :same :other :tells} ..], those first
   that never did not, and of these those that did from the most places. `words` are those from each place, with the share of the
   guess. So many looks were `seen`, and if it is told how many `looks` there may be it is asked with which of them two words do."
   [tables words size n seen looks]
-  (let [enough? (fn [places & [where]] (< (- (at-least size n (when where (as-rare-with looks (count where)))) near) (* (double places) (Math/log (inc (double seen))))))
+  (let [enough? (fn [places & [where]] (worth-it? size n seen places (when where (as-rare-with looks (count where)))))
         met (reduce (fn [met [share words]] (reduce (fn [met pair] (assoc met pair (+ (double share) (double (get met pair 0.0))))) met (meet words size))) {} words)
         ;; what changes nothing leads to no other place, so nothing meets there
         again (when (= size 3) (for [signal (distinct (mapcat keys (mapcat (comp vals second) tables)))] [[signal signal] [signal]]))]
@@ -357,9 +361,10 @@
 
 (defn- ways-alike
   "Rules that may hold as two ways led to one place, [{:rules :word :same :other :tells} ..], and how many words were not
-  gone on with, as there were too many. Those that follow from shorter ones that hold are left out."
+  gone on with, as there were too many. Those that follow from shorter ones that hold are left out. Words are as long as it
+  could be worth to say so if two of them led to one place from wherever the agent was."
   [tables signals n seen & [looks]]
-  (loop [size 1 known (rules/ruleset nil) shown known found []]
+  (loop [size 1 known (rules/ruleset nil) shown known found [] places (reduce max 0 (map (comp count second) tables))]
     (let [longer (fn [known] (map :left (vals (:rewrites known)))) words (vec (for [[share table] tables from (keys table)] [share (words-from table from size (longer known))]))
           [known shown found] (reduce (fn [[known shown found :as so-far] {:keys [u v where] :as one}]
                                         (if (if where (follows-there? shown tables one) (alike? known u v)) so-far
@@ -368,9 +373,9 @@
           all (reduce + (map (comp count second) words)) longer (longer known) ; by what was found just now as well
           short? (memoize (fn [word] (or (empty? word) (and (not-any? (partial ends-in? word) longer) (recur (pop word))))))
           open (reduce + (map (fn [[_ words]] (count (filter (fn [[word]] (and (= size (count word)) (short? word))) words))) words))]
-      (cond (= size together) [found 0]
+      (cond (or (zero? open) (not (worth-it? (inc size) n seen places))) [found 0]
             (< (long so-many-words) (+ (long all) (* (long n) (long open)))) [found open]
-            :else (recur (inc size) known shown found)))))
+            :else (recur (inc size) known shown found places)))))
 
 ;; ------------------------------------------------------------ what is asked for
 

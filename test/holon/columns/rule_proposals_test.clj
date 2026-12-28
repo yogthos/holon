@@ -221,6 +221,15 @@
     (is (= 0 left))
     (is (every? #(true? (rules/equivalent? known % [] plenty)) [[:a :a :a :a :a] [:c :c :c :c :c]]))))
 
+(deftest words-are-as-long-as-it-may-be-worth
+  ;; to go on for 9 or for 12 leads back, and that is so in each of eight rows
+  (doseq [[name [on back up down]] {"places" [:east :west :north :south] "algebra" [:more :less :double :halve]} around [9 12] seed [1 2]
+          :let [moves {on [1 0] back [-1 0] up [0 1] down [0 -1]} signals (vec (sort (keys moves))) go (fn [[x y :as at] signal] (let [[dx dy] (moves signal) y' (+ y dy)] (if (< -1 y' 8) [(mod (+ x dx) around) y'] at)))
+                r (rng/make-rng seed) walk (paid (vec (take 800 (iterate (fn [[_ at]] (let [signal (nth signals (rng/next-int! r 4))] [signal (go at signal)])) [nil [0 0]]))))
+                {:keys [rules]} (first (proposals/proposed walk 4 []))]]
+    (testing [name around seed]
+      (is (topology/same? rules (topology/by-rules nil (compiler/in-any-order [[on back] [up down] (vec (repeat around on))]) plenty))))))
+
 (deftest what-says-more-takes-the-place-of-what-is-held
   (let [world (get-in ordered/worlds ["heading and ahead" :places]) walk (paid (walks/wandered world 1 200)) of (fn [& pairs] (topology/by-rules nil (map (fn [[u v]] (rules/same u v :all)) pairs) plenty))
         best (fn [& held] (first (proposals/proposed walk 3 held))) price (fn [& all] (- (proposals/price (map topology/says all) 3) (proposals/price [] 3))) {:keys [rules gain]} (best) part (of [[:on :back] []] [[:back :on] []]) other (of [[:turn :on] [:on :turn]]) near? (fn [a b] (< (abs (- a b)) 1.0e-6))]
