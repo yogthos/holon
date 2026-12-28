@@ -87,6 +87,12 @@
         k (when (and (number? raw) (>= (double raw) 1.0)) (long raw))]
     (or k 1)))
 
+(defn- checked-prior-var [prior-var]
+  (checked-number "arbiter prior variance" prior-var 0.01 pos?))
+
+(defn- checked-precision [precision]
+  (double (checked-number "arbiter precision" precision nil (partial <= 0.0))))
+
 (defn- relative-precision [proposal action prior-var]
   (let [precs (:precisions proposal)
         vars (:vars proposal)
@@ -95,7 +101,7 @@
         eps 1.0e-12]
     (cond
       (and (map? precs) (contains? precs action))
-      (* (double (checked-number "arbiter precision" (get precs action) nil (partial <= 0.0)))
+      (* (checked-precision (get precs action))
          (+ prior-total-var eps))
       (and (map? vars) (number? (get vars action)))
       (/ (+ prior-total-var eps)
@@ -107,7 +113,7 @@
   is left. It is 1 to begin with, whatever the prior and the number of
   features. Actions the proposal does not say it of are left out."
   [proposal actions prior-var]
-  (let [prior-var (checked-number "arbiter prior variance" prior-var 0.01 (partial <= 0.0))]
+  (let [prior-var (checked-prior-var prior-var)]
     (into {}
           (for [a actions
                 :let [precision (relative-precision proposal a prior-var)]
@@ -118,16 +124,14 @@
   "What a difference in payoff counts for `action`: one over the spread an
   arbiter sees in it, from the variance that is left and the one there was before
   it learned. That one stays, so the weight has a limit however sure the arbiter
-  gets. It is 1 where the proposal does not say how sure it is."
-  [arbiter action]
-  (let [prior-var (checked-number "arbiter prior variance" (:prior-var arbiter) 0.01 (partial <= 0.0))
-        precision (if (:normalized? arbiter)
-                    (get-in arbiter [:precisions action])
-                    (relative-precision arbiter action prior-var))
+  gets. `precisions` are the relative ones. An action they leave out is as open as
+  before. Without any the proposal does not say how sure it is, and it is 1."
+  [arbiter precisions action]
+  (let [prior-var (checked-prior-var (:prior-var arbiter))
         eps 1.0e-12]
-    (if precision
+    (if (seq precisions)
       (let [before (* (double (arbiter-feature-count arbiter action)) prior-var)
-            left (/ before (+ (double precision) eps))]
+            left (/ before (+ (checked-precision (get precisions action 1.0)) eps))]
         (/ 1.0 (Math/sqrt (+ before left eps))))
       1.0)))
 
@@ -164,9 +168,12 @@
    (if-not (or arbiter arbiter-scores)
      (zipmap actions (repeat 0.0))
      (let [payoffs (if (map? arbiter-scores) arbiter-scores (arbiter-score-source arbiter))
-           ahead (centered-term (:pi-arb settings) payoffs (filter #(contains? payoffs %) actions))]
+           ahead (centered-term (:pi-arb settings) payoffs (filter #(contains? payoffs %) actions))
+           precisions (if (:normalized? arbiter)
+                        (:precisions arbiter)
+                        (relative-precisions arbiter actions (:prior-var arbiter)))]
        (into {} (for [a actions]
-                  [a (* (arbiter-weight arbiter a) (double (get ahead a 0.0)))]))))))
+                  [a (* (arbiter-weight arbiter precisions a) (double (get ahead a 0.0)))]))))))
 
 (defn- extra-log-term [props actions scores]
   (let [wmap (checked-nonneg-map "log-extra-weights"

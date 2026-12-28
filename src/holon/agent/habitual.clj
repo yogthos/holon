@@ -454,22 +454,23 @@
 (defn arbiter-proposal
   "Select a proposal from an existing Bayesian arbiter over sparse features
   `features-by-id` (action ids must be numeric action indices), preserving
-  posterior means, variances, sds and precisions."
+  posterior means, variances, sds and precisions. The vote is by the means, so
+  nothing is drawn, whatever `:explore` says, and `arb` stays as it is."
   [arb features-by-id]
-  (let [[arb' info] (arbiter/select arb features-by-id)
+  (let [[_ info] (arbiter/select (assoc arb :explore :greedy) features-by-id)
         chosen (:chosen info)]
     (when-not (integer? chosen)
       (throw (ex-info "arbiter action ids must be integer action indices"
                       {:error :invalid-habitual :chosen chosen})))
-    [arb' {:action (long chosen)
-           :chosen (long chosen)
-           :scores (convert-id-map (:scores info) double)
-           :means (convert-id-map (:means info) double)
-           :vars (convert-id-map (:vars info) double)
-           :sds (convert-id-map (:sds info) double)
-           :precisions (convert-id-map (:precisions info) double)
-           :feature-counts (convert-id-map (:feature-counts info) long)
-           :prior-var (double (:prior-var arb 0.01))}]))
+    [arb {:action (long chosen)
+          :chosen (long chosen)
+          :scores (convert-id-map (:scores info) double)
+          :means (convert-id-map (:means info) double)
+          :vars (convert-id-map (:vars info) double)
+          :sds (convert-id-map (:sds info) double)
+          :precisions (convert-id-map (:precisions info) double)
+          :feature-counts (convert-id-map (:feature-counts info) long)
+          :prior-var (double (:prior-var arb 0.01))}]))
 
 
 (defn- distill-options [opts]

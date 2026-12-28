@@ -327,14 +327,19 @@
     (is (seq errors))
     (is (some pos? errors) "an untrained HTM is surprised by its input")))
 
-(deftest thompson-sampling-advances-between-steps
-  (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
-                       {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
-                        :explore :thompson :tau 1.0 :seed 7})
-        states (take 4 (iterate #(rt/step (rt/restore (rt/snapshot %)))
-                                (rt/make-runtime opts)))
-        rng-states (map #(vec (get-in % [:arbiter :rng])) states)]
-    (is (apply distinct? rng-states))))
+(deftest an-arbiter-votes-without-drawing
+  (let [states (fn [explore]
+                 (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
+                                      {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
+                                       :explore explore :tau 1.0 :seed 7})]
+                   (vec (take 8 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                         (rt/make-runtime opts))))))
+        selections (fn [states] (map #(select-keys (get-in % [:decision :selection]) [:chosen :scores])
+                                     (rest states)))
+        sampling (states :thompson)]
+    (is (= [[7]] (distinct (map #(vec (get-in % [:arbiter :rng])) sampling))))
+    (is (some #(seq (:feat %)) (vals (get-in (peek sampling) [:arbiter :active]))) "it has learned")
+    (is (= (selections (states :greedy)) (selections sampling)))))
 
 (deftest enabled-auxiliary-stack-integrates-end-to-end
   (let [trained (reduce (fn [sk [action reward]]

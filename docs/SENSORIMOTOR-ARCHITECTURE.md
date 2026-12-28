@@ -590,9 +590,10 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   are options of `make-habitual` and stay with the learner. A trace is one for
   each feature that is active now. The features of one step share every
   learning step evenly, however many they are (`:trace-shares`).
-- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime returns
-  the arbiter's Thompson-advanced RNG state from `decision/decide`, persists it
-  in runtime state across snapshots, and trains the arbiter on bootstrapped
+- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime keeps
+  the arbiter in runtime state across snapshots. It votes by its posterior means,
+  so it draws nothing in a decision, whatever `:explore` says. Runtime trains it
+  on bootstrapped
   TD targets by default (`:arbiter-bootstrap? true`, opt out with false for
   the legacy raw 1-step credited reward). Deferred updates use
   `:habitual-pending` and `arbiter/td-target` (reward + `:arbiter-gamma`, default

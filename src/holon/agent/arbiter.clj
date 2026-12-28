@@ -80,8 +80,8 @@
         explore (:explore opts)
         tau (:tau opts)
         seed (:seed opts)]
-    (when-not (and (number? pv) (>= (double pv) 0.0))
-      (throw (ex-info "arbiter :prior-var must be non-negative"
+    (when-not (and (number? pv) (< 0.0 (double pv) Double/POSITIVE_INFINITY))
+      (throw (ex-info "arbiter :prior-var must be positive and finite"
                       {:prior-var pv})))
     (when-not (and (number? s2) (pos? (double s2)))
       (throw (ex-info "arbiter :sigma2 must be positive" {:sigma2 s2})))

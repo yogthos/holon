@@ -33,7 +33,7 @@ mean vector `mu` and variance vector `v` of length `W = :feature-width`.
 | option | frozen value/default |
 |---|---|
 | `:feature-width` | `W` (required positive integer) |
-| `:prior-var` | `0.01` (non-negative; applies per feature; initial `mu_j = 0`, `v_j = prior-var`) |
+| `:prior-var` | `0.01` (positive and finite; applies per feature; initial `mu_j = 0`, `v_j = prior-var`) |
 | `:sigma2` | `0.02` (positive observation noise variance) |
 | `:forget` | `0.999` (variance inflation factor in `(0,1]`) |
 | `:explore` | `:thompson` (alternative `:greedy`) |
