@@ -138,7 +138,8 @@
       (when-not (and (number? r) (canon/finite-number? r))
         (invalid! "shock-residual must be finite" {:value r}))
       (calibration/cusum-step (:cusum learner) r))
-    (:cusum learner)))
+    ;; an alarm is of the step that raised it
+    (assoc (:cusum learner) :last-alarm nil)))
 
 (defn- learner-ctrl-base [step]
   (merge (select-keys step [:drive-features :uncertainty :surprise

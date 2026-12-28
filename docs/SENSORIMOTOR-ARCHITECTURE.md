@@ -590,9 +590,10 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   are options of `make-habitual` and stay with the learner. A trace is one for
   each feature that is active now. The features of one step share every
   learning step evenly, however many they are (`:trace-shares`).
-- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime returns
-  the arbiter's Thompson-advanced RNG state from `decision/decide`, persists it
-  in runtime state across snapshots, and trains the arbiter on bootstrapped
+- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime keeps
+  the arbiter in runtime state across snapshots. It votes by its posterior means,
+  so it draws nothing in a decision, whatever `:explore` says. Runtime trains it
+  on bootstrapped
   TD targets by default (`:arbiter-bootstrap? true`, opt out with false for
   the legacy raw 1-step credited reward). Deferred updates use
   `:habitual-pending` and `arbiter/td-target` (reward + `:arbiter-gamma`, default
@@ -1148,10 +1149,10 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   `:anti-dwell-*`, `:settle-weight`, `:habitual-distill-*` and nested
   `:hierarchical-inference :ablate` switches. In the `holon-qdz.10` retirement
   ablation (`bench/results/retirement-ablation/summary.edn`) only one of five
-  scenarios, with two of five seeds, told the loops apart by more than 0.02.
-  There the agent got more reward without the arbiter, and more if the habit
-  learned distilled choices beside rewards, and less without the habit prior or
-  the skill proposal.
+  scenarios told the loops apart by more than 0.02. There the agent got less
+  reward without the habit prior, and with two of five seeds less without the
+  skill proposal. The arbiter and distilled choices beside rewards made hardly
+  any difference.
   A habit that learns from distilled choices alone was not measured. The loops
   are retained for now, and runtime distillation targets the unified policy
   posterior. See

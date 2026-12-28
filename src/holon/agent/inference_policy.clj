@@ -64,7 +64,7 @@
    (when-not (map? proposal)
      (invalid! "arbiter proposal must be a map" {:arbiter proposal}))
    (let [scores (score-map :arbiter (fusion/arbiter-score-source proposal))
-         prior-var (nonneg :prior-var (or prior-var (:prior-var proposal) 0.01))
+         prior-var (or prior-var (:prior-var proposal) 0.01)
          rel (fusion/relative-precisions proposal (keys scores) prior-var)]
      (merge {:scores scores :precisions rel :prior-var prior-var
              :source (if (map? (:means proposal)) :means :raw)

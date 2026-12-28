@@ -810,7 +810,7 @@
                                        (:drive-reduction ctx) 0.0))
           :drive (double (or (:total-drive ctx) 0.0))
           :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
-                                   (get-in ctx [:efe :uncertainty]) 0.0))
+                                   (get-in ctx [:unaided :efe :uncertainty]) 0.0))
           :prediction-error (double (or (:prediction-error ctx) 0.0))})
         aux-state (if (or (:arbiter ctx) (:skill ctx))
                     (merge aux-state
@@ -834,8 +834,8 @@
                                {:phi (habit-went-by ctx)
                                 :action action :reward learning-reward
                                 :greedy-action
-                                (or (get-in ctx [:efe :chosen])
-                                    (get-in ctx [:selection :chosen]) action)
+                                (or (get-in ctx [:unaided :efe :chosen])
+                                    (get-in ctx [:unaided :selection :chosen]) action)
                                 :eta-scale
                                 (hierarchy-runtime/learning-gain config ctx)})))))
 
@@ -1346,8 +1346,7 @@
 
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
-        selection (:selection ctx)
-        efe (:efe ctx)
+        {:keys [selection efe]} (:unaided ctx)
         candidate (get-in efe [:candidate-scores action])
         grounded (or (:realized-transition ctx)
                      ;; nobody saw where this step led
@@ -1388,17 +1387,15 @@
      :margin (double (or (:margin efe) (:margin selection) 0.0))
      :uncertainty (double (or (:planning-uncertainty selection)
                               (:uncertainty selection)
-                              (get-in ctx [:efe :uncertainty]) 0.0))
+                              (:uncertainty efe) 0.0))
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
                                   (:htm ctx) (working-context/without-recall ctx))
                                  []))
      :surprise (double (or (:prediction-error ctx) 0.0))
-     :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
      :damage (double (or (:damage (:env-result ctx)) 0.0))
      :failure? (boolean (:failure? (:env-result ctx)))
-     :shock? (boolean (or (:shock? (:env-result ctx))
-                          (get-in ctx [:inference :last-metrics :shock?])))}))
+     :shock? (some? (:shock-step ctx))}))
 
 (defn- enqueue-realized-step [state item]
   (let [previous (last (:pending state))
@@ -1543,11 +1540,7 @@
 
 (defn- transition-hot-count [model state action]
   (if (and model (integer? state) (integer? action))
-    (let [S (long (:states model))
-          base (* (+ (* (long action) S) (long state)) S)]
-      (reduce + 0.0 (for [next-state (range S)]
-                      (double (get (:transition-counts model)
-                                   (+ base next-state) 0.0)))))
+    (working-context/transitions-counted model state action)
     0.0))
 
 (defn- write-primitive-events!
@@ -1576,9 +1569,29 @@
            :payload (if (some? to) {:to-micro to} {})})
          {:named-by (long (:named-by ctx 0))})))))
 
+(defn- regime-epoch
+  "How many shocks there were when the agent looked. The coordinator counts them, but one
+  that came with a step still open, or with this look, it will only be told of."
+  [ctx]
+  (let [look (:env-observation ctx)]
+    (if-let [counted (get-in ctx [:hierarchy :shock :shock-count])]
+      (cond-> (long counted)
+        (get-in ctx [:runtime :grounding-pending :shock?]) inc
+        (or (true? (:shock? look)) (true? (:shock look))) inc)
+      0)))
+
+(defn- as-of-shock
+  "The `frame` of the step of `ctx`, once it is known what came of it. A shock starts a
+  new regime, and what brought it is the first that is known of that."
+  [frame ctx {:keys [shock?]}]
+  (cond-> frame
+    (and frame shock? (:hierarchy ctx)
+         (= (:regime-epoch frame) (regime-epoch (update ctx :env-observation dissoc :shock? :shock))))
+    (update :regime-epoch inc)))
+
 (defn- with-spacetime-frames [ctx step-no]
   (let [layout (:spatial-layout ctx)
-        regime (long (get-in ctx [:hierarchy :shock :shock-count] 0))
+        regime (regime-epoch ctx)
         level (get-in ctx [:hierarchy :levels 0] {:level 0})
         frame (spacetime/level-frame
                {:level level :layout layout
@@ -1616,7 +1629,7 @@
    :named-by (long (:named-by ctx 0))
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
    :surprise (double (or (:prediction-error ctx) 0.0))
-   :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
+   :regime-epoch (regime-epoch ctx)})
 
 (defn- p99 [xs]
   (let [xs (vec (sort xs))]
@@ -1829,12 +1842,58 @@
               (update :context-pending
                       #(when % (update % :sensed (fn [id] (get renamed id id)))))))))))
 
+(defn- recalled-of
+  "The entries that tell what came of `action-id` in the state `id`."
+  [ctx working id action-id]
+  (filterv #(and (= id (:state-id %)) (= action-id (:action-or-option %)))
+           (told-entries ctx (:entries working))))
+
+(defn- judge-recall
+  "`working` with the trust in what is recalled as `parts` leave it, those of a
+  step that came as recalled or not. With `since` they add to what others of the
+  same step said before."
+  [working ecfg entries parts step-no since]
+  (if (empty? parts)
+    working
+    (let [scored (working-context/score-parts {:log-weights (:blend-log-weights working [0.0 0.0])} parts)
+          gain (+ (double since)
+                  (double (working-context/update-recall-stats! (:episodic-store ecfg) entries scored step-no)))]
+      (assoc working :blend-log-weights (:log-weights scored)
+             :weight-scale (working-context/blend-context-scale (:log-weights scored))
+             :rerun? (neg? gain)
+             :context-gain gain :prequential-scores (:expert-log-scores scored)))))
+
+(defn- led-to-part
+  "What was recalled of where `action-id` leads from the state `id`, now that it is
+  known that it led to `came`. `known` has the model and the registry from before."
+  [known working id action-id came]
+  (let [model (get-in known [:beliefs :action-model])
+        registry (get-in known [:grounding :registry])]
+    (when (and model (integer? action-id))
+      (working-context/transition-part
+       model (mapv #(if registry (grounding/state-id registry %) %) (range (long (:states model))))
+       working [id action-id] came))))
+
+(defn- judge-where-it-led
+  "The working context of the last step, judged by where that step led, if that was
+  not known yet when it was judged by its outcome."
+  [ecfg runtime {:keys [state-id action next-state-id] :as closed} step-no]
+  (let [working (:working-context runtime)
+        entries (when closed (recalled-of runtime working state-id action))]
+    (if (and (learning? ecfg) (seq entries))
+      (judge-recall working ecfg entries
+                    (keep identity [(led-to-part runtime working state-id action next-state-id)])
+                    step-no (:context-gain working 0.0))
+      working)))
+
 (defn- score-working-context
   "Score what was recalled for the current state and action against the outcome
-  they just produced, by every part of it that something was recalled about. A
-  part counts as much as it does in planning. How much recalling is trusted has
-  no say in it, as that is what the score decides."
-  [ecfg ctx action-id outcome step-no]
+  they just produced, and where they led, `came`, unless that is not known yet:
+  by every part of it that something was recalled about. A part of the outcome
+  counts as much as it does in planning. How much recalling is trusted has no say
+  in it, as that is what the score decides. Nor has how a place looks: episodes
+  are recalled because it looks the same, so that would always speak for them."
+  [ecfg ctx action-id {:keys [outcome came]} step-no]
   (let [working (:working-context ctx)
         external-state (hierarchy-runtime/observation-state-id ctx)
         registry (get-in ctx [:grounding :registry])
@@ -1842,11 +1901,9 @@
                       (grounding/state-index registry external-state)
                       (when (integer? external-state) external-state))
         model (get-in ctx [:beliefs :action-model])
-        entries (filterv #(and (= external-state (:state-id %))
-                               (= action-id (:action-or-option %)))
-                         (told-entries ctx (:entries working)))
+        entries (recalled-of ctx working external-state action-id)
         recalled (get-in working [:overlays :outcomes [external-state action-id]])
-        weights (:blend-log-weights working [0.0 0.0])]
+        place {:state external-state :action action-id}]
     (if-not (and model (integer? action-id) (some? state-index) (seq entries))
       working
       (let [expected (belief/outcome-probs model action-id state-index)
@@ -1863,19 +1920,15 @@
                     (let [weight-of (efe-math/modality-weights model (:efe-opts ecfg))]
                       (keep (fn [{:keys [id]}]
                               (part (weight-of id) (get expected id)
-                                    (working-context/episodic-modality-probs recalled id)
+                                    (working-context/episodic-modality-probs
+                                     recalled id (count (get expected id)) place)
                                     (get outcome id)))
                             (:modalities model)))
-                    (keep identity [(part 1.0 expected recalled outcome)]))]
-        (if (empty? parts)
-          working
-          (let [scored (working-context/score-parts {:log-weights weights} parts)
-                gain (working-context/update-recall-stats!
-                      (:episodic-store ecfg) entries scored step-no)]
-            (assoc working :blend-log-weights (:log-weights scored)
-                   :weight-scale (working-context/blend-context-scale (:log-weights scored))
-                   :rerun? (neg? (double gain))
-                   :context-gain gain :prequential-scores (:expert-log-scores scored))))))))
+                    (keep identity [(part 1.0 expected
+                                          (working-context/check-recalled recalled (count expected) place)
+                                          outcome)]))
+            led-to (led-to-part ctx working external-state action-id came)]
+        (judge-recall working ecfg entries (cond-> (vec parts) led-to (conj led-to)) step-no 0.0)))))
 
 (defn- commit-transition [regions transition]
   (cond-> regions
@@ -2093,14 +2146,20 @@
                (:spatial-layout runtime)
                (assoc :spatial-layout (:spatial-layout runtime)))
         sp-fn (require-collab collab :spatial-pooler)
-        [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
-        spatial-cols (or (:active-columns sp-info) features)
-        ;; what follows upon what is learned from the senses that matter
-        sequence-cols (relevant-columns runtime sp' spatial-cols)
-        seen (fill-in-sensation ecfg runtime features sequence-cols)
+        pool (fn [ctx]
+               (let [[pooler info] (stage-result (sp-fn (:spatial-pooler runtime) ctx))]
+                 [pooler info (or (:active-columns info) features)]))
+        fills-in? (and (:context-split? ecfg) (learning? ecfg))
         ;; What was filled in was not seen. It tells what to do, but nothing is
-        ;; learned from it. The copy has to go before the memories learn in place.
-        led (when (and (:filled? seen) (learning? ecfg)) (step-as-filled-in runtime env-obs))
+        ;; learned from it. The copy has to go before anything learns in place.
+        unlearned (when fills-in? (pool (assoc-in ctx0 [:config :learn?] false)))
+        ;; what follows upon what is learned from the senses that matter
+        relevant (fn [[pooler _ columns]] (relevant-columns runtime pooler columns))
+        seen (when fills-in? (fill-in-sensation ecfg runtime features (relevant unlearned)))
+        led (when (:filled? seen) (step-as-filled-in runtime env-obs))
+        [sp' sp-info spatial-cols :as pooled] (pool ctx0)
+        sequence-cols (relevant pooled)
+        seen (if fills-in? seen (fill-in-sensation ecfg runtime features sequence-cols))
         seen (cond-> seen led (select-keys [:state]))
         features (:features seen features)
         spatial-cols (if (:filled? seen)
@@ -2195,7 +2254,10 @@
                     ;; no action led to where an episode starts
                     (episode-end? runtime) (dissoc :last-transition)) step-no)
         [ctx4-work _working-state retrieval-tel]
-        (attach-working-context runtime ecfg ctx4-pre memory-tick)
+        (attach-working-context
+         (cond-> runtime
+           closed-pending (assoc :working-context (judge-where-it-led ecfg runtime closed-pending memory-tick)))
+         ecfg ctx4-pre memory-tick)
         prepared-hierarchy (when rt-hierarchy
                              (hierarchy-runtime/prepare-episode
                               rt-hierarchy ctx4-work))
@@ -2210,6 +2272,11 @@
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)
             (fail! "decision collaborator must return a map" {:result dec-res}))
+        ;; what it would do if it had recalled nothing. Only that is learned from
+        unaided (if (and (learning? ecfg)
+                         (seq (working-context/trusted-overlays (:working-context ctx4))))
+                  (dec-fn (hierarchy-runtime/unaided ctx4-inf))
+                  dec-res)
         dec-res (merge dec-res (select-keys (:decision led) [:action :action-vector]))
         action (or (:action dec-res) (get-in dec-res [:decision :action]))
         _ (when-not (some? action)
@@ -2347,7 +2414,8 @@
         (if (learning? ecfg)
           (score-working-context
            ecfg ctx4b action-id
-           (or (:outcome pending-tr) (:outcome env-result)) memory-tick)
+           {:outcome (or (:outcome pending-tr) (:outcome env-result))
+            :came (:next-state-id pending-tr)} memory-tick)
           (:working-context ctx4b))
         ctx5 (assoc ctx4b
                     :sensed sensed
@@ -2372,6 +2440,8 @@
                     :next-env env' :pipeline pipe'
                     :grounding grounding' :need-deltas deltas
                     :realized-transition pending-tr
+                    :unaided (select-keys (merge (:decision unaided) unaided)
+                                          [:selection :efe])
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
         current-tr (when (and (not defer-active?)
@@ -2386,6 +2456,9 @@
                    (commit-transition current-tr)
                    (terminal-destination? grounding')
                    (absorb-terminal-transition current-tr))
+        signals (hierarchy-runtime/step-signals (assoc ctx5 :regions regions2))
+        sensed (update sensed :frame as-of-shock ctx5 signals)
+        ctx5-commit (assoc ctx5-commit :sensed sensed :spacetime-frame (:frame sensed))
         ;; only now is it known where the last step led, and how surprising
         ;; that was
         _ (write-primitive-events!
@@ -2403,8 +2476,7 @@
                                :result {:reward reward :need-deltas deltas
                                         :damage (double (or (:damage env-result) 0.0))
                                         :failure? (:failure? env-result)
-                                        :shock? (:shock? (hierarchy-runtime/step-signals
-                                                          (assoc ctx5 :regions regions2)))}})))
+                                        :shock? (:shock? signals)}})))
         beliefs2 (if-let [am (:action-model regions2)]
                    (assoc beliefs2 :action-model am)
                    beliefs2)
@@ -2431,13 +2503,18 @@
                          (hierarchy-runtime/run-stage
                           (assoc runtime :hierarchy base)
                           (assoc ctx5 :drive-features df) collab))))
-        ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
+        ctx5' (cond-> (assoc ctx5 :open-step? defer-active?)
+                hierarchy' (assoc :hierarchy hierarchy'))
+        shock-step (when (:consolidation runtime)
+                     (hierarchy-runtime/shock-step
+                      ctx5' step-no (get-in runtime [:consolidation :shock-step])))
+        ctx5' (assoc ctx5' :shock-step shock-step)
         consolidation' (update-consolidation
                         (cond-> (:consolidation runtime)
                           close (close-last-step
                                  (dec step-no) closed-pending
                                  (ended-option ctx5' (if defer-active? 0 1))))
-                        (cond-> (assoc ctx5' :open-step? defer-active?)
+                        (cond-> ctx5'
                           (:reference-frames-fn ecfg)
                           (assoc :reference-frames ((:reference-frames-fn ecfg) ctx5')))
                         ended? step-no)
@@ -2462,12 +2539,11 @@
                     habitual-pre-learn)
         inference' (hierarchy-runtime/finalize-inference
                      (:inference ctx5) env-result ended?)
-        current-shock? (boolean (or (:shock? env-result)
-                                    (get-in ctx5 [:inference :last-metrics :shock?])))
+        consolidation' (cond-> consolidation' shock-step (assoc :shock-step shock-step))
         quiet-consolidate?
         (and consolidation'
              (learning? ecfg)
-             (or (:quiet-reason consolidation') current-shock?))
+             (or (:quiet-reason consolidation') shock-step))
         consolidated
         (if quiet-consolidate?
           (consolidate
@@ -2476,9 +2552,10 @@
             :action-model (:action-model beliefs2)
             :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
             :inference-model (get-in inference' [:learner :model])
-            :shock? current-shock?
-            :regime-epoch (:regime-epoch (or (:first-of-frame consolidation')
-                                             (last (:pending consolidation'))) 0)
+            :shock? (some? shock-step)
+            ;; all that waits is from before
+            :regime-epoch (inc (long (:regime-epoch (or (:first-of-frame consolidation')
+                                                        (last (:pending consolidation'))) 0)))
             :options {:distill-rate (* (double (or (:habitual-distill-rate ecfg) 0.15))
                                        (hierarchy-runtime/learning-gain ecfg ctx5))
                       :min-confidence (:habitual-distill-min-confidence ecfg)
@@ -2534,7 +2611,10 @@
                       :scope scope'
                       :regions regions-final
                       :beliefs beliefs-final
-                      :decision (:decision led decision')
+                      ;; what was done, but the agent goes on from what was sensed
+                      :decision (if led
+                                  (merge (:decision led) (select-keys decision' [:head :action-rng-state]))
+                                  decision')
                       :habitual habitual-final
                       :env env'
                       :needs needs'
@@ -2544,7 +2624,7 @@
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
                       :grounding-pending (some-> pending-grounding'
-                                                 (merge (hierarchy-runtime/step-signals ctx5)))
+                                                 (merge signals {:sensed sensed}))
                       :terminal? terminal?
                       :truncated? truncated?
                       :habitual-pending (:habitual-pending learn-res)

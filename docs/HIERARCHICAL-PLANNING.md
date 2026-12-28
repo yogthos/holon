@@ -1270,11 +1270,11 @@ top-down projection, default preferences, and accepted artifacts unchanged.
   non-negative integer, `:decay` in [0,1]); `steps=0` returns the input
   potential unchanged. `:top-down :portal-diffusion-steps` (default 0) and
   `:portal-diffusion-decay` (default 0.85) are validated by
-  `hierarchy-validation`. `hierarchy-portal/graph-rows` builds
-  `graph/transition-graph` rows from primitive partitioner counts at Level 1
-  and from child-level semi-Markov basin transition counts
-  (`hierarchy-consolidation/level-transition-counts`) for Level 2+, so Level2+
-  diffusion has edges over its child basins. The resulting sparse `V` is
+  `hierarchy-validation`. `hierarchy-portal/graph-rows` builds one row per
+  action from the action model at Level 1 (the partitioner counts, which do not
+  tell actions apart, serve only a coordinator without one) and one per option
+  from the child-level semi-Markov counts (`inference-control/empirical-rows`)
+  for Level 2+, so Level2+ diffusion has edges over its child basins. The resulting sparse `V` is
   stored in the top-down map and `refresh-top-down`/`project-for-level` only
   re-index/re-attenuate it (no per-tick graph traversal).
 - **Hierarchy preference/option EFE options:** grounding `:sojourn-cost-weight`
