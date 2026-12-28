@@ -1149,10 +1149,10 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   `:anti-dwell-*`, `:settle-weight`, `:habitual-distill-*` and nested
   `:hierarchical-inference :ablate` switches. In the `holon-qdz.10` retirement
   ablation (`bench/results/retirement-ablation/summary.edn`) only one of five
-  scenarios, with two of five seeds, told the loops apart by more than 0.02.
-  There the agent got more reward without the arbiter, and more if the habit
-  learned distilled choices beside rewards, and less without the habit prior or
-  the skill proposal.
+  scenarios told the loops apart by more than 0.02. There the agent got less
+  reward without the habit prior, and with two of five seeds less without the
+  skill proposal. The arbiter and distilled choices beside rewards made hardly
+  any difference.
   A habit that learns from distilled choices alone was not measured. The loops
   are retained for now, and runtime distillation targets the unified policy
   posterior. See
