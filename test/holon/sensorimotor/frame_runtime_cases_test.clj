@@ -1,7 +1,6 @@
 (ns holon.sensorimotor.frame-runtime-cases-test
-  "What has to hold of any agent in the worlds of the cutover, asked of the runtime on places.
-  What the engine can not do yet is `waiting`: that has to fail until it can, and only there."
-  (:require [clojure.test :as test :refer [deftest is testing]]
+  "What has to hold of any agent in the worlds of the cutover, asked of the runtime on places."
+  (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-api :as frames]
             [holon.columns.looks :as looks]
             [holon.columns.senses :as senses]
@@ -152,12 +151,6 @@
 
 ;; --- the cases -------------------------------------------------------------
 
-(defn- missed "What `case` finds wrong with the agent of `path`, [{:where [..] :expected form} ..]. What ends it is :thrown." [case path]
-  (let [found (atom []) note (fn [what] (swap! found conj (assoc what :where (vec (reverse test/*testing-contexts*)))))]
-    (binding [test/report (fn [{:keys [type] :as told}] (when (#{:fail :error} type) (note (select-keys told [:expected]))))]
-      (try (case path) (catch Exception e (note {:thrown (ex-message e)}))))
-    @found))
-
 (defn- in-brief
   "The path, but its agent asks for no rules and no ties, and keeps few guesses. With all that the
   runtime does if nothing is said these cases hold as well, and take up to three times as long."
@@ -195,15 +188,5 @@
 
 (deftest a-bad-look-is-not-learned-as-seen (cases/a-bad-look-is-not-learned-as-seen on-places))
 
-(def ^:private waiting
-  "What does not hold yet, and why, [case path where], `where` being all that is wrong, so nothing else can go wrong unnoticed. The
-  runtime does not work around it: it tells the maps what was sensed, and leaves out what was covered."
-  {"a sense that the map takes for the agent's own is missing, and it is taken to be what it was, though the signal changes it"
-   [cases/what-is-missing-is-not-what-is-there on-places #{["algebra" "step 50, without above"]}]
-   "the same if all are, and what was done in the dark counts for nothing once all is gone through again, so less is known then"
-   [cases/what-is-covered-is-only-gone-past on-places #{["algebra" "step 26, without above and odd"] ["rooms"] ["algebra"]}]})
-
-(deftest what-waits-for-the-engine
-  (doseq [[why [case path where]] waiting :let [wrong (set (map :where (missed case path)))]]
-    (testing why
-      (is (= where wrong) "If this is wrong no more it is to be asked like all that holds"))))
+(deftest what-is-missing-is-not-what-is-there (cases/what-is-missing-is-not-what-is-there on-places))
+(deftest what-is-covered-is-only-gone-past (cases/what-is-covered-is-only-gone-past on-places))
