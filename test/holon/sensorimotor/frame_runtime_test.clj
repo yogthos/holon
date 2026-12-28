@@ -328,12 +328,13 @@
   (reduce + 0 (for [{:keys [table size]} (vals (:frames (:memory known))) :when (:met size) rows (vals table) [[look signal] outs] rows :when (and (int? look) signal) n (vals outs)] n)))
 
 (deftest what-nobody-saw-leaves-only-what-the-last-signal-brought
-  ;; as long as not all is gone through again. That may find something better at any time, whatever came last
+  ;; as long as not all is gone through again. That may find something better at any time, whatever came last. What the signal
+  ;; brought may tell which way to explain it all is the likeliest, so each of them is compared with itself
   (doseq [[domain world] worlds]
     (testing domain
       (let [runtime (made world {:policy anywhere}) found (endings world runtime 24 (update (rt/start runtime) :columns update-vals #(assoc-in % [:map :next-fit] 1000000))) unseen (remove :seen found) over (reductions + (map #(if (= :terminal? (:ends %)) 1 0) found))
             times (fn [known] (reduce + 0 (for [[_ _ what value n] (@#'outcomes/rows-of known) :when (and (= :over what) (true? (get-in known [:outcomes :over :values value])))] n)))
-            what-is-kept (fn [moments known] [((juxt frames/outline :rulesets :held :ties led-on) known) (map #(frames/place-ref known %) (range moments))])]
+            what-is-kept (fn [moments known] (frequencies (for [each (@#'frames/by-each known)] [((juxt :its-own :ties frames/outline frames/rulesets :held led-on) each) (map #(frames/place-ref each %) (range moments))])))]
         (is (= [:terminal? :truncated? :terminal? :truncated?] (map :ends unseen)))
         (doseq [[{on :next} over] (map vector found over) known (vals (maps on))] (is (= over (times known)) "each end counts once, by the signal that brought it"))
         (doseq [{:keys [before after ends] on :next} unseen id (keys (:columns before))
