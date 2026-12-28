@@ -1,7 +1,7 @@
 (ns holon.region.belief-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
-            [holon.agent.efe-math :as efe]
+            [holon.agent.efe-model :as efe-model]
             [holon.region.schema :as schema]
             [holon.region.state :as st]
             [holon.region.checkpoint :as cp]
@@ -435,8 +435,8 @@
     (let [with-exit (b/set-active-state-indices model [0 1])]
       (is (approx= 0.75 (first (b/transition-probs with-exit 0 0))))
       (is (approx= 0.25 (second (b/transition-probs with-exit 0 0)))))
-    (is (not= (efe/dirichlet-parameter-novelty scalar 0 0)
-              (efe/dirichlet-parameter-novelty model 0 0)))
+    (is (not= (efe-model/dirichlet-parameter-novelty scalar 0 0)
+              (efe-model/dirichlet-parameter-novelty model 0 0)))
     (is (nil? @(b/prepared-cache-holder model))))
   (let [table {:group-of {0 :wing}
                :modalities {:wing {:signal {0 [0.5 1.5]}}}}
@@ -448,5 +448,5 @@
                 :modalities [{:id :signal :type :categorical :K 2}]})]
     (is (= [0.5 1.5] (b/modality-row-alphas model :signal 0 0)))
     (is (approx= 0.25 (first (b/modality-outcome-probs model :signal 0 0))))
-    (is (not= (efe/modality-dirichlet-row-novelty scalar :signal 0 0)
-              (efe/modality-dirichlet-row-novelty model :signal 0 0)))))
+    (is (not= (efe-model/modality-dirichlet-row-novelty scalar :signal 0 0)
+              (efe-model/modality-dirichlet-row-novelty model :signal 0 0)))))

@@ -16,8 +16,11 @@
   that others take something from. `holon.region.belief` is there as it hands on
   all of `belief-action-model` under names of its own. Whoever puts a name
   together from parts, so that the source does not tell which, is under
-  `holon.columns` or `holon.region`. There is one who came later:
-  `structure-test`, which only reads how the new core is built.
+  `holon.columns` or `holon.region`. There are some who came later:
+  `structure-test`, which only reads how the new core is built,
+  `dev/measure/frame_cutover.clj` and `place-plan-test`, which compare the planner
+  on places with the old ones, and `efe-model`, which has what `efe-math` asked of
+  the belief model, so that who only needs its terms does not load that.
 
   This is how it was, so it does not change. Whoever is off them goes to `moved`."
   '{holon.columns.models
@@ -27,17 +30,17 @@
       holon.columns.things-test holon.columns.voting-test
       holon.sensorimotor.runtime-test holon.sensorimotor.cutover-transitions
       "dev/measure/filed.clj" "dev/measure/jump.clj" "dev/measure/mix.clj" "dev/measure/mixb.clj"
-      "dev/measure/npe.clj" "dev/measure/odds.clj" "dev/measure/order.clj" "dev/measure/plan.clj"
+      "dev/measure/frame_cutover.clj" "dev/measure/npe.clj" "dev/measure/odds.clj" "dev/measure/order.clj" "dev/measure/plan.clj"
       "dev/measure/rev.clj" "dev/measure/rev69.clj" "dev/measure/sd.clj" "dev/measure/signb.clj"
       "dev/measure/signm.clj" "dev/measure/td.clj" "dev/measure/truth3.clj" "dev/measure/truth4.clj"
       "dev/measure/tt.clj" "dev/measure/ways.clj"}
     holon.columns.atlas
     #{holon.sensorimotor.runtime holon.columns.atlas-test holon.sensorimotor.runtime-test
-      "dev/measure/lt.clj" "dev/measure/mixb.clj" "dev/measure/plan.clj" "dev/measure/signb.clj"
+      "dev/measure/frame_cutover.clj" "dev/measure/lt.clj" "dev/measure/mixb.clj" "dev/measure/plan.clj" "dev/measure/signb.clj"
       "dev/measure/td.clj"}
     holon.agent.frame-plan
     #{holon.sensorimotor.runtime holon.agent.frame-plan-test holon.agent.cutover-planning
-      holon.bench.learning-test "dev/measure/hold.clj" "dev/measure/why.clj"}
+      holon.bench.learning-test "dev/measure/frame_cutover.clj" "dev/measure/hold.clj" "dev/measure/why.clj"}
     holon.columns.voting #{holon.bench.objects holon.columns.voting-test}
     holon.columns.relations #{holon.columns.models holon.columns.relations-test}
 
@@ -88,7 +91,7 @@
     holon.region.belief-action-model #{holon.region.belief holon.agent.consolidation}
     holon.region.belief
     #{holon.sensorimotor.runtime holon.region.state holon.region.belief-action-model
-      holon.agent.efe holon.agent.efe-math holon.agent.emission holon.agent.graph
+      holon.agent.efe holon.agent.efe-math holon.agent.efe-model holon.agent.emission holon.agent.graph
       holon.agent.grounding holon.agent.hierarchical-inference-control
       holon.agent.inference-perception holon.agent.working-context doom.sensorimotor
       holon.bench.beyond-horizon holon.bench.capability holon.bench.consolidation
@@ -104,7 +107,7 @@
       holon.agent.hierarchy-planner-test holon.agent.hierarchy-test
       holon.agent.inference-control-test holon.agent.inference-perception-test
       holon.agent.inference-policy-test holon.agent.unified-factored-core-test
-      holon.agent.working-context-test
+      holon.agent.working-context-test holon.agent.place-plan-test "dev/measure/frame_cutover.clj"
       holon.sensorimotor.cutover-folding holon.sensorimotor.cutover-goals
       holon.sensorimotor.cutover-transitions holon.sensorimotor.runtime-test
       holon.architecture-eow2-test holon.architecture-eow3-test holon.architecture-eow10-test
@@ -114,7 +117,7 @@
 (def ^:private moved
   "Who of those does not use it any more, in the same form. Nobody comes back
   from here."
-  '{})
+  '{holon.region.belief #{holon.agent.efe-math}})
 
 (def legacy-dependents
   "Who may use what of the old models, {namespace #{who ..}}. What nobody is left
@@ -202,7 +205,7 @@
         "Only those that were `reviewed` can move")))
 
 (deftest nobody-was-added-to-those-that-were-reviewed
-  (is (= "bb0705597ee96fb84c155c952a506142730a27d3baf5f28363cc4cc089bf9305"
+  (is (= "e5a7df538c02da76b1794dbc24ef2bb511d5387ef7cdc984582dada23a114111"
          (canon/sha256 (canon/canonical-edn reviewed)))
       "`reviewed` is not what it was. That somebody else may use what is to be deleted is a decision, and no repair"))
 

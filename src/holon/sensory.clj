@@ -13,7 +13,8 @@
      :step n
      :block-order [block-id ...]
      :blocks {id {:modality keyword :width n :sdr long-array}}
-     (a block with :change? true tells what just changed, not what is there)
+     (a block with :change? true tells what just changed, not what is there, and
+      one with :visible? false was covered: it does not tell that nothing is there)
      :sdrs {id long-array}
      :scalars {keyword finite-number}
      :events [...]
@@ -98,9 +99,15 @@
     (when-not (keyword? modality)
       (fail! "sensory block :modality must be a keyword"
             {:block id :modality modality}))
+    (when-not (boolean? (:visible? raw true))
+      (fail! "sensory block :visible? must be true or false"
+            {:block id :visible? (:visible? raw)}))
     (cond-> {:modality modality :width (long width)
              :sdr (validate-bits id raw width)}
-      (:change? raw) (assoc :change? true))))
+      (:change? raw) (assoc :change? true)
+      (not (:visible? raw true)) (assoc :visible? false))))
+
+(def ^:private block-keys "What there is to a block." [:modality :width :sdr :change? :visible?])
 
 (defn- canonical-blocks [raw-blocks]
   (when-not (map? raw-blocks)
@@ -331,7 +338,7 @@
             {:blocks (vec (filter #(contains? (:blocks obs) %) (keys ctx-blocks)))}))
     (canonical-observation
      {:blocks (merge (into {} (for [[id b] (:blocks obs)]
-                                [id (select-keys b [:modality :width :sdr :change?])]))
+                                [id (select-keys b block-keys)]))
                      ctx-blocks)
       :scalars (merge (:scalars ctx {}) (:scalars obs))
       :events (vec (concat (:events obs) (:events ctx [])))
@@ -346,8 +353,7 @@
 
 (defn- fuse-one [acc [sid obs]]
   (let [pref-block (fn [[bid b]]
-                     [(qualified-id sid bid)
-                      (select-keys b [:modality :width :sdr :change?])])
+                     [(qualified-id sid bid) (select-keys b block-keys)])
         pref-scalar (fn [[k v]] [(qualified-id sid k) v])
         evs (mapv (fn [e] (if (map? e) (assoc e :sensor sid)
                               {:sensor sid :kind e}))

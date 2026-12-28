@@ -15,6 +15,7 @@
   transition model), which is also what `:open-loop?` asks for."
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.efe-math :as math]
+            [holon.agent.efe-model :as efe-model]
             [holon.agent.efe-sweep :as sweep]
             [holon.free-energy :as fe]
             [holon.numeric :as numeric]
@@ -34,7 +35,7 @@
 (def default-transition-novelty-weight math/default-transition-novelty-weight)
 
 (def preference-distribution math/preference-distribution)
-(def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
+(def dirichlet-parameter-novelty efe-model/dirichlet-parameter-novelty)
 
 (defn- column [k table]
   (mapv #(mapv k %) table))
@@ -105,8 +106,8 @@
   (-> prep
       (assoc-in [:transition-rows a s] (belief/transition-row model a s))
       (assoc-in [:transition-novelty a s]
-                (math/transition-dirichlet-row-novelty model a s))
-      (assoc-in [:transition-lessons a s] (math/transition-row-lessons model a s))
+                (efe-model/transition-dirichlet-row-novelty model a s))
+      (assoc-in [:transition-lessons a s] (efe-model/transition-row-lessons model a s))
       (assoc :observations (long (:observations model 0)))))
 
 (defn- update-legacy-rows [prep model a s]
@@ -114,7 +115,7 @@
       (assoc-in [:outcome-likelihoods a s]
                 (vec (belief/outcome-probs model a s)))
       (assoc-in [:parameter-novelty a s]
-                (math/dirichlet-row-novelty model a s))
+                (efe-model/dirichlet-row-novelty model a s))
       (assoc-in [:outcome-lessons a s]
                 (math/dirichlet-lessons (belief/outcome-row-alphas model a s)))))
 
@@ -125,7 +126,7 @@
                   (assoc-in [:modality-outcome-likelihoods mid a s]
                             (vec (belief/modality-outcome-probs model mid a s)))
                   (assoc-in [:parameter-novelty mid a s]
-                            (math/modality-dirichlet-row-novelty model mid a s))
+                            (efe-model/modality-dirichlet-row-novelty model mid a s))
                   (assoc-in [:outcome-lessons mid a s]
                             (math/dirichlet-lessons (belief/modality-row-alphas model mid a s))))))
           prep (:modalities prep)))

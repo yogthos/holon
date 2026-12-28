@@ -3,8 +3,10 @@
 By `fixplan.md` (4.8, Phase 2) `sensorimotor/runtime.clj` is not moved to the new
 core. It stays as it is, as the old side of the comparison, and
 `src/holon/sensorimotor/frame_runtime.clj` takes its place. Sections 1 to 4 are the
-design of that. Section 5 tells where the runtime of today and what it calls read or
-write the old world model, what for, and what does that afterwards.
+design of that, which was accepted on 2026-12-27, and its first version is built.
+Section 5 tells where the runtime of today and what it calls read or write the old
+world model, what for, and what does that afterwards. Section 6 has what was decided,
+and what is still open.
 
 **In short**
 
@@ -13,7 +15,7 @@ write the old world model, what for, and what does that afterwards.
 2. A step is the pipeline of 4.8, cut before *decide*: *decide*, *act*, *perceive*,
    *encode-htm*, *observe-local*, *vote*, *record*. What it came to is told to the maps in that
    same step, so nothing is open between two steps.
-3. `observe-local` alone calls `frames/observe-transition`: for each column once for each step
+3. `observe-local` alone calls `frames/observe-transition`: for each column once for each step,
    and once where an episode begins. That holds for a step that ends it, with a last look or
    without, and for one where a patch is covered.
 4. The decision goes by what the vote makes of the columns' beliefs. The vote is a function that
@@ -22,8 +24,8 @@ write the old world model, what for, and what does that afterwards.
    belong to the state that `step` gave last, and no thought gets hold of them.
 6. An ending must not count as nothing in the plan. Else the agent ends it all where that
    is the shortest way out (section 2).
-7. Missing are the column itself (1.0) and, in the engine, following without learning (M3), a
-   bad look (M12), and a sense or all of them missing (M14). Seven of the cases wait for that.
+7. The engine finds its way after a bad look by now (M12), so H7 holds, and T6 as well. H9 and H10 do not hold in all, and
+   `waiting` in `frame_runtime_cases_test.clj` has the steps at which they go wrong.
 
 ## 1. The design
 
@@ -35,9 +37,9 @@ write the old world model, what for, and what does that afterwards.
 | `:map` | a state of `frames`: all that was learned, and where the agent may be | the engine |
 
 Which blocks of the sensors are its patch, and which of them are likely the agent's own, is an
-option of the runtime. A block may be in several patches. One that is in none is an error. Each
-block stays a sense of its own up to the map, as that weighs each by itself (1.3) and finds out
-which tell of the agent.
+option of the runtime. A block may be in several patches. One that is in none, or that has another
+width there, is an error. Each block stays a sense of its own up to the map, as that weighs each by
+itself (1.3) and finds out which tell of the agent.
 
 ### The stages
 
@@ -51,12 +53,16 @@ Each is a function of the runtime and the state, and gives the state.
 | `encode-htm` | each column makes codes of what is there of its patch (`encode`) |
 | `observe-local` | tells each map what was done together with the codes of its own senses, and takes what was done out of the state. Nothing that the sequence memory says and nothing that was agreed goes in |
 | `vote` | asks each map where the agent may be, and the vote what of that is agreed |
-| `record` | writes down what the step was and what the maps made of it. After an ending the sensors and the sequence memories start anew, and the next step begins an episode |
+| `record` | writes down what the step was and what the maps made of it, and whether another episode begins now |
 
-`step` runs them in that order, after `perceive` to `vote` if an episode begins. In the plan a
-step begins with the look. But that is there as soon as the environment has answered. If it is
-taken then, an agent that is copied, frozen or stopped between two steps has learned all that
-it did, once.
+`(step runtime state)` runs them in that order. In the plan a step begins with the look. But that is
+there as soon as the environment has answered. If it is taken then, an agent that is copied, frozen
+or stopped between two steps has learned all that it did, once.
+
+Where an episode begins there is a look and no step before it. That is `(begin runtime state)`: the
+sensors and the sequence memories begin anew, and `perceive` to `record` follow. `step` does it by
+itself where it was not done. Who wants to know what the agent believed when it decided does it
+before.
 
 `:attention` is where the focus is, and it goes to the vote and to the sequence memories. The way
 that `rollout` means with the signal it takes, its `:focus`, is kept as `:way`. Nothing goes by
@@ -64,7 +70,7 @@ that yet.
 
 ### What is agreed
 
-    (vote {:heard {column {:belief [hypothesis ..] :sensed? b}} :links l :attention a})
+    (vote {:heard {column {:belief [hypothesis ..] :sensed? b}} :links l :attention a :learn? b})
     => {:agreed {column [hypothesis ..]} :links l}
 
 `:heard` is the `place-belief` of each map, and whether the column sensed anything in this step.
@@ -72,24 +78,38 @@ that yet.
 add up to one, so the vote also tells how much each column counts. `:links` is what the vote has
 learned of how the columns go together. That is its own, and it is asked once for each real step.
 
-`rollout` gets the hypotheses of all columns side by side. The names in each say whose it is, and
-what comes of a signal by it is asked of the `generative-step` of that column. That needs no change
-in the planner. With one column it comes to the very scores of its own belief, which was tried.
+All columns are in one world, so `rollout` gets what may be the case for all of them at once (P2-3).
+Such a hypothesis has one of each column, and its place is `{column place}`, of those that know it.
+All other names in it, of places, senses and readings, say whose they are, `[column name]`. Each
+column goes on believing just what it did. What comes of a signal is asked of the `generative-step`
+of each column that knows where it is, or of all if none does. What the signal brings comes once, by
+the mean of these. With one column it comes to the very scores of its own belief, and means the same
+way.
+
+Which hypothesis of one goes with which of another is told by `:links`, if they are
+`{#{[column place] [column place]} p}`, how likely the two are together. What is left goes by an
+assumption: the likeliest go together, and of those that are as likely the names decide. That errs
+to one side. It leaves about the least doubt there may be, so to find out where the agent is seems
+worth too little and never too much. Two columns that each tell half leave 0.66 nats too few for five
+rooms around a corner, and 0.80 for ten numbers by what is left if they are divided by 3 and by 4
+(`two-that-each-tell-half-seem-to-know-more-than-they-do`). Phase 4 has that to beat. To take them for
+independent errs to the other side, by 0.29 and 0.15 there, and counts what several columns know alike
+once for each.
 
 If no vote is handed in, each column goes on believing what it does, and counts as much as any
 other. For one column that is its own belief. For several it is what is left once all links are
-cut, and Phase 4 has that to compare with. It is no good way to decide, as the scores are about the
-mean of all, and one that knows little and hopes for much has its way.
+cut, and Phase 4 has that to compare with. It is no good way to decide, as nothing but the assumption tells
+how the columns go together.
 
 ### Who owns the pooler and the sequence memory
 
 1. The state that `step` gave last does. To step an older one is an error once more was learned.
    All else of it can still be read.
-2. Only `act`, `encode-htm` and `record` are given a handle. `decide` and `vote` get the maps,
-   which are values.
-3. `(snapshot state)` is plain data, with `encode-sp` and `encode-tm` for the handles. `(restored
-   runtime data)` is an agent with handles of its own that goes on bit for bit the same, and there
-   can be any number of them.
+2. Only `begin`, `act`, `encode-htm` and `snapshot` touch a handle. The plan is given the maps and
+   the vote what they believe, which are values.
+3. `(snapshot runtime state)` is plain data, with `encode-sp` and `encode-tm` for the handles.
+   `(restored runtime data)` is an agent with handles of its own that goes on bit for bit the same,
+   and there can be any number of them.
 4. A frozen agent is a restored one whose runtime says `:learn? false`.
 
 A pooler and a memory of the size that `bench.learning` has (1024 columns of 8 cells) can do that
@@ -106,7 +126,7 @@ and 17 MB, to load them 67 ms, and a step 3 ms.
 | `(encode column {sense [bit ..]} {:learn? b})` | `[column {:shows {sense code} :surprised {sense code} :context code}]` |
 | `(expect column signal {:place code :agreed code :attention code :goals code} {:learn? b})` | the column, that now expects what comes of the signal. Any of what comes from above may be missing |
 | `(snapshot column)`, `(restored data)` | plain data, and a column |
-| `(cell->sdr map place)`, of `frames` | the code of a place, as `place-belief` calls it. The runtime makes `:place` and `:agreed` with it, of the likeliest place |
+| `(cell->sdr map place)`, of `frames` | the code of a place, as `place-belief` calls it. The runtime makes `:place` and `:agreed` with it, of the likeliest place. Until `frames` has it, it is one of the functions that are handed in for the columns |
 
 A code is a sorted vector of numbers, as it goes into the log of the map. `:shows` are the active
 columns, numbered throughout the senses. `:surprised` are those of them that nothing foretold, and
@@ -135,7 +155,12 @@ And for the handles:
    loaded it breaks some steps later.
 2. With `:learn? false` nothing that was learned changes.
 
-*Steady* is not so yet. With one bit in ten wrong, 27 of 40 columns stay in a new pooler, and 38 in
+`test/holon/sensorimotor/column_cases.clj` asks all this of the functions of a column, whatever
+makes the codes. The real column passes, and each case finds a damaged one that gets wrong what it is about.
+
+*Steady* is asked of the column. The runtime does nothing for it: nothing learns before the map
+does, and nothing waits. What a new pooler sees for the first time it learns at once, and leaves
+alone afterwards. It is not so yet. With one bit in ten wrong, 27 of 40 columns stay in a new pooler, and 38 in
 one that has seen 2000 such looks. In six walks of 60 steps, in rooms and in numbers, the map
 foretold 3 to 24 nats worse by the codes of a new pooler than by what was sensed, and took up to two
 looks for new that were not. By the codes of a skilled one it did as well as by what was sensed. If
@@ -155,7 +180,7 @@ nothing is wrong with the looks the codes hardly move: of 40 columns 34 to 40 ar
 | the whole patch is covered | the same without `:shows` and `:agent`, and the episode goes on. If it begins like that, only that it begins |
 
 `:over` is told of each step. If it was only told where it is true, the map could not
-learn that an episode ends there one time in ten.
+learn that an episode ends there one time in ten. No other outcome can be called that.
 
 Which senses are likely to be the agent's own (`:agent`) is an option. Whether they are the
 map finds out.
@@ -171,12 +196,14 @@ map finds out.
 | `:needs` | what the last look told of them |
 | `:random`, `:steps`, `:episodes` | where the random numbers are, and how much there was |
 | `:begins?` | the next look is the first one of an episode |
-| `:decision`, `:done` | what was decided, with the `:way`, and what was done and is not told yet. The second is empty between two steps |
-| `:last` | the last step: signal, outcome, how it ended, and for each column which senses were covered, how likely what came was, how surprised it was, and what the map and the plan left out |
+| `:decision` | the signal that was taken and how likely each was, what the plan alone would have done, what it left out, and the `:way` that it meant |
+| `:last` | the last step, or the first look of an episode: signal, outcome, how it ended, and for each column which senses were covered, its codes, how likely what came was, and what the map left out. While a step is under way that is `:now`, and between two steps there is none |
 | `:env` | where the world is. It is the environment's, all else is the agent's |
 
 The state of `frames` has no functions and no arrays, and neither has that of the sensors
 for pictures and for sound. So all but `:htm` can be written as text and read again, but for M13.
+What the `:way` asks for is looked up once somebody reads it, or by `snapshot`. For five steps that
+took 50 to 65 ms where the plan itself took 90 to 340.
 
 ### What does not change
 
@@ -189,11 +216,12 @@ a hierarchy and never hears that it is not used:
   likely the agent's own. Only of a sense that is named here it can be told that it is missing
 - `:htm`, the functions of a column, and `:vote`
 - `:signals`, all that can be given. A signal is what the map and the environment get, `[2]`
-  or `[1 0]`. Its place in the list is its number, which only `inference_policy` sees
+  or `[1 0]`. Its place in the list is its number, which `inference_policy` and the environment see
 - `:outcomes`, a function of the needs before and of what the environment answered, that gives
   `{what number}`, and `:preferences`, `{what [nats ..]}` or a function of the needs
 - `:budget` for the maps, `:plan` for `rollout`, `:policy` for `policy-posterior`, `:learn?` and
-  `:seed`
+  `:seed`. If no budget is given it is 16 guesses, 1 more way, 1 rule, 1 tie and no other readings,
+  the best of the three in section 6
 
 `grounding` is to be deleted, so the runtime does not call it. The benches can go on making
 the two functions with its `encode-observation-outcome` and `preferences-from-needs`. Those
@@ -208,7 +236,7 @@ without using it. To cut that is for Phase 6 as well.
 | What | Where | As |
 |---|---|---|
 | votes (Phase 4) | `:vote` | only that function. A column with a channel of its own is told what the signal is there, or none if it does not move |
-| recall (Phase 5) | between `vote` and `decide` (*hydrate*) | `hydrate-belief` around what is agreed, `hydrate-generative` around the `generative-step` of each column. Both only read |
+| recall (Phase 5) | between `vote` and `decide` (*hydrate*) | `hydrate-belief` around what is agreed, `hydrate-generative` around the `generative-step` of each column. Both only read. The names in what is `:recalled` have to say whose they are, as all others do |
 | habit, skills (Phase 5) | in `decide` | proposals to `policy-posterior`, by number. Distilled in `record` |
 | goals out of view (Phase 3) | in `decide` and `act` | `:kept` and `:focus` of `rollout`, and `:goals` for the sequence memories |
 | episodes, going through all again (Phase 5) | in `record` | what `observe-local` told, with the moment it got. The sequence memories go through it once an episode has ended |
@@ -217,19 +245,18 @@ without using it. To cut that is for Phase 6 as well.
 
 | | What | Where it stands | Who waits for it |
 |---|---|---|---|
-| M1 | outcomes in `observe-transition`, `:outcome-dist` in `generative-step` | built, gates next | T3 H1 H2 |
-| M2 | a last step without a look, and an ending as an outcome | built, gates next | T1 T2 T4 T5 |
-| M2 | an ending in `rollout` | missing, see below | an agent that would rather end it than wait |
-| M3 | following without learning | missing, in none of the steps that are planned | T4 H1 H2 H8, and every score of an agent that is frozen |
-| M12 | the way after a bad look | the next step of the engine but one | H7 |
-| M14 | a sense that is missing, or all of them | the same step | H9 H10 |
-| M13 | rules that were read from text go on as they were | missing, small | an agent that is stored |
-| M15 | how much there is to learn from a step | missing | no case. Without it the agent tries what is new only by chance |
+| M1 | outcomes in `observe-transition`, `:outcome-dist` in `generative-step` | there since `7c508c6` | T3 H1 H2, which hold |
+| M2 | a last step without a look, and an ending as an outcome | there | T1 T2 T5, which hold, and T4 |
+| M2 | an ending in `rollout` | there. The runtime always tells the plan that nothing follows what is `:over` | `it-does-not-go-on-in-thought-from-where-it-is-over`, which holds |
+| M3 | following without learning | there | T4, which holds, and every score of an agent that is frozen |
+| M12 | the way after a bad look | there (`feat/place-rules` 1f15176, b8a6e69) | H7 |
+| M14 | a sense that is missing, or all of them | there, but what a missing sense was foretold to show gets lost where one place shows several looks in turn | H9 H10, which hold in the rooms but for one thing |
+| M13 | rules that were read from text go on as they were | with who has `frame_rules` | an agent that is stored |
+| M15 | how much there is to learn from a step | there | no case |
 | M16 | what the sequence memory tells | missing | no case |
-| 1.0 | the column, as section 1 wants it | after what who builds it is at now | the first version has a stand-in until then |
+| 1.0 | the column, as section 1 wants it | there, and what the runtime takes if nothing else is given | no case |
 
-`sensory` has to let a block say that it is not `:visible?`. Today that is dropped. It comes with the
-first version.
+A block can say that it is not `:visible?` by now, and `sensory` keeps that.
 
 **M2, an ending in the plan.** It said here that nothing follows an ending. For the plan that
 is wrong. Every step costs something, also one that brings what is wished for most. So if
@@ -243,32 +270,39 @@ with a pit beside the way, the free energy of going on and of the pit are:
 | what it brought, for ever, as `grounding/absorb-terminal` has it today | **11.0** | 48.2 |
 
 (`:beta` 1, `:gamma` 0.95, wishes 0, 1 and -1 for nothing, something good and the pit. With
-`:beta` 3 the same is chosen in each row.) So where `:over` is true `rollout` has to count
-what came of the step once more for each step after it. If there was a last look it also must
-not look for what is to be learned behind it.
+`:beta` 3 the same is chosen in each row.) So where the outcome is true that ends it all, what the
+step brought counts for each later step as well, and nothing is to be learned behind it, also if
+there was a last look. Which outcome that is, is an option of the plan, as the engine does not
+know. The runtime hands it on with the others in `:plan`.
 
-**M3.** `observe-transition` would take that nothing is to be learned: the guesses are weighed
-by what is sensed, the visit goes on, and `place-belief`, `generative-step` and `place-ref` can
-be asked, but the log, the looks, the frames and the time when all is gone through again stay as
-they were. To let a copy learn for an episode and throw it away is no way out, as it would learn
-while it is measured.
+**M3.** With `:learn? false` in the budget `observe-transition` weighs the guesses by what is sensed
+and goes on with the visit, and `place-belief`, `generative-step` and `place-ref` can be asked. Nothing is
+learned from that. What was sensed within the visit counts as long as it lasts: a lid that the agent
+opened is open, as that is where the agent is and not what it learned. With the first step of the
+next visit all is as it was. To let a copy learn for an episode and throw it away is no way out, as it
+would learn while it is measured.
+
+T4 asks a frozen agent what it knows after each step of a visit that it began when it still learned.
+So while the map only follows it has to tell what it has learned, and that is the state that the next
+visit goes on from, its `:kept`. A visit that was not learned from its beginning is not learned to its
+end either, also if learning is switched on again. The map does that by itself, but the pooler, the
+sequence memory and the links of the vote would go on learning. So the runtime has to tell them not to
+as long as a map has something `:kept`.
 
 **M12.** If all is one place whose look is changed by what is done, a look that was never seen
-before leaves nothing to go by. In both worlds of H7 `frames` foretells nothing after any of the
-bad looks, with 8 guesses, with 16, and without a budget.
+before left nothing to go by. In both worlds of H7 `frames` foretold nothing after any of the
+bad looks, with 8 guesses, with 16, and without a budget. Since `feat/place-rules` b8a6e69 it does.
 
 **M14.** `observe-transition` takes a sense that it is not told of for one that found nothing.
 In H9 it then holds a place for another one, or for none that it knows, and loses its way after
 three or four of the eight steps in either world. If it is told of none it stops with an error
-(H10). With outcomes a last step may come without a look. One that is not the last must be able to as
-well, and an episode may begin with one. Then there is neither a signal nor a look to tell.
+(H10). A last step may come without a look, if there is an outcome, and no signal is taken after it
+until an episode begins. One that is not the last must be able to come without one as well, and an
+episode may begin with one. Then there is neither a signal nor a look to tell.
 
 **M13.** Rulesets hold their `:rewrites` and `:pending` sorted. A copy keeps that (M11), but text
 does not. Where not all had followed from the rules yet, rules that were read from text went on
 otherwise with the same budget: in 23 of 36 pairs of budgets for a grid with four signals.
-
-**M15.** `rollout` reads `:transition-novelty` and `:parameter-novelty`. `generative-step` tells
-neither at `b9391f4`.
 
 **M16.** A surprise may bring a rule forward to be asked for, and the winner cells a place where the
 agent may be. Neither tells how likely that is, as the way there is evidence already. And nothing may
@@ -282,7 +316,9 @@ numbers, where nothing ever changes, more than half of the columns burst in 40 o
   likely what came was with what was recalled and without. `:log-likelihood` is only the second
 - M5, who writes the episodes: `record`, in the form of `hydrate-generative`: level 0,
   `:state-id` the name of the place, `:action-or-option` the signal as given, and in the
-  `:payload` the `:moment`, what was sensed `:before`, `:shows` and `:agent`
+  `:payload` the `:moment`, what was sensed `:before`, `:shows` and `:agent`. After a last step
+  without a look `frames/steps` can not be asked, as it goes by a reading of the belief and there is
+  none then. `place-ref` tells without one where a moment was
 - M6, what is kept by the name of a place: a place gets another name when it turns out to be one
   that was met earlier, and one place can show several looks. In the rooms of H1 the red hall and
   the closet behind it are both `[0 0]`. So a habit has to go by the place and by what it shows
@@ -301,25 +337,34 @@ They are in `test/holon/sensorimotor/cutover_transitions.clj` (T),
 H1 to H10 are met by an agent that only counts, and each finds one that gets wrong what it
 is about. That is tested in `cutover_places_test.clj`, which the suite runs.
 
-The first version is asked T1 to T6, H1, H2 and H7 to H10, and the suite runs that. Those
-that wait for the engine are in a list there with what they wait for, and the test fails
-as soon as one of them holds, so that it gets off the list. Beside them it has tests of its own:
+The first version is asked T1 to T6, H1, H2 and H7 to H10 (`frame_runtime_cases_test.clj`), and the
+suite runs that, with the real column. T1 to T6, H1, H2, H7 and H8 hold. H9 and H10 are in a list
+there with all that is wrong. The test fails as soon as one of them holds, so that it gets off the
+list, or if something else goes wrong.
+
+One place can show several looks, one after the other, and the map often takes it so: a round of
+six places is one place that looks otherwise after each step. So what these cases call a place is a
+place together with what it shows.
+
+Beside them the runtime has tests of its own:
 
 1. Two columns: each map is told of its own patch alone, and of each step once.
 2. What is agreed gets into no map. With a vote that turns all around the maps are the same, if
    the signals are.
 3. To step a state twice is an error, and two agents from one snapshot go on the same.
 4. No column is stepped by a decision or by a vote.
-5. With one column `rollout` comes to the scores of its own belief.
+5. With one column `rollout` comes to the scores of its own belief, and with two that believe the
+   same to those as well.
+6. What comes of a signal is told by the column whose place it is, and by all where nothing is known.
 
 | | Case | Rows | To ask it of places |
 |---|---|---|---|
-| T1 | `a-step-counts-once` | P1 P6 P8 K2 W1 | **asked**. `:transitions` and `:stays` from `frames/steps` of all moments, by the likeliest reading |
-| T2 | `a-step-keeps-its-places-when-room-is-made` | P1 P5 P6 W1 | **asked**, though there is no `:room` on places. It asks something again once moments are cut from the log (R5 of the plan) |
-| T3 | `an-ending-is-learned` | P1 P2 P6 P10 W1 | **asked** |
-| T4 | `what-is-learned-is-kept-once` | P1 P8 P9 W1 W2 | **asked**. What is frozen waits for M3. `:kept` finds the tables of the frames and must find no other |
-| T5 | `it-acts-from-where-it-is` | P1 P4 D1 W1 | **asked**. The likeliest place of the belief that the plan was made from |
-| T6 | `a-step-between-unseen-places-is-learned` | P1 P4 P5 | **asked**. A step that is only told has to come with a look at both ends, as a visit of its own |
+| T1 | `a-step-counts-once` | P1 P6 P8 K2 W1 | **asked**, and holds. `:transitions` and `:stays` by the signals in the log, and by where `place-ref` has each moment |
+| T2 | `a-step-keeps-its-places-when-room-is-made` | P1 P5 P6 W1 | **asked**, and holds, though there is no `:room` on places. It asks something again once moments are cut from the log (R5 of the plan) |
+| T3 | `an-ending-is-learned` | P1 P2 P6 P10 W1 | **asked**, and holds |
+| T4 | `what-is-learned-is-kept-once` | P1 P8 P9 W1 W2 | **asked**, and holds. `:kept` looks for maps in all of the agent, and there must be one |
+| T5 | `it-acts-from-where-it-is` | P1 P4 D1 W1 | **asked**, and holds. The likeliest place of the belief that the plan was made from, by what the map took the places for then |
+| T6 | `a-step-between-unseen-places-is-learned` | P1 P4 P5 | **holds**. For a while a place that was come to once by each of two ways was taken for two, from `2dc6726` until the rules of places were repaired (P1-4). A step that is only told has to come with a look at both ends, as a visit of its own |
 | F1 | `a-name-folded-away-is-used-nowhere` | S3 P5 P7 R5 D6 D7 K1 L1 | its first part wants names that were folded for want of room, and its second folds two from outside. Places do neither. In the third two places turn out to be one by themselves: two pieces are laid on each other, or a visit that is over is read anew. The fourth is about M10 |
 | F2 | `what-was-expected-can-be-met-without-a-sense` | S2 S3 | is about M10. Or the sense is one that the agent finds to be its own |
 | G1 G2 | `a-goal-that-is-a-state-is-its-place`, `a-goal-that-is-a-basin-is-all-of-its-places` | R1 L1 | need M8. A basin is a frame |
@@ -329,16 +374,16 @@ as soon as one of them holds, so that it gets off the list. Beside them it has t
 | C4 | `the-map-counts-however-long-actions-take` | D5 | asked on the branch |
 | C5 | `a-duration-known-only-for-now-holds-for-now` | D4 D5 | asked on the branch |
 | C6 | `as-many-outcomes-as-there-are-count` | P2 | asked on the branch, with outcomes that a table tells |
-| H1 | `what-is-right-is-done-at-each-place` | P7 | **asked**, waits for M3 |
-| H2 | `what-is-planned-learned-and-done-is-one-action` | D2 | **asked** without `:habit`, waits for M3. `:planned` is what `rollout` finds best by itself |
+| H1 | `what-is-right-is-done-at-each-place` | P7 | **asked**, and holds, also while the agent that is frozen learns on |
+| H2 | `what-is-planned-learned-and-done-is-one-action` | D2 | **asked** without `:habit`, and holds. `:planned` is what `rollout` finds best by itself |
 | H3 | `a-habit-holds-when-its-place-is-called-otherwise` | D6 | with the habit, needs M6 |
 | H4 | `what-was-kept-at-a-place-is-recalled-there` | R1 R2 R4 | with recall, needs M5 |
 | H5 | `what-misleads-is-trusted-less` | R3 | with recall, needs M4 and M5 |
 | H6 | `each-step-is-gone-through-once` | K1 K3 | with the habit, needs `distill` and `frames-at`. `:taken-in` is what `distill` was given |
-| H7 | `a-bad-look-is-not-learned-as-seen` | S2 | **asked**, waits for M12. The first of its two parts holds |
-| H8 | `restored-it-goes-on-as-it-was` | W1 | **asked**, with the column of 1.0 also of its pooler and its memory. What it foretells holds. What it does by itself waits for M3 |
-| H9 | `what-is-missing-is-not-what-is-there` | S1 | **asked**, waits for M14. The runtime of today stops with an error if a sensor has no input |
-| H10 | `what-is-covered-is-only-gone-past` | S1 | **asked**, waits for M14. Nothing at all is sensed for one step or for two, and the episode goes on |
+| H7 | `a-bad-look-is-not-learned-as-seen` | S2 | **asked**, holds |
+| H8 | `restored-it-goes-on-as-it-was` | W1 | **asked**, and holds. With the column of 1.0 it asks that of its pooler and its memory as well |
+| H9 | `what-is-missing-is-not-what-is-there` | S1 | **asked**. It holds in the rooms, and in the algebra but for step 50. The runtime of today stops with an error if a sensor has no input |
+| H10 | `what-is-covered-is-only-gone-past` | S1 | **asked**. Each step holds in the rooms, and in the algebra but for step 26, the second of two in the dark. What it knows at the end is less than if it had seen all |
 
 What H1 to H8 and the new part of F1 say of the runtime as it is:
 
@@ -362,10 +407,10 @@ its worlds all has followed from the rules by then. `arrays_test` holds that.
 
 | | What | Needs | Green afterwards |
 |---|---|---|---|
-| 1 | **The first version**, as in section 1. Nobody uses it, and no default changes. In its tests a stand-in takes the place of the column: its codes are what is sensed, and it refuses an old handle | M1, M2, `feat/place-plan` | T1 to T3, T5, T6, and those parts of T4, H7 and H8 that wait for nothing |
-| 1b | **The column** takes the place of the stand-in. Both are asked the same. What holds with the one and not with the other is about the codes | 1.0 | the same |
+| 1 | **The first version**, as in section 1. Nobody uses it, and no default changes. In its tests a stand-in took the place of the column until 1b | M1, M2, `feat/place-plan` | T1 to T3, T5, T6, H1, H2, H8, and those parts of T4 and H7 that wait for nothing |
+| 1b | **The column** took the place of the stand-in. The cases that held and those that did not were the same with either | 1.0 | the same |
 | 2 | **The senses** in the engine, and to follow without learning | M3, M12, M14, an ending in the plan | all that the first version is asked |
-| 3 | **Compare** (2.3). `bench.learning` with either runtime, on seeds that nobody looked at before, in the same worlds. What counts as good enough is written down first | step 2, M15, and the time (section 6, number 1) | nothing changes in the engine |
+| 3 | **Compare** (2.3). `bench.learning` with either runtime, on seeds that nobody looked at before, in the same worlds. What counts as good enough is written down first | step 2, and the time (the end of section 6) | nothing changes in the engine |
 | 4 | **Votes**, then **recall**, **habit** and going through all again, each compared like that | Phases 3 to 5, M4 to M8 | H3 to H6, G1, G2, the third part of F1 |
 | 5 | **Switch and remove** (Phase 6). The benches and Doom get the new runtime. `runtime.clj` goes with all that section 5 tells of, and the cases lose the paths that end in `-now` | M9 and M10 decided | all suites |
 
@@ -468,14 +513,33 @@ a state of `columns/models`. The namespace `frame_tracker` has nothing to do wit
 | W1 | `snapshot`, `restore` 1235-1263 | a copy goes on as the original does | **there**: a state of `frames` is plain data, and to copy it after 170 moments took about 20 ms. `:thought` must not be kept in it. That it goes on alike needed **M11**. The pooler and the sequence memory: `snapshot` of the column (1.0) | T1-T5 H8 |
 | W2 | `freeze` 1265, `learned-slots` 1954, `learned-paths` 1959, `without-learning` 1965 (2559-2561) | an agent that learns nothing more, for every score in `bench.learning` | **M3** | T4 |
 | W3 | `derive-telemetry` 910-957, `:states` in `bench.learning` 489 | what the agent knows and did, for telemetry and reports | the number of moments and of places, the last of `frames/steps`, and the plan's own telemetry, which has the shape it had | none |
-| W4 | nothing keeps it small today but the slots | time and room | one budget (R5 of the plan), see section 6, number 1 | none |
+| W4 | nothing keeps it small today but the slots | time and room | one budget (R5 of the plan), see the end of section 6 | none |
 | W5 | 1217-1220, `:frames?` in `bench.learning` 428 | who has which map | **nothing**. The new runtime is a file of its own | none |
 
-## 6. To be decided
+## 6. What was decided, and what is open
 
-1. **Time** (W4). What an agent of `bench.learning` lived in `:rooms` with seed 37 was
-   given to `observe-transition`, 160 moments in 15 visits. All that this agent does in a
-   step takes 52 ms.
+Decided on 2026-12-27:
+
+1. **One pooler for each sense.** The plan forbids to flatten across modalities, and a block is what
+   it means by a patch there.
+2. **A column is steady from the start.** That is a requirement on it, and not on the runtime.
+3. **Following without learning** (M3) comes in the engine together with M12 and M14, as section 2
+   has it.
+4. **An ending counts in the plan** as section 2 has it, by an outcome that is told as an option.
+5. **The code of a place** (`cell->sdr`) goes by its stable id alone, not by coordinates. With those
+   it would change as soon as a frame gets a grid, and what was learned by the old one would be lost.
+6. **A shock** (M9) gets nothing in its place. What came is evidence already, and `frames` learns how
+   often things change. A world that changes at once has to show that before the old way goes.
+7. **A name that the world tells** (P4) is not read, as it is no evidence for a place. An agent that
+   is told and not shown would have to get it as a sense.
+
+Open:
+
+1. **A sense that tells nothing** (M10), until the columns run. Today the agent finds that out for
+   the sequence memory, and the plan removes it (`relevance`). F2 and the last part of F1 ask for it.
+   Either `frames` tells it, or they are dropped with what they ask.
+2. **Time** (W4). What an agent of `bench.learning` lived in `:rooms` with seed 37 was given to
+   `observe-transition`, 160 moments in 15 visits. All that this agent does in a step takes 52 ms.
 
    | Budget | 64 moments | 128 | 160 | the longest | what came was foretold with |
    |---|---|---|---|---|---|
@@ -485,23 +549,8 @@ a state of `columns/models`. The namespace `frame_tracker` has nothing to do wit
 
    It takes longest to go through all again, which is due whenever there is twice as much
    (`:next-fit`), and then to begin a visit. To go on within one takes 60 ms. A decision
-   takes 0.12 s and took 0.02 s, by the runs on `feat/place-plan`. So the runtime has to hand
-   on a budget. Here it foretold better with the first than without, and with the second a
-   little worse. The plan has that nothing is gone through again in the end (1.5). Until then
-   the first version is slow by just that. This is one world and one seed, with other programs
-   running beside it.
-2. **A shock** (M9). I would give it nothing in its place: what came is evidence already,
-   and `frames` learns how often things change. A world that changes at once has to show
-   that before the old way goes.
-3. **Names that the world tells** (P4). Today an agent that is told `:state-id` knows by
-   that where it is. A name is no evidence for a place, so the first version does not read it.
-   An agent that is told and not shown would have to get it as a sense.
-4. **The code of a place** (`cell->sdr`). The plan has it by the coordinates where a frame has a
-   grid, and by the cell where it has none. Then it changes as soon as the frame gets one, and all
-   that was learned by the old one is lost. I would go by the cell alone, that keeps its id (1.1).
-5. **A sense that tells nothing** (M10). Today the agent finds that out for the sequence memory,
-   and the plan removes it (`relevance`). F2 and the last part of F1 ask for it. Either `frames`
-   tells it, or they are dropped with what they ask.
-6. **How a new pooler gets steady** (section 1). An agent of the benches lives some 160 moments, and
-   in 60 a new pooler cost its map 3 to 24 nats. Either it is as steady as a skilled one from
-   the start, or it has to learn before the map does.
+   takes 0.12 s and took 0.02 s, by the runs on `feat/place-plan`. So the runtime hands on a
+   budget. Here it foretold better with the second row than without one, and with the third a
+   little worse, and the second is what it takes if none is given. The plan has that nothing is
+   gone through again in the end (1.5). Until then the first version is slow by just that. This is
+   one world and one seed, with other programs running beside it.
