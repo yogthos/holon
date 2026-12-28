@@ -1961,16 +1961,65 @@
 (deftest nothing-in-it-is-about-space
   (is (= [] (vec (re-seq #"(?i)\b(?:room|door|wall|object|thing|floor|corridor|street|building)s?\b" (slurp "src/holon/agent/place_plan.clj"))))))
 
+;; ---- by many readings ----
+
+(def ^:private by-many
+  "A row of four of which nobody knows which of twelve readings is so. They differ a little in how often `on` leads on, and in eight of them
+  the `gate` opens to the last one from the third, in the others the `other` signal does. Until it is tried nothing tells which of these it is."
+  (into {} (for [[name places [on back gate other]] [["rooms" [:hall :yard :garden :attic] [:walk :return :lift :push]] ["numbers" [1 2 4 8] [:double :half :square :negate]]]
+                 :let [[a b c d] places readings (range 12) shares (map #(/ (+ 1.0 %) 78.0) readings)
+                       world (into {} (for [i readings :let [p (- 0.95 (* 0.002 i)) opens? (< 3 i)]]
+                                        [i {:shows (zipmap places (map #(hash-map :look %) (range))) :outcomes (wanted-at d places)
+                                            :leads {a {on [[p b] [(- 1.0 p) a]] back a gate a other a} b {on [[p c] [(- 1.0 p) b]] back a gate b other b}
+                                                    c {on c back b gate (if opens? d c) other (if opens? c d)} d {on d back d gate d other d}}}]))]]
+             [name {:world world :places places :signals [on back gate other] :belief (fn [at] (table/belief world (map (fn [i p] [p at i]) readings shares)))}])))
+
+(deftest a-belief-is-one-situation-by-all-its-readings
+  (doseq [[name {:keys [world signals belief] [a _ c d] :places [on _ gate other] :signals}] by-many counts [0.0 1.0]
+          :let [opts (-> wanted (assoc :info-gain-weight counts) (update :preferences #(hash-map :outcome %)))]]
+    (testing [name counts]
+      (testing "it comes to what it does if all readings are gone through one by one, and that is not what the likeliest of them alone would come to"
+        (doseq [[at likeliest-tells?] [[a false] [c true]] :let [expected (as-defined world (belief at) signals opts 3) {:keys [left-out] :as result} (rollout world (belief at) signals (merge opts {:certain 1.0 :budget {:nodes 5000 :least 5000 :steps 3}}))]]
+          (is (same-scores? expected result) [at expected (:efes result)])
+          (is (= 0.0 left-out) "no more are left out than the budget says")
+          (is (= likeliest-tells? (< 0.01 (abs (- (expected gate) ((as-defined world [(assoc (peek (belief at)) :weight 1.0)] signals opts 3) gate))))))))
+      (testing "to look ahead for ever takes no more than there are places"
+        (let [{:keys [stopped chosen efes left-along beliefs] :as few} (rollout world (belief a) signals (assoc opts :budget {:nodes 40}))
+              all (rollout world (belief a) signals (assoc opts :certain 1.0 :budget (all-of-it 1500)))]
+          (is (= [on on] [chosen (:chosen all)]) [efes (:efes all)])
+          ;; if it counts to be told by which reading it is there is always a little more of that
+          (when (zero? counts) (is (= :settled stopped)))
+          (is (< left-along 0.1))
+          ;; a step costs between 0.2231435513 and 1.6094379124, and so it is for ever if one of ten counts less each time
+          (doseq [signal signals]
+            (is (<= (abs (- (efes signal) ((:efes all) signal))) (+ 1.0e-6 (* (+ (:left-out few) (:left-out all)) 13.8629436112))) [signal efes (:efes all) (:left-out few) (:left-out all)]))))
+      (testing "readings that differ in what comes next are kept apart: once the gate did not open it is the other signal, whatever was likelier before"
+        (let [shut (:hypotheses (table/step world (belief c) gate {})) there (filterv #(= c (:place %)) shut) some-share (reduce + (map :weight there)) there (mapv #(update % :weight / some-share) there)]
+          (is (= [gate other] (map #(:chosen (rollout world % signals (assoc opts :budget {:nodes 40}))) [(belief c) there])))
+          (is (= (range 4) (sort (map :reading there)))))))))
+
 ;; ---- on what was learned ----
 
+;; What a map holds is not to be seen by the world: if everything is one place that looks otherwise each time, there are no places on it, whatever
+;; the name. So each world says what it is taken for, and `each-map-is-what-it-is-taken-for` asks whether that is so
+
+(def ^:private with-a-hole
+  "Three by three without the one in the middle, once as places and once as the numbers 2^a * 3^b. The way around closes by one link."
+  (let [open (set (for [x (range 3) y (range 3) :when (not= [1 1] [x y])] [x y])) moves [[0 1] [0 -1] [1 0] [-1 0]]
+        number (fn [[a b]] (long (* (Math/pow 2 a) (Math/pow 3 b)))) at (into {} (map (juxt number identity)) open)
+        go (fn [signals here signal] (let [to (mapv + here (nth moves (.indexOf signals signal)))] (if (open to) to here)))]
+    {"rooms" {:from [0 0] :signals [:a :b :c :d] :goal [2 2] :leads (partial go [:a :b :c :d])}
+     "numbers" {:from 1 :signals [:triple :third :double :half] :goal 36 :leads (fn [x signal] (number (go [:triple :third :double :half] (at x) signal)))}}))
+
 (def ^:private learned-worlds
-  {"rooms" (let [open (set (for [x (range 3) y (range 3) :when (not= [1 1] [x y])] [x y])) moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}]
-             {:from [0 0] :signals [:a :b :c :d] :goal [2 2] :moments 140
-              :starts [[0 0] [1 0] [0 1] [0 2]] :far [4 3 3 2]
-              :leads (fn [at signal] (let [to (mapv + at (moves signal))] (if (open to) to at)))})
-   "numbers" {:from 1 :signals [:next :double :before] :goal 6 :moments 100
+  {;; Beyond the goal nobody ever went: of what two of the signals do there nothing is known
+   "rooms" (merge (with-a-hole "rooms") {:seed 5 :moments 140 :holds :places :starts [[0 0] [1 0] [0 1] [0 2]] :far [4 3 3 2]})
+   "numbers" {:from 1 :signals [:next :double :before] :goal 6 :seed 5 :moments 100 :holds :looks
               :starts [1 0 8 4] :far [3 3 2 2]
-              :leads (fn [x signal] (mod (case signal :next (inc x) :double (* 2 x) :before (dec x)) 9))}})
+              :leads (fn [x signal] (mod (case signal :next (inc x) :double (* 2 x) :before (dec x)) 9))}
+   ;; Every signal was given everywhere. That the way around closes on the other side it does not quite believe, so it is only asked where that makes no difference
+   "rooms, all tried" (merge (with-a-hole "rooms") {:seed 9 :moments 140 :holds :places :starts [[0 0] [1 0]] :far [4 3]})
+   "powers, all tried" (merge (with-a-hole "numbers") {:seed 9 :moments 140 :holds :places :starts [1 2] :far [4 3]})})
 
 (defn- wanting
   "A step that also tells what comes of it: what is wanted comes with what is
@@ -1986,11 +2035,39 @@
 
 (defn- learned
   "What is known of a world after some time there, and where the walk ended."
-  [{:keys [goal moments] :as world}]
-  (let [walk (walks/wandered world 5 moments) state (reduce (fn [state [signal at]] (frames/observe state signal (walks/pattern at))) frames/nothing walk)]
+  [{:keys [goal seed moments] :as world}]
+  (let [walk (walks/wandered world seed moments) state (reduce (fn [state [signal at]] (frames/observe state signal (walks/pattern at))) frames/nothing walk)]
     {:state (frames/in-thought state) :at (second (peek walk)) :step (wanting state (walks/pattern goal))}))
 
 (def ^:private known-worlds (delay (update-vals learned-worlds #(merge % (learned %)))))
+
+(defn- shortest
+  "The signals on a shortest way from one place to another."
+  [{:keys [signals leads]} from to]
+  (loop [ways {from []}]
+    (or (ways to)
+        (recur (into ways (for [[at way] ways signal signals :let [next-one (leads at signal)] :when (not (ways next-one))]
+                            [next-one (conj way signal)]))))))
+
+(deftest each-map-is-what-it-is-taken-for
+  (doseq [[name {:keys [signals leads goal holds starts state at] :as world}] @known-worlds]
+    (testing name
+      (let [go (fn [[state at] signal] (let [to (leads at signal)] [(frames/observe state signal (walks/pattern to)) to]))
+            all (loop [all #{at}] (let [more (into all (for [at all signal signals] (leads at signal)))] (if (= all more) all (recur more))))
+            [_ called] (reduce (fn [[[_ at :as now] called] there]
+                                 (let [[state :as now] (reduce go now (shortest world at there))] [now (assoc called there (:place (apply max-key :weight (frames/place-belief state))))]))
+                               [[state at] {}] (sort all))
+            rules (mapcat (comp seq :modules) (:rulesets state)) begin (map (fn [start] (count (frames/place-belief (first (reduce go [state at] (shortest world at start)))))) starts)]
+        (case holds
+          ;; each is another place, the rules that hold say what leads back, one link closes the way around, and it hangs on which of many readings is so
+          :places (do (is (= (count all) (count (set (vals called)))) called)
+                      (is (= (set signals) (set (map key rules))))
+                      (is (= 1 (count (frames/links state))))
+                      (is (< 10 (reduce min begin)) begin))
+          ;; all are one place, and what a signal does goes by what shows there
+          :looks (do (is (= 1 (count (set (vals called)))) called)
+                     (is (empty? rules))
+                     (is (empty? (frames/links state)))))))))
 
 ;; A button opens a gate in another room, and at 3 it is changed whether 4 can be doubled once
 ;; more. That shows where the way leads on, or only where the signal is given, or at a third place
@@ -2065,14 +2142,6 @@
         (is (same-scores? expected result) [expected efes])
         (is (= complete? (zero? untold)) "all was looked at, if all was told")
         (is (<= (- untold 1.0e-9) left-out 1.0) [untold left-out])))))
-
-(defn- shortest
-  "The signals on a shortest way from one place to another."
-  [{:keys [signals leads]} from to]
-  (loop [ways {from []}]
-    (or (ways to)
-        (recur (into ways (for [[at way] ways signal signals :let [next-one (leads at signal)] :when (not (ways next-one))]
-                            [next-one (conj way signal)]))))))
 
 (deftest on-a-learned-map-it-goes-the-shortest-way-to-what-is-wanted
   (doseq [[name {:keys [signals leads goal starts state at] :as world}] @known-worlds]
@@ -2188,9 +2257,11 @@
       (let [now (assoc (vec (for [i (range nodes) :let [j (+ (* i signals) (aget best (+ i (* nodes (min n (dec rows))))))]] (min 1.0 (+ (aget lost j) (following laid j known seen there'))))) 1 1.0)]
         (recur (inc n) now (off-by there' now))))))
 
+(defn- one-of-each-kind "A map with places and one without. The others only take longer where it is not about the way." [] (select-keys @known-worlds ["rooms" "numbers"]))
+
 (def ^:private asked-for-plans
   "What was learned and the worlds with chance by name, as functions that give the plan for a budget."
-  (delay (concat (for [[name {:keys [state signals step] :as one}] (merge @known-worlds @changed-in-thought)]
+  (delay (concat (for [[name {:keys [state signals step] :as one}] (merge (one-of-each-kind) @changed-in-thought)]
                    [name #(plan/rollout state (believed one) signals (merge wanted {:step step :budget %}))])
                  (for [{:keys [name world begin signals opts]} @cases] [name #(rollout world begin signals (assoc opts :budget %))]))))
 
