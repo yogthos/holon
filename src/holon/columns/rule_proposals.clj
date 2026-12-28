@@ -31,16 +31,6 @@
 
 (defn- as-rare-with "How much rarer a rule is if it holds with `some` of so many looks only: any number of them is as likely as any other." ^double [looks some] (* (inc (double looks)) (so-many-looks looks some)))
 
-(defn- in-an-order
-  "Those rules that have to be said with their signals in an order: that a word leads back if one begins
-  anywhere in it, but in no other order, and that two words lead to the same place, everywhere or with
-  some of so many looks. Each as [kind size so-many-there-are and-so-many-times-rarer], for the looks."
-  [{:keys [round same guarded]} n looks]
-  (concat (for [word round :let [[kind many] (so-many-alike (map vector (rules/ways-round word)) n)]] [[:round kind] (count word) many 1.0])
-          (for [[u v some] (concat same guarded) :let [[kind many] (so-many-alike (distinct [[u v] [v u]]) n) size (+ (count u) (count v))]]
-            (if (nil? some) [[:same kind] size many 1.0]
-                (let [ways (so-many-looks looks (count some))] [[:guarded kind (count some)] size (* (double many) ways) (as-rare-with looks (count some))])))))
-
 (defn- as-rare
   "How often a rule holds to begin with that has so many signals, of `n` that there are: as seldom as it takes to say that
   there is one more, how long both of its words are, and which signals are in them, and so many times `rarer`."
@@ -51,26 +41,57 @@
 
 (def ^:private tries "After how many tries what came of them counts as much as what it takes to say a rule." [0.1 1.0 10.0 100.0])
 
+(defn- as-forms
+  "What is said of a frame, each thing by its form, [form size so-many-there-are]: that a word leads back in any
+  order, or in one order only, that no order matters for a pair of signals, whichever of all pairs that is, or that two words lead to the same place,
+  everywhere or with some looks only, whichever looks these are."
+  [{:keys [back round same guarded either]} n]
+  (let [either (long (or either 0)) alike (fn [form words ways] (let [[kind many] (so-many-alike ways n)] [[form kind] (reduce + (map count words)) many]))]
+    (concat (for [word back] [[:back (sort > (vals (frequencies word)))] (count word) (so-many word n)])
+            (for [word round] (alike :round [word] (map vector (rules/ways-round word))))
+            (repeat either [[:either] 4 (* 0.5 (double n) (dec (double n)))])
+            (for [[form pairs] [[:same same] [:guarded guarded]] [u v] pairs] (alike form [u v] (distinct [[u v] [v u]]))))))
+
+(def ^:private in-a-list "Up to which size the forms are gone through one by one that no rule has. All that are longer are less than a fortieth of a nat." 6)
+
+(defn- forms
+  "All forms that rules of up to so many signals may have if there are `n`, as `as-forms` tells them, by how many are as long and as
+  many: {[size so-many-there-are] forms}. Rules that hold with some looks only have forms of their own, if there are looks."
+  [n looks?]
+  (let [on (fn [words] (for [word words signal (range (min (long n) (+ 2 (long (reduce max -1 word)))))] (conj word signal)))
+        in-any-order? (fn [word] (= (count (rules/ways-round word)) (reduce / (reduce * (range 1 (inc (count word)))) (mapcat #(range 1 (inc (long %))) (vals (frequencies word))))))
+        pairs (fn [words] (for [word words i (range (inc (quot (count word) 2))) :let [[v u] [(subvec word 0 i) (subvec word i)]] :when (not= u v)] [u v]))
+        told (fn [words] (let [all (pairs words)] {:back words :round (remove in-any-order? words) :either 1 :guarded (when looks? all) :same (remove (fn [[u v]] (or (empty? v) (= v (rseq u) [0 1]))) all)}))]
+    (frequencies (vals (into {} (map (fn [[form size many]] [form [size many]])) (as-forms (told (into [] cat (rest (take (inc (long in-a-list)) (iterate on [[]]))))) n))))))
+
+(defn- none-of "How surprising it is that so many rules do not hold that are that rare, if that counts as much as so many `tries`: `-ln P`." ^double [tries size n so-many]
+  (let [rare (as-rare size n)] (- (fe/log-evidence-of 0.0 so-many (* (double tries) rare) (* (double tries) (- 1.0 rare))))))
+
+(def ^:private none-at-all
+  "How surprising it is that none of all rules there may be holds in any of so many frames, for each of the `tries`. Those that are longer
+  than `in-a-list` are taken for dearer than they are: as if to try one of them told nothing of the others."
+  (memoize (fn [n frames looks?]
+             (let [size (double in-a-list) half (Math/pow 2.0 (- size)) longer (* (/ frames 8.0) half (+ 2.0 (* (if looks? 1.0 0.5) (+ size 3.0)))) all (forms n looks?)]
+               (mapv (fn [weight] (reduce + longer (map (fn [[[size many] so-many-forms]] (* (double so-many-forms) (none-of weight size n (* (double frames) (double many))))) all))) tries)))))
+
 (defn price
   "What it takes to say some sets of rules, as `topology/says` tells them, one for all frames
-  that have it. Of the rules of a form that there are with so many signals, `n`,
-  some hold in a frame and all others do not. How often one of that form does, nobody
-  knows to begin with. Then it is as rare as it is long: that there is one more rule,
-  how long both of its words are, and which signals are in them. If it holds with some looks only it
-  is as much rarer as it takes to say which of all `looks` these are, any number of them being as likely
-  as any other. The more of them held where they were tried, the less one more costs, and the more did
-  not, the dearer it is.
+  that have it: `-ln P(rules)`. First how many sets there are, one more being as likely as no more. Of the rules of
+  a form that there are with so many signals, `n`, some hold in a frame and all others do not. How often one of that
+  form does, nobody knows to begin with. Then it is as rare as it is long: that there is one more rule,
+  how long both of its words are, and which signals are in them. The more of them held where they were tried, the
+  less one more costs, and the more did not, the dearer it is. If one holds with some looks only it takes besides to say which of all
+  `looks` these are, any number of them being as likely as any other.
 
-  So it tells how much less likely these are than none, `-ln P(rules) / P(none)`, by odds that all sets of
-  rules there may be share. To say some in full takes `-ln P(none)` more, less than half a nat for one
-  frame. That is the same for all of them, also for none, so where two are compared it makes no difference."
+  What no rule holds of is said as well, by all forms that there are (`none-at-all`). So there is a share for each set of rules that may be,
+  and all shares together are no more than 1. Rules may name signals and looks that never came. They count as well then."
   ^double [sets n & [looks]]
-  (let [n (double n) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
-        words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4 n)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word) n)]) words))
-        others (map (fn [[_ [[_ size many rarer] :as some]]] [(count some) (* (count sets) (double many)) (as-rare size n rarer)]) (group-by first (mapcat #(in-an-order % n looks) sets)))]
-    (if (empty? sets) 0.0
-        (- (Math/log (double (count tries)))
-           (fe/log-sum-exp (mapv (fn [weight] (reduce + 0.0 (map (fn [[held of rare]] (fe/log-evidence-of held of (* (double weight) (double rare)) (* (double weight) (- 1.0 (double rare))))) (concat of-each others)))) tries))))))
+  (let [n (max (long n) (count (into #{} (mapcat (fn [{:keys [back round same guarded]}] (concat (mapcat identity (concat back round)) (mapcat (fn [[u v]] (concat u v)) (concat same guarded))))) sets)))
+        guards (map (fn [[_ _ some]] (count some)) (mapcat :guarded sets)) looks (reduce max (long (or looks 0)) guards) frames (count sets)
+        held (map (fn [[_ [[_ size many] :as alike]]] [(count alike) size (* frames (double many))]) (group-by first (mapcat #(as-forms % n) sets)))]
+    (- (+ (* (inc frames) (Math/log 2.0)) (Math/log (double (count tries))) (reduce + 0.0 (map #(Math/log (as-rare-with looks %)) guards)))
+       (fe/log-sum-exp (mapv (fn [weight none] (reduce + (- (double none)) (map (fn [[held size many]] (let [rare (as-rare size n)] (+ (none-of weight size n many) (fe/log-evidence-of held many (* (double weight) rare) (* (double weight) (- 1.0 rare)))))) held)))
+                             tries (none-at-all n frames (pos? looks)))))))
 
 ;; ------------------------------------------------------------- what led back
 

@@ -349,6 +349,13 @@
   (if (follows? so-far rule) found
       (let [[kind it rules] (as-told known rule)] [(completed (with-rules so-far rules) 3000) (update told kind (fnil conj []) it)])))
 
+(defn- as-found
+  "What was found to follow for some signals, [left right guard], the shortest and simplest first: what holds everywhere, or by what
+  is shown where the word begins. Once that is all it is the same by whichever rules it was found."
+  [{:keys [rewrites]} signals]
+  (->> (for [{:keys [left right where aside?]} (vals rewrites) :when (and (not aside?) (every? empty? (keys where)) (every? (set signals) (concat left right)))] [left right (get where [] :all)])
+       distinct (sort (fn [[u v] [u' v']] (simpler (into (vec u) v) (into (vec u') v'))))))
+
 (defn said
   "What has to be said so that some `rules` of a ruleset follow, if it is known what
   others say, `before`: that two words lead to the same place, the shortest ones first, and
@@ -358,11 +365,11 @@
   `:either`, and all other words that lead to the `:same` place, [left right]. What rules
   say that hold where some looks are shown is said with all looks where it is so,
   `:guarded` [left right looks]. If it takes more than the budget to look for the shortest
-  words the rules are said as they are."
+  words it is said by what was found to follow, the shortest first, which is the same by whichever rules once all is known."
   [known rules signals budget & [before]]
-  (let [looks (sort by-name (distinct (mapcat :guard (remove everywhere? rules)))) size (fn [{:keys [left right]}] (+ (count left) (count right))) longest (reduce max 0 (map size rules)) more (partial reduce (partial one-more known))]
+  (let [signals (sort by-name signals) looks (sort by-name (distinct (mapcat :guard (remove everywhere? rules)))) size (fn [{:keys [left right]}] (+ (count left) (count right))) longest (reduce max 0 (map size rules)) more (partial reduce (partial one-more known))]
     (loop [n 1 [so-far told :as found] [(for-frame (or before (ruleset nil)) nil) {}]]
       (if (every? (partial follows? so-far) rules) told
           (if-let [words (when (<= n (long longest)) (simplest-words so-far signals n budget))]
             (recur (inc n) (more found (filter #(= n (size %)) (mapcat (partial as-simple known looks) words))))
-            (peek (more found (for [{:keys [guard left right]} (sort-by size rules)] (if (neg? (long (simpler left right))) (same right left guard) (same left right guard))))))))))
+            (peek (more found (for [[left right guard] (concat (as-found known signals) (map (juxt :left :right :guard) (sort-by size rules)))] (if (neg? (long (simpler left right))) (same right left guard) (same left right guard))))))))))

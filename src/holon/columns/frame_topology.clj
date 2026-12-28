@@ -170,15 +170,15 @@
 
 (defn says
   "What has to be said of the rules, as short as can be, by whichever rules it is
-  known: the words that lead back, `:back`, and of how many pairs of signals whose order
-  might matter it does not, `:either` [such-pairs of-so-many]. If there are any it is told
+  known: the words that lead back, `:back`, and for how many pairs of signals it has to be said
+  that their order does not matter, `:either`. If there are any it is told
   which words lead back in one order only, `:round`, which others lead to the `:same` place,
   [left right], and which do so where some looks are shown, `:guarded` [left right looks]."
   [{:keys [modules normal-forms]}]
   (let [by-words (fn [rules signals] ; some hold with some looks only, and there are no coordinates
                    (let [{free true guarded false} (group-by rules/everywhere? (map #(dissoc % :frame-id) rules)) {:keys [settled] :as others} (by-rules nil free enough)]
                      (merge (says others) (rules/said normal-forms guarded signals enough (if (seq settled) (rules/ruleset nil free enough) (:normal-forms others))))))]
-    (reduce (fn [told more] (-> (merge-with into told (dissoc more :either)) (update :either #(mapv + % (:either more))))) {:back [] :either [0 0]}
+    (reduce (fn [told more] (-> (merge-with into told (dissoc more :either)) (update :either + (:either more)))) {:back [] :either 0}
             (for [{:keys [rules signals grid] :as module} (distinct (vals modules))] (if (or grid (every? rules/everywhere? rules)) (compiler/said module normal-forms) (by-words rules signals))))))
 
 (defn more? "Whether a frame may have more places than so many. Without rules there is one, and a ring has as many as it is long." [{:keys [closed]} n] (or (nil? closed) (< (long n) (long closed))))

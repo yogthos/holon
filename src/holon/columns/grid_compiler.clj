@@ -190,30 +190,38 @@
 (defn- some-of "All ways to take so many of some, each as often as one likes." [signals many]
   (if (zero? (long many)) [[]] (for [[signal :as left] (take-while seq (iterate rest signals)) others (some-of left (dec (long many)))] (into [signal] others))))
 
+(def ^:private enough "How many words are tried to find the shortest ones that say what holds on a grid." 20000)
+
+(defn- as-pair "What a row says as two words that lead to the same place, the simpler one last." [signals row]
+  (let [word (fn [sign] (into [] cat (map (fn [signal n] (repeat (max 0 (* (long sign) (long n))) signal)) signals row)))] (vec (sort #(rules/simpler %2 %1) [(word 1) (word -1)]))))
+
 (defn- shortest
-  "What leads back on a grid in as few and as short words as can be: each word that
+  "What leads back on a grid in as few and as short words as can be, `:back`: each word that
   does, unless that follows from those before. Which rules led to the grid does not
-  matter then, it always takes as much to say."
-  [signals rows grid]
-  (let [n (count signals) all (solved rows n) back? (fn [word] (every? zero? (reduce #(or (step grid %1 %2) %1) (origin grid) word)))]
-    (loop [[word & more] (when (seq all) (mapcat #(some-of signals %) (rest (range)))) said [] rows [] so-far {}]
-      (cond (= all so-far) said
-            (not (back? word)) (recur more said rows so-far)
-            :else (let [with (conj rows (counted signals [word []])) now (solved with n)] (if (= now so-far) (recur more said rows so-far) (recur more (conj said word) with now)))))))
+  matter then, it always takes as much to say. If these are not all among as many words as are tried at most, what is
+  missing is said by two words that lead to the `:same` place, one for each row of the grid. That does not go by the rules either."
+  [signals rows grid & [budget]]
+  (let [n (count signals) all (solved rows n) back? (fn [word] (every? zero? (reduce #(or (step grid %1 %2) %1) (origin grid) word))) row (fn [[u v]] (counted signals [u v]))
+        more (fn [[_ rows so-far :as found] kind say pair] (let [with (conj rows (row pair)) now (solved with n)] (if (= now so-far) found [(update (first found) kind (fnil conj []) say) with now])))
+        short (loop [[word & others] (when (seq all) (take (or budget enough) (mapcat #(some-of signals %) (rest (range))))) found [{:back []} [] {}]]
+                (if (or (nil? word) (= all (peek found))) found (recur others (if (back? word) (more found :back word [word []]) found))))]
+    (first (reduce (fn [found by] (let [[u v :as pair] (as-pair signals by)] (if (empty? v) (more found :back u pair) (more found :same pair pair)))) short (when (not= all (peek short)) (map val (sort-by key all)))))))
 
 (defn- in-few
-  "The shortest two words that say how far a signal leads that does so by what its place shows, the simpler one last."
-  [{:keys [moves] :as grid} signal far]
-  (let [signals (sort rules/by-name (keys moves)) to (fn [at word] (reduce #(within grid (mapv + %1 (moves %2))) at word))]
-    (first (for [size (range) after (range (inc size)) more (some-of signals after) v (some-of signals (- size after)) :when (= (to (within grid far) more) (to (origin grid) v))]
-             (vec (sort #(rules/simpler %2 %1) [(into [signal] more) v]))))))
+  "The shortest two words that say how far a signal leads that does so by what its place shows, the simpler one last. If they are not
+  among as many as are tried at most it is said as the simplest one of the `rules` does that tell it."
+  [{:keys [moves] :as grid} signal far looks rules & [budget]]
+  (let [signals (sort rules/by-name (keys moves)) to (fn [at word] (reduce #(within grid (mapv + %1 (moves %2))) at word)) ordered (fn [words] (vec (sort #(rules/simpler %2 %1) words)))]
+    (or (first (for [[more v] (take (or budget enough) (for [size (range) after (range (inc size)) more (some-of signals after) v (some-of signals (- size after))] [more v])) :when (= (to (within grid far) more) (to (origin grid) v))]
+                 (ordered [(into [signal] more) v])))
+        (first (sort (fn [[u v] [u' v']] (rules/simpler (into u v) (into u' v'))) (for [{:keys [guard left right]} rules :when (and (not= :all guard) (some looks guard) (some #{signal} (concat left right)))] (ordered [(vec left) (vec right)])))))))
 
-(defn- in-short [signals rows grid] (let [axes (count (origin grid)) pairs (quot (* axes (dec axes)) 2)] {:back (shortest signals rows grid) :either [pairs pairs]}))
+(defn- in-short [signals rows grid] (let [axes (count (origin grid))] (assoc (shortest signals rows grid) :either (quot (* axes (dec axes)) 2))))
 
 (defn said
   "What has to be said of a module, as short as can be: the words that lead back,
-  `:back`, and of how many pairs of signals whose order might matter it does not,
-  `:either` [such-pairs of-so-many]. On a grid that is one for each two axes, the others
+  `:back`, and for how many pairs of signals it has to be said that their order does not
+  matter, `:either`. On a grid that is one for each two axes, the others
   follow. If signals lead on it as their place shows, that is said for all looks with which they
   lead as far, `:guarded` [left right looks]. Without a grid it is told besides which words lead
   back in one order only, `:round`, and which others lead to the `:same` place (`rules/said`).
@@ -221,10 +229,8 @@
   [{:keys [signals rules grid]} known]
   (if grid (let [{:keys [by-look]} grid signals (vec (remove (set (keys by-look)) signals)) pairs (pairs-of (filter rules/everywhere? rules))]
              (cond-> (in-short signals (map (partial counted signals) pairs) grid)
-               by-look (assoc :guarded (vec (for [[signal by] (sort-by key rules/by-name by-look) [far looks] (sort by)] (conj (in-few grid signal far) looks))))))
-      (let [{:keys [back round same either] :as told} (rules/said known rules signals 20000) held (count either)
-            others (orders signals (concat (pairs-of (mapcat rules/back (concat back round))) same (map (fn [[a b]] [[a b] [b a]]) either)))]
-        (assoc told :back (vec back) :either [held (+ held (count others))]))))
+               by-look (assoc :guarded (vec (for [[signal by] (sort-by key rules/by-name by-look) [far looks] (sort by)] (conj (in-few grid signal far looks rules) looks))))))
+      (-> (rules/said known rules signals 20000) (update :back vec) (update :either count))))
 
 (defn grid-of "How far each signal leads if these words lead back and no order matters." [words] (let [signals (signals-of words)] (laid-out signals (map #(counted signals [% []]) words))))
 (defn said-of "What has to be said if these words lead back and no order matters." [words] (let [signals (signals-of words)] (in-short signals (map #(counted signals [% []]) words) (grid-of words))))

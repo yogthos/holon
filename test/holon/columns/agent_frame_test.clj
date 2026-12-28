@@ -214,7 +214,7 @@
   ;; to take one of the three, or two, for the agent's own helps nothing as long as the place still shows the third. That it is all
   ;; three is not likely to begin with, and not asked for until all is gone through again. By then it shows
   ;;
-  ;; That the order of :double and :triple does not matter takes 11.29 nats to say. If that is not known, each number that is reached in one
+  ;; That the order of :double and :triple does not matter takes 12.03 nats to say. If that is not known, each number that is reached in one
   ;; more way is taken for a new one, and what that shows is one of 6 looks. In `powers` the walk reaches 4 numbers so, that is 7.2 nats, and
   ;; the map without an order is the cheaper one. The larger algebra has 25 numbers and the walk reaches 15 so, that is 26.9 nats, more
   ;; than twice what it takes to say. In 173 steps it tries the same share of all that can be tried as in the smaller one, two of three

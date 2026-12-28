@@ -301,8 +301,13 @@
 
 ;; ------------------------------------------------------- what has to be said of them
 
-(deftest rules-are-said-as-they-are-if-it-takes-too-long-to-look-for-shorter-words
+(deftest rules-are-said-by-what-was-found-if-it-takes-too-long-to-look-for-shorter-words
   (let [pairs [[[:a :a] []] [[:b :b] []] [[:a :b :a :b :a :b] []] [[:b :a :b :a :b :a] []] [[:a :b :a :a] [:b :a :b :a]]]
-        told (fn [budget] (rules/said (of pairs) (map (partial apply rule) pairs) [:a :b] budget))]
-    (is (= {:back [[:a :a] [:b :b]] :same [[[:b :a :b] [:a :b :a]]]} (told 20000)))
-    (doseq [budget [0 10]] (is (= {:back [[:a :a] [:b :b]] :round [[:a :b :a :b :a :b]]} (told budget)) "what follows from those before is left out all the same"))))
+        told (fn [pairs budget & [found]] (rules/said (rules/ruleset nil (map (partial apply rule) pairs) (or found plenty)) (map (partial apply rule) pairs) [:a :b] budget))]
+    (is (= {:back [[:a :a] [:b :b]] :same [[[:b :a :b] [:a :b :a]]]} (told pairs 20000)))
+    (doseq [budget [0 10] pairs [pairs (reverse pairs) (remove #{[[:a :b :a :b :a :b] []]} pairs)]]
+      (is (= (told pairs 20000) (told pairs budget)) "it is the same by whichever rules, and what follows from those before is left out"))
+    (is (every? (set (concat [[[:a :a] []] [[:b :b] []]] pairs)) (:same (told pairs 0 0))) "as they are if nothing was found yet"))
+  (testing "and what goes by a look is said with it"
+    (let [rules [(rule [:a :a] []) (rule [:x] [:a] #{1 2})]]
+      (is (= {:back [[:a :a]] :guarded [[[:x] [:a] #{1 2}]]} (rules/said (rules/ruleset nil rules plenty) rules [:a :x] 0))))))

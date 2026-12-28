@@ -217,3 +217,22 @@
     (testing what
       (is (every? (partial apply apart?) apart))
       (is (= [] (for [u some-words v some-words :when (and (apart? u v) (true? (rules/equivalent? known u v 200)))] [u v])) "what is one is never apart"))))
+
+(deftest what-is-said-on-a-grid-is-found-in-time
+  ;; words that lead back may be long, and there are the more words the more signals. Then a row of the grid is said by two words that lead to one place
+  (let [ring (fn [n] (vec (repeat n :a))) undone [[:b :c] [:d :e] [:f :g] [:h :i]] follows? (fn [{:keys [back same]} [u v]] (let [known (of (concat (map #(vector % []) back) same (for [a [:a :b :d :f :h] b [:a :b :d :f :h] :when (not= a b)] [[a b] [b a]])))] (true? (same? known u v))))
+        said (fn [budget words] (let [signals (vec (sort (distinct (apply concat words)))) rows (map #(@#'compiler/counted signals [% []]) words)] (@#'compiler/shortest signals rows (compiler/grid-of words) budget)))]
+    (is (= {:back (conj undone (ring 97)) :either 10} (compiler/said-of (conj undone (ring 97)))))
+    (doseq [budget [0 5 50 500] words [[[:b :c] (ring 7)] [[:a :a :b :b] (vec (concat (ring 9) [:b :b :b]))] [[:b :c] [:a :b :b :b :b :b]]]
+            :let [told (said budget words)]]
+      (testing [budget words]
+        (is (= told (said budget (reverse words)) (said budget (conj words (vec (apply concat words))))) "it does not go by the rules by which that is known")
+        (is (every? (fn [word] (follows? told [word []])) words) "that is all")
+        (is (every? (fn [pair] (follows? {:back words} pair)) (concat (map #(vector % []) (:back told)) (:same told))) "and no more")))))
+
+(deftest how-far-a-signal-leads-by-a-look-is-found-in-time
+  (let [far 40 pairs (concat (undo :a :b) (undo :c :d) (undo :e :f) (undo :g :h) (swap :a :c) (swap :a :e) (swap :a :g) (swap :c :e) (swap :c :g) (swap :e :g)) leads (into [] cat (repeat 10 [:a :c :e :g]))
+        known (topology/by-rules :here (conj (mapv (partial apply rule) pairs) (rule [:x] leads #{1})) 20000)]
+    (is (:grid known))
+    (is (= far (count leads)))
+    (is (= [[[:x] leads #{1}]] (map (fn [[u v some]] (if (= [:x] u) [u v some] [v u some])) (:guarded (topology/says known)))) "as the rule says it, if there are too many shorter words to try")))

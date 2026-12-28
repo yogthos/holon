@@ -56,10 +56,11 @@
         (is (not-any? #{truth} (map first (proposed walk [(ruled/by-moves (second frame))]))) "if they are held they are no news")))))
 
 (deftest a-walk-proposes-what-holds-in-one-frame-only
-  ;; the signals relate differently in the two, and one more leads from one to the other. No rules hold in both
+  ;; the signals relate differently in the two, and one more leads from one to the other. No rules hold in both. Where the
+  ;; one more led twice the agent was where it had been, so that this leads back may be said as well
   (doseq [seed [1 2 3]]
     (testing seed
-      (let [walk (through [plane turned] 300 seed) truths (map shape [plane turned]) [[best gain]] (proposed walk [])]
+      (let [walk (through [plane turned] 300 seed) truths (mapcat (fn [frame] [(shape frame) (:shape (topology/by-rules nil (concat (topology/rules-of (ruled/by-moves (second frame))) [(rules/same [9 9] [] :all)]) plenty))]) [plane turned]) [[best gain]] (proposed walk [])]
         (is (some #{best} truths) "those of one of them come first")
         (is (pos? gain))))))
 
@@ -81,9 +82,10 @@
 
 (deftest to-and-fro-at-one-place-proves-nothing
   ;; what leads back there says nothing of other places, however often it did
-  (let [[few many] (map (fn [times] (second (first (proposed (paid (cons [nil :a] (take (* 2 times) (cycle [[1 :b] [2 :a]])))) [])))) [10 100])]
-    (is (neg? few))
-    (is (< (abs (- many few)) 0.5) [few many])))
+  (let [[few many] (map (fn [times] (mapv second (proposed (paid (cons [nil :a] (take (* 2 times) (cycle [[1 :b] [2 :a]])))) []))) [10 100])]
+    (is (every? neg? few) "it is dearer than what it saves, if it is told at all")
+    (is (= (count few) (count many)))
+    (is (every? #(< (abs %) 0.5) (map - many few)) [few many])))
 
 (deftest what-leads-back-is-told-by-its-shortest-word
   ;; once and once back is the rule, and twice and twice back follows. That it does not hold at once has to be seen
@@ -221,7 +223,7 @@
 
 (deftest what-says-more-takes-the-place-of-what-is-held
   (let [world (get-in ordered/worlds ["heading and ahead" :places]) walk (paid (walks/wandered world 1 200)) of (fn [& pairs] (topology/by-rules nil (map (fn [[u v]] (rules/same u v :all)) pairs) plenty))
-        best (fn [& held] (first (proposals/proposed walk 3 held))) price (fn [& all] (proposals/price (map topology/says all) 3)) {:keys [rules gain]} (best) part (of [[:on :back] []] [[:back :on] []]) other (of [[:turn :on] [:on :turn]]) near? (fn [a b] (< (abs (- a b)) 1.0e-6))]
+        best (fn [& held] (first (proposals/proposed walk 3 held))) price (fn [& all] (- (proposals/price (map topology/says all) 3) (proposals/price [] 3))) {:keys [rules gain]} (best) part (of [[:on :back] []] [[:back :on] []]) other (of [[:turn :on] [:on :turn]]) near? (fn [a b] (< (abs (- a b)) 1.0e-6))]
     (is (topology/adds-to? rules part))
     (is (topology/same? rules (:rules (best part))) "it goes on from what is held")
     (is (near? (+ gain (price part)) (:gain (best part))) "and what that took to say is not paid once more")
@@ -296,39 +298,43 @@
   (let [short [[1 4] [2 5] [3 6] [1 3 5]] says (fn [& words] (:back (compiler/said-of words)))]
     (is (= short (says [1 4] [2 5] [3 6] [1 3 5] [2 4 6]) (says [2 4 6] [3 6] [1 3 5] [2 5] [1 4])))
     (is (= short (:back (topology/says (topology/by-rules 7 (compiler/in-any-order [[1 4] [2 5] [3 6] [2 4 6]]) plenty)))) "as the frame itself tells it")
-    (is (= {:back [] :either [0 0]} (compiler/said-of []) (topology/says (topology/by-rules 7)))) "nothing is said where there are none")
-  (is (= {:back [] :either [3 3]} (topology/says (topology/by-rules 7 (map (partial apply rules/either) [[:a :b] [:a :c] [:b :c]]) plenty))) "that no order matters is said for each two axes"))
+    (is (= {:back [] :either 0} (compiler/said-of []) (topology/says (topology/by-rules 7)))) "nothing is said where there are none")
+  (is (= {:back [] :either 3} (topology/says (topology/by-rules 7 (map (partial apply rules/either) [[:a :b] [:a :c] [:b :c]]) plenty))) "that no order matters is said for each two axes"))
 
 (def ^:private where-order-matters
   "What is said of frames where the order matters, or of which some signals can not be undone, {what [says so-many-signals]}."
   (update-vals @#'topology-test/in-other-words (fn [[[pairs]]] [(topology/says (@#'topology-test/of pairs)) (count (distinct (flatten pairs)))])))
 
+(def ^:private nothing "What is said of a frame without rules." {:back [] :either 0})
 (defn- choose ^double [n k] (reduce * 1.0 (map (fn [i] (/ (- n i) (inc i))) (range k))))
 (defn- in-full
   "What it takes to say rules if nothing is known of how often such rules hold: each
   time that there is one more, how long both sides are and which signals are in them.
   A word leads back, and for each two axes the order does not matter, [a b] = [b a]. Where it
   does two words lead to the same place. If that is so where some looks are shown it takes
-  to say how many of all `looks` these are, and which."
+  to say how many of all `looks` these are, and which. Before that it is said that there is one frame, and no more."
   [{:keys [back round either same guarded]} signals & [looks]]
   (let [rule (fn [left right] (+ (* (+ 3 left right) (Math/log 2.0)) (* (+ left right) (Math/log signals))))]
-    (+ (reduce + 0.0 (map #(rule (count %) 0) (concat back round))) (* (first either) (rule 2 2)) (reduce + 0.0 (map (fn [[u v]] (rule (count u) (count v))) (concat same guarded)))
+    (+ (* 2 (Math/log 2.0)) (reduce + 0.0 (map #(rule (count %) 0) (concat back round))) (* either (rule 2 2)) (reduce + 0.0 (map (fn [[u v]] (rule (count u) (count v))) (concat same guarded)))
        (reduce + 0.0 (map (fn [[_ _ some]] (Math/log (* (inc looks) (choose looks (count some))))) guarded)))))
 
 (deftest the-first-rules-cost-about-what-it-takes-to-say-them
-  (is (= 0.0 (proposals/price [] 4)) "nothing is said")
+  (is (< (abs (- (Math/log 2.0) (proposals/price [] 4))) 1.0e-9) "that there is none is said as well")
+  (is (< (Math/log 4.0) (proposals/price [nothing] 4) (+ (Math/log 4.0) 0.5)) "and that a frame has none")
   (doseq [[signals words] [[4 [[1 2]]] [4 [[1 2] [3 4]]] [6 [[1 4] [2 5] [3 6] [1 3 5]]]] :let [says (apply leading-back words)]]
     (is (< 0.6 (/ (proposals/price [says] signals) (in-full says signals)) 1.2) words))
   (doseq [[what [says signals]] where-order-matters]
     (is (< 0.6 (/ (proposals/price [says] signals) (in-full says signals)) 1.2) what))
-  (doseq [looks [2 5] some [#{1} #{1 2}] :let [says {:back [] :guarded [[[:e :e] [:e] some]] :either [0 0]}]]
+  (doseq [looks [2 5] some [#{1} #{1 2}] :let [says {:back [] :guarded [[[:e :e] [:e] some]] :either 0}]]
     (is (< 0.6 (/ (proposals/price [says] 3 looks) (in-full says 3 looks)) 1.2) [looks some])))
 
-(deftest what-is-said-on-a-grid-costs-what-it-did
-  ;; these are the prices from before there was one for frames where the order matters
-  (doseq [[n sets nats] [[4 [[[1 2] [3 4]]] 20.35572067152704] [6 [[[1 4] [2 5] [3 6] [1 3 5]]] 37.200684513051755] [2 [[[1 2] [1 1 1 1 1]]] 14.344941765787372] [4 [[[1 2] [3 4] [1 1 1 1] [3 3 3]]] 39.937676206253585]
-                         [8 [[[1 2] [3 4] [5 6] [7 8]]] 34.843320268133745] [4 [[[1 3] [2 4]] [[1 2] [3 4]]] 25.961821117895656] [9 [[[1 2] [3 4]] [[5 6]] [[7 7 7]]] 44.34966663276756]]]
-    (is (= nats (proposals/price (map (partial apply leading-back) sets) n) (proposals/price (map #(topology/says (topology/by-rules 7 (compiler/in-any-order %) plenty)) sets) n)) sets)))
+(deftest what-is-said-on-a-grid-costs-the-same-by-whichever-rules
+  ;; the prices, and by how much each went up once the pairs of signals of which no order matters were chosen from all that there are, and
+  ;; how many frames there are was said: 2.2, 2.2, 1.5, 1.8, 12.9 (6 of 28 pairs, and before that 6 of 6), 5.5 and 3.9 nats
+  (doseq [[n sets nats] [[4 [[[1 2] [3 4]]] 22.558413886786006] [6 [[[1 4] [2 5] [3 6] [1 3 5]]] 39.420049227345785] [2 [[[1 2] [1 1 1 1 1]]] 15.869543208970583] [4 [[[1 2] [3 4] [1 1 1 1] [3 3 3]]] 41.78431975326701]
+                         [8 [[[1 2] [3 4] [5 6] [7 8]]] 47.78202430201966] [4 [[[1 3] [2 4]] [[1 2] [3 4]]] 31.437824470527794] [9 [[[1 2] [3 4]] [[5 6]] [[7 7 7]]] 48.263949446574074]]
+          price [(proposals/price (map (partial apply leading-back) sets) n) (proposals/price (map #(topology/says (topology/by-rules 7 (compiler/in-any-order %) plenty)) sets) n)]]
+    (is (< (abs (- nats price)) 1.0e-9) sets)))
 
 (deftest rules-cost-the-same-whatever-the-signals-are-called
   (doseq [[what [all]] @#'topology-test/in-other-words pairs all
@@ -337,7 +343,7 @@
       (doseq [names [["up" 7 'x [1 2]] [:z :y :x :w]]] (is (< (abs (- nats (cost (zipmap signals names) n))) 1.0e-9) names))
       (is (< nats (cost {} (inc n))) "the more signals there are, the more it takes to say which ones")))
   (testing "nor does it matter which of two words is called first"
-    (let [cost (fn [& rules] (proposals/price [{:back [] :same rules :either [0 0]}] 6)) [u v :as rule] [[:e :d] [:d :f]] other [[:b :a] [:a :c]]]
+    (let [cost (fn [& rules] (proposals/price [{:back [] :same rules :either 0}] 6)) [u v :as rule] [[:e :d] [:d :f]] other [[:b :a] [:a :c]]]
       (is (= (cost other rule) (cost other [v u])))
       (is (< (cost other rule) (* 1.8 (cost rule))) "they are of one kind, so the second one is no news as the first one was"))))
 
@@ -351,13 +357,13 @@
     (is (< (- (price [[1 2] [3 4]] others) first-ones) (- (price [[1 2 3]] others) (price [[1 2 3]]))) "of the kind that held before, not of any other")))
 
 (defn- each-once "What is said of each of some frames, those that say the same but once." [frames] (vals (into {} (map (juxt :shape topology/says)) (filter (comp seq topology/rules-of) frames))))
-(defn- as-likely "How likely all of that is together, by what it takes to say it." [says n & [looks]] (map #(Math/exp (- (proposals/price [%] n looks))) says))
+(defn- as-likely "How likely each of that is, by what it takes to say it, if that there are no rules counts as 1." [says n & [looks]] (map #(Math/exp (- (proposals/price [nothing] n looks) (proposals/price [%] n looks))) says))
 (defn- two-words "All that two words may have in common that are together no longer than that: [[u v] ..], the simpler one last." [n longest]
   (let [all (words (range n) longest)] (for [u all v all :when (and (neg? (rules/simpler v u)) (<= (+ (count u) (count v)) longest))] [u v])))
 (defn- some-of "All of some looks that a rule may hold with." [looks] (rest (reduce (fn [all look] (into all (map #(conj % look)) all)) [#{}] (range looks))))
 
 (deftest that-there-are-no-rules-stays-the-likeliest-before-anything-was-sensed
-  ;; whatever may be said has its share of what is likely, and to say nothing costs nothing. So all of it together may
+  ;; whatever may be said has its share of what is likely, and to have no rules has 1 of it here. So all of it together may
   ;; not have much, else to have so many to choose from would be a proof of its own
   (doseq [[n longest some] [[1 6 1] [2 6 2] [3 4 3]] :let [shares (as-likely (remove (comp empty? :back) (all-sets n longest some)) n)]]
     (println "  sets of" n "signals:" (count shares) "together" (reduce + shares) "the likeliest" (reduce max shares))
@@ -369,7 +375,7 @@
 
 (deftest where-a-rule-holds-is-not-said-for-nothing
   ;; which looks it takes is chosen from all there are, so all these choices together are no likelier than one that costs nothing
-  (doseq [looks (range 1 7) [u v] [[[:e :e] []] [[:a :b] [:c :a]]] :let [says {:back [] :same [[u v]] :either [0 0]} price (fn [says] (proposals/price [says] 3 looks)) more (map (fn [some] (- (price {:back [] :guarded [[u v some]] :either [0 0]}) (price says))) (some-of looks))]]
+  (doseq [looks (range 1 7) [u v] [[[:e :e] []] [[:a :b] [:c :a]]] :let [says {:back [] :same [[u v]] :either 0} price (fn [says] (proposals/price [says] 3 looks)) more (map (fn [some] (- (price {:back [] :guarded [[u v some]] :either 0}) (price says))) (some-of looks))]]
     (is (every? pos? more) [looks u v])
     (is (<= (reduce + (map #(Math/exp (- %)) more)) 1.0) [looks u v]))
   ;; all rules of so many signals that are no longer than that, each everywhere and with all of the looks that it may take
@@ -377,34 +383,66 @@
     (println "  rules of" n "signals and" looks "looks:" (count shares) "together" (reduce + shares))
     (is (< (reduce + shares) 0.5) [n longest looks])))
 
-(defn- of-each-form
-  "Of all rules of `n` signals up to a length, counted one by one, [so-many rare] for each form that they have: how many there are,
-  and how rare it is to begin with that one holds. A word leads back in any order, or in one order, or two words lead to the same
-  place, everywhere or where some of the `looks` are shown."
+(defn- one-by-one
+  "All things that may be said of `n` signals with words no longer than that together, counted one by one, by their forms, {form [thing ..]}: that a word
+  leads back in any order, or in one order, that no order matters for two signals, or that two words lead to the same place, everywhere or with some looks only."
+  [n longest looks?]
+  (let [same (two-words n longest) words (keep (fn [[u v]] (when (empty? v) u)) same) kind (fn [ways] (first (@#'proposals/so-many-alike ways n))) either? (fn [[u v]] (and (= 2 (count u) (count v)) (= u (reverse v)))) two (fn [[u v]] (kind [[u v] [v u]]))
+        any-order? (fn [word] (= (set (rules/ways-round word)) (set (filter #(= (sort %) (sort word)) words))))]
+    (merge (update-keys (group-by (comp sort vals frequencies) (distinct (map sort words))) #(vector :back %))
+           (update-keys (group-by #(kind (map vector (rules/ways-round %))) (map first (vals (group-by (comp set rules/ways-round) (remove any-order? words))))) #(vector :round %))
+           {[:either] (for [a (range n) b (range a)] [a b])}
+           (update-keys (group-by two (remove either? (remove (comp empty? second) same))) #(vector :same %))
+           (when looks? (update-keys (group-by two same) #(vector :guarded %))))))
+
+(deftest all-forms-that-rules-may-have-are-counted
+  (doseq [[n longest looks?] [[1 6 true] [2 6 false] [2 5 true] [3 4 true] [4 3 false] [4 4 true]]]
+    (let [longer? (fn [[size]] (< longest size)) size (fn [[kind] thing] (if (= [:either] [kind]) 4 (count (flatten thing))))]
+      (is (= (into {} (remove (comp longer? key)) (frequencies (for [[form things] (one-by-one n longest looks?)] [(size form (first things)) (double (count things))])))
+             (into {} (remove (comp longer? key)) (@#'proposals/forms n looks?))) [n longest looks?]))))
+
+(defn- all-sayings
+  "All that may be said of a frame by words no longer than that together, each thing said or not, and if with some looks only by any of these."
   [n longest looks]
-  (let [same (two-words n longest) words (keep (fn [[u v]] (when (empty? v) u)) same) kind (fn [ways] (first (@#'proposals/so-many-alike ways n))) sorted-by (fn [kind all] (map (fn [alike] [(count alike) (first alike)]) (vals (group-by kind all))))
-        rare (fn [size times] (/ 1.0 (inc (* times (Math/pow 2 (+ 3 size)) (Math/pow n size))))) two (sorted-by (fn [[u v]] (kind [[u v] [v u]])) same)]
-    (concat (for [[many word] (concat (sorted-by (comp sort vals frequencies) (distinct (map sort words))) (sorted-by #(kind (map vector (rules/ways-round %))) (map first (vals (group-by (comp set rules/ways-round) words)))))] [many (rare (count word) 1)])
-            (for [[many [u v]] two] [many (rare (+ (count u) (count v)) 1)])
-            (for [[many [u v]] two some (range 1 (inc looks)) :let [ways (choose looks some)]] [(* many ways) (rare (+ (count u) (count v)) (* (inc looks) ways))]))))
+  (reduce (fn [all [[kind] things]] (reduce (fn [all thing]
+                                              (into all (mapcat (fn [says] (case kind :either [(update says :either inc)] :guarded (map #(update says :guarded conj (conj (vec thing) %)) (some-of looks)) [(update says kind conj thing)]))) all)) all things))
+          [{:back [] :round [] :same [] :guarded [] :either 0}] (one-by-one n longest (pos? looks))))
 
-(defn- all-together
-  "What all sets of such rules have together, each for so many frames, if to have none has 1. That is told by the forms alone: with
-  each number of tries none of a form holds, or some of all that there are, and so for the pairs of signals whose order does not matter."
-  [n longest looks frames]
-  (let [forms (of-each-form n longest looks) none (fn [tries [many rare]] (Math/exp (fe/log-evidence-of 0 (* frames many) (* tries rare) (* tries (- 1.0 rare))))) tries @#'proposals/tries]
-    (/ (reduce + (for [tries tries] (+ (reduce * (map #(- 2.0 (none tries %)) forms)) (- 1.0 (none tries [(choose n 2) (/ 1.0 (inc (* (Math/pow 2 7) (Math/pow n 4))))]))))) (count tries))))
+(deftest all-that-may-be-said-has-no-more-than-one-share-together
+  ;; what rules cost is how surprising they are. So all sets of rules that there may be, for no frame, for one, for two or three, are together no likelier
+  ;; than certain. What is left is for longer words and for more frames. Each set is asked for one by one, all of its things chosen freely
+  (doseq [[n longest looks frames at-least] [[1 6 0 1 0.70] [1 4 1 1 0.65] [1 3 2 1 0.60] [2 2 0 1 0.60] [3 2 0 1 0.60] [1 3 0 3 0.80] [2 2 0 2 0.70]]
+          :let [said (all-sayings n longest looks) sets (fn sets [frames] (if (zero? frames) [[]] (for [some (sets (dec frames)) one said] (conj some one))))
+                share (reduce + (for [frames (range (inc frames)) sets (sets frames)] (Math/exp (- (proposals/price sets n looks)))))]]
+    (println "  " n "signals, words of" longest "," looks "looks, up to" frames "frames:" (count said) "for a frame, together" share)
+    (is (< at-least share (- 1.0 (Math/pow 2.0 (- (inc frames))))) "nor likelier than that there are no more frames than that")))
 
-(deftest what-rules-cost-is-how-much-less-likely-they-are-than-none
-  ;; all that may be said has a share of 1 together, and that there is nothing to say has one of it. So to say some rules in full takes what they cost
-  ;; and what it takes to say that there are none. That is the same for all of them, and wherever two are compared it drops out
-  (doseq [[n longest looks frames] [[1 6 0 1] [2 5 0 1] [3 4 0 1] [1 4 3 1] [2 3 2 1] [1 4 0 2] [2 3 0 2]]
-          :let [rules (two-words n longest) said (each-once (map (comp frame vector) (concat rules (for [[u v] rules some (some-of looks)] [u v some])))) more (when (= 2 frames) (for [[a & more] (take-while seq (iterate rest said)) b more] [a b]))
-                none (Math/log (+ (all-together n longest looks 1) (if more (/ (all-together n longest looks 2) 2) 0.0))) in-full (map #(+ none (proposals/price % n looks)) (concat [[]] (map vector said) more))]]
-    (testing [n longest looks frames]
-      (is (every? pos? in-full))
-      (is (<= (reduce + (map #(Math/exp (- %)) in-full)) 1.0))
-      (is (< none (/ frames 2.0)) "and that is not much"))))
+(defn- sorted-out
+  "In how many ways `n` signals may be sorted into some of which no order matters among them, {pairs-of-which-no-order-matters so-many}."
+  [n] (peek (reduce (fn [all n] (conj all (apply merge-with + (for [k (range 1 (inc n))] (into {} (map (fn [[pairs many]] [(+ pairs (quot (* k (dec k)) 2)) (* many (choose (dec n) (dec k)))])) (all (- n k))))))) [{0 1.0}] (range 1 (inc n)))))
+
+(deftest which-orders-do-not-matter-is-chosen-from-all-signals
+  ;; signals of which some go together and the others have nothing to do with these: the more ways there are to sort them the less each is likely
+  (doseq [n [2 6 13 16 20] :let [ways (sorted-out n) shares (reductions (fn [so-far _] (apply merge-with + (for [[held many] so-far] (update-keys (update-vals ways #(* many %)) #(+ held %))))) {0 1.0} (range 3))
+                                 share (reduce + (for [[frames so-many] (map-indexed vector shares) [held many] so-many] ; how the pairs are spread over the frames makes no difference
+                                                   (* many (Math/exp (- (proposals/price (when (pos? frames) (map (fn [i] {:back [] :either (+ (quot held frames) (if (< i (rem held frames)) 1 0))}) (range frames))) n))))))]]
+    (println "  " n "signals sorted, up to 3 frames:" (reduce + (vals ways)) "ways, together" share)
+    (is (< 0.5 share 0.9375) n))
+  (testing "it does not matter whether there are coordinates"
+    (let [of (fn [pairs] (topology/says (topology/by-rules 7 (map (partial apply rules/either) pairs) plenty))) apart (of [[:a :b] [:a :c] [:b :c] [:d :e] [:d :f] [:e :f]]) around (of [[:a :b] [:b :c] [:c :d] [:d :e] [:e :f] [:f :a]])]
+      (is (= [6 6] (map :either [apart around])))
+      (is (= (proposals/price [apart] 6) (proposals/price [around] 6))))))
+
+(deftest rules-that-hold-with-some-looks-are-of-one-kind-however-many-these-are
+  (let [says (fn [& guards] [{:back [] :guarded (map (fn [signal guard] [[signal signal] [signal] guard]) [:a :b] guards) :either 0}]) price #(proposals/price % 2 4)]
+    (is (< (abs (- (price (says #{1} #{1 2})) (price (says #{1} #{1})) (Math/log (/ 6.0 4.0)))) 1.0e-9) "it takes as much more as there are more looks to choose from")))
+
+(deftest what-never-came-may-be-said-and-nothing-twice
+  (is (= (proposals/price [(leading-back [1 2] [3 4])] 4) (proposals/price [(leading-back [1 2] [3 4])] 1)) "signals that are named are there")
+  (is (= (proposals/price [{:back [] :guarded [[[:a] [:b] #{1 2 3}]] :either 0}] 2 3) (proposals/price [{:back [] :guarded [[[:a] [:b] #{1 2 3}]] :either 0}] 2)) "and so are looks")
+  (is (thrown? Exception (proposals/price [{:back [] :either 2}] 2)))
+  (is (thrown? Exception (fe/log-evidence-of 3.0 2.0 1.0 1.0)))
+  (is (= 0.0 (fe/rising 1.0 0.0) (fe/rising 1.0 -1.0e-12)) "less than nothing by rounding is nothing"))
 
 (deftest how-many-rules-there-are-of-a-kind-is-counted-right
   ;; that is what those are held against that do hold: all others of the kind do not
@@ -438,7 +476,7 @@
   "How surprising a walk is by links alone, `:links`, and by rules that hold there, `:rules` [[nats what-it-takes-to-say-them] ..]: by all of them, and by each thing that they say."
   [walk]
   (let [state (once walk) surprise (comp @#'frames/in-hindsight (partial lived state)) {:keys [back round same either]} (topology/says (frame (holding walk 6)))
-        said (concat (map (fn [word] (map (juxt :left :right) (rules/back word))) (concat back round)) (map vector same) (when (pos? (first either)) [[[[:a :b] [:b :a]]]]))]
+        said (concat (map (fn [word] (map (juxt :left :right) (rules/back word))) (concat back round)) (map vector same) (when (pos? either) [[[[:a :b] [:b :a]]]]))]
     {:links (surprise []) :rules (mapv (fn [known] [(surprise [known]) (proposals/price [(topology/says known)] 2)]) (map frame (distinct (filter seq (cons (apply concat said) said)))))}))
 
 (defn- sensed-among
