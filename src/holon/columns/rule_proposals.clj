@@ -1,8 +1,9 @@
 (ns holon.columns.rule-proposals
-  "Which rules a frame may have, by what led back on the way. The rules are not
-  given: words that led back to what was shown before may do so from everywhere in
-  a frame, and that is worth to be asked if many ways lead to places that are known
-  then. How much that saves is told by reading the walk by the rules.
+  "Which rules a frame may have, by what led back on the way and by which ways led to the
+  same place. The rules are not given: words that led back to what was shown before may do
+  so from everywhere in a frame, and two that led to one place from many others may do so
+  from all. That is worth to be asked if much of what was sensed could have been told by
+  it. How much it saves is told by reading the walk by the rules.
 
   This is no proof. It only tells what to ask, by what was sensed, and what it says
   is held once all that was sensed is less surprising with it, by the prices of the
@@ -38,6 +39,14 @@
             (if (nil? some) [[:same kind] size many 1.0]
                 (let [ways (so-many-looks looks (count some))] [[:guarded kind (count some)] size (* (double many) ways) (* (inc (double looks)) ways)])))))
 
+(defn- as-rare
+  "How often a rule holds to begin with that has so many signals, of `n` that there are: as seldom as it takes to say that
+  there is one more, how long both of its words are, and which signals are in them, and so many times `rarer`."
+  ^double [size n & [rarer]]
+  (/ 1.0 (inc (* (double (or rarer 1.0)) (Math/pow 2.0 (+ 3.0 (double size))) (Math/pow (double n) (double size))))))
+
+(defn- at-least "What it takes to say one rule of so many signals about, whichever it is, while none is held." ^double [size n] (- (Math/log (as-rare size n))))
+
 (def ^:private tries "After how many tries what came of them counts as much as what it takes to say a rule." [0.1 1.0 10.0 100.0])
 
 (defn price
@@ -54,9 +63,9 @@
   rules there may be share. To say some in full takes `-ln P(none)` more, less than half a nat for one
   frame. That is the same for all of them, also for none, so where two are compared it makes no difference."
   ^double [sets n & [looks]]
-  (let [n (double n) as-rare (fn [size & [rarer]] (/ 1.0 (inc (* (double (or rarer 1.0)) (Math/pow 2.0 (+ 3.0 (double size))) (Math/pow n (double size)))))) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
-        words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word))]) words))
-        others (map (fn [[_ [[_ size many rarer] :as some]]] [(count some) (* (count sets) (double many)) (as-rare size rarer)]) (group-by first (mapcat #(in-an-order % n looks) sets)))]
+  (let [n (double n) [held pairs] (reduce (fn [[a b] {[held pairs] :either}] [(+ (long a) (long held)) (+ (long b) (long pairs))]) [0 0] sets)
+        words (group-by (fn [word] (sort > (vals (frequencies word)))) (mapcat :back sets)) of-each (cons [held pairs (as-rare 4 n)] (map (fn [[_ [word :as words]]] [(count words) (* (count sets) (so-many word n)) (as-rare (count word) n)]) words))
+        others (map (fn [[_ [[_ size many rarer] :as some]]] [(count some) (* (count sets) (double many)) (as-rare size n rarer)]) (group-by first (mapcat #(in-an-order % n looks) sets)))]
     (if (empty? sets) 0.0
         (- (Math/log (double (count tries)))
            (fe/log-sum-exp (mapv (fn [weight] (reduce + 0.0 (map (fn [[held of rare]] (fe/log-evidence-of held of (* (double weight) (double rare)) (* (double weight) (- 1.0 (double rare))))) (concat of-each others)))) tries))))))
@@ -72,22 +81,24 @@
     (for [times (range 2 (inc (long most))) :when (every? #(zero? (rem (long %) (long times))) (vals often))] (vec (mapcat (fn [[signal n]] (repeat (quot (long n) (long times)) signal)) (sort-by key rules/by-name often))))))
 
 (defn- led-back
-  "What led back to what was shown before, as words without order, those first that
-  did so from the most places. `walk` is [[signal look nats] ..], without a signal
-  where the agent found itself somewhere. A signal that changed nothing may have
-  been blocked, so it does not count. What leads back if it is gone several times is
-  no news where it does so at once: that it does not has to be seen there."
+  "What led back to what was shown before, as words without order, and when it did so,
+  {word {moment nats}}: how surprising that was, as far as it did so wherever it was gone.
+  `walk` is [[signal look nats] ..], without a signal where the agent found itself
+  somewhere. A signal that changed nothing may have been blocked, so it does not count.
+  What leads back if it is gone several times is no news where it does so at once: that
+  it does not has to be seen there."
   [walk]
-  (let [n (count walk)
+  (let [n (count walk) told (fn [so-far word how place moment] (-> so-far (update-in [how word] (fnil conj #{}) place) (cond-> (= how :back) (assoc-in [:tells word moment] (peek (walk moment))))))
         from (fn [so-far i]
                (let [look (second (walk i))]
                  (loop [k (inc (long i)) word [] was look so-far so-far]
                    (let [[signal to] (when (< k n) (walk k)) word (if (or (nil? signal) (= to was)) word (conj word signal))]
                      (if (or (nil? signal) (< (long longest) (count word)) (< 10 (- k (long i)))) so-far
-                         (recur (inc k) word to (if (= to was) so-far (update-in so-far [(if (= to look) :back :away) (vec (sort rules/by-name word))] (fnil conj #{}) [look (first word)]))))))))
-        {:keys [back away]} (reduce from {} (range n)) looks (fn [places] (into #{} (map first) places))
-        back (reduce-kv (fn [m word places] (let [parts (map #(looks (get away %)) (parts-of word)) places (if (empty? parts) places (into #{} (filter (fn [[look]] (every? #(contains? % look) parts))) places))] (cond-> m (seq places) (assoc word places)))) {} back)]
-    (->> back (remove #(apply = (key %))) (sort-by (fn [[word places]] [(- (/ (count places) (+ 1.0 (* 0.2 (count word))))) (count word)])) (mapv key))))
+                         (recur (inc k) word to (if (= to was) so-far (told so-far (vec (sort rules/by-name word)) (if (= to look) :back :away) [look (first word)] k))))))))
+        {:keys [back away tells]} (reduce from {} (range n)) looks (fn [places] (into #{} (map first) places))]
+    (into {} (for [[word places] back :when (not (apply = word))
+                   :let [parts (map #(looks (get away %)) (parts-of word)) same (count (filter (fn [[look]] (every? #(contains? % look) parts)) places))] :when (pos? same)]
+               [word (update-vals (tells word) #(* (double %) (/ (double same) (+ same (count (get away word))))))]))))
 
 ;; ------------------------------------------------- what rules save of what a walk cost
 
@@ -122,7 +133,7 @@
   [{:keys [where] :as reading} look]
   (let [places (get where look) nats (- (double (:nats reading)) (Math/log (max 1.0 (double (count places)))))] (cons (-> reading (assoc :at nil) (update :asked inc)) (map #(assoc reading :at % :nats nats) places))))
 
-(defn- begun "Before the first step." [known] {:known known :readings [{:at nil :nats 0.0 :shows {} :where {} :rows {} :led [0 0] :apart 0 :asked 0}]})
+(defn- begun "Before the first step. Where signals lead is kept, as the same places come again." [known] {:known known :leads (memoize (partial topology/leads known)) :readings [{:at nil :nats 0.0 :shows {} :where {} :rows {} :led [0 0] :apart 0 :asked 0}]})
 
 (defn- went-on
   "What a reading may be after a signal that the rules name. What came of it at the
@@ -130,8 +141,8 @@
   as often as it does elsewhere, or leads to where the rules say. If nothing is known of
   that place it may show any look. Or they do not hold there, and then it is as
   surprising as it was. Else it is `nats` less than that."
-  [known {:keys [at shows rows led] :as reading} {:keys [signal was look nats stay looks]}]
-  (let [stay (double stay) row (get rows [at signal]) times (double (reduce + 0 (vals row))) to (when-let [to (topology/leads known (peek at) signal)] [(first at) to]) there (get shows to)
+  [leads {:keys [at shows rows led] :as reading} {:keys [signal was look nats stay looks]}]
+  (let [stay (double stay) row (get rows [at signal]) times (double (reduce + 0 (vals row))) to (when-let [to (leads (peek at) signal)] [(first at) to]) there (get shows to)
         [on out] led [few all] ends leaves (/ (+ (double out) (double few)) (+ (double on) (double out) (double all)))
         came (fn [what base] (-> reading (update :nats + (Math/log (/ (+ (double (get row what 0)) (* 0.1 (double base))) (+ times 0.1)))) (update-in [:rows [at signal] what] (fnil inc 0))
                                  (cond-> (and (zero? times) (not= what :stay)) (update-in [:led (if (= what :on) 0 1)] inc))))
@@ -161,9 +172,9 @@
   that shows `look`, for so many `nats` as all was held. `stay` is how often the
   signal changed nothing so far, `looks` how many there are. That the rules hold from
   here on is asked if no reading that has the agent at a known place is as good."
-  [{:keys [known readings] :as so-far} {:keys [signal was look] :as step}]
+  [{:keys [known leads readings] :as so-far} {:keys [signal was look] :as step}]
   (let [next (into [] (mapcat (fn [{:keys [at] :as reading}]
-                                (cond (and signal at (topology/names? known signal)) (went-on known reading step)
+                                (cond (and signal at (topology/names? known signal)) (went-on leads reading step)
                                       (and signal (= look was)) [reading]
                                       :else (out-of reading look)))) readings)
         {[in] true [out] false} (update-vals (group-by (comp some? :at) next) in-order) fresh (when out (begins known out step))]
@@ -181,28 +192,185 @@
                        [(conj steps {:signal signal :was was :look look :nats nats :stay (/ (+ 0.5 (double same)) (+ 1.0 (double all))) :looks looks}) look (cond-> rates signal (assoc signal [(if (= look was) (inc (long same)) same) (inc (long all))]))]))
                    [[] nil {}] walk))))
 
+;; ------------------------------------------------- which ways led to one place
+
+;; What rules there may be is told by ways that led to the same place, where two did so from many places and never led to two. Where
+;; the agent was is told by a few guesses, each as far as it is likely, [[share [place ..]] ..], a place for each moment. If there are
+;; none a place is what it shows. By each of them there is a table of where the signals led, from each place while it showed the same.
+
+(def ^:private together "Of how many signals two words are at most that are asked whether they lead to the same place." 8)
+(def ^:private so-many-words "How many words are looked at for that at most." 40000)
+(def ^:private plenty "What is spent on what follows from some rules." 3000)
+
+(defn- led-from
+  "Where each signal led from each place by a guess and since when that is known, {place {signal [place moment]}}, if it
+  was the same one nearly each time. One that changed nothing may have been blocked, so only if it never led on from
+  there it leads to the place itself."
+  [signals places]
+  (let [came (reduce (fn [came [moment signal from to]] (if (and signal from to) (update-in came [from signal to] (fn [[times since]] [(inc (long (or times 0))) (or since moment)])) came))
+                     {} (map vector (rest (range)) (rest signals) places (rest places)))]
+    (into {} (for [[from by] came]
+               [from (into {} (for [[signal ends] by :let [on (or (not-empty (dissoc ends from)) ends) [to [times since]] (apply max-key (comp first val) on)] :when (<= (* 0.8 (reduce + (map first (vals on)))) times)] [signal [to since]]))]))))
+
+(defn- gone
+  "Where a word leads from a place by such a table and since when that is known, [place moment]. nil if nobody saw it, or
+  if one of its signals changed nothing, as it may have been blocked."
+  [table from word]
+  (reduce (fn [[at last] signal] (let [[to since] (get (get table at) signal)] (if (or (nil? to) (= to at)) (reduced nil) [to (max (long last) (long since))]))) [from 0] word))
+
+(defn- both
+  "Where two words lead from a place, [[place moment] [place moment]], nil unless both were seen. Where a signal changes
+  nothing after it was given it leads to the same place twice as once, [x x] = [x], if it never did otherwise there."
+  [table from u v]
+  (when-let [[to :as once] (gone table from v)] (when-let [also (if (= u (conj v (peek v))) (get (get table to) (peek v)) (gone table from u))] [also once])))
+
+(defn- compared
+  "From how many places two words led to the same one, `:same`, and from how many not, `:other`, by each guess as far as
+  it is likely, and what the one `:tells` of the other, {moment share}: when the last step of the two was new, as that is
+  what could have been told by all others."
+  [tables u v]
+  (reduce (fn [sums [share table]]
+            (let [ends (keep #(both table % u v) (keys table)) same (filter (fn [[[to] [there]]] (= to there)) ends) told (into #{} (map (fn [[[_ since] [_ before]]] (max (long since) (long before)))) same)]
+              (-> sums (update :same + (* share (count same))) (update :other + (* share (- (count ends) (count same)))) (update :tells (partial merge-with +) (zipmap told (repeat share))))))
+          {:same 0.0 :other 0.0 :tells {}} tables))
+
+(defn- as-told? "Whether two words led to the same place nearly each time." [{:keys [same other]}] (<= (double other) (* 0.1 (double same))))
+
+(defn- ends-in? [word part] (let [before (- (count word) (count part))] (and (<= 0 before) (= part (subvec word before)))))
+
+(defn- words-from
+  "All words of up to so many signals that led somewhere from a place, [[word place] ..], but for those that can be said
+  shorter, as they have one of the `longer` in them."
+  [table from most longer]
+  (loop [all [[[] from]] ends all left (long most)]
+    (let [on (when (pos? left) (vec (for [[word at] ends [signal [to]] (get table at) :let [word (conj word signal)] :when (and (not= to at) (not-any? (partial ends-in? word) longer))] [word to])))]
+      (if (seq on) (recur (into all on) on (dec left)) all))))
+
+(defn- meet
+  "Which two of all `words` from some place led to one place and are of so many signals together, [[u v] ..], the simpler one last."
+  [words size]
+  (let [by (group-by (fn [[word to]] [to (count word)]) words)]
+    (for [[[to longer] some] by :when (<= size (* 2 longer)) [v] (by [to (- size longer)]) [u] some :when (neg? (rules/simpler v u))] [u v])))
+
+(defn- says-more?
+  "Whether two words say more than what is left of them without what they begin or end with alike: whether that led to two places from somewhere."
+  [tables u v]
+  (every? (fn [[u v]] (pos? (double (:other (compared tables u v)))))
+          (when (and (seq u) (seq v)) (cond-> [] (= (peek u) (peek v)) (conj [(pop u) (pop v)]) (= (first u) (first v)) (conj [(subvec u 1) (subvec v 1)])))))
+
+(defn- of-one-size
+  "Which two words of so many signals together may lead to the same place, [{:u :v :same :other :tells} ..], those first
+  that never did not, and of these those that did from the most places. `words` are those from each place, with the share of the guess."
+  [tables words size n looks]
+  (let [enough? (fn [places] (< (- (at-least size n) near) (* (double places) (Math/log (inc (double looks))))))
+        met (reduce (fn [met [share words]] (reduce (fn [met pair] (assoc met pair (+ (double share) (double (get met pair 0.0))))) met (meet words size))) {} words)
+        ;; what changes nothing leads to no other place, so nothing meets there
+        again (when (= size 3) (for [signal (distinct (mapcat keys (mapcat (comp vals second) tables)))] [[signal signal] [signal]]))]
+    (->> (concat (filter (partial apply says-more? tables) (keys (filter (comp enough? val) met))) again)
+         (map (fn [[u v]] (assoc (compared tables u v) :u u :v v)))
+         (filter (fn [{:keys [same other]}] (and (pos? (double same)) (enough? (/ (* (double same) (double same)) (+ (double same) (double other)))))))
+         (sort-by (fn [{:keys [u v same other]}] [other (- (double same)) (pr-str u v)])))))
+
+(defn- to-ask
+  "The rules that are asked for if two words led to the same place: that they do so everywhere. If one leads back that
+  may be so wherever in it one begins, if nothing speaks against that, or in any order, as a `:word`."
+  [tables {:keys [u v] :as one}]
+  (let [turned (rules/ways-round u)]
+    (merge one (if (and (empty? v) (or (next turned) (apply = u)) (every? #(as-told? (compared tables % [])) turned)) {:word (vec (sort rules/by-name u)) :rules (vec (rules/back u))} {:rules [(rules/same u v :all)]}))))
+
+(defn- with-all "What follows if some more rules hold, or without them if a signal would lead nowhere by that." [known more signals]
+  (let [all (reduce #(rules/with-rule %1 %2 plenty) known more)] (if (some #(true? (rules/equivalent? all [%] [] plenty)) signals) known all)))
+
+(defn- ways-alike
+  "Rules that may hold as two ways led to one place, [{:rules :word :same :other :tells} ..], and how many words were not
+  gone on with, as there were too many. Those that follow from shorter ones that hold are left out."
+  [tables signals n looks]
+  (loop [size 1 known (rules/ruleset nil) found []]
+    (let [longer (map :left (vals (:rewrites known))) words (vec (for [[share table] tables from (keys table)] [share (words-from table from size longer)]))
+          [known found] (reduce (fn [[known found :as so-far] {:keys [u v] :as one}]
+                                  (if (true? (rules/equivalent? known u v plenty)) so-far (let [{:keys [rules] :as one} (to-ask tables one)] [(if (as-told? one) (with-all known rules signals) known) (conj found one)])))
+                                [known found] (of-one-size tables words size n looks))
+          all (reduce + (map (comp count second) words)) open (reduce + (map (fn [[_ words]] (count (filter #(= size (count (first %))) words))) words))]
+      (cond (= size together) [found 0]
+            (< (long so-many-words) (+ (long all) (* (long n) (long open)))) [found open]
+            :else (recur (inc size) known found)))))
+
+;; ------------------------------------------------------------ what is asked for
+
+(def ^:private so-many-asked "How many of the rules that may hold are asked for at most, together with others." 20)
+(def ^:private at-once "How many of them are tried as the next one: those that tell most of what the ones before do not." 6)
+
+(defn- made-of
+  "The topology of a frame by some forms of what may hold: `:words` lead back and no order of their signals matters, and
+  `:rules` hold as they are."
+  [forms]
+  (topology/by-rules nil (concat (compiler/in-any-order (mapcat :words forms)) (mapcat :rules forms)) plenty))
+
+(defn- more-told "How much more something tells than was `told` by others, less what it costs to say it." ^double [told {:keys [tells costs]}]
+  (- (double (reduce-kv (fn [sum moment nats] (+ (double sum) (max 0.0 (- (double nats) (double (get told moment 0.0)))))) 0.0 tells)) (double costs)))
+
+(defn- most-told "Those that tell most first, next to what was `told` by others, [[nats one] ..]." [told some]
+  (sort-by (fn [[nats {:keys [forms]}]] [(- (Math/round (* 1.0e6 (double nats)))) (pr-str (map (juxt :words (comp (partial map (juxt :left :right)) :rules)) forms))]) (map (juxt (partial more-told told) identity) some)))
+
+(defn- may-hold
+  "All that may be asked for, those first that seem to save most, [[{:forms :tells :costs} ..] left-out]: words without
+  order that led back to what was shown (`led-back`), and any two that led to the same place (`ways-alike`), as far as
+  the walk would have been less surprising by them. That is counted once for each moment, whichever of them tells it."
+  [walk guesses n]
+  (let [signals (mapv first walk) looks (count (distinct (map second walk))) back (led-back walk)
+        tables (mapv (fn [[share places]] [share (led-from signals (mapv (fn [place [_ look]] (when (some? place) [place look])) places walk))]) guesses) [alike left] (ways-alike tables (distinct (filter some? signals)) n looks)
+        by-places (map (fn [{:keys [u v word rules same other tells]}]
+                         {:costs (at-least (+ (count u) (count v)) n) :forms (cond-> [] word (conj {:words [word]}) true (conj {:rules rules}))
+                          :tells (merge-with max (get back word {}) (into {} (for [[moment share] tells] [moment (* (double share) (double (peek (walk moment))) (/ (double same) (+ (double same) (double other))))])))})
+                       alike)
+        by-looks (for [[word tells] (apply dissoc back (keep :word alike))] {:costs (at-least (count word) n) :forms [{:words [word]}] :tells tells})
+        ;; what it takes to say them for sure is asked of twice as many as are asked for in the end
+        [some others] (split-at (* 2 so-many-asked) (most-told {} (concat by-places by-looks)))
+        [asked more] (split-at so-many-asked (most-told {} (map (fn [[_ {:keys [forms] :as one}]] (assoc one :costs (price [(topology/says (made-of [(peek forms)]))] n))) some)))]
+    [(mapv peek asked) (+ (long left) (count (filter #(< (- near) (double (first %))) (concat more others))))]))
+
+(defn- one-by-one
+  "Some that may hold together, each time with one more of those `asked`, but for those by which a signal would lead
+  nowhere: [[[one form] ..] ..], each in the `form` that is told."
+  [gain form asked]
+  (rest (reductions (fn [taken one] (let [with (conj taken [one (form (:forms one))])] (if (gain with) with taken))) [] asked)))
+
+(defn- grown
+  "What some save together, [[taken nats] ..], and then with one more of those `asked`, or one less, as long as that is
+  more. One more is one of the few that seem to tell most of what those before do not, in the first of its forms that saves more."
+  [gain asked taken]
+  (loop [taken taken best (or (gain taken) ##-Inf) all []]
+    (let [told (reduce (partial merge-with max) {} (map (comp :tells first) taken)) others (remove (fn [one] (some #(identical? one (first %)) taken)) asked)
+          better (fn [[_ most :as found] taken] (let [nats (gain taken)] (if (and nats (< (double most) (double nats))) [taken nats] found)))
+          more (fn [found [_ {:keys [forms] :as one}]] (reduce (fn [_ form] (let [now (better found (conj taken [one form]))] (if (identical? now found) found (reduced now)))) found forms))
+          less (when (next taken) (map (fn [one] (filterv #(not= one %) taken)) taken))
+          [with nats] (reduce better (reduce more [nil best] (take at-once (most-told told others))) less) all (cond-> all (< ##-Inf (double best)) (conj [taken best]))]
+      (if with (recur with nats all) all))))
+
+(defn- as-short "The same with as few and as short rules as can be, if there are coordinates." [{:keys [grid] :as known}]
+  (if grid (topology/by-rules nil (compiler/in-any-order (:back (topology/says known))) plenty) known))
+
 (defn proposed
   "Rules that may make a walk [[signal look nats] ..] less surprising than it was by
   about as much as it takes to say them or more, [{:rules :gain} ..], best first.
   What is `held` by now is no news. They may hold in some places only. `n` is how many
-  signals there are."
-  [walk n held]
-  (let [walk (vec walk) steps (in-steps walk) words (vec (take 14 (led-back walk))) held-says (mapv topology/says held) paid (price held-says n)
-        made (memoize (fn [words] (compiler/grid-of words))) worth (atom {})
-        ;; what leads nowhere any more has lost its way, so these rules do not go together
-        gain (fn [words]
-               (let [grid (made (set words))]
-                 (when (every? (set (keys (:moves grid))) (distinct (apply concat words)))
-                   (or (get @worth grid) (let [nats (- (saved (reduce read-on (begun {:grid grid :names (set (keys (:moves grid)))}) steps)) (- (price (conj held-says (compiler/said-of words)) n) paid))] (swap! worth assoc grid nats) nats)))))
-        ;; one word after the other, as long as that helps, and each stage of it: the last one may be one too many. What holds
-        ;; in one frame may hold in another as well, and more
-        more (fn [begun] (loop [said begun best (gain begun) all []]
-                           (if (nil? best) all
-                               (let [all (conj all [said best]) [with nats] (reduce (fn [[_ most :as found] word] (let [with (conj said word) nats (when-not (some #{word} said) (gain with))] (if (and nats (< (double most) (double nats))) [with nats] found))) [nil best] words)]
-                                 (if with (recur with nats all) all)))))]
-    (->> (mapcat more (concat (map vector (take 6 words)) (map :back held-says))) (filter #(< (- near) (double (second %)))) (sort-by (comp - second))
-         (reduce (fn [[all seen] [words nats]] (let [grid (made (set words))] (if (contains? seen grid) [all seen] [(conj all [words nats]) (conj seen grid)]))) [[] (into #{} (map :shape) held)]) first
-         (map (fn [[words nats]] {:rules (topology/by-rules nil (compiler/in-any-order (:back (compiler/said-of words))) 1000) :gain nats})))))
+  signals there are, and the `guesses` tell where the agent was, [[share [place ..]] ..], each
+  as far as it is likely, or a place is what it shows. How much seemed to save something and
+  was not asked for is told as `:left-out` with what this is."
+  [walk n held & [guesses]]
+  (let [walk (vec walk) steps (in-steps walk) held-says (mapv topology/says held) paid (price held-says n) worth (atom {}) made (memoize made-of)
+        ;; what has all the rules of one that is held, and more, may take its place
+        say (fn [known] (- (price (conj (into [] (keep (fn [[one says]] (when-not (topology/adds-to? known one) says))) (map vector held held-says)) (topology/says known)) n) paid))
+        gain (fn [taken]
+               (let [{:keys [shape names] :as known} (made (mapv peek taken))]
+                 (when (every? names (distinct (mapcat (fn [{:keys [left right]}] (concat left right)) (topology/rules-of known))))
+                   (or (get @worth shape) (let [nats (- (saved (reduce read-on (begun known) steps)) (say known))] (swap! worth assoc shape nats) nats)))))
+        [asked left] (may-hold walk (or guesses [[1.0 (mapv second walk)]]) n) likely (take-while #(< (- near) (more-told {} %)) asked)
+        stages (filter seq (mapcat #(one-by-one gain % likely) [first peek]))
+        starts (concat (when (seq stages) [(apply max-key gain stages)]) (map (fn [one] [[one (first (:forms one))]]) (take 2 asked)) (map (fn [one] [[{:tells {} :costs 0.0} (if (:grid one) {:words (:back (topology/says one))} {:rules (topology/rules-of one)})]]) held))]
+    (with-meta (->> (concat (map (juxt identity gain) stages) (mapcat (partial grown gain asked) starts)) (filter #(< (- near) (double (second %)))) (sort-by (comp - second))
+                    (reduce (fn [[all seen] [taken nats]] (let [{:keys [shape] :as known} (made (mapv peek taken))] (if (contains? seen shape) [all seen] [(conj all {:rules (as-short known) :gain nats}) (conj seen shape)]))) [[] (into #{} (map :shape) held)]) first)
+      {:left-out left})))
 
 ;; ------------------------------------------------ which places have to do with each other
 

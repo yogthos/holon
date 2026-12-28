@@ -4,17 +4,20 @@
   not said by that."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
+            [holon.columns.any-topology-test :as any-topology-test]
             [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
             [holon.columns.frame-topology-test :as topology-test]
             [holon.columns.grid-compiler :as compiler]
             [holon.columns.frames :as frames]
+            [holon.columns.ordered :as ordered]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
             [holon.free-energy :as fe]
             [holon.rng :as rng]))
 
+(def ^:private plenty 3000)
 (defn- paid
   "A walk [[signal look] ..] with what each step costs if nothing is known but
   where a signal led from a look before, [[signal look nats] ..]."
@@ -84,13 +87,137 @@
 
 (deftest what-leads-back-is-told-by-its-shortest-word
   ;; once and once back is the rule, and twice and twice back follows. That it does not hold at once has to be seen
-  (let [walk [[nil 1] [:on 2] [:on 3] [:back 2] [:back 1] [:on 2] [:back 1]]]
-    (is (= [[:back :on]] (@#'proposals/led-back walk)))
-    (is (= [[:on :on :over :over]] (@#'proposals/led-back [[nil 1] [:on 2] [:on 3] [:over 4] [:over 1] [:on 2] [:over 9]])) "here it leads elsewhere if gone once")))
+  (let [led-back (fn [walk] (@#'proposals/led-back (mapv (fn [[signal look] nats] [signal look nats]) walk (range))))]
+    (is (= {[:back :on] {3 3.0 5 5.0 6 6.0}} (led-back [[nil 1] [:on 2] [:on 3] [:back 2] [:back 1] [:on 2] [:back 1]])) "each time that it did so tells as much as it was surprising")
+    (is (= [[:on :on :over :over]] (keys (led-back [[nil 1] [:on 2] [:on 3] [:over 4] [:over 1] [:on 2] [:over 9]]))) "here it leads elsewhere if gone once")
+    (is (= {[:back :on] {2 1.0}} (led-back [[nil 1] [:on 2] [:back 1] [nil 3] [:on 4] [:back 5]])) "half as much if that was from one place of two where it was gone")))
+
+;; ------------------------------------------------- which ways led to one place
+
+(defn- table "Where signals led by one guess, that is told by where the agent was at each moment." [signals places] (@#'proposals/led-from signals places))
+(defn- all-steps "All steps of a world by one guess that is sure, each known since a moment of its own." [{:keys [signals leads] :as world}]
+  [[1.0 (reduce (fn [table [moment [at signal]]] (assoc-in table [at signal] [(leads at signal) moment])) {} (map vector (rest (range)) (for [at (ordered/places world) signal signals] [at signal])))]])
+(defn- twice-as-once "From how many places a signal leads to one where it changes nothing, and from how many to one where it leads on." [{:keys [leads] :as world} signal]
+  (let [ends (remove (fn [[at to]] (= at to)) (map (juxt identity #(leads % signal)) (ordered/places world))) stays (count (filter (fn [[_ to]] (= to (leads to signal))) ends))] [stays (- (count ends) stays)]))
+
+(deftest where-signals-led-is-told-by-where-the-agent-was
+  (is (= {1 {:on [2 1]} 2 {:on [2 2] :back [1 3]}} (table [nil :on :on :back :on] [1 2 2 1 2])) "since the first time, and where it never led on it leads to the place itself")
+  (is (= {1 {:on [2 1]} 2 {:on [3 5] :back [1 3]}} (table [nil :on :on :back :on :on] [1 2 2 1 2 3])) "one that led on once was blocked before")
+  (is (= {1 {} 2 {:back [1 2]} 3 {:back [1 4]}} (table [nil :on :back :on :back] [1 2 1 3 1])) "not if it led to one as often as to another")
+  (is (= {2 {:back [1 3]}} (table [nil :on nil :back] [1 nil 2 1])) "nor where nobody knows where that was")
+  (let [table (table [nil :on :on :back :on] [1 2 2 1 2])]
+    (is (= [[1 3] [1 0] nil nil] (map (partial @#'proposals/gone table 1) [[:on :back] [] [:on :on] [:back]])) "what may have been blocked tells nothing of where it leads")))
+
+(deftest two-ways-are-compared-by-all-guesses
+  (let [signals [nil :a :b :c :a :b :c :d] by (fn [& guesses] (mapv (fn [[share places]] [share (table signals places)]) guesses)) compared @#'proposals/compared once [1 2 1 3 4 3 1 3]]
+    (is (= {:same 2.0 :other 0.0 :tells {2 1.0 5 1.0}} (compared (by [1.0 once]) [:a :b] [])) "from two places, and each time as the last step was new")
+    (is (= {:same 1.0 :other 0.0 :tells {7 1.0}} (compared (by [1.0 once]) [:d] [:c]) (compared (by [1.0 once]) [:c] [:d])) "whichever of the two that is")
+    (is (= {:same 1.5 :other 0.5 :tells {2 0.75 5 0.75}} (compared (by [0.75 once] [0.25 [1 2 5 3 4 6 1 3]]) [:a :b] [])) "as far as each guess is likely")
+    (is (= {:same 2.0 :other 0.0 :tells {2 1.0 5 1.0}} (compared (by [0.75 once] [0.25 once]) [:a :b] [])) "two that say the same say it together")
+    (is (= {:same 0.0 :other 0.0 :tells {}} (compared (by [1.0 once]) [:a :a] [])) "what nobody saw says nothing")))
+
+(deftest ways-that-lead-to-one-place-tell-all-that-holds
+  ;; whatever the world is like. What never led elsewhere holds in all of it, and what holds from enough places follows from that
+  (doseq [[what {:keys [signals] :as world}] (concat ordered/each (sort-by key @#'any-topology-test/worlds))]
+    (testing what
+      (let [tables (all-steps world) [found left] (@#'proposals/ways-alike tables signals (count signals) (count (second (first tables)))) known (reduce (fn [known {:keys [rules]}] (@#'proposals/with-all known rules signals)) (rules/ruleset nil) (filter (comp zero? :other) found))]
+        (is (= 0 left) "nothing is left out")
+        (is (= [] (for [{:keys [u v same other]} found :let [counted (if (= u (conj v (peek v))) (twice-as-once world (peek v)) (ordered/alike world u v))] :when (not= counted [(long same) (long other)])] [u v same other counted])))
+        (is (= [] (for [{:keys [other rules]} found {:keys [left right]} rules :when (and (zero? other) (pos? (second (ordered/alike world left right))))] [left right])) "nor does it if one begins elsewhere in it")
+        (is (= [] (remove (fn [[u v]] (true? (rules/equivalent? known u v plenty))) (ordered/holding world 6))))))))
+
+(deftest what-two-words-begin-or-end-with-alike-tells-nothing
+  (let [table {0 {:a [1 1] :b [1 2]} 1 {:c [0 3]}} more? (fn [table [u v]] (@#'proposals/says-more? [[1.0 table]] u v)) alike [[[:a :c] [:b :c]] [[:c :a] [:c :b]] [[:c :a :c] [:c :b :c]]]]
+    (is (= [false false false] (map (partial more? table) alike)) "a and b always led to the same place, so there is no more to it")
+    (is (= [true true false] (map (partial more? (assoc table 2 {:a [3 4] :b [4 5]})) alike)) "here they did not. Where c leads from there nobody saw")
+    (is (= [true true true] (map (partial more? (merge table {2 {:a [3 4] :b [4 5]} 3 {:c [5 6]} 4 {:c [6 7]} 7 {:c [2 8]}})) alike)))
+    (is (= [true true true] (map (partial more? table) [[[:a] [:b]] [[:a :c] []] [[:a :c] [:c :b]]])) "they have nothing in common there")
+    (is (= [true false] (map (partial more? {0 {:a [1 1]} 1 {:c [0 2]} 2 {:c [0 3]}}) [[[:c :a] [:c]] [[:c :a :c] [:c]]])) "what is left at either side counts: c leads from two places to 0, and a and c lead back from there")))
+
+(deftest what-was-seen-at-one-place-only-is-no-rule
+  ;; a and b lead to the same place from 0, and nobody saw where they lead from others. That c leads to 0 from many says no more of them. If there are nine signals it takes more to say it than that
+  (let [table (assoc (into {} (for [at (range 1 7)] [at {:c [0 at]}])) 0 {:a [1 7] :b [1 8]})]
+    (is (= [[] 0] (@#'proposals/ways-alike [[1.0 table]] [:a :b :c] 9 7)))
+    (is (= [[[:b] [:a]]] (map (juxt :u :v) (first (@#'proposals/ways-alike [[1.0 (reduce (fn [table at] (update table at assoc :a [(+ at 10) at] :b [(+ at 10) at])) table (range 1 4))]] [:a :b :c] 9 7)))) "from four places it may be one")))
+
+(deftest a-signal-that-leads-to-one-place-from-everywhere-is-found
+  (let [found (fn [what kind] (let [{:keys [signals] :as world} (get-in ordered/worlds [what kind])] (into {} (map (juxt (juxt :u :v) (juxt :same :other))) (first (@#'proposals/ways-alike (all-steps world) signals (count signals) 25)))))]
+    (is (= [24.0 0.0] (get (found "one that clears all" :places) [[:home :home] [:home]])) "once more it changes nothing")
+    (is (= [30.0 0.0] (get (found "one that clears all" :algebra) [[:clear :clear] [:clear]])))
+    (is (= [5.0 15.0] (get (found "one that clears all" :places) [[:east :east] [:east]])) "as does one that is blocked, in some places")))
+
+(defn- judged "Which rules of a frame do not hold in a world, and how much of what holds there does not follow from them." [world known]
+  [(for [{:keys [left right]} (topology/rules-of known) :when (pos? (second (ordered/alike world left right)))] [left right])
+   (remove (fn [[u v]] (true? (topology/equivalent? known u v plenty))) (ordered/holding world 6))])
+
+(deftest a-walk-proposes-rules-whose-order-matters
+  ;; turning before going ahead is not the same as after it, and what clears all can not be undone
+  (doseq [[what {:keys [signals] :as world}] ordered/each :let [[{:keys [rules gain]}] (proposals/proposed (paid (walks/wandered world 1 200)) (count signals) [])]]
+    (testing what
+      (is (= [[] []] (judged world rules)) "all that is proposed first holds, and nothing is missing")
+      (is (< 10.0 gain)))))
+
+(deftest places-that-look-alike-are-told-apart-by-where-the-agent-was
+  ;; several places show the same, and what led from one of them seems to lead elsewhere from the next. Where it is told which one it was all is as clear as if each had a look of its own
+  (doseq [[what kind look] [["heading and ahead" :places (fn [[at facing]] [at (mod facing 2)])] ["turning" :places (fn [[up north]] (sort [up north]))] ["turning" :algebra (partial take 2)] ["closed in two directions" :algebra (fn [[m n]] (mod (+ (* 5 m) n) 7))]]
+          :let [{:keys [signals] :as world} (get-in ordered/worlds [what kind]) walk (walks/wandered world 1 200) seen (paid (map (fn [[signal at]] [signal (look at)]) walk)) at (mapv second walk) best (fn [& guesses] (:rules (first (apply proposals/proposed seen (count signals) [] guesses)))) right [[] []]]]
+    (testing [what kind]
+      (is (= right (judged world (best [[1.0 at]]))))
+      (is (not= right (judged world (best))) "by what is shown alone that is not found")
+      (is (= right (judged world (best [[0.9 at] [0.1 (mapv second seen)]]))) "nor does it matter what is hardly likely"))))
+
+(deftest what-is-asked-for-is-one-list-by-what-it-saves
+  ;; words without order that led back to what was shown, and any two that led to the same place, are told by the same measure: as far as each would have made the walk less surprising
+  (let [{:keys [signals] :as world} (get-in ordered/worlds ["rewriting" :algebra]) walk (paid (walks/wandered world 1 200)) guesses [[1.0 (mapv second walk)]] n (count signals)
+        by-list (fn [most] (with-redefs [proposals/so-many-asked most] (#'proposals/may-hold walk guesses n))) [all left] (by-list 1000) kind (fn [{:keys [forms]}] (mapv (comp first keys) forms)) saves (fn [{:keys [tells costs]}] (- (reduce + (vals tells)) costs))]
+    (is (= 0 left))
+    (is (= #{[:words] [:rules] [:words :rules]} (set (map kind all))) "both kinds, and those that are both")
+    (is (apply >= (map (comp #(/ (Math/round (* 1.0e6 %)) 1.0e6) saves) all)))
+    (doseq [{:keys [forms tells costs]} all]
+      (is (= costs (proposals/price [(topology/says (@#'proposals/made-of [(peek forms)]))] n)))
+      (is (every? (fn [[moment nats]] (<= 0.0 nats (peek (walk moment)))) tells) "no more than was paid"))
+    (doseq [most [1 5] :let [[some left] (by-list most)]]
+      (is (= (map :forms (take most all)) (map :forms some)))
+      (is (<= 1 left (- (count all) most)) "what there is no room for is told, if it seemed to save something")
+      (is (<= (abs (- left (count (filter #(< -5.0 (saves %)) (drop most all))))) 2) "about as much as if all were asked what they take to say"))))
+
+(deftest what-a-signal-does-may-go-by-what-its-place-shows
+  ;; one place leads on to the second or to the third, as it shows 0 or 2, and from either there is a way back. The other two show 1 and 3
+  (let [looks (take 12 (cycle [0 1 0 2 3 2])) walk (mapv vector (cons nil (cycle [:on :back :turned])) looks (repeat 3.0)) at (map {0 :first 1 :second 2 :first 3 :third} looks)
+        proposed (fn [guesses] (into #{} (comp (mapcat :forms) (mapcat :rules) (map (juxt :left :right))) (first (@#'proposals/may-hold walk guesses 3))))]
+    (is (contains? (proposed [[1.0 at]]) [[:on :back] []]))
+    (is (= #{} (proposed [[1.0 (map #(when (odd? %1) %2) (range) at)]])) "nothing is told of a way if nobody knows from where it led")))
+
+(deftest one-more-is-taken-or-one-less-as-long-as-that-saves-more
+  ;; what they save together is given here for each set of them, and nothing by those that are not listed
+  (let [some-one (fn [name moments & forms] {:tells (zipmap moments (repeat 1.0)) :costs 0.0 :forms (or forms [name])}) names (fn [taken] (set (map peek taken))) grown (fn [saves asked] (map (fn [[taken nats]] [(names taken) nats]) (@#'proposals/grown (fn [taken] (saves (names taken))) asked [])))]
+    (is (= [[#{:a} 1.0] [#{:a :b} 3.0]] (grown {#{:a} 1.0 #{:b} 0.5 #{:a :b} 3.0} [(some-one :a [1 2]) (some-one :b [3])])))
+    (is (= [#{:a} #{:a :x} #{:a :x :b} #{:a :x :b :c} #{:a :b :c}]
+           (map first (grown {#{:a} 1.0 #{:a :x} 2.0 #{:a :b} 1.5 #{:a :c} 1.5 #{:a :x :b} 3.0 #{:a :x :b :c} 4.0 #{:a :b :c} 5.0} [(some-one :a [1 2 3]) (some-one :x [4 5]) (some-one :b [6]) (some-one :c [7])]))) "one that is in the way once others are there goes")
+    (is (= [#{:a} #{:a :b}] (map first (grown {#{:a} 2.0 #{:a :b} 3.0} (concat (for [i (range 9)] (some-one (if (zero? i) :a [:a i]) [1 2 3])) [(some-one :b [4])])))) "those that tell what is told do not hide one that tells more")
+    (is (= [#{:a} #{:a :in-turn}] (map first (grown {#{:a} 1.0 #{:a :in-turn} 2.0} [(some-one :a [1 2]) (some-one :b [3] :in-any-order :in-turn)]))) "in the form that saves more")))
+
+(deftest no-word-is-left-out-silently
+  (let [{:keys [signals] :as world} (get-in ordered/worlds ["heading and ahead" :places]) tables (all-steps world) ways (fn [most] (with-redefs [proposals/so-many-words most] (@#'proposals/ways-alike tables signals 3 36))) [all left] (ways 40000) [some more] (ways 3000)
+        walk (paid (walks/wandered world 1 200)) left-out (fn [most] (with-redefs [proposals/so-many-words most] (:left-out (meta (proposals/proposed walk 3 [])))))]
+    (is (= 0 left))
+    (is (pos? more))
+    (is (= (take (count some) all) some) "the shorter ones are found")
+    (is (< 0 (count some) (count all)))
+    (is (= 0 (left-out 40000)))
+    (is (pos? (left-out 1000)))))
+
+(deftest what-says-more-takes-the-place-of-what-is-held
+  (let [world (get-in ordered/worlds ["heading and ahead" :places]) walk (paid (walks/wandered world 1 200)) of (fn [& pairs] (topology/by-rules nil (map (fn [[u v]] (rules/same u v :all)) pairs) plenty))
+        best (fn [& held] (first (proposals/proposed walk 3 held))) price (fn [& all] (proposals/price (map topology/says all) 3)) {:keys [rules gain]} (best) part (of [[:on :back] []] [[:back :on] []]) other (of [[:turn :on] [:on :turn]]) near? (fn [a b] (< (abs (- a b)) 1.0e-6))]
+    (is (topology/adds-to? rules part))
+    (is (topology/same? rules (:rules (best part))) "it goes on from what is held")
+    (is (near? (+ gain (price part)) (:gain (best part))) "and what that took to say is not paid once more")
+    (is (not (topology/adds-to? rules other)))
+    (is (near? (- (+ gain (price rules)) (- (price other rules) (price other))) (:gain (best other))) "what it does not say stays as it is, next to it")))
 
 ;; ---------------------------------------------------- what it takes to say them
 
-(def ^:private plenty 3000)
 (defn- frame "A frame with such rules, [[left right looks] ..], that hold everywhere if no looks are given." [rules] (topology/by-rules nil (map (fn [[left right looks :as rule]] {:left left :right right :guard (or looks :all) :provenance #{rule}}) rules) plenty))
 (defn- words "All words of these signals up to a length, the simplest ones first." [signals most] (vec (mapcat identity (take (inc most) (iterate (fn [some] (for [w some s signals] (conj w s))) [[]])))))
 (defn- leading-back "What is said of a frame if these words lead back and no order matters." [& words] (compiler/said-of words))
@@ -217,9 +344,9 @@
 (deftest how-many-rules-there-are-of-a-kind-is-counted-right
   ;; that is what those are held against that do hold: all others of the kind do not
   (doseq [[n longest] [[1 6] [2 5] [3 4]] :let [alike @#'proposals/so-many-alike kinds (group-by first (map (fn [[u v]] (alike [[u v] [v u]] n)) (two-words n longest)))]]
-    (is (every? (fn [[kind all]] (= (double (count all)) (double (second (first all))))) kinds) n))
+    (is (every? (fn [[_ all]] (= (double (count all)) (double (second (first all))))) kinds) n))
   (let [alike @#'proposals/so-many-alike rounds (group-by first (map (fn [ways] (alike (map vector ways) 3)) (distinct (map (comp set rules/ways-round) (filter #(<= 3 (count %) 5) (words (range 3) 5))))))]
-    (is (every? (fn [[kind all]] (= (double (count all)) (double (second (first all))))) rounds)))
+    (is (every? (fn [[_ all]] (= (double (count all)) (double (second (first all))))) rounds)))
   (doseq [looks (range 1 6)] (is (= (update-vals (group-by count (some-of looks)) (comp double count)) (into {} (map (fn [some] [some (@#'proposals/so-many-looks looks some)])) (range 1 (inc looks)))))))
 
 ;; ------------------------------------------------ all that may be sensed
