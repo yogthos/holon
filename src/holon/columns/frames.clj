@@ -2118,7 +2118,7 @@
   (reduce-kv (fn [ways place signal]
                (for [[guess changed p] ways
                      [was q] (if-let [was (get-in guess [:last place])] {was 1.0} (if (known place) (shows-there state guess place) {nil 1.0}))
-                     [look r] (if was (spread (senses/how-many state) (into (place/shown (get-in guess [:rows place])) (place/shown (known place))) (let [nats (dearer state guess place [was signal])] #(nats % nil))) {nil 1.0})]
+                     [look r] (if was (spread (senses/how-many state) (conj (into (place/shown (get-in guess [:rows place])) (place/shown (known place))) was) (let [nats (dearer state guess place [was signal])] #(nats % nil))) {nil 1.0})]
                  [(cond-> guess was (assoc-in [:last place] look)) (if was (left-behind state base changed place look) changed) (* (double p) (double q) (double r))]))
              [[guess changed 1.0]] reaches))
 
