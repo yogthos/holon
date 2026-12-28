@@ -113,16 +113,20 @@
   (let [nov (hmodel/novelty-mass synced cfg bits)
         metrics (final-metrics metrics0 (:model learner1) result nov)
         emission (hmodel/update-emission synced cfg bits result)
-        belief (mapv double (first (:marginals believed)))
-        decision (hcontrol/build-decision
-                  {:ctx ctx :inf synced :active active
-                   :state-belief belief :metrics metrics})
+        decide (fn [ctx result]
+                 (hcontrol/build-decision
+                  {:ctx ctx :inf synced :active active :metrics metrics
+                   :state-belief (mapv double (first (:marginals result)))}))
+        decision (decide ctx believed)
+        unaided (if (identical? result believed)
+                  decision
+                  (decide (wc/without-recall ctx) result))
         state0 (assemble-state {:synced synced :learner learner1
                                 :emission emission :metrics metrics
                                 :decision decision :ctx ctx})
         attn (hcontrol/attention-maps state0 ctx)
         state (discover-alias (assoc state0 :last-attention attn) ctx)]
-    {:state state :decision decision :metrics metrics :attention attn
+    {:state state :decision decision :unaided unaided :metrics metrics :attention attn
      :free-energy (:free-energy believed)}))
 
 (defn- discover-alias [inf-state ctx]
@@ -153,6 +157,7 @@
 (defn step
   "Run one hierarchical-inference observation/update step before the runtime
   decision. Returns {:state updated-state :decision control-overrides
+  :unaided those if nothing had been recalled
   :metrics step-metrics :free-energy that of the belief of the decision}. The
   models learn from what was sensed, and the next step follows upon that. What
   was recalled counts for the decision only."

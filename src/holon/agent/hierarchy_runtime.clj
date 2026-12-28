@@ -513,12 +513,21 @@
         inf' (or (:state res) inf)
         action-model (:action-model inf')]
     (cond-> (assoc ctx :inference inf')
-      res (assoc :inference-decision (:decision res))
+      res (assoc :inference-decision (:decision res)
+                 :unaided-inference-decision (:unaided res))
       action-model (assoc-in [:beliefs :action-model] action-model)
       action-model (assoc-in [:regions :action-model] action-model)
       (:alias-proposal inf') (assoc :alias-proposal (:alias-proposal inf'))
       (get-in ctx [:working-context :rerun?])
       (update :working-context assoc :rerun? false :passes passes))))
+
+(defn unaided
+  "`ctx` of `attach-inference` as if nothing had been recalled in this step."
+  [ctx]
+  (let [ctx (working-context/without-recall ctx)]
+    (cond-> ctx
+      (:inference-decision ctx)
+      (assoc :inference-decision (:unaided-inference-decision ctx)))))
 
 (defn finalize-inference [inf env-result ended?]
   (when inf

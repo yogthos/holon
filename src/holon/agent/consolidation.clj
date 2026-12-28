@@ -130,7 +130,6 @@
                              (not (:failure? %)) (not (:shock? %))
                              (<= (double (:damage % 0.0)) 0.0)) steps)
         positive? (or (pos? (total :drive-reduction))
-                      (pos? (total :log-score-lift))
                       (pos? (total :reward))
                       (pos? (total :realized-utility)))]
     (and clean? positive?

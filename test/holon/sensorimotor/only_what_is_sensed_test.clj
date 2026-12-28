@@ -175,7 +175,13 @@
 (deftest what-is-recalled-is-not-learned
   (doseq [[domain world] worlds]
     (testing domain
-      (let [agent (update (bench-agent {:frames? true}) :config merge {:credit {} :curiosity {}})
+      (let [;; it is curious about what is uncertain, saves often and makes a habit of
+            ;; whatever it chose with some success
+            agent (update (bench-agent {:frames? true}) :config merge
+                          {:credit {} :curiosity {:uncertainty-weight 1.0}
+                           :consolidation {:enabled? true :min-interval 1 :idle-interval 10}
+                           :habitual-distill-min-confidence 0.0 :habitual-distill-min-margin 0.0
+                           :habitual-distill-max-uncertainty 1.0})
             reminded (assoc-in agent [:config :episodic-store] (episodic/memory-episodic-store))
             [reminded alone] (for [agent [reminded agent]] (lived agent world (shown-the-way world) 60))
             believes #(get-in % [:inference :last-decision :state-belief])
@@ -187,6 +193,7 @@
                          (update :inference dissoc :last-decision))
             [as-reminded as-alone] (map learned [reminded alone])]
         (is (not= (map believes alone) (map believes reminded)))
+        (is (seq (get-in as-alone [:habitual :choice-weights])))
         (is (= #{} (set (remove #(= (as-alone %) (as-reminded %)) (keys as-reminded)))))))))
 
 (deftest what-is-recalled-teaches-the-sequence-memory-nothing

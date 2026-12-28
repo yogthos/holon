@@ -702,7 +702,7 @@
                         :realized-transition {:state 2 :next-state 3
                                               :state-id :current :next-state-id :next
                                               :outcome 1}
-                        :selection {} :efe {} :env-result {}} 4)]
+                        :unaided {} :env-result {}} 4)]
     (is (= 2 (:state-index item)))
     (is (= 3 (:next-state-index item)))
     (is (= :current (:state-id item)))
@@ -725,9 +725,9 @@
 (deftest realized-trajectory-reads-efe-candidate-and-margin
   (let [realized (var-get (resolve 'holon.sensorimotor.runtime/realized-trajectory))
         item (realized {:action 1
-                        :selection {:scores {0 0.25 1 0.75}}
-                        :efe {:margin 0.4
-                              :candidate-scores {1 {:terms {:expected-utility 2.5}}}}
+                        :unaided {:selection {:scores {0 0.25 1 0.75}}
+                                  :efe {:margin 0.4
+                                        :candidate-scores {1 {:terms {:expected-utility 2.5}}}}}
                         :env-result {}}
                        7)]
     (is (= 2.5 (:expected-utility item)))

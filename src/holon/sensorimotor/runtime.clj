@@ -810,7 +810,7 @@
                                        (:drive-reduction ctx) 0.0))
           :drive (double (or (:total-drive ctx) 0.0))
           :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
-                                   (get-in ctx [:efe :uncertainty]) 0.0))
+                                   (get-in ctx [:unaided :efe :uncertainty]) 0.0))
           :prediction-error (double (or (:prediction-error ctx) 0.0))})
         aux-state (if (or (:arbiter ctx) (:skill ctx))
                     (merge aux-state
@@ -834,8 +834,8 @@
                                {:phi (habit-went-by ctx)
                                 :action action :reward learning-reward
                                 :greedy-action
-                                (or (get-in ctx [:efe :chosen])
-                                    (get-in ctx [:selection :chosen]) action)
+                                (or (get-in ctx [:unaided :efe :chosen])
+                                    (get-in ctx [:unaided :selection :chosen]) action)
                                 :eta-scale
                                 (hierarchy-runtime/learning-gain config ctx)})))))
 
@@ -1346,8 +1346,7 @@
 
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
-        selection (:selection ctx)
-        efe (:efe ctx)
+        {:keys [selection efe]} (:unaided ctx)
         candidate (get-in efe [:candidate-scores action])
         grounded (or (:realized-transition ctx)
                      ;; nobody saw where this step led
@@ -1388,12 +1387,11 @@
      :margin (double (or (:margin efe) (:margin selection) 0.0))
      :uncertainty (double (or (:planning-uncertainty selection)
                               (:uncertainty selection)
-                              (get-in ctx [:efe :uncertainty]) 0.0))
+                              (:uncertainty efe) 0.0))
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
                                   (:htm ctx) (working-context/without-recall ctx))
                                  []))
      :surprise (double (or (:prediction-error ctx) 0.0))
-     :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
      :damage (double (or (:damage (:env-result ctx)) 0.0))
      :failure? (boolean (:failure? (:env-result ctx)))
@@ -2235,6 +2233,11 @@
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)
             (fail! "decision collaborator must return a map" {:result dec-res}))
+        ;; what it would do if it had recalled nothing. Only that is learned from
+        unaided (if (and (learning? ecfg)
+                         (seq (working-context/trusted-overlays (:working-context ctx4))))
+                  (dec-fn (hierarchy-runtime/unaided ctx4-inf))
+                  dec-res)
         dec-res (merge dec-res (select-keys (:decision led) [:action :action-vector]))
         action (or (:action dec-res) (get-in dec-res [:decision :action]))
         _ (when-not (some? action)
@@ -2397,6 +2400,8 @@
                     :next-env env' :pipeline pipe'
                     :grounding grounding' :need-deltas deltas
                     :realized-transition pending-tr
+                    :unaided (select-keys (merge (:decision unaided) unaided)
+                                          [:selection :efe])
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
         current-tr (when (and (not defer-active?)
