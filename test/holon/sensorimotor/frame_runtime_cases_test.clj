@@ -180,6 +180,22 @@
   (cases/what-is-planned-learned-and-done-is-one-action (assoc (in-brief on-places) :habit (:planned on-places))))
 (deftest restored-it-goes-on-as-it-was (cases/restored-it-goes-on-as-it-was on-places))
 
+(def ^:private with-a-false-short-cut
+  "Something good is eight steps away, and at each place there is a way to end it for nothing. The last look
+  then shows the place next to what is good, so it would be a short cut if it went on from there. The agent has
+  tried all of it once, and then may do what it likes."
+  (let [world (fn [places]
+                (let [n (count places) down (for [i (range n)] (concat (repeat i 0) [1]))]
+                  {:starts [(first places)] :acts (concat (apply concat (repeat n 0) down) (repeat n nil))
+                   :leads (into {} (for [[at to] (partition-all 2 1 places) [action led] {0 (if to {:to to} {:brings :goal :ends :terminal?}) 1 {:to (peek places) :ends :terminal?}}] [[at action] led]))}))]
+    {"rooms" (world [:porch :hall :stairs :landing :kitchen :pantry :yard :gate]) "algebra" (world [1 2 4 8 16 32 64 128])}))
+
+(deftest it-does-not-go-on-in-thought-from-where-it-is-over
+  (doseq [[domain world] with-a-false-short-cut]
+    (testing domain
+      (let [path (in-brief on-places) chosen (map (comp :action first) (@#'cases/of-its-own world (@#'cases/walked path world {})))]
+        (is (= (repeat 8 0) chosen) "nothing follows the last look, so only the long way leads to what is good")))))
+
 (def ^:private waiting
   "What does not hold yet, and why, [case path what-the-engine-throws]. The runtime does not work
   around it: it tells the maps what was sensed, and leaves out what was covered."

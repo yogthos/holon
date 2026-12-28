@@ -79,7 +79,7 @@
                   `:over` by it. So nothing else can be called that
     :preferences  {what [nats ..]}, how good each n is, or a function of the needs that tells that
     :budget       for the maps, see `frames/observe-transition`
-    :plan         more options for `place-plan/rollout`
+    :plan         more options for `place-plan/rollout`. It knows without them that nothing follows what is `:over`
     :policy       for `inference-policy/policy-posterior`, what it calls `:combine`
     :learn?       false for an agent that learns nothing more
     :seed         for all that it draws by chance"
@@ -151,13 +151,22 @@
 (defn- in-order "The columns in an order that does not change, as the first of several that are as good is taken." [columns]
   (sort-by (comp str key) columns))
 
+(defn- learns?
+  "Whether anything is learned now. If a map only follows an episode, as nothing was learned of some step in it, nothing else
+  learns from the rest of that either. The next one can be learned from, and a map only says so once it has begun."
+  [{:keys [learn?]} {:keys [columns now]}]
+  (boolean (and learn? (or (and now (nil? (:signal now))) (not-any? (comp :kept :map) (vals columns))))))
+
 (defn- decide
-  "Takes the signal that the policy draws by how good each is by the plan."
-  [{:keys [signals preferences plan policy]} {:keys [columns agreed needs random] :as state}]
+  "Takes the signal that the policy draws by how good each is by the plan. That knows that all is over if the
+  world says so, and there is nothing to find out for who does not learn."
+  [{:keys [signals preferences plan policy] :as runtime} {:keys [columns agreed needs random] :as state}]
   (let [belief (vec (for [[column belief] (in-order agreed) h belief] (called (partial vector column) h)))
         {:keys [scores focus] :as planned}
         (plan/rollout (update-vals columns (comp frames/in-thought :map)) belief signals
-                      (assoc plan :step foretold :links links-from :preferences (if (fn? preferences) (preferences needs) preferences)))
+                      (cond-> (assoc plan :step foretold :links links-from :ending (assoc (:ending plan) :over #{true})
+                                     :preferences (if (fn? preferences) (preferences needs) preferences))
+                        (not (learns? runtime state)) (assoc :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0)))
         by-number (into {} (keep-indexed (fn [n signal] (when-let [score (scores signal)] [n score]))) signals)
         {:keys [action rng-state] likely :scores}
         (policy/policy-posterior {:efe {:scores by-number} :combine (assoc policy :rng-state random)})]
@@ -168,12 +177,12 @@
 (defn- act
   "Gives the signal to the world, and keeps what that answers until it is told. A column only gets
   to know of it once it was done: where it was then by itself, and by all of them."
-  [{:keys [env signals outcomes htm learn?]} {:keys [decision needs agreed] :as state}]
+  [{:keys [env signals outcomes htm] :as runtime} {:keys [decision needs agreed] :as state}]
   (let [{:keys [signal]} decision {:keys [expect cell->sdr]} htm
         answer ((:step env) (:env state) {:action (.indexOf signals signal) :action-vector signal}) brought (outcomes needs answer)
         expecting (fn [[id {known :map :as column}]]
                     (let [likely #(some-> (column/likeliest %) (update :place cell->sdr))]
-                      [id (update column :htm expect signal (assoc (likely (frames/place-belief known)) :agreed (:place (likely (agreed id)))) {:learn? learn?})]))]
+                      [id (update column :htm expect signal (assoc (likely (frames/place-belief known)) :agreed (:place (likely (agreed id)))) {:learn? (learns? runtime state)})]))]
     (when-not (contains? answer :env)
       (sensory/fail! "The step of the :env has to tell the :env after it" {:answer answer}))
     (when (contains? brought :over)
@@ -209,10 +218,10 @@
 
 (defn- encode-htm
   "Has each column make codes of what there is of its patch, and keeps which of its senses were `:covered`."
-  [{:keys [columns htm learn?]} {:keys [now] :as state}]
+  [{:keys [columns htm] :as runtime} {:keys [now] :as state}]
   (reduce (fn [state [id {:keys [senses]}]]
             (let [patch (select-keys (:sensed now) (keys senses))
-                  [column codes] ((:encode htm) (get-in state [:columns id :htm]) patch {:learn? learn?})]
+                  [column codes] ((:encode htm) (get-in state [:columns id :htm]) patch {:learn? (learns? runtime state)})]
               (-> state
                   (assoc-in [:columns id :htm] column)
                   (assoc-in [:now :columns id] (assoc codes :covered (into #{} (remove patch) (keys senses)))))))
@@ -234,9 +243,9 @@
 
 (defn- vote
   "Asks what is agreed. A column that sensed nothing says so, and what it believes all the same."
-  [{agree :vote :keys [learn?]} {:keys [columns links attention now] :as state}]
+  [{agree :vote :as runtime} {:keys [columns links attention now] :as state}]
   (let [heard (fn [[id {known :map}]] [id {:belief (frames/place-belief known) :sensed? (boolean (seq (get-in now [:columns id :shows])))}])
-        {:keys [agreed links]} (agree {:heard (into {} (map heard) columns) :links links :attention attention :learn? learn?})]
+        {:keys [agreed links]} (agree {:heard (into {} (map heard) columns) :links links :attention attention :learn? (learns? runtime state)})]
     (when-not (and (some seq (vals agreed)) (every? columns (keys agreed)))
       (sensory/fail! "A vote has to tell what is agreed, {column [hypothesis ..]}" {:agreed agreed}))
     (assoc state :agreed agreed :links links)))

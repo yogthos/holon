@@ -237,6 +237,31 @@
             (is (= (learned copy) (learned (peek later))) "its columns are as they were")
             (is (= (without-handles (nth later 1)) (without-handles (rt/step frozen copy))) "so it can be stepped from anywhere again")))))))
 
+(deftest who-learns-nothing-is-not-curious
+  ;; Nothing is preferred, so all that makes a difference is what there is to learn
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [runtime (made world) now (rt/begin runtime (peek (run runtime 7))) data (rt/snapshot runtime now)
+            decided (fn [more] (let [runtime (merge runtime more)] (get-in (rt/step runtime (rt/restored runtime data)) [:decision :efes])))
+            without {:parameter-novelty-weight 0.0 :transition-novelty-weight 0.0}]
+        (is (= (decided {:plan (merge short-sighted without)}) (decided {:learn? false})))
+        (is (not= (decided {}) (decided {:learn? false})))))))
+
+(deftest what-was-followed-for-a-while-is-not-learned-to-its-end
+  ;; an episode has three steps. In the second one it learns the first step, only follows the next, and may learn again after that
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [told (atom []) runtime (made world {:vote (fn [{:keys [learn?] :as heard}] (swap! told conj learn?) (rt/each-by-itself heard))
+                                               :htm (update rt/a-column :encode (fn [encode] (fn [column sensed {:keys [learn?] :as how}] (swap! told conj learn?) (encode column sensed how))))})
+            learned (fn [state] (update-vals (:columns (rt/snapshot runtime state)) (comp :memories :htm))) logs (fn [state] (update-vals (maps state) (comp count :log (fn [known] (or (:kept known) known)))))
+            begun (peek (run runtime 4)) before (learned begun) _ (reset! told [])
+            followed (rt/step (assoc runtime :learn? false) begun) ended (rt/step runtime followed) after (learned ended) later (rt/step runtime ended)]
+        (is (= [1 2 2] (map :episodes [followed ended later])) "it ends while it might learn")
+        (is (= (mapcat (partial repeat 3) [false false true true]) @told) "neither the two columns nor the vote")
+        (is (= (logs begun) (logs ended)))
+        (is (true? (= before after)) "the memories are as they were")
+        (is (false? (= after (learned later))) "from the next one on it learns")))))
+
 (deftest what-is-covered-is-told-to-nobody
   ;; At some places something is in the way of what is far, and at some the other sensor has nothing
   (doseq [[domain world] worlds [hidden? silent?] [(get {"rooms" [(comp #{1} second) (comp #{2} second)] "algebra" [odd? #{4 6}]} domain)]]
