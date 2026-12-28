@@ -106,6 +106,18 @@
         (is (< 0.95 (apply max (taken-for after))) "one that follows the best one alone is sure at once")
         (is (< 0.9 (nth (taken-for told) truth)) "and it finds the other one once it asks for it")))))
 
+;; Few guesses are enough to ask what a visit may have been. Asked again by more of them it may turn out to be
+;; something else, and that is no reason to forget what was found
+(deftest what-is-found-with-few-guesses-is-not-lost-with-more
+  (doseq [name (keys twins) truth [0 1]]
+    (testing (str name " " truth)
+      (let [{:keys [after goes]} (story name truth {:ways 0}) [seen] (on after {:ways 0} [(goes (- 1 truth))]) says @#'frames/as nats @#'frames/in-all by-saying @#'frames/by-saying found (atom [])
+            again (with-redefs [frames/by-saying (fn [& asked] (let [now (apply by-saying asked)] (when now (swap! found conj [(says now) (nats now)])) now))]
+                    (first (on (at-once seen) (assoc-in as-it-is [:asked :readings] 3) [(subvec (goes truth) 0 1)])))
+            followed (set (map says (@#'frames/by-each again)))]
+        (is (< 1 (count (distinct (map second @found)))) "it was asked")
+        (is (= [] (remove (fn [[is cost]] (or (followed is) (< (- (nats again) 1.0e-9) cost))) @found)) (str "one that is cheaper is followed: " (nats again)))))))
+
 ;; ------------------------------------------------------------ it is as likely as it is
 
 (def ^:private small "Two short visits and one more, in each domain." {"rooms" [@#'generative-test/house [[:c :c] [:d :a] [:c :c]]] "algebra" [@#'generative-test/numbers [[:next :next] [:before :before] [:before :before]]]})
@@ -179,12 +191,20 @@
         (is (= {reading (dec (count (:log after)))} (select-keys (get-in now [:gone visit]) [reading])) "that it is not so is known since now")
         (is (<= (- (Math/log (- 1.0 share))) (+ 1.0e-9 (:apart now))) "and that it seemed to be has its price")))))
 
+(def ^:private like @#'frames/like)
+(defn- by-view "The ways that are followed by which senses are the agent's own, the likeliest first." [state] (group-by like (sort-by @#'frames/in-all (@#'frames/by-each state))))
+(def ^:private in-two-views
+  "An agent that has one more sense, which always shows the same, so as likely as not it tells of the agent itself. What
+  the visits were is asked by either: the state, and what is found by each that reads them in several ways."
+  (memoize (fn [world]
+             (let [state (reduce (fn [state [signal sensed]] (:state (frames/observe-transition state {:signal signal :shows {:look sensed :hum []}} {:ways 8}))) (assoc frames/nothing :next-fit 1000000 :hints {:hum 0.5}) (apply concat (visits world)))]
+               [state (filter #(< 1 (count (val %))) (by-view (gone-through state 8 (fn [_ now] now))))]))))
+
 (deftest what-was-broken-off-is-known-by-whom-it-was
-  ;; one more sense always shows the same, and as likely as not it tells of the agent. What the visits were is asked by either, and what is ruled out by one is not by the other
+  ;; what is ruled out by one is not by the other
   (doseq [[name world] small]
     (testing name
-      (let [state (reduce (fn [state [signal sensed]] (:state (frames/observe-transition state {:signal signal :shows {:look sensed :hum []}} {:ways 8}))) (assoc frames/nothing :next-fit 1000000 :hints {:hum 0.5}) (apply concat (visits world)))
-            like @#'frames/like by-view (fn [state] (group-by like (sort-by @#'frames/in-all (@#'frames/by-each state)))) several (filter #(< 1 (count (val %))) (by-view (gone-through state 8 (fn [_ now] now))))]
+      (let [[state several] (in-two-views world)]
         (is (= #{#{} #{:hum}} (set (map ffirst several))))
         ;; those that are not held are asked roughly, and what is likely then once more by more guesses, without a limit. It may take that to rule something out
         (is (= #{true false} (set (for [[view [held rival]] several at-once? [true false]
@@ -195,6 +215,17 @@
                                         :when (or at-once? @once-more?)]
                                     (do (is (= (into {} (map (fn [other] [other #{(= view other)}])) (keys (by-view now))) (update-vals (by-view now) (fn [ways] (set (map #(contains? (get-in % [:gone visit]) reading) ways))))) (pr-str view at-once?))
                                         (or at-once? (= view (like state))))))))))))
+
+(deftest what-the-other-view-found-is-not-lost-with-more-guesses
+  ;; asked once more by more of them it takes the visit for what the likeliest one does, and that is dearer
+  (doseq [[name world] small]
+    (testing name
+      (let [[state several] (in-two-views world) [[view [held rival]]] (remove #(= (like state) (key %)) several) [visit reading] (parting held rival) likeliest (get-in held [:shares visit 0]) once-more? (atom false)
+            now (gone-through state 8 (fn [limit now]
+                                        (when (and (= view (like now)) (nil? limit)) (reset! once-more? true))
+                                        (cond-> now (and @once-more? (= view (like now)) (= reading (get-in now [:shares visit 0]))) (-> (assoc-in [:shares visit 0] likeliest) (update :surprise + 1.0)))))]
+        (is @once-more?)
+        (is (some #(= reading (get-in % [:shares visit 0])) (get (by-view now) view)) "so what was found before is still followed")))))
 
 ;; ------------------------------------------------------------------------- what is told
 
