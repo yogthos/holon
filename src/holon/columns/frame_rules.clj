@@ -78,34 +78,36 @@
 
 (defn- usable
   "The shortest rule that can be used at the end of a word, whether there may be one
-  of which that is not known, and what is `left` of the budget: [rewrite open? left].
-  To find the place where something has to be shown takes as much as to go there. For
-  who is `going?` there only those count that ask for what is shown on the way."
+  of which that is not known, and what is `left` of the budget: [rewrite open? left short? beside?].
+  To find the place where something has to be shown takes as much as to go there, and if
+  that is too much it is `short?`, and the rewrite rests on what led there as well. For who is `going?` there only those count that ask for
+  what is shown on the way, and it is told if there is another one `beside?` these."
   [{:keys [index shows going?] :as known} out left quicker]
-  (loop [node index i (count out) open? false left left]
-    (let [left' (volatile! left)
-          here (fn [way] (if (empty? way) (subvec out 0 i) (let [{:keys [out left]} (further (dissoc known :shows) (subvec out 0 i) way @left' quicker)] (vreset! left' left) out)))
-          [hit open?] (reduce (fn [[_ open?] {:keys [where] :as rewrite}] (let [holds? (holds? where shows here)] (if holds? (reduced [rewrite open?]) [nil (or open? (nil? holds?))]))) [nil open?] (cond->> (:rewrites node) going? (remove :aside?)))
+  (loop [node index i (count out) open? false left left short? false beside? false]
+    (let [left' (volatile! left) short (volatile! short?) by (volatile! #{}) beside? (or beside? (boolean (and going? (some :aside? (:rewrites node)))))
+          here (fn [way] (if (empty? way) (subvec out 0 i) (let [{:keys [out left short? from]} (further (dissoc known :shows) (subvec out 0 i) way @left' quicker)] (vreset! left' left) (vswap! by into from) (when short? (vreset! short true)) out)))
+          [hit open?] (reduce (fn [[_ open?] {:keys [where] :as rewrite}] (let [holds? (do (vreset! by #{}) (holds? where shows here))] (if holds? (reduced [(update rewrite :from into @by) open?]) [nil (or open? (nil? holds?))]))) [nil open?] (cond->> (:rewrites node) going? (remove :aside?)))
           node (when (and (nil? hit) (pos? i)) (get-in node [:next (nth out (dec i))]))]
-      (if node (recur node (dec i) open? @left') [hit open? @left']))))
+      (if node (recur node (dec i) open? @left' @short beside?) [hit open? @left' @short beside?]))))
 
 (defn further
   "Where one comes from a simple word, `out`, by what is gone after it, `in`: a word
   as simple as the rules make it, `:out`, by which `:steps`, which rules that rests
   on, `:from`, and what is `:left` of the budget. It is `:open?` if the budget did not
-  do, `:short?`, or if it is not known whether a rule may be used."
+  do, `:short?`, or if it is not known whether a rule may be used. For who is `:going?`
+  there may be a rule `:beside?` those that count: the place has this name, and maybe another one."
   ([known out in budget] (further known out in budget nil))
   ([known out in budget {:keys [jump] :as quicker}]
-   (loop [out out in (seq in) from #{} steps [] open? false left (long budget)]
-     (cond (nil? in) {:out out :from from :steps steps :open? open? :left left}
+   (loop [out out in (seq in) from #{} steps [] open? false left (long budget) short? false beside? false]
+     (cond (nil? in) (cond-> {:out out :from from :steps steps :open? open? :left left} (and open? short?) (assoc :short? true) beside? (assoc :beside? true))
            (<= left 0) {:out (into out in) :from from :steps steps :open? true :short? true :left 0}
            :else
            (let [x (first in) left (dec left) [there by may-be? :as jumped] (when jump (jump out x))]
              (if jumped
-               (recur there (next in) (into from by) steps (or open? may-be?) left)
-               (let [out (conj out x) [{gone :left made :right by :from :as rewrite} may-be? left] (usable known out left quicker) open? (or open? may-be?)]
-                 (if (nil? rewrite) (recur out (next in) from steps open? left)
-                     (let [at (- (count out) (count gone))] (recur (subvec out 0 at) (seq (concat made (next in))) (into from by) (conj steps {:at at :left gone :right made :from by}) open? left))))))))))
+               (recur there (next in) (into from by) steps (or open? may-be?) left short? beside?)
+               (let [out (conj out x) [{gone :left made :right by :from :as rewrite} may-be? left too-little? other?] (usable known out left quicker) open? (or open? may-be?) short? (or short? too-little?) beside? (or beside? other?)]
+                 (if (nil? rewrite) (recur out (next in) from steps open? left short? beside?)
+                     (let [at (- (count out) (count gone))] (recur (subvec out 0 at) (seq (concat made (next in))) (into from by) (conj steps {:at at :left gone :right made :from by}) open? left short? beside?))))))))))
 
 (defn worked-on "A word as simple as the rules make it (`further`)." [{:keys [normal shows] :as known} word budget quicker]
   (or (when-not quicker (some-> (get normal [shows word]) (assoc :left budget :open? false))) (further known [] word budget quicker)))
@@ -163,21 +165,24 @@
 
 (defn- as-places
   "What has to be shown on the way, {way looks}, told by the simplest ways to the places where that is, as far as what has
-  to be shown at the others tells them. Two ways to one place ask for what both of them do."
+  to be shown at the others tells them. Two ways to one place ask for what both of them do: [where from left], with
+  which rules that rests on, and what is `left` of the budget: nothing if that did not do."
   [known where budget]
-  (if (every? empty? (keys where)) where
-      (reduce (fn [where way]
-                (let [looks (where way) others (dissoc where way) at (:out (worked-on (assoc known :shows others) way budget nil))] (assoc others at (if-let [more (others at)] (set/intersection more looks) looks))))
-              where (sort simpler (keys where)))))
+  (if (every? empty? (keys where)) [where #{} budget]
+      (reduce (fn [[where from left] way]
+                (let [looks (where way) others (dissoc where way) at (worked-on (assoc known :shows others) way left nil)]
+                  [(assoc others (:out at) (if-let [more (others (:out at))] (set/intersection more looks) looks)) (into from (:from at)) (:left at)]))
+              [where #{} budget] (sort simpler (keys where)))))
 
 (defn- taken-in
   "The ruleset with what one more rule says, as far as it is not known. Where others
-  make its words simpler, that is said, and the rule itself is kept with which ones
-  did it, `:by`. nil in place of the ruleset if the budget does not do."
+  make its words simpler, or two of the places one where something has to be shown, that
+  is said, and the rule itself is kept with which ones did it, `:by`. nil in place of the
+  ruleset if the budget does not do."
   [known {:keys [left right from] :as rule} budget]
-  (let [where (as-places known (:where rule) budget) seen (assoc known :shows where) u (worked-on seen left budget nil) v (worked-on seen right (:left u) nil) by (into (:from u) (:from v)) less (:left v)]
+  (let [[where from-places less] (as-places known (:where rule) budget) seen (assoc known :shows where) u (worked-on seen left less nil) v (worked-on seen right (:left u) nil) by (-> from-places (into (:from u)) (into (:from v))) less (:left v)]
     (if (or (:short? u) (:short? v)) [nil 0]
-        (let [more (rewrite (:out u) (:out v) where (into from by)) known (if (= [left right] [(:out u) (:out v)]) known (update known :covered conj (assoc rule :by by)))]
+        (let [more (rewrite (:out u) (:out v) where (into from by)) known (if (= [left right (:where rule)] [(:out u) (:out v) where]) known (update known :covered conj (assoc rule :by by)))]
           [(if more (added known more) known) less]))))
 
 (defn- in-order
@@ -260,9 +265,12 @@
 
 (defn seen-from
   "The ruleset at a place from where some places are known, by the way there and the
-  looks they may have, {word #{look}}: [] is the place itself."
+  looks they may have, {word #{look}}: [] is the place itself. If two ways lead to one place it has
+  a look that both of them tell. Here all counts that is shown, unlike for who is going there (`showing`)."
   ([known shown] (seen-from known shown nil))
-  ([known shown quicker] (assoc known :shows (update-keys shown #(:out (worked-on (dissoc known :shows) % 100 quicker))))))
+  ([known shown quicker]
+   (let [known (dissoc known :shows :going?)]
+     (assoc known :shows (reduce (fn [all [way looks]] (update all (:out (worked-on known way (+ 1000 (* 10 (count way))) quicker)) #(if % (set/intersection % (set looks)) looks))) {} shown)))))
 
 ;; ------------------------------------------------------------------- questions
 
@@ -270,13 +278,13 @@
   "The simplest word that leads to the same place, or the best one that was found
   if the rules are not `:complete?` for it, and which rules that rests on."
   [known word budget]
-  (let [{:keys [out from steps open?]} (worked-on known word budget nil)] {:word out :complete? (and (not open?) (decided? known word nil)) :proof {:from from :steps steps}}))
+  (let [{:keys [out from steps open? beside?]} (worked-on known word budget nil)] {:word out :complete? (and (not open?) (not beside?) (decided? known word nil)) :proof {:from from :steps steps}}))
 
 (defn equivalent?
   "Whether two words lead to the same place by the rules: true, false, or :unknown."
   ([known u v budget] (equivalent? known u v budget nil))
   ([known u v budget quicker]
-   (let [told (fn [known] (let [a (worked-on known u budget quicker) b (worked-on known v (:left a) quicker)] (cond (= (:out a) (:out b)) true (or (:open? a) (:open? b) (not (decided? known (into (vec u) v) quicker))) :unknown :else false))) now (told known)]
+   (let [told (fn [known] (let [a (worked-on known u budget quicker) b (worked-on known v (:left a) quicker)] (cond (= (:out a) (:out b)) true (or (some #(or (:open? %) (:beside? %)) [a b]) (not (decided? known (into (vec u) v) quicker))) :unknown :else false))) now (told known)]
      (if (= :unknown now) (told (completed known budget quicker)) now))))
 
 (defn remember
