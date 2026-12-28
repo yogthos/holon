@@ -216,6 +216,45 @@
     (is (not (topology/adds-to? rules other)))
     (is (near? (- (+ gain (price rules)) (- (price other rules) (price other))) (:gain (best other))) "what it does not say stays as it is, next to it")))
 
+(def ^:private undone "Worlds in which two pairs of signals undo each other, `:back`, in whichever order they come, and one more leads to the start from anywhere."
+  (into {} (for [[kind from [[a b] [c d]] last places go] [[:places [1 1] [[:east :west] [:north :south]] :home (@#'ordered/cells 4 3) (fn [at signal] (mapv + at ({:east [1 0] :west [-1 0] :north [0 1] :south [0 -1]} signal)))]
+                                                           [:algebra [1 0] [[:double :halve] [:more :less]] :clear (set (for [m [1 2 4 8] n (range 4)] [m n])) (fn [[m n] signal] (case signal :double [(* 2 m) n] :halve [(/ m 2) n] :more [m (inc n)] :less [m (dec n)]))]]]
+             [kind {:from from :signals [a b c d last] :back [[a b] [c d]] :leads (fn [at signal] (if (= last signal) from ((@#'ordered/within places go) at signal)))}])))
+
+(defn- gone-through
+  "A walk [[signal place] ..] as an agent goes through it that holds some rules, [walk places]: what each step costs, and where the agent is by the rules. It is where a
+  signal leads by them, and that is as surprising as it is that the signal did not change nothing, by how often it did. If it is elsewhere that is one place more
+  that has to be said, and what a place shows is new if the rules do not know that it was there before."
+  [walk known]
+  (let [looks (count (distinct (map second walk))) costs (fn [p] (- (Math/log p)))
+        links (first (reduce (fn [[out places came] [[_ was] [signal at]]] [(conj out [signal at (+ (if (came [was signal]) 0.1 (costs (/ 1.0 (inc (count places))))) (if (places at) 0.0 (costs (/ 1.0 (inc looks)))))]) (conj places at) (conj came [was signal])])
+                             [[[nil (second (first walk)) 0.0]] #{(second (first walk))} #{}] (partition 2 1 walk)))
+        been (mapv (fn [place [_ at]] (or place [:out at])) (map (comp :at (partial apply max-key :nats) :readings) (rest (reductions @#'proposals/read-on (@#'proposals/begun known) (@#'proposals/in-steps links)))) walk)]
+    [(first (reduce (fn [[out places came rates] [[was] [at [signal look]]]]
+                      (let [[same all] (get rates signal [0 0]) stay (/ (+ 0.5 same) (+ 1.0 all)) new? (not (came [was signal])) by-rule (when (and (not= :out (first was)) (contains? (:names known) signal)) [(first was) (topology/leads known (second was) signal)])
+                            went (cond (not new?) 0.1 (= at was) (costs stay) (= at by-rule) (costs (- 1.0 stay)) :else (+ (costs (- 1.0 stay)) (costs (/ 1.0 (inc (count places))))))]
+                        [(conj out [signal look (+ went (if (places at) 0.0 (costs (/ 1.0 (inc looks)))))]) (conj places at) (conj came [was signal]) (cond-> rates new? (assoc signal [(if (= at was) (inc same) same) (inc all)]))]))
+                    [[[nil (second (first walk)) 0.0]] #{(first been)} #{} {}] (partition 2 1 (map vector been walk))))
+     been]))
+
+(deftest what-is-held-does-not-tell-that-an-order-matters
+  ;; it is held that each pair undoes itself, and by that a place is another one if the agent came to it by the other side of a square. So hardly anybody sees two ways meet there. That no order matters is asked for all the same
+  (let [all (for [[kind {:keys [signals back] :as world}] undone seed (range 1 13)
+                  :let [n (count signals) held (topology/by-rules nil (mapcat rules/back back) plenty) free (topology/by-rules nil (compiler/in-any-order back) plenty) [walk places] (gone-through (walks/wandered world seed 48) held)
+                        price (fn [known] (proposals/price [(topology/says known)] n)) gain (- (@#'proposals/saved (reduce @#'proposals/read-on (@#'proposals/begun free) (@#'proposals/in-steps walk))) (- (price free) (price held)))
+                        found (proposals/proposed walk n [held] [[1.0 places]])]]
+              [[kind seed] gain (reduce max -5.0 (map :gain found)) (boolean (some #(topology/same? free (:rules %)) found))])]
+    (doseq [[what gain best asked?] all]
+      (testing what
+        (is (<= gain (+ best 1.0e-6)) "what is proposed first saves as much")
+        (is (or asked? (<= gain -5.0)))))
+    (doseq [[kind some] (group-by ffirst all)] (is (< 2 (count (filter (fn [[_ gain best]] (< (abs (- gain best)) 1.0e-6)) some))) [kind "and it often is the best"])))
+  (testing "all else that is held stays"
+    (doseq [[kind {:keys [back signals]}] undone :let [shapes (fn [known] (mapv (comp :shape @#'proposals/made-of vector) (@#'proposals/both-ways known))) of (fn [& rules] (topology/by-rules nil (apply concat rules) plenty)) last (peek signals) clears (cons (rules/same [:in :out] [] :all) (map #(rules/same [% last] [last] :all) signals)) free (compiler/in-any-order back)]]
+      (is (= [(:shape (of (mapcat rules/back back) clears)) (:shape (of free clears))] (shapes (of (mapcat rules/back back) clears))) kind)
+      (is (= [(:shape (of free))] (shapes (of free))) "if no order matters it is asked for once")
+      (is (= [(:shape (of clears))] (shapes (of clears))) "and if nothing leads back"))))
+
 ;; ---------------------------------------------------- what it takes to say them
 
 (defn- frame "A frame with such rules, [[left right looks] ..], that hold everywhere if no looks are given." [rules] (topology/by-rules nil (map (fn [[left right looks :as rule]] {:left left :right right :guard (or looks :all) :provenance #{rule}}) rules) plenty))

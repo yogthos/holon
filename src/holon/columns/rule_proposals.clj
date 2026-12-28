@@ -350,6 +350,14 @@
 (defn- as-short "The same with as few and as short rules as can be, if there are coordinates." [{:keys [grid] :as known}]
   (if grid (topology/by-rules nil (compiler/in-any-order (:back (topology/says known))) plenty) known))
 
+(defn- both-ways
+  "The forms in which it is asked what may be held next to some rules: as they are, and as if no order mattered in what
+  leads back. By the rules that are held two ways lead to two places unless they tell that it is one, so if an order seems
+  to matter where it does not, nobody saw them meet."
+  [{:keys [grid] :as known}]
+  (let [back (:back (topology/says known)) all (topology/rules-of known)]
+    (if grid [{:words back}] (cond-> [{:rules all}] (seq back) (conj {:words back :rules all})))))
+
 (defn proposed
   "Rules that may make a walk [[signal look nats] ..] less surprising than it was by
   about as much as it takes to say them or more, [{:rules :gain} ..], best first.
@@ -367,7 +375,7 @@
                    (or (get @worth shape) (let [nats (- (saved (reduce read-on (begun known) steps)) (say known))] (swap! worth assoc shape nats) nats)))))
         [asked left] (may-hold walk (or guesses [[1.0 (mapv second walk)]]) n) likely (take-while #(< (- near) (more-told {} %)) asked)
         stages (filter seq (mapcat #(one-by-one gain % likely) [first peek]))
-        starts (concat (when (seq stages) [(apply max-key gain stages)]) (map (fn [one] [[one (first (:forms one))]]) (take 2 asked)) (map (fn [one] [[{:tells {} :costs 0.0} (if (:grid one) {:words (:back (topology/says one))} {:rules (topology/rules-of one)})]]) held))]
+        starts (concat (when (seq stages) [(apply max-key gain stages)]) (map (fn [one] [[one (first (:forms one))]]) (take 2 asked)) (map (fn [form] [[{:tells {} :costs 0.0} form]]) (mapcat both-ways held)))]
     (with-meta (->> (concat (map (juxt identity gain) stages) (mapcat (partial grown gain asked) starts)) (filter #(< (- near) (double (second %)))) (sort-by (comp - second))
                     (reduce (fn [[all seen] [taken nats]] (let [{:keys [shape] :as known} (made (mapv peek taken))] (if (contains? seen shape) [all seen] [(conj all {:rules (as-short known) :gain nats}) (conj seen shape)]))) [[] (into #{} (map :shape) held)]) first)
       {:left-out left})))
