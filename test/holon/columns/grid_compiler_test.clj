@@ -55,6 +55,30 @@
     (is (= (topology/grid (of pairs)) (topology/grid (of others)) (topology/grid (of (reverse pairs)))))
     (doseq [[u v] others] (is (true? (same? (of pairs) u v)) [u v]))))
 
+(deftest that-no-order-matters-may-follow-from-the-rules
+  ;; nobody says it of any two signals here. For a and c it follows, as both ways lead where b does, and then all of them are on a grid. So does it for two factors by which something is multiplied
+  (let [hexagon (concat (undo :a :d) (undo :b :e) (undo :c :f) [[[:a :c] [:b]] [[:f :b] [:a]]])
+        factors (concat (undo :times-2 :over-2) (undo :times-3 :over-3) (undo :times-6 :over-6) [[[:times-2 :times-3] [:times-6]] [[:over-3 :times-6] [:times-2]]])]
+    (doseq [[what pairs said] [["hexagons" hexagon (swap :a :c)] ["factors" factors (swap :times-2 :times-3)]] :let [known (of pairs) grid (topology/grid (of (concat pairs said)))]]
+      (testing what
+        (is (= 6 (count (:moves grid))))
+        (is (= grid (topology/grid known) (topology/grid (of (reverse pairs)))))
+        (is (= (topology/says (of (concat pairs said))) (topology/says known)) "so as much is to be said, whichever rules led there")
+        (is (= {} (topology/grid (of pairs 0))) "not before that was followed")
+        (let [with (topology/with-rule known (rule [:y :z] []) plenty)]
+          (is (= {} (topology/grid with)) "there may be more signals that are on none")
+          (is (some #{grid} (map :grid (vals (:modules with)))) "and it stays as other rules come")
+          (is (= grid (topology/grid (topology/without with [[:y :z] []] plenty))) "and go"))
+        (is (= {} (topology/grid (topology/without known (vec (last pairs)) plenty))) "but not without what it follows from"))))
+  (testing "nor has it to be said that a signal can be undone where it follows"
+    ;; c leads from where a does to where b does, so it can be undone, by e and a
+    (is (= (topology/grid (of (second (grids "hexagons")))) (topology/grid (of (concat (undo :a :d) (undo :b :e) (swap :a :b) [[[:a :c] [:b]] [[:f :b] [:a]]])))))
+    (is (= 3 (count (:moves (topology/grid (of (concat (swap :a :b) (swap :a :c) (swap :b :c))))))) "where nothing is said of them none has to")
+    (is (= {} (topology/grid (of (concat (swap :a :b) (swap :a :c) (swap :b :c) [[[:a :b] [:c :c]]])))) "but if two ways lead to one place it matters"))
+  (testing "where one order is not the same as the other there is no grid"
+    (is (= {} (topology/grid (of (concat (undo :a :b) [[[:c :c] []] [[:c :a :c] [:b]]])))) "c turns all round")
+    (is (= {} (topology/grid (of [[[:a :a] []] [[:b :b] []] [[:a :b :a :b :a :b] []]]))))))
+
 (deftest what-is-not-on-the-grid-is-a-word-between-ways-on-it
   ;; e leads back by itself, and nothing is said of the order of e and the others
   (let [known (of (concat (undo :a :c) (undo :b :d) (swap :a :b) [[[:e :e] []]]))]

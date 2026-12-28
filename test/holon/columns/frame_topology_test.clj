@@ -129,7 +129,7 @@
    "twice is once"
    [[[[[:c :c] [:c]]] [[[:c :c] [:c]] [[:c :c :c] [:c]]]] {:back [] :same [[[:c :c] [:c]]] :either [0 0]}]
    "two that do the same"
-   [[(concat (undo :a :b) [[[:c] [:a]]]) (concat (undo :c :b) [[[:a] [:c]]])] {:back [[:a :b]] :same [[[:c] [:a]]] :either [0 0]}]})
+   [(for [[a c] [[:a :c] [:c :a]]] [[[a a] []] [[:b :b] []] [[a :b a] [:b a :b]] [[c] [a]]]) {:back [[:a :a] [:b :b]] :same [[[:c] [:a]] [[:b :a :b] [:a :b :a]]] :either [0 1]}]})
 
 (deftest it-takes-as-much-to-say-whichever-rules-led-there
   ;; what holds is said one after the other, the shortest first, and what follows from that is not said again
@@ -137,7 +137,8 @@
     (testing [what pairs]
       (is (= told (topology/says (of pairs))))))
   (testing "where no order matters it is said as before"
-    (doseq [[pairs told] [[[] {:back [] :either [0 0]}] [plane {:back [[:a :b] [:c :d]] :either [1 1]}] [torus {:back [[:a :b] [:c :d] [:c :c :c] [:a :a :a :a]] :either [1 1]}]]]
+    ;; one that does the same as another one is undone by what undoes that
+    (doseq [[pairs told] [[(concat (undo :a :b) [[[:c] [:a]]]) {:back [[:a :b] [:b :c]] :either [0 0]}] [(concat (undo :c :b) [[[:a] [:c]]]) {:back [[:a :b] [:b :c]] :either [0 0]}] [[] {:back [] :either [0 0]}] [plane {:back [[:a :b] [:c :d]] :either [1 1]}] [torus {:back [[:a :b] [:c :d] [:c :c :c] [:a :a :a :a]] :either [1 1]}]]]
       (is (= told (topology/says (of pairs)))))))
 
 (deftest what-has-to-be-said-is-enough
@@ -256,7 +257,7 @@
         (when (and (= plenty budget) (empty? rows)) (is (= (:place step) (topology/leads known at signal)) "and that is what the frames themselves ask")))))
   (testing "where a rule holds only as something is shown"
     (let [known (topology/by-rules :here [{:guard #{5} :left [:e :e] :right [:e] :provenance #{:door}} {:left [:a :b] :right [] :provenance #{:undone}}] plenty)]
-      (doseq [way (ways [:a :b :e] 3) :let [at (gone (of []) [])] shown [{} {[] #{5}} {[] #{6}} {[] #{5 6}} {[:e] #{5}}] signal [:a :b :e] budget [plenty 2] :let [frame {:rules known :table {}} here (topology/way known way)]]
+      (doseq [way (ways [:a :b :e] 3) shown [{} {[] #{5}} {[] #{6}} {[] #{5 6}} {[:e] #{5}}] signal [:a :b :e] budget [plenty 2] :let [frame {:rules known :table {}} here (topology/way known way)]]
         (is (= (dissoc (topology/step frame here signal shown budget) :proof) (topology/went frame here signal shown budget)) [way shown signal budget])))))
 
 (deftest what-the-budget-did-not-reach-is-no-place

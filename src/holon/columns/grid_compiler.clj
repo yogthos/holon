@@ -53,16 +53,18 @@
 (defn- commuting
   "Which of some signals lead to the same place in either order, #{#{a b} ..}, and
   which can be undone. If one does so with all others of a rule, then with the one
-  that is left as well, as the others can be undone."
+  that is left as well, as the others can be undone. Those of a word can that leads back
+  wherever in it one begins, and where no order matters also those of one that leads as
+  far as others that can: what undoes these undoes it."
   [signals pairs]
   (let [loops (into #{} (keep (fn [[u v]] (cond (empty? v) u (empty? u) v))) pairs)
         sides (concat pairs (map (fn [[u v]] [v u]) pairs)) both? (fn [known a b] (contains? known (hash-set a b)))
-        units (fn [known] (into #{} (mapcat (fn [word] (when (or (every? loops (map #(rules/turned word %) (range (count word)))) (every? (fn [a] (every? #(both? known a %) word)) word)) word))) loops))]
-    (loop [known (into #{} (concat (map hash-set signals) (keep (fn [[u v]] (when (and (= 2 (count u) (count v)) (= v (rules/turned u 1))) (set u))) pairs)))]
-      (let [undone (units known)
-            more (into known (for [[u v] sides i (range (count u)) :let [beside (concat (subvec u 0 i) (subvec u (inc i)))] :when (and (every? undone beside) (or (seq v) (undone (nth u i))))
+        units (fn [known undone] (into undone (mapcat (fn [[u v]] (when (and (every? undone v) (or (every? (fn [a] (every? #(both? known a %) u)) u) (every? loops (map #(rules/turned u %) (range (count u)))))) u))) sides))]
+    (loop [known (into #{} (concat (map hash-set signals) (keep (fn [[u v]] (when (and (= 2 (count u) (count v)) (= v (rules/turned u 1))) (set u))) pairs))) undone #{}]
+      (let [also (units known undone)
+            more (into known (for [[u v] sides i (range (count u)) :let [beside (concat (subvec u 0 i) (subvec u (inc i)))] :when (and (every? also beside) (or (seq v) (also (nth u i))))
                                    signal signals :when (every? #(both? known signal %) (concat beside v))] (hash-set signal (nth u i))))]
-        (if (= more known) {:known known :undone undone} (recur more))))))
+        (if (and (= more known) (= also undone)) {:known known :undone undone} (recur more also))))))
 
 (defn- counted "How much more often each signal is in the first of two words." [signals [u v]] (let [here (frequencies u) there (frequencies v)] (mapv #(- (long (here % 0)) (long (there % 0))) signals)))
 
@@ -70,11 +72,18 @@
   "A part of the rules, signals that they tie to each other. If the order of these
   never matters, and more than that is said only of those that can be undone, they
   make up a `:grid`: then no two ways become one that the sum of their signals tells
-  apart."
-  [{:keys [signals rules] :as part}]
-  (let [pairs (pairs-of rules) {:keys [known undone]} (when (every? rules/everywhere? rules) (commuting signals pairs)) n (count signals)]
+  apart. That some order does not matter may be told `besides`, as [[a b] [b a]]."
+  [{:keys [signals rules] :as part} & [besides]]
+  (let [pairs (into (vec (pairs-of rules)) besides) {:keys [known undone]} (when (every? rules/everywhere? rules) (commuting signals pairs)) n (count signals)]
     (cond-> part
       (and known (= (count known) (quot (* n (inc n)) 2)) (every? undone (mapcat (partial apply concat) (remove (fn [[u v]] (= (frequencies u) (frequencies v))) pairs)))) (assoc :grid (laid-out signals (map (partial counted signals) pairs))))))
+
+(defn- as-it-follows
+  "A part of the rules with the grid that it has if no order matters by what follows from
+  them, though they do not say so: a and c lead where b does, whichever comes first."
+  [followed {:keys [signals grid] :as part}]
+  (let [where (fn [word] (:out (rules/further followed [] word 1000))) orders (for [[a & more] (take-while seq (iterate rest signals)) b more] [[a b] [b a]])]
+    (if (or grid (not-every? (fn [[u v]] (= (where u) (where v))) orders)) part (with-grid part orders))))
 
 (defn compile-grid
   "What the rules of a frame make of it, as far as the budget goes: the `:modules`,
@@ -85,7 +94,8 @@
   Modules of `before` whose rules are the same still are taken as they are."
   [{:keys [parts version] :as rules} budget & [before]]
   (let [known (into {} (map (juxt :rules identity)) (vals (:modules before))) made (into {} (map (fn [{:keys [rules] :as part}] [rules (or (known rules) (with-grid part))])) (distinct (vals parts)))
-        modules (update-vals parts (comp made :rules)) settled (into #{} (keep (fn [[signal {:keys [grid]}]] (when grid signal))) modules) followed (rules/completed rules budget {:settled settled})]
+        on-grids (fn [modules] (into #{} (keep (fn [[signal {:keys [grid]}]] (when grid signal))) modules)) said (update-vals parts (comp made :rules)) followed (rules/completed rules budget {:settled (on-grids said)})
+        modules (update-vals said (comp (into {} (map (juxt :rules (partial as-it-follows followed))) (distinct (vals said))) :rules)) settled (on-grids modules)]
     {:version version :modules modules :settled settled :normal-forms followed :complete? (rules/decided? followed (keys parts) {:settled settled}) :proof {:from (into #{} (mapcat :provenance) (:rules rules))}}))
 
 ;; ------------------------------------------------------------ words on a grid
