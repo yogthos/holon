@@ -130,8 +130,8 @@
       (fresh-conn res))))
 
 (defn supersede
-  "The same connections under a new handle. The old handle can still be read
-  but no longer changed."
+  "The same connections under a new handle. Nothing may be asked of the old one any
+  more: it shares its arrays with the new one, so it would tell what that learned."
   [conn]
   (check-conn! conn)
   (when-let [^longs c (:gen-cell conn)]
