@@ -256,6 +256,17 @@
   (reduce (fn [model {:keys [at look links]}] (-> model (update-in [:places at look] (fnil inc 0)) (update :links #(reduce linked-to % links))))
           model (apply concat paths)))
 
+(defn- redrawn
+  "A guess once the `models` it goes by are others. What it showed is drawn on
+  them again, with what ended before in this account first: it may have been at
+  the same thing more than once."
+  [models {:keys [ended] :as h}]
+  (let [[_ all] (reduce (fn [[known out] {:keys [id path] :as visit}]
+                          (let [frame (:frame (:model visit)) model (-> (known id (assoc blank :frame frame)) (update :frame #(or % frame)) (drawn [path]))]
+                            [(assoc known id (update model :visits inc)) (conj out (assoc visit :model model))]))
+                        [models []] (conj (or ended []) h))]
+    (cond-> (peek all) ended (assoc :ended (pop all)))))
+
 (defn- foretold
   "How much more surprising the places on the `path` were for a new thing in the
   `frame` than for the known one. The known one had shown them before. The new
@@ -545,13 +556,12 @@
   only this visit connected them, holds for all guesses as well."
   [{:keys [models next] :as state} {:keys [id] :as visit}]
   (let [less (without state visit) now (if (contains? (:models less) id) (apart less id) less) more (- (long (:next now)) (long next))
-        again (fn [[known out] {:keys [path] :as h}]
-                (let [was (:id h) is (cond (not (contains? models was)) (if (<= (long next) (long was)) (+ (long was) more) was)
-                                           (= id was) (or (some (fn [i] (when (some #(contains? (get-in now [:models i :places]) (:at %)) path) i)) (cons id (range next (:next now)))) id)
-                                           :else was)
-                      base (or (known is) (assoc blank :frame (:frame (:model h)))) h (assoc h :id is :model (drawn base [path]))]
-                  [(assoc known is (update (:model h) :visits inc)) (conj out h)]))]
-    (assoc now :hypotheses (mapv (fn [h] (let [[_ all] (reduce again [(:models now) []] (conj (:ended h []) h))] (cond-> (peek all) (:ended h) (assoc :ended (pop all))))) (:hypotheses now)))))
+        named (fn [{:keys [path] :as h}]
+                (let [was (:id h)]
+                  (assoc h :id (cond (not (contains? models was)) (if (<= (long next) (long was)) (+ (long was) more) was)
+                                     (= id was) (or (some (fn [i] (when (some #(contains? (get-in now [:models i :places]) (:at %)) path) i)) (cons id (range next (:next now)))) id)
+                                     :else was))))]
+    (assoc now :hypotheses (mapv #(redrawn (:models now) (cond-> (named %) (:ended %) (update :ended (partial mapv named)))) (:hypotheses now)))))
 
 (defn- laid-on
   "A visit, or a hypothesis, as it is on another map: `by` tells which action
@@ -592,9 +602,9 @@
       (let [there #(assoc (laid-on state by shift %) :id known) mine? #(= id (:id %))
             past (mapv #(if (mine? %) (assoc (there %) :known? true) %) past)
             models (assoc (:models rest) known (drawn (update (get-in rest [:models known]) :visits + (count mine)) (map :path (filter #(= known (:id %)) (map there mine)))))
-            again (fn [h] (let [h (if (mine? h) (there h) h)] (if (= known (:id h)) (assoc h :model (drawn (models known) [(:path h)])) h)))]
+            again #(if (mine? %) (there %) %)]
         (assoc state :past past :models models :turned (reduce (fn [m v] (update m (:turn (there v)) (fnil inc 0))) turned (remove :known? mine))
-               :hypotheses (mapv #(cond-> (again %) (:ended %) (update :ended (partial mapv again))) (:hypotheses state)))))))
+               :hypotheses (mapv #(redrawn models (cond-> (again %) (:ended %) (update :ended (partial mapv again)))) (:hypotheses state)))))))
 
 (defn- in-one-frame
   "Things may have come by frames of their own although they are laid out alike,
@@ -623,11 +633,10 @@
     (if-not (and gain (pos? (double gain)))
       state
       (let [ids (into #{} (map key) (by-frame from)) there #(if (ids (:id %)) (laid-on state by shift %) %) all-visits (concat past after)
-            again (fn [now] (fn [h] (if (ids (:id h)) (let [h (there h)] (assoc h :model (drawn (now (:id h)) [(:path h)]))) h)))
             now (reduce (fn [m id] (assoc m id (drawn (assoc blank :frame to :visits (get-in models [id :visits])) (map :path (map there (filter #(and (= id (:id %)) (not (:open? %))) all-visits)))))) models ids)]
         (recur (cond-> (assoc state :models now :past (mapv there past)
                               :turned (reduce (fn [m v] (-> m (update (:turn v) dec) (update (:turn (there v)) (fnil inc 0)))) turned (filter #(and (ids (:id %)) (:known? %)) past))
-                              :hypotheses (mapv #(cond-> ((again now) %) (:ended %) (update :ended (partial mapv (again now)))) (:hypotheses state)))
+                              :hypotheses (mapv #(redrawn now (cond-> (there %) (:ended %) (update :ended (partial mapv there)))) (:hypotheses state)))
                  after (assoc :after (map there after))))))))
 
 (defn- sorted-out
