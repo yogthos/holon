@@ -893,7 +893,9 @@
                 tm-state
                 {:action-sdr (when-let [av (:action-vector ctx)]
                                (sm/encode-action-sdr action-space av))
-                 :apical-input (hierarchy-runtime/efference-apical-input tm-state ctx)
+                 ;; the memory learns with this at the next look
+                 :apical-input (hierarchy-runtime/efference-apical-input
+                                tm-state (working-context/without-recall ctx))
                  :learn? (learn? ctx)}))))))
 
 ;; --- telemetry --------------------------------------------------------------
@@ -1277,7 +1279,9 @@
 
 (defn attach-episodic-store
   "Attach a host-owned episodic store to a restored runtime. Snapshot config
-  intentionally excludes store handles; callers explicitly provide them here."
+  intentionally excludes store handles; callers explicitly provide them here.
+  Episodes that were written under another outcome schema are refused when they
+  are recalled."
   [runtime episodic-store]
   (-> runtime
       (assoc-in [::config :config :episodic-store] episodic-store)
@@ -1373,13 +1377,14 @@
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
      :realized-utility reward :reward reward
      :phi (habit-went-by ctx)
-     :target-probs (or (:scores selection) {})
+     ;; a choice that was not followed did not lead to what came of it
+     :target-probs (or (when (= action (:chosen selection action)) (:scores selection)) {})
      :margin (double (or (:margin efe) (:margin selection) 0.0))
      :uncertainty (double (or (:planning-uncertainty selection)
                               (:uncertainty selection)
                               (get-in ctx [:efe :uncertainty]) 0.0))
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
-                                  (:htm ctx) ctx)
+                                  (:htm ctx) (working-context/without-recall ctx))
                                  []))
      :surprise (double (or (:prediction-error ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
@@ -1994,6 +1999,19 @@
   (reduce (fn [n [group a]] (+ (* n (long (:actions group))) (long a)))
           0 (map vector (:groups action-space) actions)))
 
+(declare step)
+
+(defn- step-as-filled-in
+  "What the agent does if it takes what was filled in for what is there: the :decision of
+  a copy that learns nothing, and what the world gave back for it, as :result."
+  [runtime env-observation]
+  (let [result (atom nil)
+        world (fn [{act :step}]
+                {:observe (constantly env-observation)
+                 :step (fn [env action] (reset! result (act env action)))})
+        after (step (update-in (freeze runtime) [::config :env] world))]
+    {:decision (:decision after) :result @result}))
+
 (defn- step* [runtime]
   (sm/validate-observation (:observation runtime))
   (maybe-validate-state! runtime)
@@ -2074,6 +2092,10 @@
         ;; what follows upon what is learned from the senses that matter
         sequence-cols (relevant-columns runtime sp' spatial-cols)
         seen (fill-in-sensation ecfg runtime features sequence-cols)
+        ;; What was filled in was not seen. It tells what to do, but nothing is
+        ;; learned from it. The copy has to go before the memories learn in place.
+        led (when (and (:filled? seen) (learning? ecfg)) (step-as-filled-in runtime env-obs))
+        seen (cond-> seen led (select-keys [:state]))
         features (:features seen features)
         spatial-cols (if (:filled? seen)
                        (into (vec (:columns seen)) (remove (set sequence-cols)) spatial-cols)
@@ -2182,6 +2204,7 @@
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)
             (fail! "decision collaborator must return a map" {:result dec-res}))
+        dec-res (merge dec-res (select-keys (:decision led) [:action :action-vector]))
         action (or (:action dec-res) (get-in dec-res [:decision :action]))
         _ (when-not (some? action)
             (fail! "decision collaborator did not return an :action"
@@ -2216,10 +2239,11 @@
                           :action-vector action-vector
                           :action-sdr action-sdr})
         env-step-fn (:step env-spec)
-        env-result (env-step-fn env0 {:action action-id
-                                      :action-vector action-vector
-                                      :action-sdr action-sdr
-                                      :step step-no})
+        env-result (or (:result led)
+                       (env-step-fn env0 {:action action-id
+                                          :action-vector action-vector
+                                          :action-sdr action-sdr
+                                          :step step-no}))
         _ (when-not (and (map? env-result) (contains? env-result :env))
             (fail! "env :step must return a map with :env" {:result env-result}))
         reward (double (or (:reward env-result) 0.0))
@@ -2504,7 +2528,7 @@
                       :scope scope'
                       :regions regions-final
                       :beliefs beliefs-final
-                      :decision decision'
+                      :decision (:decision led decision')
                       :habitual habitual-final
                       :env env'
                       :needs needs'

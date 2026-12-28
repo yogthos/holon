@@ -182,21 +182,21 @@
 (defn transition-rows-with-context
   "Where each action leads to from each state, as {state [{next p} ..]}. What was
   seen of it is pooled with what was recalled of the same, as far as the context is
-  trusted. An action that nothing is known of there leaves the state as it is."
+  trusted. An action that nothing is known of there leaves the state as it is.
+  What was recalled of places that have no state leads to `:unmapped`."
   [am state-ids ctx]
   (let [index (hmodel/index-map state-ids)
         context (:working-context ctx)
         recalled (:transitions (wc/trusted-overlays context))
         row (fn [state action]
               (let [{:keys [n-hot] :as seen} (transition-evidence am state-ids state action index)]
-                (into {}
-                      (keep (fn [[next-state p]]
-                              (when-let [j (get index next-state)]
-                                [j (double p)])))
-                      (wc/hydrate-distribution
-                       (cond-> (assoc seen :ep-probs (get recalled [state action])
-                                      :weight-scale (wc/trust context))
-                         (zero? (double n-hot)) (assoc :param-probs {state 1.0}))))))]
+                (reduce-kv (fn [row next-state p]
+                             (update row (get index next-state :unmapped) (fnil + 0.0) p))
+                           {}
+                           (wc/hydrate-distribution
+                            (cond-> (assoc seen :ep-probs (get recalled [state action])
+                                           :weight-scale (wc/trust context))
+                              (zero? (double n-hot)) (assoc :param-probs {state 1.0}))))))]
     (into {}
           (for [[i state] (map-indexed vector state-ids)]
             [i (mapv #(row state %) (range (long (or (:actions am) 1))))]))))

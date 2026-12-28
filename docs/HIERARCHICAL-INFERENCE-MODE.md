@@ -134,7 +134,9 @@ model and a single precision-weighted policy posterior:
   (`:weight-scale`, from 0 to 1), once in each place: in the view of the action
   model that the temporal prior and the planner use, and in the emissions, ways
   out, transition rows, durations and risks that the inference pools itself.
-  Without any trust all is as if nothing had been recalled.
+  Without any trust all is as if nothing had been recalled. It counts for what
+  is decided only: the inference learns from what was sensed, and its next step
+  follows upon that.
   Host-owned stores never enter snapshots. Bounded
   pure-EDN working entries hydrate normalized predictive overlays, which are
   weighted by pre-update expert log score and evicted on TTL/regime changes
@@ -257,11 +259,13 @@ and includes the warm-up of the process.
 - `:inference-gain?`, `:tm-motor-proposal?`, `:hierarchical-inference
   :ablate` and habitual-distillation rate thresholds remain opt-in controls;
   default behavior is the ablation-free single path. The `holon-qdz.10`
-  retirement ablation (`bench/results/retirement-ablation/summary.edn`) kept
-  the habit prior, arbiter and skill proposals (each beats removal) and kept
-  TD habitual learning ahead of opt-in posterior distillation; runtime
-  distillation now targets the unified policy posterior. Curiosity/credit and
-  TM/scope/lattice factors are explicitly justified retained streams; see
+  retirement ablation (`bench/results/retirement-ablation/summary.edn`) retires
+  no loop, but does not show that each is worth keeping: the arbiter cost
+  reward, the habit prior made no clear difference, and the skill helped in one
+  scenario and harmed in another. TD learning with posterior distillation beside
+  it did better than TD learning alone; distillation alone was not measured.
+  Runtime distillation targets the unified policy posterior. Curiosity/credit
+  and TM/scope/lattice factors are explicitly justified retained streams; see
   [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 
 ### Frozen pre-cutover Stage 4/5a evidence

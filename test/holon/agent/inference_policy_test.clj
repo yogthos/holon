@@ -210,11 +210,12 @@
            (double (get-in warm0 [:scores 0]))))
     (is (true? (:habitual-distilled? distilled)))
     (is (false? (:habitual-distilled? plain)))
-    (is (> (double (get-in distilled [:habitual :weights 1 0]))
-           (double (get-in plain [:habitual :weights 1 0])))
+    (is (> (double (get-in distilled [:habitual :choice-weights 1 0]))
+           (double (get-in plain [:habitual :choice-weights 1 0] 0.0)))
         "confident posterior distilled toward chosen action")
-    (is (< (double (get-in distilled [:habitual :weights 0 0]))
-           (double (get-in plain [:habitual :weights 0 0]))))
+    (is (< (double (get-in distilled [:habitual :choice-weights 0 0]))
+           (double (get-in plain [:habitual :choice-weights 0 0] 0.0))))
+    (is (= (get-in plain [:habitual :weights]) (get-in distilled [:habitual :weights])))
     (testing "low-confidence posterior skips distillation"
       (let [low (policy/policy-step
                  {:efe {:scores {0 0.0 1 0.1} :uncertainty 0.9 :margin 0.0}

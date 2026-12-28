@@ -11,6 +11,7 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.inference :as inf]
+            [holon.agent.inference-control :as ctrl]
             [holon.agent.inference-model :as inf-model]
             [holon.agent.inference-perception :as ip]
             [holon.agent.semimarkov :as semimarkov]
@@ -963,12 +964,25 @@
       (is (= (:action-durations opts) (:root-action-durations forwarded)))
       (is (not (contains? forwarded :action-durations))))))
 
+(deftest what-is-recalled-of-a-place-without-a-state-is-no-way-to-the-goal
+  (doseq [[domain [here there lost gone]] {"rooms" [:kitchen :pantry :cellar :attic] "algebra" [6 3 12 24]}]
+    (testing domain
+      (let [nothing-known (belief/make-action-model {:actions 2 :states 2 :outcomes 2 :prior 0.5 :forget 1.0})
+            rows #(hcontrol/transition-rows-with-context
+                   nothing-known [here there] {:working-context {:overlays {:transitions {[here 1] %}}}})
+            some-of-it (rows {lost 2.0 gone 1.0 there 1.0})]
+        (is (= {0 [{0 1.0} {1 0.25 :unmapped 0.75}] 1 [{1 1.0} {1 1.0}]} some-of-it))
+        (is (= {0 [{0 1.0} {:unmapped 1.0}] 1 [{1 1.0} {1 1.0}]} (rows {lost 4.0}))
+            "it was not recalled that it stays")
+        (is (= {0 0.125 1 1.0} (ctrl/diffuse-subgoal {1 1.0} some-of-it {:steps 3 :decay 0.5})))))))
+
 (defn- on-the-way-out
   "What is inferred in :d after :c with this working context. The agent is in
   the basin :far, of :c and :d, and wants to get to :near, of :a and :b. It has
   seen itself that :c leads to :d, three times. It may also have made other
   `steps`, how often by action and from where to where, and have gone out to
-  :near itself, how often by the state that it left in `exits`."
+  :near itself, how often by the state that it left in `exits`. Tells what it
+  has `:learned` to infer and what it believes as well."
   [context & {:keys [steps exits]}]
   (let [ids [:a :b :c :d]
         index (zipmap ids (range))
@@ -996,16 +1010,20 @@
         before (infer (hinf/make-state {:runtime-config {} :action-model known :width 8
                                         :registry registry :hierarchy hierarchy})
                       :c nil)
-        out (infer (:state before) :d context)]
-    (assoc (dissoc out :state) :beliefs (hmodel/beliefs (:state out)))))
+        {:keys [state] :as out} (infer (:state before) :d context)]
+    (assoc (dissoc out :state) :beliefs (hmodel/beliefs state)
+           :learned {:model (get-in state [:learner :model]) :emission (:emission state)})))
+
+(def ^:private recalled
+  "Something of each kind that can be recalled in the agent of `on-the-way-out`."
+  {:emissions {:d {:cue-counts {0 4.0 1 4.0} :observations 4.0}}
+   :transitions {[:c 0] {:a 1.0} [:d 0] {:b 1.0}}
+   :portals {[:far :near] {:c 2.0}}
+   :durations {[:d 0] {:mean 4.0}}
+   :risks {[:d 1] {:observations 2.0 :failures 1.0 :damage 1.0}}})
 
 (deftest what-was-recalled-counts-as-far-as-it-is-trusted
-  (let [recalled {:emissions {:d {:cue-counts {0 4.0 1 4.0} :observations 4.0}}
-                  :transitions {[:c 0] {:a 1.0} [:d 0] {:b 1.0}}
-                  :portals {[:far :near] {:c 2.0}}
-                  :durations {[:d 0] {:mean 4.0}}
-                  :risks {[:d 1] {:observations 2.0 :failures 1.0 :damage 1.0}}}
-        nothing (on-the-way-out nil)
+  (let [nothing (on-the-way-out nil)
         numbers (fn [{{:keys [state-belief goal-potential action-durations costs]} :decision}]
                   (mapv #(/ (Math/round (* 1.0e9 (double %))) 1.0e9)
                         (concat state-belief
@@ -1031,6 +1049,15 @@
             "each of :a and :b is half of :near, the way out counts half, and :d leads to :b")
         (is (= {0 {:mean 4.0}} action-durations))
         (is (= {1 1.0} costs))))))
+
+(deftest what-was-recalled-is-not-learned
+  (let [nothing (on-the-way-out nil)]
+    (doseq [[table rows] recalled
+            :let [with-it (on-the-way-out {:overlays {table rows}})]]
+      (testing (name table)
+        (is (not= (:decision nothing) (:decision with-it)) "it counts for what to do")
+        (is (= (:learned nothing) (:learned with-it)))
+        (is (= (:beliefs nothing) (:beliefs with-it)) "what comes next follows upon what was sensed")))))
 
 (deftest what-was-recalled-gives-way-to-what-was-seen-of-the-same
   (let [decision (fn [& seen]

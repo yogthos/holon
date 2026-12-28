@@ -3581,18 +3581,27 @@
 )
 
 (deftest terminal-replay-does-not-learn-recalled-apical-context
-  (let [item ((var-get #'holon.sensorimotor.runtime/realized-trajectory)
-              {:working-context {:recall-bits [3 4 5]}} 0)
-        motor (fn [] (holon.columns.temporal-memory/sequence-memory
-                     {:column-count 2 :cells-per-column 1
-                      :apical-input-size 2 :action-input-size 2}))
-        digest (fn [m] (let [encoded (ck/encode-tm m)]
-                         [(:meta encoded) (vec (:data encoded))]))
-        plain (holon.columns.temporal-memory/replay-trajectory
-               (motor) (assoc item :macro-apical-bits []))
-        recalled (holon.columns.temporal-memory/replay-trajectory (motor) item)]
-    (is (empty? (:macro-apical-bits item)))
-    (is (= (digest plain) (digest recalled)))))
+  (let [motor (fn [] (tm/sequence-memory
+                      {:column-count 2 :cells-per-column 1 :min-threshold 1
+                       :activation-threshold 1 :reduced-basal-threshold 1
+                       :apical-input-size 512 :action-input-size 2}))
+        saved (fn [recalled]
+                (#'rt/realized-trajectory
+                 {:htm (motor) :spatial-columns [0] :action-sdr [0]
+                  :hierarchy {:goal-sdrs {0 [0 1 2 3]}}
+                  :working-context {:recall-bits recalled}} 0))
+        replayed (fn [step]
+                   (let [{:keys [meta data]}
+                         (ck/encode-tm (tm/replay-trajectory
+                                        (motor) {:steps [step step step]}
+                                        {:create-new-segments? true}))]
+                     [meta (vec data)]))
+        [plain recalled] (map saved [[] [3 4 5]])]
+    (is (= [0 1 2 3] (:macro-apical-bits plain)) "what it is after itself is learned")
+    (is (= plain recalled))
+    (is (= (replayed plain) (replayed recalled)))
+    (is (not= (replayed plain) (replayed (update recalled :macro-apical-bits conj 200)))
+        "one more bit would be learned")))
 
 
 (deftest poor-prequential-score-reduces-context-influence-and-is-checked-by-one-rerun
@@ -3780,7 +3789,7 @@
   (let [learned (fn [runtime]
                   {:evidence (select-keys (:consolidation runtime) [:prior-evidence :wing-statistics])
                    :model (get-in runtime [:beliefs :action-model])
-                   :habits (get-in runtime [:habitual :weights])})
+                   :habits (select-keys (:habitual runtime) [:weights :choice-weights])})
         ;; how often each room was left alone, and how often left
         rooms {:a [2.0 2.0] :b [4.0 2.0] :c [0.0 2.0]}]
     (doseq [[route end stays] [[[:a :a :b :b :b :c :a] :truncated? rooms]

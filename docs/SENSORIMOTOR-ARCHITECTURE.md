@@ -832,9 +832,12 @@ v5/Doom/hierarchy artifacts remain unchanged.
   clipped sparse update `delta_a = rate*(target_a - policy_a)` clipped to
   `:max-delta` total per action and divided by
   `max(1, distinct active phi count)` per active feature, gated by
-  `:min-confidence`, `:min-margin`, `:max-uncertainty` and `:max-delta`;
-  runtime `:habitual-distill-rate` defaults 0 and `ctx5` includes `:selection`
-  and `:efe` so distillation tracks high-confidence EFE posteriors.
+  `:min-confidence`, `:min-margin`, `:max-uncertainty` and `:max-delta`. It
+  writes `:choice-weights` and leaves the Q values in `:weights`, which reward
+  alone teaches; a proposal goes by the sum of both. The runtime distills in the
+  quiet consolidation only, with a `:habitual-distill-rate` of 0.15 if none is
+  given, and `ctx5` includes `:selection` and `:efe` so distillation tracks
+  high-confidence EFE posteriors.
 - **Read-only TM motor scoring (Stage 4):**
   `temporal-memory/score-action-sdrs` computes apical goal-depolarized cells
   once from the apical input and basal predicted cells per candidate action
@@ -1140,12 +1143,14 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   planner's persisted top-down potential/refresh for the hierarchy stage's own
   option planning; opt-in `:tm-motor-proposal?`, `:inference-gain?`,
   `:anti-dwell-*`, `:settle-weight`, `:habitual-distill-*` and nested
-  `:hierarchical-inference :ablate` switches. The `holon-qdz.10` retirement
-  ablation (`bench/results/retirement-ablation/summary.edn`) found the habit
-  prior, arbiter and skill proposals each outperform their removal and that
-  full TD habitual stays marginally ahead of opt-in posterior distillation;
-  those loops are explicitly retained and runtime distillation now targets the
-  unified policy posterior. See
+  `:hierarchical-inference :ablate` switches. In the `holon-qdz.10` retirement
+  ablation (`bench/results/retirement-ablation/summary.edn`) the agent got more
+  reward without the arbiter, and more if the habit learned distilled choices
+  beside rewards. Without the habit prior there was no clear difference, and the
+  skill proposal helped in one of two multi-room scenarios and harmed in the
+  other. A habit that learns from distilled choices alone was not measured. The
+  loops are retained for now, and runtime distillation targets the unified
+  policy posterior. See
   [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 - **Snapshots/telemetry/tests:** `:inference` is a required-by-runtime
   validated state block carried through snapshot/restore/reset and EDN;
