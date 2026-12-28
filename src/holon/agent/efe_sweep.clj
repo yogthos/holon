@@ -309,33 +309,46 @@
   (min (inc (count lessons)) (- (long horizon) (long h))))
 
 (defn- claiming
-  "The better of claiming a `lesson`, `k` having been claimed before, and leaving it
-  to a later step. `onward` is what comes after each number of claims."
-  ^double [onward lessons k lesson]
-  (let [k (long k)]
-    (if (< k (count lessons))
-      (Math/min (double (nth onward k)) (- (double (nth onward (inc k))) (double lesson)))
-      (double (nth onward k)))))
+  "The better of claiming a `lesson`, after which `claimed` is to come, and leaving
+  it to a later step, after which `waiting` is."
+  ^double [waiting claimed lesson]
+  (Math/min (double waiting) (- (double claimed) (double lesson))))
+
+(defn- choosing-too
+  "Lets every member of `value` choose action `a` as well, for one number of lessons
+  claimed before. No `lesson` is left if all of them were."
+  [{:keys [net ^doubles cost]} a ^doubles value ^doubles waiting ^doubles claimed ^doubles lesson]
+  (let [n (alength value) base (* (long a) (long (:n net)))]
+    (dotimes [i n]
+      (let [cell (+ base i)]
+        (aset value i (Math/min (aget value i)
+                                (+ (aget cost cell)
+                                   (claiming (aget waiting i) (aget claimed i) (if lesson (aget lesson cell) 0.0)))))))))
+
+(defn- one-step-more
+  "The values with one more step to go than those of `later`."
+  [{:keys [net lessons ^doubles discount] :as plan} later claims]
+  (let [n (long (:n net))
+        sums (mapv #(sums-of net %) later)
+        values (vec (repeatedly claims #(double-array n Double/POSITIVE_INFINITY)))
+        after (fn [a value sums]
+                (let [out (double-array n)]
+                  (dotimes [i n] (aset out i (* (aget discount a) (expected net a i value sums))))
+                  out))]
+    (dotimes [a (:A net)]
+      (let [onward (mapv #(after a %1 %2) later sums)]
+        (dotimes [k claims]
+          (choosing-too plan a (nth values k) (nth onward k) (nth onward (inc k) (nth onward k)) (get lessons k)))))
+    values))
 
 (defn- sweep
-  "[V_0 V_1 ... V_steps], each by the number of lessons claimed before."
-  [{:keys [net lessons ^doubles cost ^doubles discount] :as plan} steps]
-  (let [n (long (:n net)) A (long (:A net))]
-    (loop [h 0 tables [(vec (repeat (levels plan 0) (double-array n)))]]
-      (if (= h (long steps))
-        tables
-        (let [later (peek tables)
-              sums (mapv #(sums-of net %) later)
-              values (vec (repeatedly (levels plan (inc h)) #(double-array n Double/POSITIVE_INFINITY)))]
-          (dotimes [a A]
-            (dotimes [i n]
-              (let [cell (+ (* a n) i)
-                    onward (mapv (fn [value sums] (* (aget discount a) (expected net a i value sums))) later sums)]
-                (dotimes [k (count values)]
-                  (let [^doubles value (nth values k)
-                        lesson (if (< k (count lessons)) (aget ^doubles (nth lessons k) cell) 0.0)]
-                    (aset value i (Math/min (aget value i) (+ (aget cost cell) (claiming onward lessons k lesson)))))))))
-          (recur (inc h) (conj tables values)))))))
+  "[V_0 V_1 ... V_steps], each by the number of lessons claimed before. That is at
+  most as many numbers as `math/most-lessons`, so a step costs states x actions times
+  that, whatever was done before."
+  [{:keys [net] :as plan} steps]
+  (reduce (fn [tables h] (conj tables (one-step-more plan (peek tables) (levels plan (inc (long h))))))
+          [(vec (repeat (levels plan 0) (double-array (long (:n net)))))]
+          (range steps)))
 
 (defn- dot ^double [^doubles xs ^doubles ys]
   (let [n (alength xs)]
@@ -445,7 +458,8 @@
                :let [now (double (now a))
                      onward (mapv #(* (aget discount a) (double %)) (later a))
                      taught (mapv #(over net % a v) lessons)]]
-           (mapv #(+ now (claiming onward lessons % (get taught % 0.0))) (range (levels plan h))))))
+           (mapv #(+ now (claiming (nth onward %) (nth onward (inc %) (nth onward %)) (get taught % 0.0)))
+                 (range (levels plan h))))))
 
 (defn- unaware
   "The value of `v` with `h` steps to go for an agent that learns nothing about its

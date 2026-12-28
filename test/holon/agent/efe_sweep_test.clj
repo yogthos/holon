@@ -415,3 +415,49 @@
     (is (= 1 (:chosen (choose 32))))
     (is (< 0.1 (:margin (choose 32))))
     (is (close? 0.0 (:margin (choose 20))) "out of sight")))
+
+(defn- calls
+  "How often `f` calls each of `parts` of the planner."
+  [parts f]
+  (let [counts (atom (zipmap parts (repeat 0)))]
+    (with-redefs-fn (into {} (for [part parts :let [v (ns-resolve 'holon.agent.efe-sweep part) original @v]]
+                               [v (fn [& args] (swap! counts update part inc) (apply original args))]))
+      f)
+    @counts))
+
+;; What a plan costs. Lessons are counted along each way, and must not make a plan go
+;; every way once more for each of them.
+(deftest a-plan-does-not-grow-by-more-than-there-is-to-look-at
+  (doseq [[where goes] {"rooms in a row" (fn [n a s] (min (dec n) (+ s a)))
+                        "times two, three, ..." (fn [n a s] (mod (* s (+ 2 a)) n))}
+          start [:sure :unsure]
+          :let [plan (fn [states actions horizon & [more]]
+                       (let [m (assoc (b/make-action-model {:actions actions :states states :outcomes 3 :prior 0.3})
+                                      :observations 100
+                                      :transition-counts (vec (for [a (range actions) s (range states) t (range states)]
+                                                                (if (= t (goes states a s)) 2.0 0.0)))
+                                      :outcome-counts (vec (for [_ (range actions) s (range states) o (range 3)] (if (= o (mod s 3)) 2.0 0.0))))
+                             belief (if (= :sure start) (assoc (vec (repeat states 0.0)) 1 1.0) (vec (repeat states (/ 1.0 states))))]
+                         (calls '[expected aware unaware]
+                                #(efe/rollout m (merge {:state-belief belief :preferences [0.0 1.0 -1.0] :gamma 0.9
+                                                        :horizon horizon :recognition 0.9} more)))))
+                beliefs (fn [{:syms [aware unaware]}] (+ aware unaware))]]
+    (testing (str where ", " start)
+      (doseq [[states actions horizon] [[4 2 3] [8 2 3] [32 2 3] [8 3 3] [8 6 3] [8 2 2] [8 2 6] [8 2 12]]
+              :let [left (dec (min horizon math/most-lessons))
+                    ;; with h steps to go there may have been as many claims as steps, but no
+                    ;; more than there are lessons
+                    claims (reduce + (map #(min (inc left) (- horizon %)) (range (dec horizon))))]]
+        (is (= (* actions actions states claims) ('expected (plan states actions horizon)))
+            (str "each value of the table once for each action to begin with: " [states actions horizon])))
+      (is (= (beliefs (plan 6 2 6 {:look-ahead 3 :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0}))
+             (beliefs (plan 6 2 6 {:look-ahead 3})))
+          "to count the lessons takes no belief more than to learn nothing")
+      (is (= 1 (count (distinct (map #(beliefs (plan 6 2 %)) [3 4 6 12]))))
+          "beyond what is planned on beliefs, more steps are not more beliefs")
+      (doseq [[states actions] [[4 2] [32 2] [8 4]]
+              :let [width 16
+                    unaware (fn unaware [ahead] (if (zero? ahead) 1 (inc (* actions (unaware (dec ahead))))))
+                    aware (fn aware [ahead] (if (zero? ahead) 1 (inc (* actions (+ (unaware (dec ahead)) (* width (aware (dec ahead))))))))]]
+        (is (<= 1 (beliefs (plan states actions 6)) (* actions (+ (unaware 2) (* width (aware 2)))))
+            (str "no more beliefs than are told apart, whatever the number of states: " [states actions]))))))
