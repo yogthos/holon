@@ -351,7 +351,7 @@ Beside them the runtime has tests of its own:
 | T3 | `an-ending-is-learned` | P1 P2 P6 P10 W1 | **asked**, and holds |
 | T4 | `what-is-learned-is-kept-once` | P1 P8 P9 W1 W2 | **asked**, and holds. `:kept` looks for maps in all of the agent, and there must be one |
 | T5 | `it-acts-from-where-it-is` | P1 P4 D1 W1 | **asked**, and holds. The likeliest place of the belief that the plan was made from, by what the map took the places for then |
-| T6 | `a-step-between-unseen-places-is-learned` | P1 P4 P5 | **asked**, and one of the steps goes wrong since `2dc6726`: a place that was come to once by each of two ways is taken for two. A step that is only told has to come with a look at both ends, as a visit of its own |
+| T6 | `a-step-between-unseen-places-is-learned` | P1 P4 P5 | **asked**, and one of its steps goes wrong: a place that was come to once by each of two ways is taken for two. The engine does so since `2dc6726`. A step that is only told has to come with a look at both ends, as a visit of its own |
 | F1 | `a-name-folded-away-is-used-nowhere` | S3 P5 P7 R5 D6 D7 K1 L1 | its first part wants names that were folded for want of room, and its second folds two from outside. Places do neither. In the third two places turn out to be one by themselves: two pieces are laid on each other, or a visit that is over is read anew. The fourth is about M10 |
 | F2 | `what-was-expected-can-be-met-without-a-sense` | S2 S3 | is about M10. Or the sense is one that the agent finds to be its own |
 | G1 G2 | `a-goal-that-is-a-state-is-its-place`, `a-goal-that-is-a-basin-is-all-of-its-places` | R1 L1 | need M8. A basin is a frame |
