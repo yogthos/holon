@@ -100,6 +100,7 @@
    :enough 4 ; and as many do to ask roughly, as that was found out the last time (`roughly`)
    :asked {:rules 3 :ties 3 :readings 1 :views 7} ; as many rules are asked for at a time that may hold as well, as many ties, as many other readings of visits, and as many other ways to take what the senses tell for the agent's own. If none are, what is held is left as it is
    :left-out {} ; how many of each were not when all was gone through again, as they seemed to save less
+   :parts {} ; what only some senses told of the place at a moment of this visit, {moment {sense look}}
    :trail [] ; what was sensed in this visit, and what each signal brought, [[signal look brought had] ..], without a look if nobody saw what the place shows then
    :surprise 0.0 ; of all steps, one after the other
    :hindsight 0.0 ; how much less it would have been with what was only found out later
@@ -561,7 +562,7 @@
   are as likely as each other. If it shows one never met it is none of those that were."
   [{:keys [known] :as state} guess place row]
   (let [rows (get-in guess [:rows place]) looks (fn [table] (remove place/gone? (keys (place/came table row)))) was (first row)]
-    (into (cond (= :other was) (conj (met-there state guess place) was) was #{was} :else #{}) (mapcat looks) (list* rows (known place) (that-may-stand state guess place)))))
+    (into (cond (senses/unmet? was) (conj (met-there state guess place) was) was #{was} :else #{}) (mapcat looks) (list* rows (known place) (that-may-stand state guess place)))))
 
 (defn- spread
   "How likely which of `n` looks comes, or one never met, by what each takes. Those that nothing
@@ -667,10 +668,10 @@
   [{:keys [memory known] :as state} guess place & [look]]
   (let [n (senses/how-many state) met (met-there state guess place) looks (cond-> met look (conj look)) was (get-in guess [:last place]) row (coming guess place) [from asked so-far :as before] (get-in guess [:supposed place])
         shows (fn [[guess]] (first (get-in guess [:supposed place])))
-        after (fn [[guess p] [was :as row]] (let [nats (dearer state guess place row)] (for [[look q] (spread n (cond-> looks (= :other was) (conj :other)) #(nats % nil)) :when (pos? (double q))] [(supposing state guess place row look) (* (double p) (double q))])))
+        after (fn [[guess p] [was :as row]] (let [nats (dearer state guess place row)] (for [[look q] (spread n (cond-> looks (senses/unmet? was) (conj was)) #(nats % nil)) :when (pos? (double q))] [(supposing state guess place row look) (* (double p) (double q))])))
         begin (reduce (fn [guess [row look]] (once-more state guess place row look)) guess so-far)
         ways (reduce (fn [ways signal] (into [] (mapcat (fn [way] (after way [(shows way) signal]))) (likelier ways)))
-                     (cond (and before look (= :other from) (not (contains? met look))) (let [p (/ 1.0 (double (- (inc n) (count met))))] [[(assoc-in begin [:supposed place 0] look) p] [begin (- 1.0 p)]])
+                     (cond (and before look (senses/unmet? from) (not (contains? met look))) (let [[is else] (senses/as-one state from look met)] (cond->> [[begin else]] (pos? (double is)) (cons [(assoc-in begin [:supposed place 0] look) is])))
                            before [[begin 1.0]]
                            (nil? (:was was)) (after [begin 1.0] [nil ::place/first])
                            :else [[(assoc-in begin [:supposed place] [(:was was) 0 []]) 1.0]])
@@ -818,6 +819,13 @@
                   [look q] (likelier (spread (senses/how-many state) (told-of state was here row) #(nats % nil)))]
               (-> guess (paid (- (Math/log (* (double p) (double q))))) (assoc-in [:supposed here] [look n []]))))))
 
+(defn- in-part
+  "What a guess may be if only some senses told what the place shows where it is in the dark, `part`: [guess ..], each with what it
+  shows then: a look that was met there and has that part, or another one that does."
+  [state {:keys [frame at supposed] :as guess} part]
+  (let [here [frame at] [look :as before] (get supposed here) shows (if before {look 1.0} (shows-there state guess here)) met (if before (met-there state guess here) (set (remove senses/unmet? (keys shows))))]
+    (mapv (fn [[look p]] (as-if state guess look p)) (senses/in-part state shows part met))))
+
 (defn- finding
   "What a guess may become once it sees what the place shows where it is. How much that takes is told
   by when it was there last. But it may be what a signal did that was given there in the dark, for so many `nats`."
@@ -833,10 +841,10 @@
   "What it takes that a place shows the look after a signal of a row, `nats` telling what an outcome takes. If only
   that it is some look that was never met there was `:supposed`, it may have been this one all along."
   [state guess place [was] look nats]
-  (let [met (when (= :other was) (met-there state guess place)) by (double (nats look nil))]
+  (let [met (when (senses/unmet? was) (met-there state guess place)) by (double (nats look nil))]
     (if (or (nil? met) (contains? met look)) by
-        (let [p (/ 1.0 (double (- (inc (long (senses/how-many state))) (count met))))]
-          (- (Math/log (+ (* p (Math/exp (- (double (nats was nil))))) (* (- 1.0 p) (Math/exp (- by))))))))))
+        (let [[is else] (senses/as-one state was look met)]
+          (- (Math/log (+ (* (double is) (Math/exp (- (double (nats was nil))))) (* (double else) (Math/exp (- by))))))))))
 
 (defn- staying
   "What a guess may become if the signal let the agent stay, and it shows the look, or any if nobody
@@ -950,11 +958,12 @@
 
 (defn- begun
   "The guesses when the agent finds itself somewhere: at any place of any frame,
-  or in a new one. It may have been in the dark for `so-long` before that."
-  [{:keys [usual] :as state} look so-long]
+  or in a new one. It may have been in the dark for `so-long` before that. If only some senses
+  tell what is there it still is, and has that `part` (`in-part`), or none if only the agent shows something."
+  [{:keys [usual] :as state} look part so-long]
   (let [[took usual] (place/found-with state (:gets state)) none {:rows {} :last {} :pieces [] :way (vec (repeat so-long nil)) :sizes {} :places {} :said {} :usual usual} s state {:keys [each] :as may-be} (choices s none)
-        at (fn [id at p open] (let [nats (- (double took) (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (arrived s guess look (arriving s guess [id at] look))))]
-    (vec (concat (for [[id to likely open] (fresh s none may-be)] (at id to likely open)) (for [[id [ats p]] each to ats] (at id to p nil))))))
+        at (fn [id at p open] (let [nats (- (double took) (Math/log (double p))) guess (begins (assoc none :cost nats :prior nats) id at open)] (cond look [(arrived s guess look (arriving s guess [id at] look))] part (in-part s (update guess :way conj nil) part) :else [(update guess :way conj nil)])))]
+    (into [] cat (concat (for [[id to likely open] (fresh s none may-be)] (at id to likely open)) (for [[id [ats p]] each to ats] (at id to p nil))))))
 
 ;; ----------------------------------------------------------------------- steps
 
@@ -1029,6 +1038,11 @@
         all (into on (mapcat (fn [[state guess nats]] (elsewhere state guess nats signal look may? most))) asked)]
     (if look all (let [left-out (- (evidence (map second asked)) (evidence all))] (mapv #(update (paid % left-out) :way conj nil) all)))))
 
+(defn- led-on
+  "What the guesses may become by a signal (`followed`), if only some senses told what is there, `part`."
+  [state guesses signal look part may?]
+  (cond->> (followed state guesses signal look may?) part (into [] (mapcat #(in-part state % part)))))
+
 (defn- as-told
   "Whether a guess may have the agent at a place at a moment by a reading of the
   visit, as far as that tells (`readings/places`): at the `:same` place as before,
@@ -1044,16 +1058,18 @@
 
 (defn- in-hindsight "How surprising all was, by what is known of it now." ^double [{:keys [surprise hindsight]}] (- (double surprise) (double hindsight)))
 
+(defn- told? "Whether anything was told at a moment, as the trail has it, of the place, maybe a `part` only, or of the agent." [[_ look _ had] part] (or (some? look) (some? part) (some? had)))
+
 (defn- gone-through
   "The guesses that are left of the visit if they have the agent only where it
   `may?` be at each moment, and how surprising all was for them by each: [guesses
   [nats ..]]. They come about by the same steps, for the same prices."
-  [{:keys [before trail] :as state} may?]
-  (let [so-long (count (take-while (comp nil? second) trail)) state (asking (assoc state :usual (:usual before) :most few))
+  [{:keys [before trail parts] :as state} may?]
+  (let [so-long (count (take-while #(not (told? (trail %) (get parts %))) (range (count trail)))) state (asking (assoc state :usual (:usual before) :most few))
         from (fn [off costs on] (let [guesses (likeliest on few) off (+ (double off) (double (reduce min (map :cost on))))] [guesses off (conj costs (+ off (evidence guesses)))]))
         [guesses off costs] (reduce (fn [[guesses off costs] now]
-                                      (let [[signal look :as entry] (trail now) on (followed (as-it-came state (subvec trail 0 now) entry) guesses signal look (fn [guess place] (may? guess now place)))] (if (seq on) (from off costs on) (reduced nil))))
-                                    (let [[_ look _ gets] (trail so-long)] (from 0.0 [] (begun (assoc state :gets gets) look so-long))) (range (inc so-long) (count trail)))]
+                                      (let [[signal look :as entry] (trail now) on (led-on (as-it-came state (subvec trail 0 now) entry) guesses signal look (get parts now) (fn [guess place] (may? guess now place)))] (if (seq on) (from off costs on) (reduced nil))))
+                                    (let [[_ look _ gets] (trail so-long)] (from 0.0 [] (begun (assoc state :gets gets) look (get parts so-long) so-long))) (range (inc so-long) (count trail)))]
     (when guesses [guesses costs])))
 
 (defn- read-again
@@ -1158,23 +1174,23 @@
         open (filter #(contains? shares %) (keys against)) stay (fn [visits] (into #{} (for [visit visits apart (disputed state visit) [moment] apart] (first (moments moment)))))
         memory (or (some settle (distinct [(stay (remove #(likeliest? state %) open)) (stay open)])) filed-as)
         places (into {} (for [[id {:keys [table size]}] (:frames memory) :when (:met size) [at rows] table] [[id at] rows]))
-        state (assoc state :memory memory :visit (inc (long visit)) :best nil :guesses [] :trail [] :moments moments :here (if (seq (second (peek pieces))) [[visit (dec (count pieces))] (:own best)] (peek (filterv some? moments))))
+        state (assoc state :memory memory :visit (inc (long visit)) :best nil :guesses [] :trail [] :parts {} :moments moments :here (if (seq (second (peek pieces))) [[visit (dec (count pieces))] (:own best)] (peek (filterv some? moments))))
         state (retold state (into places (map #(vector % {})) (remove #(or (contains? places %) (not (stands? %))) (keys (:where memory)))))
         memory (settled (assoc (asks memory) :mine? stands?) (:memory state))]
     (assoc state :memory memory :before {:memory memory :usual (:usual state) :cost (in-hindsight state)})))
 
 (defn- ended "The state with the visit filed, that is over. There is nothing to file of one that was in the dark from beginning to end." [{:keys [best trail visit] :as state}]
   (cond best (put-away (as-filed (doubted state)))
-        (seq trail) (let [none (mapv (constantly nil) trail)] (-> state (update :moments into none) (assoc-in [:shares visit] [none {none 0.0}]) (assoc :visit (inc (long visit)) :trail [])))
+        (seq trail) (let [none (mapv (constantly nil) trail)] (-> state (update :moments into none) (assoc-in [:shares visit] [none {none 0.0}]) (assoc :visit (inc (long visit)) :trail [] :parts {})))
         :else state))
 
 (defn- step
   "`signal` led to a place that shows the look, and the agent shows its `own`. It `brought` something.
-  Without a look nobody saw where it led. As long as nothing was seen in a visit there is nothing to tell of."
-  [{:keys [most] :as state} signal look brought own]
-  (let [{:keys [guesses trail] :as state} (if signal state (ended state)) entry [signal look brought own] on? (seq guesses) state (if on? state (assoc state :again (+ 2 (count trail))))]
-    (if-not (or on? look) (update state :trail conj entry)
-            (let [asked (asking (as-it-came state trail entry)) now (if on? (followed asked guesses signal look (constantly true)) (begun asked look (count trail)))]
+  Without a look nobody saw where it led, or only a `part` of what is there. As long as nothing was seen in a visit there is nothing to tell of."
+  [{:keys [most] :as state} signal look brought own part]
+  (let [{:keys [guesses trail] :as state} (if signal state (ended state)) entry [signal look brought own] on? (seq guesses) state (cond-> state (not on?) (assoc :again (+ 2 (count trail))) part (assoc-in [:parts (count trail)] part))]
+    (if-not (or on? (told? entry part)) (update state :trail conj entry)
+            (let [asked (asking (as-it-came state trail entry)) now (if on? (led-on asked guesses signal look part (constantly true)) (begun asked look part (count trail)))]
               (-> state (update :surprise + (- (evidence now) (if on? (evidence guesses) 0.0))) (assoc :guesses (likeliest now most)) (update :trail conj entry) noted)))))
 
 (defn- unsensed? "Whether nothing was sensed at a moment, as the log has it." [[_ sensed]] (empty? sensed))
@@ -1183,7 +1199,7 @@
   "The state after a step, [signal sensed seen brought ..]: with what was `sensed`, what was `seen` in
   that, both by sense, what the signal `brought`, and how surprising all that was."
   [state [signal sensed seen brought :as entry]]
-  (let [now (let [[state look own] (senses/as-view state seen)] (step state signal look brought own))]
+  (let [now (let [[state look own part] (senses/as-view state seen)] (step state signal look brought own part))]
     (-> now (dissoc :known-looks) (update :log conj [signal sensed seen brought (- (double (:surprise now)) (double (:surprise state)))]))))
 
 (defn- in-use
@@ -1693,11 +1709,11 @@
   tells what a place is called by it. Nothing is known of what has no `:guess`: that is what was too
   unlikely to be asked (`up-to-now`), the ways to explain it that are not followed any more or
   were never asked for, and frames that the agent may have come to in the dark and never saw."
-  [{:keys [log guesses] :as state}]
-  (if (empty? guesses) [{:weight 1.0}]
+  [{:keys [log] :as state}]
+  (if (every? (comp empty? :guesses) (by-each state)) [{:weight 1.0}]
       (let [likely (how-likely state) states (as-asked state) open (reduce + 0.0 (vals (reduce dissoc likely (keys states))))
             all (for [[by {:keys [guesses first-at unsaid] :or {unsaid 0.0} :as state}] states :let [p (likely by) unsaid (double unsaid)]
-                      [k share guess] (cons [nil unsaid nil] (map vector (range) (fe/belief (map (comp - :cost) guesses)) guesses))]
+                      [k share guess] (if (empty? guesses) [[nil 1.0 nil]] (cons [nil unsaid nil] (map vector (range) (fe/belief (map (comp - :cost) guesses)) guesses)))]
                   (if (and guess (or (nil? (:shows guess)) ((first-at k) [(:frame guess)]))) {:reading [(dec (count log)) k by] :weight (* (double p) (- 1.0 unsaid) (double share)) :state state :guess guess :called #(name-of state guess (first-at k) % nil)} {:weight (* (double p) (double share))}))
             {asked true others false} (group-by (comp some? :guess) all) unsaid (double (reduce + open (map :weight others)))]
         (cond-> (vec asked) (pos? unsaid) (conj {:weight unsaid})))))
@@ -1933,7 +1949,7 @@
   was not seen."
   [state {:keys [unseen] :as guess} changed place look]
   (let [was (get-in guess [:last place]) told (when-not was @(:told (arrival state guess place)))]
-    (if (or (= look was (get unseen place look)) (and (nil? was) (= told (if (= :other look) #{} #{look})))) (dissoc changed place) (assoc changed place look))))
+    (if (or (= look was (get unseen place look)) (and (nil? was) (= told (if (senses/unmet? look) #{} #{look})))) (dissoc changed place) (assoc changed place look))))
 
 (defn- asked-for
   "What those places may show that the signal asks for, if the agent was not there in this visit, after

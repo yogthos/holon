@@ -94,7 +94,7 @@
         ;; what a place is taken to show after some of that, as what each of these signals did there. No row has it, and nothing is said of a place that was seen since. It is not told what for if the agent was there in the dark
         dark? (boolean (some (comp nil? second) trail))
         supposed? (fn [last place [look n so-far :as it]]
-                    (and (= 3 (count it)) (every? #(or (int? %) (= :other %)) (cons look (map peek so-far))) (nat-int? n) (<= n (count (place/since (last place)))) (if (seq so-far) (= look (peek (peek so-far))) dark?)
+                    (and (= 3 (count it)) (every? #(or (int? %) (= :other %) (and (map? %) (seq %) (every? (:senses state) (keys %)) (every? int? (vals %)))) (cons look (map peek so-far))) (nat-int? n) (<= n (count (place/since (last place)))) (if (seq so-far) (= look (peek (peek so-far))) dark?)
                          (every? (fn [[[was signal :as row]]] (and (= 2 (count row)) (if (= ::place/first signal) (nil? was) (did? signal)))) so-far)))
         ;; what the agent shows by those senses that are its own, or by some of them
         had? (fn [had] (and (map? had) (seq had) (every? (fn [[sense look]] (and (or (its-own sense) (asks? sense)) (int? look))) had)))
@@ -121,15 +121,17 @@
                                           :asked :ways :enough :left-out :unread ; how much is asked for at a time and followed, by how many guesses, and how much is not
                                           :outcomes ; what signals brought
                                           :kept ; all this as it was before, if this visit is only followed
-                                          :senses :looks :log :moments :trail :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
+                                          :senses :looks :log :moments :trail :parts :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
        ["not told of the memory" key])
+     ;; what only some senses told, of a moment of this visit of which the trail tells no look
+     (for [[moment part :as it] (:parts state) :when (not (and (< -1 moment (count trail)) (nil? (second (nth trail moment))) (seq part) (every? (fn [[sense look]] (and ((:senses state) sense) (not (its-own sense)) (int? look))) part)))] ["no part" it])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
      (for [[what {:keys [numbers values]}] outcomes :when (not (and (seq values) (= numbers (into {} (map-indexed (fn [n value] [value n])) values))))] ["not told by numbers" what numbers values])
      (for [[kind given there :as tie] ties :when (not (and (vector? tie) (= 3 (count tie)) (#{:does :asks} kind) (moment? given) (moment? there)))] ["ties no places" tie])
      (when-not (and (= #{:rules :ties :readings :views} (set (keys asked))) (every? #(or (= :all %) (nat-int? %)) (cons ways (vals asked))) (every? (fn [[what n]] (and (#{:rules :ties :readings :views} what) (nat-int? n))) left-out)) [["no numbers" asked ways left-out]])
      ;; a visit that is over may have been at other places. Each reading of it tells where the agent was at each moment, by a frame and a place there, both named by a moment when it was at them, and all of them are as likely together as one
      ;; where it was in the dark is not told
-     (let [spans (frequencies (take (count moments) (rest (reductions (fn [visit [signal]] (if signal visit (inc (long visit)))) -1 log)))) seen? (mapv (fn [[_ _ looks]] (boolean (seq (reduce dissoc looks its-own)))) log)
+     (let [spans (frequencies (take (count moments) (rest (reductions (fn [visit [signal]] (if signal visit (inc (long visit)))) -1 log)))) seen? (mapv (fn [[_ _ looks]] (some? (second (senses/as-view state looks)))) log)
            reading? (fn [visit reading] (and (vector? reading) (= (spans visit) (count reading)) (every? (fn [[frame at :as place]] (or (nil? place) (and (= 2 (count place)) (moment? frame) (moment? at) (<= frame at (dec (count log)))))) reading)))]
        (concat
         (when-not (and (vector? shares) (= visit (count shares) (count spans)) (<= 0.0 apart)) [["not told of each visit once" visit (count shares) apart]])
