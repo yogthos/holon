@@ -256,6 +256,26 @@
                                 "a weight that is none" {:weight 0.0 :reading 0} "a weight above all" {:weight 2.0 :reading 0} "a weight that is no number" {:weight ##NaN :reading 0}}]
           (testing what (is (= [:weight :reading] (keys (refused #(column/expect column signal (assoc missing :place (:place (known-to-be 3))))))))))))))
 
+(deftest what-surprised-it-is-proposed-with-the-place-it-went-by
+  (doseq [[name {:keys [places signals] :as world}] worlds]
+    (testing name
+      (let [signal (second signals) place (nth places 6) here {:eye (walks/pattern [:came :here]) :ear [1]} other {:eye (walks/pattern [:came :other]) :ear [1]}
+            [column] (came (made world) signal place 1.0 here) from (fn [sure reading] (assoc (known-to-be place) :weight sure :reading reading))
+            lit (first (column/encode (column/begin column) here {:learn? false})) asked (fn [from look & [signal']] (second (column/encode (column/expect lit (or signal' signal) from) look {:learn? false})))
+            {:keys [surprised proposes] :as told} (asked (from 0.7 [2 :b]) other)]
+        (is (= {:surprised (select-keys surprised [:eye]) :signal signal :from (from 0.7 [2 :b])} proposes) "of the ear all was foretold")
+        (is (< 20 (count (:eye (:surprised proposes)))))
+        (is (= proposes (edn/read-string (pr-str proposes))) "it is plain data")
+        (testing "how sure the place is goes with it and changes nothing else"
+          (doseq [sure [0.01 0.4 1.0]]
+            (is (= (-> told (assoc-in [:proposes :from :weight] sure) (assoc-in [:from :weight] sure)) (asked (from sure [2 :b]) other)))))
+        (is (= told (asked (assoc (from 0.7 [2 :b]) :agreed (:place (known-to-be :there)) :goals (:place (known-to-be :goal))) other)) "nor does what comes from above")
+        (is (:transition (refused #(frames/observe-transition frames/nothing {:signal nil :shows (:shows told) :proposes proposes} {}))) "no map takes it for something that was sensed")
+        (testing "nothing is proposed"
+          (doseq [[what told] {"if all came as it was foretold" (asked (from 1.0 0) here) "if nothing was foretold" (asked (from 1.0 0) other (first signals))
+                               "if nothing was expected" (second (column/encode lit other {:learn? false})) "of what is covered" (asked (from 1.0 0) (dissoc other :eye)) "if all is covered" (asked (from 1.0 0) {})}]
+            (testing what (is (not (contains? told :proposes))))))))))
+
 (defn- goes
   "Goes on with a walk, and the map tells the column where it is: the column and the `:state` of the map then. Of
   each moment it has where it was `:told` that the agent came from, how `:sure`ly, and where the map has that

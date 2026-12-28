@@ -95,6 +95,13 @@
   (vec (for [sense (sort-by number (keys sensed)) :let [width (get-in options [:senses sense]) inputs (bits sense width (sensed sense)) [code cut] (coded options inputs)]]
          {:sense sense :code code :cut cut :known-as (if (seq inputs) code (first (coded options [width])))})))
 
+(defn- proposed
+  "What is worth a look, by what `surprised` each sense after the signal that was given. nil if
+  nothing did."
+  [{:keys [signals]} {:keys [signal place from]} surprised]
+  (when-let [others (not-empty (into {} (filter (comp seq val)) surprised))]
+    {:surprised others :signal (nth (seq signals) signal) :from (assoc from :place place)}))
+
 (defn encode
   "Makes codes of what is `sensed`, {sense [input ..]}: [column told]. A sense that is
   covered is left out, and one that finds nothing has `[]`. What is `told`:
@@ -111,8 +118,16 @@
                 which `:reading` of the map as it was then
     :context    the cells that were chosen: from which place by which signal the agent
                 came to what is sensed, and not the way before that
+    :proposes   where it may be worth looking for a rule or turning the attention to, missing
+                if nothing came other than foretold: the senses that were `:surprised` and by
+                what, which `:signal` was given, and `:from` where, the code of the `:place`
+                with its `:weight` and `:reading`
 
-  The last four are missing if nothing was expected. A surprise says that there is
+  What is proposed may be asked before other things and nothing more. It takes no rule and no
+  place out of question, and no likelihood is multiplied by it or by its `:weight`, which says
+  how far to trust the place. That there is none is no evidence of anything.
+
+  The last five are missing if nothing was expected. A surprise says that there is
   something else now, or that the agent was not where the map had it, then or when that was
   learned. The column can not tell which. The map can once it has learned the look: by how
   likely the place was, by where it has the agent at that moment now (`place-ref`), and by
@@ -127,13 +142,15 @@
    (let [{:keys [columns cells]} options seen (looked-at (owned column) sensed)
          numbered (fn [sense size code] (mapv #(+ (* (long (number sense)) (long size)) (long %)) code))
          column (dissoc column :lit? :expects) shows (into {} (for [{:keys [sense code]} seen] [sense (numbered sense columns code)]))
-         cut (into {} (for [{:keys [sense cut]} seen :when (pos? cut)] [sense cut])) expects (when (seq seen) expects)]
-     (reduce (fn [[column now] {:keys [sense known-as]}]
-               (let [[known what others context] (told (memories sense) expects known-as (assoc options :learn? learn?))]
-                 [(assoc-in column [:memories sense] known)
-                  (-> now (assoc-in [what sense] (numbered sense columns others)) (update :context (fnil into []) (numbered sense (* columns cells) context)))]))
-             [(cond-> column (seq seen) (assoc :lit? true)) (cond-> {:shows shows} (seq cut) (assoc :cut cut) expects (assoc :from (:from expects)))]
-             (when expects seen)))))
+         cut (into {} (for [{:keys [sense cut]} seen :when (pos? cut)] [sense cut])) expects (when (seq seen) expects)
+         [column now] (reduce (fn [[column now] {:keys [sense known-as]}]
+                                (let [[known what others context] (told (memories sense) expects known-as (assoc options :learn? learn?))]
+                                  [(assoc-in column [:memories sense] known)
+                                   (-> now (assoc-in [what sense] (numbered sense columns others)) (update :context (fnil into []) (numbered sense (* columns cells) context)))]))
+                              [(cond-> column (seq seen) (assoc :lit? true)) (cond-> {:shows shows} (seq cut) (assoc :cut cut) expects (assoc :from (:from expects)))]
+                              (when expects seen))
+         proposes (proposed options expects (:surprised now))]
+     [column (cond-> now proposes (assoc :proposes proposes))])))
 
 (defn- foremost
   "The one with the most `:weight`. Of those that have as much it is always the same one, in
