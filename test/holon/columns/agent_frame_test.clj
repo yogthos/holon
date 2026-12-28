@@ -263,15 +263,15 @@
 
 (deftest to-ask-all-is-to-ask-each-alone
   ;; one that takes the senses in one way only, for each of them, is as sure of it as all are together, if none is left out. Once all is
-  ;; gone through again they begin with what the likeliest had learned by then of how much is alike, and each alone with what itself had
+  ;; gone through again they begin with what the likeliest had learned by then of how much is alike and in doubt, so each alone is given that as well
   (doseq [[name world] worlds]
     (testing name
-      (let [walk (tried-out world 17) hints (zipmap (keys threefold) (repeat 0.1)) all {:ways :all :guesses 8 :asked {:views :all :rules 0 :ties 0 :readings 0}}
+      (let [walk (tried-out world 17) hints (zipmap (keys threefold) (repeat 0.1)) all {:ways :all :guesses 8 :asked {:views :all :rules 1 :ties 0 :readings 0}} odds @#'frames/odds begins (atom #{})
             through (fn [] (vec (rest (reductions (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} all)) {:state (from-scratch world)} walk))))
-            in-all (fn [state] (- (fe/log-sum-exp (map (comp - @#'frames/in-all) (@#'frames/by-each state))))) together (through)
-            alone (into {} (for [own (all-ways (keys threefold))] [own (mapv (comp in-all :state) (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))]))]
-        (is (= 15 (count alone)))
-        (doseq [[moment off] {2 1.0e-6 9 1.0e-6 14 1.0e-6 16 0.05} :let [{:keys [state left-out]} (together moment) told (frames/explanations state) nats (update-vals alone #(nth % moment)) least (reduce min (vals nats)) likely (sum (map #(Math/exp (- least %)) (vals nats)))]]
+            in-all (fn [state] (- (fe/log-sum-exp (map (comp - @#'frames/in-all) (@#'frames/by-each state))))) together (with-redefs [frames/odds (fn [memory] (let [begin (odds memory)] (swap! begins conj begin) begin))] (through))
+            alone (into {} (for [own (all-ways (keys threefold))] [own (mapv (comp in-all :state) (with-redefs [frames/odds (fn [_] (first @begins)) senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))]))]
+        (is (= 15 (count alone))) (is (= 1 (count @begins)))
+        (doseq [[moment off] {2 1.0e-6 9 1.0e-6 14 1.0e-6 16 1.0e-6} :let [{:keys [state left-out]} (together moment) told (frames/explanations state) nats (update-vals alone #(nth % moment)) least (reduce min (vals nats)) likely (sum (map #(Math/exp (- least %)) (vals nats)))]]
           (testing (str "after " moment)
             (is (= [0 0] ((juxt :views :readings) left-out)))
             (is (= (set (keys nats)) (set (map :own told))) "none is given up, and nothing is open")

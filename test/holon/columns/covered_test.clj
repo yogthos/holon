@@ -298,5 +298,5 @@
     (testing name
       (let [[one other] (sort (keys moves)) tell (fn [state [signal at]] (:state (frames/observe-transition state {:signal signal :shows (if at {:look (walks/pattern at)} {})} {}))) way (fn [from] (map vector [nil one one other] (reductions go from [one one other])))
             state (reduce tell (ruled/known-to (ruled/by-moves moves)) (concat (way begin) (way before) [[nil before]])) names (fn [hypotheses] (into #{} (comp (filter #(< 0.1 (:weight %))) (keep :place)) hypotheses))]
-        (is (= (names (frames/place-belief (tell state [other nil]))) (names (:hypotheses (frames/generative-step state (frames/place-belief state) other {})))))
-        (is (contains? (names (frames/place-belief (tell state [other nil]))) [0 [4 [other]]]))))))
+        (is (= (names (frames/place-belief (tell state [other nil]))) (into #{} (map #(frames/place-ref (tell state [other nil]) %)) (names (:hypotheses (frames/generative-step state (frames/place-belief state) other {}))))) "by its number once it is there, and before by the way")
+        (is (every? (comp int? peek) (names (frames/place-belief (tell state [other nil])))))))))

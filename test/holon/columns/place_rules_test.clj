@@ -48,7 +48,8 @@
         (is (= [nil [[::place/from 3]] [[::place/from 3] [::place/from 7]]] (map place/since [:p once twice])))
         (is (= {[:p [::place/from 3]] {:q 1}} (after once)) "one of them did it")
         (is (= {[:p [::place/from 3 7]] {:q 1}} (after twice)) "or they did it together, and nobody saw which of them")
-        (is (= {[nil ::place/first] {:q 1}} (after (place/reached nil [::place/from 3]))) "if it was not there before, it comes for the first time")
+        (is (= {[nil [::place/from 3]] {:q 1}} (after (place/reached nil [::place/from 3]))) "if it was not there before, that is no first look but what was done to what nobody saw")
+        (is (= {[nil ::place/first] {:q 1}} (after nil)) "if nothing was done to it, it comes for the first time")
         (is (= [false false true false] (map place/several? [[:p nil] [:p [::place/from 3]] [:p [::place/from 3 7]] [:p [:a :b :c]]])))))))
 
 (deftest what-several-signals-did-together-is-not-what-any-of-them-did

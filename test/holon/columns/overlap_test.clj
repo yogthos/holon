@@ -102,6 +102,27 @@
         (doseq [[name ats] lie :let [around (into {} (for [[other at likely] (parts-of agent name) :when (= other :whole)] [at likely]))]]
           (is (< 0.95 (reduce + (for [[x y] ats] (around [(- x) (- y)] 0.0))) 1.05) "and that the whole lies around it, in one of these ways"))))))
 
+(deftest what-nobody-saw-excludes-nothing-and-what-is-seen-counts-once
+  ;; two frames tell different places, and at the one place where both would lie they do not show the same. Until the agent has seen that both may lie
+  ;; there, each as if there were no other. Once it is seen that speaks once against the one that shows something else, by the sum over all sets of them
+  (doseq [[domain moves] domains looks [6 20]]
+    (testing (str domain ", " looks " looks")
+      (let [left (of-size [2 2] :left) right (of-size [2 2] :right) here {:left [1 1] :right [0 0]} open (dissoc (put left right [1 1]) [1 1])
+            told (fn [shows] (let [{:keys [state ids place-of] :as agent} (known moves {:left left :right right :whole shows} looks 100) id (ids :whole) names (into {} (map (fn [[name id]] [id name])) ids)
+                                   {:keys [memory rules]} (@#'frames/within (@#'frames/asking state) id) these (vec (may-lie state id (shown agent :whole)))
+                                   says (mapv (fn [{:keys [frame shift]}] (into {} (keep (fn [[at look]] (when-let [there (topology/off rules at shift)] [there look]))) (place/all-found (get-in memory [:frames frame :table])))) these)
+                                   sets (all-sets/sets (range (count these))) weight (fn [those] (all-sets/weight (map these those))) all (reduce + (map weight sets)) at (zipmap (map (comp place-of {:left [0 0] :right [1 1]}) [:left :right]) [:left :right])]
+                               [(into {} (for [[name place likely] (parts-of agent :whole) :when (= place ({:left [0 0] :right [1 1]} name))] [name likely]))
+                                (into {} (for [i (range (count these)) :let [{:keys [frame shift]} (these i) name (names frame)] :when (= name (at (topology/off rules (topology/origin rules) shift)))
+                                               :let [denies (set (filter (fn [j] (some (fn [[at look]] (not= look (get-in says [j at] look))) (says i))) (range (count these)))) odds (all-sets/weight [(these i)])]]
+                                           [name (/ (reduce + (map (fn [those] (cond (not-any? denies those) (* (/ odds (+ 1.0 odds)) (weight those)) (some #{i} those) (weight those) :else 0.0)) sets)) all)]))]))
+            [before by-sets] (told open) after (into {} (for [name [:left :right]] [name (told (assoc open [1 1] (get (if (= :left name) left right) (here name))))]))]
+        (is (= #{:left :right} (set (keys before)) (set (keys by-sets))))
+        (doseq [[name other] [[:left :right] [:right :left]] :let [[for-it its-sets] (after name) [against sets] (after other)]]
+          (is (every? (fn [[told by-sets]] (near? (told name) (by-sets name) 0.01)) [[before by-sets] [for-it its-sets] [against sets]]) (str name))
+          (is (near? (before name) (first (vals (select-keys (first (told (into {} (filter (comp #{name} first val)) open))) [name]))) 0.02) "whatever the other one shows")
+          (is (< (against name) (before name) (for-it name))))))))
+
 (deftest one-that-tells-the-same-saves-nothing
   (doseq [[domain moves] domains]
     (testing domain

@@ -87,7 +87,7 @@
     (testing name
       (let [walk (walks/wandered world 3 64) looks (map (comp look second) walk) [raw coded] (map (partial mapped walk) [looks (codes world looks)])]
         (is (= (:looks raw) (:looks coded)) "the same looks")
-        (is (= (:places raw) (:places coded)) "at the same places")))))
+        (is (apply = (map (fn [{:keys [places]}] (mapv #(.indexOf places %) places)) [raw coded])) "at the same places, whatever they are called")))))
 
 (defn- twenty "What is seen at a place: twenty of 200 inputs." [at] (rng/sample-indices (rng/make-rng (reduce + 1 (walks/pattern at))) 200 20))
 
@@ -103,7 +103,7 @@
 ;; ----------------------------------------------------------------- what was foretold
 
 (defn- seen "A walk with what is sensed on it, [[signal place look] ..], and some places may show something `else`." [world seed steps & [else]] (mapv (fn [[signal at]] [signal at (merge (look at) (get else at))]) (walks/wandered world seed steps)))
-(defn- known-to-be "What a column is told of a place by a map that is sure of it. All maps here call it by its first moment." [at] {:place (topology/cell->sdr [0 at]) :weight 1.0 :reading 0})
+(defn- known-to-be "What a column is told of a place by a map that is sure of it. All maps here have the same number for it." [at] {:place (topology/cell->sdr [0 (if (int? at) at (hash at))]) :weight 1.0 :reading 0})
 (defn- pairs "From where by which signal each moment of a walk came, nil where an episode begins." [walk] (mapv (fn [[_ from] [signal]] (when signal [from signal])) (cons nil walk) walk))
 (defn- times "How often each was there before." [xs] (second (reduce (fn [[n out] x] [(update n x (fnil inc 0)) (conj out (n x 0))]) [{} []] xs)))
 (def ^:private as-it-was "Of both senses something was foretold, and it came." {:eye [] :ear []})

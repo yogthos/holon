@@ -515,10 +515,20 @@
 
 ;; ------------------------------------------------------------------ places as codes
 
-(deftest the-code-of-a-place-is-made-of-its-name-alone
-  (let [names (concat (for [frame [0 7 130] at [0 3 12 130]] [frame at]) (for [way [[] [:a] [:a :c] [[0 1] :c]]] [0 [3 way]])) codes (map topology/cell->sdr names)]
+(deftest the-code-of-a-place-is-made-of-its-number-alone
+  (let [names (for [at (concat (range -4 20) [130 1000])] [0 at]) codes (map topology/cell->sdr names)]
     (is (every? #(and (= 20 (count %)) (= % (sort (distinct %))) (every? (fn [bit] (< -1 bit 1024)) %)) codes) "always so many bits")
     (is (= codes (map topology/cell->sdr (edn/read-string (pr-str names)))) "the same whenever it is asked, and after it was stored")
+    (is (= codes (map (fn [[_ at]] (topology/cell->sdr [7 at])) names)) "and if its frame is found to be a part of another one")
     (is (apply distinct? codes))
     (is (every? #(< (count %) 6) (for [[i a] (map-indexed vector codes) b (drop (inc i) codes)] (set/intersection (set a) (set b)))) "two of them share what comes by chance")
-    (is (= [27 184 190 265 280 291 400 512 571 602 660 690 698 706 722 856 896 982 992 1008] (topology/cell->sdr [0 3])) "and it is that for good, or all that was learned by it is lost")))
+    (is (= [49 69 259 268 270 356 366 470 496 502 508 763 806 807 817 818 869 882 885 904] (topology/cell->sdr [0 3])) "and it is that for good, or all that was learned by it is lost")
+    (doseq [way [[3 [:a]] [3 []] nil]] (is (thrown? Exception (topology/cell->sdr [0 way])) "a way there is no number"))))
+
+(deftest numbers-lead-to-places-and-back
+  (let [cells (reduce topology/new-cell topology/no-cells [0 1 4]) cells (topology/new-cell (topology/new-cell cells nil [1 [:a]]) 9) at {0 :p 1 :q 4 :p -1 :r 9 :r}]
+    (is (= {:ids [0 1 4 -1 9] :ways {-1 [1 [:a]]}} (select-keys cells [:ids :ways])))
+    (is (= [0 1 4 -1] (:ids (topology/without-cells cells [9])) (:ids (topology/without-cells cells [1 9]))) "one that another is found from stays")
+    (is (= [0 4 -2] (:ids (topology/new-cell (topology/without-cells cells [1 9 -1]) nil [4 [:a]]))) "no number is given twice")
+    (is (= {:cell->key at :key->cell {:p 0 :q 1 :r -1} :merged {4 0 9 -1}} (topology/corresponding cells at)))
+    (is (= {:cell->key {0 :p 1 :q 4 :s} :key->cell {:p 0 :q 1 :s 4} :merged {}} (topology/corresponding cells {0 :p 1 :q 4 :s})) "two that were one, and some that nothing leads to")))
