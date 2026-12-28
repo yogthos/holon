@@ -208,6 +208,42 @@
     (is (= {:place [0 4] :weight 0.4375 :reading :b} (column/likeliest belief) (column/likeliest (reverse belief)))))
   (is (= [nil nil] (map column/likeliest [[] [{:place nil :weight 1.0}]]))))
 
+(deftest of-places-as-likely-it-is-always-the-same-one
+  (doseq [[name {:keys [places]}] worlds]
+    (testing name
+      (let [r (rng/make-rng 13) names (map (partial vector 0) places) orders (fn [belief] (repeatedly 20 #(mapv (vec belief) (rng/permutation r (count belief))))) chosen (fn [belief] (distinct (map column/likeliest (orders belief))))]
+        (doseq [names [(take 4 names) names]] (is (= 1 (count (chosen (map-indexed (fn [i place] {:place place :weight 0.0625 :reading i}) names)))) "each place by one reading"))
+        (is (= 1 (count (chosen (for [[i place] (map-indexed vector (take 3 names)) [k weight] [[:a 0.1] [:b 0.2] [:c 0.03]]] {:place place :weight weight :reading [i k]}))))
+            "nor does it matter in what order the weights are added")
+        (is (= 1 (count (chosen (for [i (range 12)] {:place (first names) :weight 0.0625 :reading [i :a]})))) "nor which of its readings comes first")))))
+
+(defn- came "The column once a signal led from a `place` that the map had the agent at so `sure`ly, and what it tells of the `look` that came." [column signal place sure look & [how]]
+  (column/encode (column/expect (first (column/encode (column/begin column) {:eye (walks/pattern :before)} {:learn? false})) signal (assoc (known-to-be place) :weight sure)) look how))
+(defn- foretells? "Whether that look is foretold there, all of it." [column signal place look] (= {:surprised {:eye []}} (unforetold (second (came column signal place 1.0 look {:learn? false})))))
+
+(deftest what-is-learned-goes-by-how-sure-the-place-is
+  ;; the agent was somewhere else than its map had it, so what came there is not what comes at that place
+  (doseq [[name {:keys [places signals] :as world}] worlds [sure speaks] [[1.0 10] [0.8 6] [0.6 2] [0.5 1] [0.4 0] [0.2 0] [0.01 0]]]
+    (testing (str name ", a place that is as sure as " sure)
+      (let [signal (first signals) place (nth places 6) [wrong right] (map #(hash-map :eye (walks/pattern [:came %])) [:wrong :right])
+            mistaken #(first (came (made world) signal place sure wrong)) foretold? #(foretells? %1 signal place %2)]
+        (is (= speaks (loop [column (mistaken) n 0] (if (and (< n 12) (foretold? column wrong)) (recur (first (came column signal place 1.0 right)) (inc n)) n)))
+            "so many visits it speaks for what never came there")
+        (is (foretold? (first (came (mistaken) signal place 1.0 right)) right) "and where the place is sure one visit is enough")))))
+
+(deftest what-came-at-unsure-places-adds-up
+  (doseq [[name {:keys [places signals] :as world}] worlds [sure visits] [[1.0 1] [0.6 1] [0.3 2] [0.2 3]]]
+    (testing (str name ", as sure as " sure)
+      (let [signal (first signals) place (nth places 6) here {:eye (walks/pattern [:came :here])} columns (iterate #(first (came % signal place sure here)) (made world))]
+        (is (= visits (count (take-while #(not (foretells? % signal place here)) (take 5 columns)))))))))
+
+(deftest what-is-known-is-forgotten-by-how-sure-the-place-is
+  (doseq [[name {:keys [places signals] :as world}] worlds [sure lasts] [[1.0 2] [0.4 4]]]
+    (testing (str name ", as sure as " sure)
+      (let [signal (first signals) place (nth places 6) [right wrong] (map #(hash-map :eye (walks/pattern [:came %])) [:right :wrong])
+            known (first (came (made world {:lasts 2}) signal place 1.0 right))]
+        (is (= lasts (loop [column known n 0] (if (and (< n 9) (foretells? column signal place right)) (recur (first (came column signal place sure wrong)) (inc n)) n))))))))
+
 (deftest what-is-foretold-says-how-likely-the-place-was
   (doseq [[name {:keys [signals] :as world}] worlds]
     (testing name

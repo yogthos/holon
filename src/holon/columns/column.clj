@@ -11,7 +11,7 @@
 
   The memory learns what comes of a signal at a place, whatever the way there was. It is
   the input layer of a column whose basal input is the location (Hawkins, Ahmad and Cui
-  2017). What comes from above is its apical input, which is read and never learned. The
+  2017). How much it learns goes by how likely the place is. What comes from above is its apical input, which is read and never learned. The
   place is where the map has the agent. The memory foretells and proposes, no more: what it
   says is a hint where to look for rules and where to turn the attention. Nothing is counted
   as seen by it and no rule is true by it, as the map knows the place and the signal already.
@@ -47,7 +47,8 @@
 
 (defn- new-memory
   "A memory of one sense. What came of a signal at a place is known at once, and it is
-  forgotten when for `:lasts` times that the signal was given there something else came."
+  forgotten when for `:lasts` times that the signal was given there something else came.
+  That is if the place was sure. If not, each time counts for as much as it was likely."
   [{:keys [signals seed columns cells lasts]} number]
   (let [{:keys [width active]} topology/code-size most (quot (* 2 active) 3) connected 0.5]
     (memory/pair-memory {:column-count columns :cells-per-column cells :basal-input-size width :action-input-size (count signals) :apical-input-size (* width (count above)) :seed (+ seed number)
@@ -80,8 +81,8 @@
 (defn- told
   "What a memory makes of a code: [memory what columns context], `columns` being those that it did
   not foretell. `what` is `:surprised` if it foretold anything, and else `:new`."
-  [known {:keys [place signal above]} code {:keys [cells learn?]}]
-  (let [now (memory/compute-pair-action known {:active-columns code :basal-input place :action-sdr [signal] :apical-input above :apical-growth [] :learn? learn?})
+  [known {:keys [place signal above from]} code {:keys [cells learn?]}]
+  (let [now (memory/compute-pair-action known {:active-columns code :basal-input place :action-sdr [signal] :apical-input above :apical-growth [] :learn? learn? :weight (min 1.0 (:weight from))})
         foretold (into #{} (map #(quot (long %) cells)) (memory/get-predicted-cells now))]
     [(if learn? now known) (if (seq foretold) :surprised :new) (into [] (remove foretold) code) (if learn? (memory/get-winner-cells now) (memory/context-cells now))]))
 
@@ -104,7 +105,8 @@
     :surprised  {sense code}, what came though something else was foretold. `[]` says that
                 all of it was
     :new        {sense code}, what came where nothing was foretold: that signal was not
-                given there before, or it was forgotten. A sense is in one of the two
+                given there before, or the place was never sure enough, or it was
+                forgotten. A sense is in one of the two
     :from       how likely the place was from which that was foretold, `:weight`, and by
                 which `:reading` of the map as it was then
     :context    the cells that were chosen: from which place by which signal the agent
@@ -133,20 +135,29 @@
              [(cond-> column (seq seen) (assoc :lit? true)) (cond-> {:shows shows} (seq cut) (assoc :cut cut) expects (assoc :from (:from expects)))]
              (when expects seen)))))
 
+(defn- foremost
+  "The one with the most `:weight`. Of those that have as much it is always the same one, in
+  whatever order they come: the first by its text at `k`."
+  [k all]
+  (let [most (reduce max (map :weight all)) [one & others :as best] (filter #(== most (:weight %)) all)]
+    (if others (first (sort-by (comp canonical/canonical-edn k) best)) one)))
+
 (defn likeliest
   "The `:place` where the agent most likely is by the `place-belief` of a map, with the `:weight`
-  that all readings have together which have it there, and the likeliest `:reading` of them. nil if
-  nothing is known of that."
+  that all readings have together which have it there, and the likeliest `:reading` of them. The same
+  belief has always the same one, also if others are as likely. nil if nothing is known of that."
   [belief]
-  (when-let [there (seq (vals (group-by :place (filter :place belief))))]
-    (let [weight (fn [readings] (reduce + (map :weight readings))) likely (apply max-key weight there)]
-      (assoc (select-keys (apply max-key :weight likely) [:place :reading]) :weight (weight likely)))))
+  (when-let [there (seq (group-by :place (filter :place belief)))]
+    ;; what is added up in another order may differ in the last bit
+    (let [{:keys [place weight readings]} (foremost :place (for [[place readings] there] {:place place :weight (reduce + (sort (map :weight readings))) :readings readings}))]
+      {:place place :reading (:reading (foremost :reading readings)) :weight weight})))
 
 (defn expect
   "The column once a `signal` was given, so that the next `encode` can tell what is new.
   `:place` is the code of where the agent was then, by its map and by nothing else: the
   `likeliest` place (`topology/cell->sdr`). With it comes how likely that is, its `:weight`,
-  and by which `:reading`. Without a place, or if nothing was seen there, the column expects
+  and by which `:reading`. The memories learn by as much as it is likely, so one step from an
+  unsure place leaves little, and many add up. Without a place, or if nothing was seen there, the column expects
   nothing. From above may come what is `:agreed`, the `:attention` and the `:goals`, as codes of
   places too, any of them missing. The memories read it and learn nothing of it, so what the
   column tells and what it learns is the same with it and without. A place and a signal
