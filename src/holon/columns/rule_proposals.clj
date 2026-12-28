@@ -52,6 +52,36 @@
             (repeat either [[:either] 4 (* 0.5 (double n) (dec (double n)))])
             (for [[form pairs] [[:same same] [:guarded guarded]] [u v] pairs] (alike form [u v] (distinct [[u v] [v u]]))))))
 
+(defn- with-which-each
+  "How surprising it is with which of all `looks` each of some rules holds that tell of one word where it leads, `-ln P`. That a word leads as
+  two others do with one look says more of these than of it, so in one half of the cases each look is of one rule or of none. Then it is as
+  likely that there are so many of each as that there are any others, and so is each way to choose them. In the other half each rule has any looks, whichever the others have."
+  ^double [looks guards]
+  (let [some (map count guards) each (reduce + 0.0 (map #(Math/log (as-rare-with looks %)) some))]
+    (if-not (next guards) each
+      (let [so-many (count guards) of-none (reductions - looks some)
+            sorted (reduce + 0.0 (concat (map #(Math/log (/ (+ (double looks) (double %)) (double %))) (range 1 (inc so-many))) (map #(Math/log (so-many-looks %1 %2)) of-none some)))]
+        (- (Math/log 2.0) (fe/log-sum-exp (cond-> [(- each)] (= (reduce + some) (count (reduce into #{} guards))) (conj (- sorted)))))))))
+
+(defn- with-which
+  "What it takes to say with which of all `looks` rules hold, [nats ..] for rules [[u v looks] ..] of one frame: one after the other, and those that
+  tell of the same word together (`with-which-each`). That is the word of which most of them tell, then of what is left the one of which most do,
+  and so on. If there are several, each of them is as likely to be the one: that is what it follows from, and not which word is called first. That two words lead back is
+  no such word."
+  [looks rules]
+  (let [words (fn [[u v]] (distinct (remove empty? [u v]))) of? (fn [word rule] (boolean (some #{word} (words rule)))) alone (fn [rules] (map (fn [[_ _ guard]] (with-which-each looks [guard])) rules))
+        most-told (fn [rules] (let [often (frequencies (mapcat words rules)) most (reduce max 0 (vals often))] (when (< 1 (long most)) (map key (filter #(= most (val %)) often)))))
+        ;; what has no word to do with that is told for itself
+        linked (fn [rules word] (loop [near #{word}] (let [more (into near (mapcat words) (filter (fn [rule] (some near (words rule))) rules))] (if (= more near) near (recur more)))))
+        nats (volatile! {})
+        told (fn told [rules]
+               (or (@nats rules)
+                   (let [often (most-told rules) all (if-not often (reduce + 0.0 (alone rules))
+                                                       (let [near (linked rules (first often)) often (filter near often)]
+                                                         (- (Math/log (count often)) (fe/log-sum-exp (mapv (fn [word] (- (+ (with-which-each looks (map peek (filter (partial of? word) rules))) (double (told (remove (partial of? word) rules)))))) often)))))]
+                     (vswap! nats assoc rules all) all)))]
+    (if (most-told rules) [(told rules)] (alone rules))))
+
 (def ^:private in-a-list "Up to which size the forms are gone through one by one that no rule has. All that are longer are less than a fortieth of a nat." 6)
 
 (defn- forms
@@ -81,15 +111,15 @@
   form does, nobody knows to begin with. Then it is as rare as it is long: that there is one more rule,
   how long both of its words are, and which signals are in them. The more of them held where they were tried, the
   less one more costs, and the more did not, the dearer it is. If one holds with some looks only it takes besides to say which of all
-  `looks` these are, any number of them being as likely as any other.
+  `looks` these are, any number of them being as likely as any other. Where other rules tell of the same word that is chosen from those that are left (`with-which`).
 
   What no rule holds of is said as well, by all forms that there are (`none-at-all`). So there is a share for each set of rules that may be,
   and all shares together are no more than 1. Rules may name signals and looks that never came. They count as well then."
   ^double [sets n & [looks]]
   (let [n (max (long n) (count (into #{} (mapcat (fn [{:keys [back round same guarded]}] (concat (mapcat identity (concat back round)) (mapcat (fn [[u v]] (concat u v)) (concat same guarded))))) sets)))
-        guards (map (fn [[_ _ some]] (count some)) (mapcat :guarded sets)) looks (reduce max (long (or looks 0)) guards) frames (count sets)
+        looks (max (long (or looks 0)) (count (into #{} (mapcat peek) (mapcat :guarded sets)))) frames (count sets)
         held (map (fn [[_ [[_ size many] :as alike]]] [(count alike) size (* frames (double many))]) (group-by first (mapcat #(as-forms % n) sets)))]
-    (- (+ (* (inc frames) (Math/log 2.0)) (Math/log (double (count tries))) (reduce + 0.0 (map #(Math/log (as-rare-with looks %)) guards)))
+    (- (+ (* (inc frames) (Math/log 2.0)) (Math/log (double (count tries))) (reduce + 0.0 (mapcat #(with-which looks (:guarded %)) sets)))
        (fe/log-sum-exp (mapv (fn [weight none] (reduce + (- (double none)) (map (fn [[held size many]] (let [rare (as-rare size n)] (+ (none-of weight size n many) (fe/log-evidence-of held many (* (double weight) rare) (* (double weight) (- 1.0 rare)))))) held)))
                              tries (none-at-all n frames (pos? looks)))))))
 
