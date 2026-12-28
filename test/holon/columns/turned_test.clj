@@ -6,7 +6,7 @@
   filed there, by the same prices."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference] [holon.columns.frame-memory :as memory]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.structure-test :as structure-test]
@@ -28,11 +28,11 @@
   has to be said which way round that is, of all that there are."
   [{:keys [guesses] :as state}]
   (let [[id {:keys [table rules]}] (first (filter (fn [[_ {:keys [size]}]] (:met size)) (get-in state [:memory :frames]))) shows (fn [table] (into {} (keep (fn [[at rows]] (when-let [look (@#'place/found rows)] [look at]))) table)) known (shows table)
-        guess (first (sort-by #(- (count (:places %)) (count (get-in % [:pieces 0 1]))) (filter #(vector? (:frame %)) guesses))) [new piece] (first (:pieces guess)) own (@#'frames/rules-of state new)
+        guess (first (sort-by #(- (count (:places %)) (count (get-in % [:pieces 0 1]))) (filter #(vector? (:frame %)) guesses))) [new piece] (first (:pieces guess)) own (@#'memory/rules-of state new)
         {:keys [complete? all]} (topology/align {:rules own :table piece} {:rules rules :table table} (into {} (keep (fn [[look at]] (when-let [there (known look)] [at there]))) (shows piece)) 3000)]
     (when complete?
-      (let [lie (dissoc (first all) :target :seeds) asked (@#'frames/asking state)]
-        [lie id (@#'frames/noted (assoc state :guesses (@#'frames/likeliest (conj guesses (@#'frames/laid asked guess new id lie (Math/log (* 8 (count table))))) 64)))]))))
+      (let [lie (dissoc (first all) :target :seeds) asked (@#'inference/asking state)]
+        [lie id (@#'filing/noted (assoc state :guesses (@#'inference/likeliest (conj guesses (@#'inference/laid asked guess new id lie (Math/log (* 8 (count table))))) 64)))]))))
 
 (defn- went-on "A walk gone on with: [state [[place signal foretold?] ..]] for each step to another place." [state walk]
   (let [[state said] (reduce (fn [[state said was] [signal at]] [(frames/observe state signal (walks/pattern at)) (cond-> said (not= at was) (conj [at signal (= (walks/pattern at) (frames/expected state signal))])) at]) [state [] nil] walk)] [state said]))
@@ -67,7 +67,7 @@
 (deftest what-is-met-is-filed-there-however-it-lies
   (doseq [[what [moves names]] domains]
     (testing what
-      (let [{:keys [with id walk]} (met-again moves names) [state] (went-on with walk) {:keys [memory]} (@#'frames/ended state) met (filter (fn [[_ {:keys [size]}]] (:met size)) (:frames memory)) {:keys [table rules]} (get-in memory [:frames id])]
+      (let [{:keys [with id walk]} (met-again moves names) [state] (went-on with walk) {:keys [memory]} (@#'filing/ended state) met (filter (fn [[_ {:keys [size]}]] (:met size)) (:frames memory)) {:keys [table rules]} (get-in memory [:frames id])]
         (is (= [id] (map key met)) "it is one frame, and no other one is new")
         (is (= (count places) (count table)) "with as many places as there are")
         (is (every? (fn [signal] (or (nil? signal) (topology/names? rules signal))) (for [[_ rows] table [look signal] (keys rows) :when look] signal)) "all signals are called as they are there")
@@ -102,7 +102,7 @@
 (deftest it-takes-nothing-that-frames-do-not-have
   (doseq [[what [moves names]] domains]
     (testing what
-      (let [{:keys [with walk]} (met-again moves names) all (reductions (fn [state step] (walks/lived state [step])) with (take 25 walk)) over (@#'frames/ended (peek (vec all)))]
+      (let [{:keys [with walk]} (met-again moves names) all (reductions (fn [state step] (walks/lived state [step])) with (take 25 walk)) over (@#'filing/ended (peek (vec all)))]
         (is (= [] (into [] (comp (mapcat @#'structure-test/strange) (take 3)) all)) "on the way")
         (is (= [] (take 3 (@#'structure-test/strange over))) "and when the visit is over")
         (is (= [] (take 3 (@#'structure-test/of-pieces over))) "all that is filed says what was sensed, no more and no less")))))

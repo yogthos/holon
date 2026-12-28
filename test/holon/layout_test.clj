@@ -190,6 +190,6 @@
 (deftest who-plans-on-places-loads-nothing-of-the-regions
   ;; P2-4.5. What is asked of a dense model is asked by `efe-model`, that is not needed here
   (let [root (repo-root) loaded (loaded-by root 'holon.agent.place-plan) region? #(str/includes? (str %) ".region.")]
-    (is (contains? loaded 'holon.columns.frames) "it follows what is required")
+    (is (contains? loaded 'holon.columns.frame-api) "it follows what is required")
     (is (= [] (sort (filter region? loaded))))
     (is (some region? (loaded-by root 'holon.agent.efe-model)))))

@@ -1,7 +1,7 @@
 (ns holon.columns.walks
   "Walks through worlds, for tests. A world is {:from place :signals [..] :leads (fn
   [place signal] place)}, and each of its places has a look of its own."
-  (:require [holon.columns.frames :as frames]
+  (:require [holon.columns.frame-api :as frames] [holon.columns.frame-generative :as generative]
             [holon.columns.senses :as senses]
             [holon.rng :as rng]))
 
@@ -40,7 +40,7 @@
   that some of it is not so: [named open wrong]. A hypothesis is of what there is, and any sense of the place may tell what is
   not so. `likely` tells it of what is so."
   [state hypotheses looks likely]
-  (let [states (@#'frames/as-asked state)
+  (let [states (@#'generative/as-asked state)
         by-them (fn [wrong {:keys [weight] [_ k by :as reading] :reading}]
                   (if-not reading (if (empty? wrong) weight 0.0)
                           (let [{:keys [guesses its-own]} (states by) {:keys [usual]} (nth guesses k)]

@@ -1,5 +1,5 @@
 (ns holon.columns.cutover-test
-  "The core on frames and places (`holon.columns.frames`) and a runtime of its own
+  "The core on frames and places (`holon.columns.frame-api`) and a runtime of its own
   take the place of what models the world before them: the old columns core, the
   regions, and the belief model by numbered states and actions. Those are to be
   deleted. Until then this tells who may still use them, and nobody else may
@@ -198,7 +198,7 @@
 (deftest nobody-else-uses-what-is-to-be-deleted
   (let [found (dependents-on (keys reviewed))]
     (is (= {} (besides legacy-dependents found))
-        "They are new here. What they name is to be deleted, use holon.columns.frames instead")
+        "They are new here. What they name is to be deleted, use holon.columns.frame-api instead")
     (is (= {} (besides found legacy-dependents))
         "They do not use it any more and go to `moved`")
     (is (= {} (besides reviewed moved))
@@ -210,7 +210,7 @@
       "`reviewed` is not what it was. That somebody else may use what is to be deleted is a decision, and no repair"))
 
 (deftest the-runtime-that-is-there-stays-on-the-old-side
-  (is (= {} (dependents-on '[holon.columns.frames] #{"src/holon/sensorimotor/runtime.clj"}))
+  (is (= {} (dependents-on '[holon.columns.frame-api holon.columns.frame-filing holon.columns.frame-generative holon.columns.frame-inference holon.columns.frame-memory] #{"src/holon/sensorimotor/runtime.clj"}))
       "The core on frames gets a runtime of its own, and is compared with this one as it was"))
 
 (deftest whatever-names-a-namespace-is-found
@@ -236,6 +236,6 @@
     (testing "but not what is only said of it"
       (doseq [text ["(defn a \"As holon.columns.models/observe does.\" [])"
                     "(def a 1) ; holon.columns.models"
-                    "(ns a (:require [holon.columns.models-test :as t] [holon.columns.frames :as f]))"
+                    "(ns a (:require [holon.columns.models-test :as t] [holon.columns.frame-api :as f]))"
                     "(models/observe ::models/a :holon.columns.models/b)"]]
         (is (= #{} (found text)) text)))))

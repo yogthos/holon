@@ -4,7 +4,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.any-topology-test :as any-topology-test]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing]
             [holon.columns.ordered :as ordered]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.rule-proposals-test :as rule-proposals-test]
@@ -58,7 +58,7 @@
 
 (defn- learned "A walk that tries all of a world once, and the state after it. It is asked for rules at the end." [world]
   (let [walk (ordered/explored world)] [walk (walks/lived (assoc frames/nothing :next-fit (count walk)) walk)]))
-(defn- in-all "What all costs if so much is held." [state held] (double (first (@#'frames/with-rules (assoc state :others []) nil held nil))))
+(defn- in-all "What all costs if so much is held." [state held] (double (first (@#'filing/with-rules (assoc state :others []) nil held nil))))
 (defn- follow? "Whether all of these are known by the rules of one frame." [held pairs] (boolean (some (fn [known] (every? (fn [[u v]] (true? (topology/equivalent? known u v 3000))) pairs)) held)))
 
 (defn- all-learned

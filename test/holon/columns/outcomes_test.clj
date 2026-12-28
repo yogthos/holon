@@ -4,7 +4,7 @@
   as all else, so it may depend on the same, and tells where the agent is as well."
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing]
             [holon.columns.looks :as looks]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
@@ -116,7 +116,7 @@
           (let [again (lived (assoc state :next-fit (count (:log state)) :asked {:rules 0 :ties 0 :readings 0 :views 0}) [{:shows {:look (walks/pattern :new)}}])]
             (is (= steps (times (lived again [{:shows {:look (walks/pattern :new)}}]))))))
         (is (= [] (into [] (comp (mapcat #'structure-test/strange) (take 3)) [state])))
-        (is (= [] (take 2 (#'structure-test/of-pieces (@#'frames/ended state)))))))))
+        (is (= [] (take 2 (#'structure-test/of-pieces (@#'filing/ended state)))))))))
 
 (deftest nothing-is-told-by-what-is-not
   ;; who is told of nothing that came of a signal knows as much as one that is told that there is nothing to tell
@@ -399,14 +399,14 @@
               (is (= 2 (:visit (lived after [next-one]))) "what comes next is another visit")
               (is (< 0.5 (sum (map :weight (filter :place (frames/place-belief state))))) "it is known where it is then as well as where that signal leads")
               (is (= [] (into [] (comp (mapcat #'structure-test/strange) (take 3)) [state after])))
-              (is (= [] (take 2 (#'structure-test/of-pieces (@#'frames/ended after))))))))))))
+              (is (= [] (take 2 (#'structure-test/of-pieces (@#'filing/ended after))))))))))))
 
 (deftest what-is-over-is-gone-through-again-as-it-was
   ;; also if that is due just then, and if something else is told of after it
   (doseq [[name {:keys [from look] :as world}] worlds how [:seen :unseen]]
     (testing (str name " " how)
       (let [walk (walks/wandered world 5 40) all (get (ended world walk {:over true}) how) begun {:shows {:look (walks/pattern (look from))}} {:keys [rulesets] :as knowing} (knowing world)
-            by-then (fn [due all] (lived (assoc knowing :held rulesets :next-fit due :asked {:rules 0 :ties 0 :readings 0 :views 0}) all)) at-last #(by-then % all) told (fn [state] (let [state (@#'frames/ended state)] [(frames/outline state) (sort-by pr-str (map rest (rows-of state))) (set (frames/links state))])) ; looks may have other numbers then
+            by-then (fn [due all] (lived (assoc knowing :held rulesets :next-fit due :asked {:rules 0 :ties 0 :readings 0 :views 0}) all)) at-last #(by-then % all) told (fn [state] (let [state (@#'filing/ended state)] [(frames/outline state) (sort-by pr-str (map rest (rows-of state))) (set (frames/links state))])) ; looks may have other numbers then
             strange (fn [state] (into [] (comp (mapcat #'structure-test/strange) (take 3)) [state])) once (at-last 1000000) again (at-last 41) on (lived again [begun])]
         (is (= 82 (:next-fit again)) "it was gone through as the last one came")
         (is (= (told once) (told again)))
@@ -434,7 +434,7 @@
 
 (deftest what-is-proposed-goes-by-ways-that-were-seen
   ;; a signal that was given in the dark led from nowhere that is known
-  (is (= [[nil 1 2.0] [:on 2 1.0] [nil 1 1.5] [:back 2 0.5]] (@#'frames/in-the-light [[nil 1 2.0] [:on 2 1.0] [:on nil 0.0] [:back nil 0.0] [:on 1 1.5] [:back 2 0.5]]))))
+  (is (= [[nil 1 2.0] [:on 2 1.0] [nil 1 1.5] [:back 2 0.5]] (@#'filing/in-the-light [[nil 1 2.0] [:on 2 1.0] [:on nil 0.0] [:back nil 0.0] [:on 1 1.5] [:back 2 0.5]]))))
 
 (deftest no-place-is-tied-by-what-nobody-saw
   ;; a signal that led elsewhere than it did before may do so by what was done at another place. If nobody saw where it led it did not

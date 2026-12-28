@@ -4,7 +4,7 @@
   until then all that it may have been goes on, each as likely as it was, and nothing that
   is taken for granted in one of them is proof of it."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-memory :as memory]
             [holon.columns.generative-test :as generative-test]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
@@ -118,10 +118,10 @@
 (deftest what-is-found-with-few-guesses-is-not-lost-with-more
   (doseq [name (keys twins) truth [0 1]]
     (testing (str name " " truth)
-      (let [{:keys [after goes]} (story name truth {:ways 0}) [seen] (on after {:ways 0} [(goes (- 1 truth))]) says @#'frames/as nats @#'frames/in-all by-saying @#'frames/by-saying found (atom [])
-            again (with-redefs [frames/by-saying (fn [& asked] (let [now (apply by-saying asked)] (when now (swap! found conj [(says now) (nats now)])) now))]
+      (let [{:keys [after goes]} (story name truth {:ways 0}) [seen] (on after {:ways 0} [(goes (- 1 truth))]) says @#'filing/as nats @#'filing/in-all by-saying @#'filing/by-saying found (atom [])
+            again (with-redefs [filing/by-saying (fn [& asked] (let [now (apply by-saying asked)] (when now (swap! found conj [(says now) (nats now)])) now))]
                     (first (on (at-once seen) (assoc-in as-it-is [:asked :readings] 3) [(subvec (goes truth) 0 1)])))
-            followed (set (map says (@#'frames/by-each again)))]
+            followed (set (map says (@#'filing/by-each again)))]
         (is (< 1 (count (distinct (map second @found)))) "it was asked")
         (is (= [] (remove (fn [[is cost]] (or (followed is) (< (- (nats again) 1.0e-9) cost))) @found)) (str "one that is cheaper is followed: " (nats again)))))))
 
@@ -133,7 +133,7 @@
 (defn- visits "Short visits to a world, each from where the last one ended." [[{:keys [from leads see]} walks]]
   (first (reduce (fn [[visits at] signals] (let [walk (reductions (fn [[_ at] signal] [signal (leads at signal)]) [nil at] signals)] [(conj visits (mapv (fn [[signal at]] [signal (walks/pattern (see at))]) walk)) (second (last walk))])) [[] from] walks)))
 
-(def ^:private in-hindsight "How surprising all was, by what is known of it now." @#'frames/in-hindsight)
+(def ^:private in-hindsight "How surprising all was, by what is known of it now." @#'filing/in-hindsight)
 
 (defn- each-alone
   "How surprising visits are if each reading of each of them is all there is, `said` of those that
@@ -141,13 +141,13 @@
   [state said [visit & more]]
   (let [before (in-hindsight state) [state] (on (merge state said) {:ways 0} [visit]) nats (- (in-hindsight state) before)]
     (if (empty? more) nats
-        (let [over (@#'frames/as-filed (@#'frames/doubted (merge state said))) now (:visit over) may-be (get-in over [:shares now 1])]
+        (let [over (@#'filing/as-filed (@#'filing/doubted (merge state said))) now (:visit over) may-be (get-in over [:shares now 1])]
           (- nats (fe/log-sum-exp (for [[reading p] may-be] (- (+ p (each-alone state (-> said (assoc-in [:filed now] reading) (assoc-in [:against now] (dissoc may-be reading))) more))))))))))
 
 (deftest all-of-them-are-as-likely-together-as-each-alone
   (doseq [[worlds later?] [[small false] [told-later true]] [name world] worlds]
     (testing (str name (when later? ", and something is found out later"))
-      (let [visits (visits world) begin (assoc frames/nothing :next-fit 1000000 :enough 64) [state on-the-way left-out all-asked?] (on begin {:ways :all} visits) ways (@#'frames/by-each state) all (- (fe/log-sum-exp (map (comp - @#'frames/in-all) ways)))]
+      (let [visits (visits world) begin (assoc frames/nothing :next-fit 1000000 :enough 64) [state on-the-way left-out all-asked?] (on begin {:ways :all} visits) ways (@#'filing/by-each state) all (- (fe/log-sum-exp (map (comp - @#'filing/in-all) ways)))]
         (is (= later? (boolean (some (comp pos? :hindsight) ways))))
         (is (< (abs (- all (each-alone begin {} visits))) 1.0e-6))
         (when-not later? (is (< (abs (- all on-the-way)) 1.0e-6) "and so it was on the way"))
@@ -156,7 +156,7 @@
 (deftest what-a-visit-may-have-been-adds-up-to-one
   (doseq [[name world] small ways [0 1 3 :all]]
     (testing (str name " " ways)
-      (let [[state] (on (assoc frames/nothing :next-fit 1000000) {:ways ways} (visits world)) followed (@#'frames/by-each state)]
+      (let [[state] (on (assoc frames/nothing :next-fit 1000000) {:ways ways} (visits world)) followed (@#'filing/by-each state)]
         (is (if (= :all ways) (< 50 (count followed)) (= (inc ways) (count followed))))
         (is (< (abs (- 1.0 (reduce + (map #(Math/exp (- (double (:apart %)))) followed)))) 1.0e-9) "the likeliest one stands for all that nobody follows")))))
 
@@ -165,7 +165,7 @@
   ;; then, and what is left does not get the share of what is not.
   (doseq [name (keys twins)]
     (testing name
-      (let [{:keys [in goes]} (lived (further name) 0 {}) followed (mapcat @#'frames/by-each (reductions (fn [state one] (first (on state {} [(goes one)]))) in [0 1])) unlikely (fn [{:keys [shares gone]}] (reduce + (for [[visit readings] gone :let [may-be (peek (shares visit))]] (- (Math/log (- 1.0 (reduce + (map #(Math/exp (- (double (may-be %)))) (keys readings)))))))))]
+      (let [{:keys [in goes]} (lived (further name) 0 {}) followed (mapcat @#'filing/by-each (reductions (fn [state one] (first (on state {} [(goes one)]))) in [0 1])) unlikely (fn [{:keys [shares gone]}] (reduce + (for [[visit readings] gone :let [may-be (peek (shares visit))]] (- (Math/log (- 1.0 (reduce + (map #(Math/exp (- (double (may-be %)))) (keys readings)))))))))]
         (is (some #(<= 0.3 (unlikely %)) followed) "something was that was likely")
         (is (every? #(<= (unlikely %) (+ 1.0e-9 (:apart %))) followed))))))
 
@@ -173,33 +173,33 @@
   "Goes through all once more by all ways that are followed. `lived` does that for one of them, given
   how surprising it may be at most, and what it has made of it."
   [state ways lived]
-  (@#'frames/by-ways (assoc state :ways ways :asked {:rules 0 :ties 0 :readings 0 :views 0})
-                     (fn [state most rivals] (map (partial lived most) (@#'frames/relived state most rivals)))))
+  (@#'filing/by-ways (assoc state :ways ways :asked {:rules 0 :ties 0 :readings 0 :views 0})
+                     (fn [state most rivals] (map (partial lived most) (@#'filing/relived state most rivals)))))
 
 (deftest none-is-broken-off-if-all-are-followed
   (doseq [name (keys twins)]
     (testing name
-      (let [{:keys [in]} (story name 0 {}) limits (fn [ways] (let [all (atom [])] (count (@#'frames/by-each (gone-through in ways (fn [most now] (swap! all conj most) now)))) (remove nil? @all)))]
+      (let [{:keys [in]} (story name 0 {}) limits (fn [ways] (let [all (atom [])] (count (@#'filing/by-each (gone-through in ways (fn [most now] (swap! all conj most) now)))) (remove nil? @all)))]
         (is (some #(< % ##Inf) (limits 3)) "one that is far dearer than the best is not gone through to the end")
         (is (seq (limits :all)))
         (is (every? #(= ##Inf %) (limits :all)))))))
 
 (defn- parting "What the other one of two states takes the first visit for that they do not take for the same, [visit reading]." [held rival]
-  (first (keep-indexed (fn [visit [is other]] (when (not= is other) [visit other])) (map vector (@#'frames/taken held) (@#'frames/taken rival)))))
+  (first (keep-indexed (fn [visit [is other]] (when (not= is other) [visit other])) (map vector (@#'filing/taken held) (@#'filing/taken rival)))))
 
 (deftest what-was-broken-off-was-as-likely-as-it-was
   ;; what a visit was taken for is too dear by what came later, and it is not gone through to the end. The others do not get its share
   (doseq [name (keys twins)]
     (testing name
-      (let [{:keys [after]} (story name 0 {}) taken @#'frames/taken [held rival] (@#'frames/by-each (gone-through after 3 (fn [_ now] now))) [visit reading] (parting held rival) share (Math/exp (- (get-in held [:shares visit 1 reading])))
+      (let [{:keys [after]} (story name 0 {}) taken @#'filing/taken [held rival] (@#'filing/by-each (gone-through after 3 (fn [_ now] now))) [visit reading] (parting held rival) share (Math/exp (- (get-in held [:shares visit 1 reading])))
             now (gone-through after 3 (fn [_ now] (cond-> now (= (taken now) (taken rival)) (assoc :dear 1000.0))))]
         (is (< 0.3 share 0.7) "it was as likely")
-        (is (not-any? #(= (taken rival) (taken %)) (@#'frames/by-each now)))
+        (is (not-any? #(= (taken rival) (taken %)) (@#'filing/by-each now)))
         (is (= {reading (dec (count (:log after)))} (select-keys (get-in now [:gone visit]) [reading])) "that it is not so is known since now")
         (is (<= (- (Math/log (- 1.0 share))) (+ 1.0e-9 (:apart now))) "and that it seemed to be has its price")))))
 
-(def ^:private like @#'frames/like)
-(defn- by-view "The ways that are followed by which senses are the agent's own, the likeliest first." [state] (group-by like (sort-by @#'frames/in-all (@#'frames/by-each state))))
+(def ^:private like @#'filing/like)
+(defn- by-view "The ways that are followed by which senses are the agent's own, the likeliest first." [state] (group-by like (sort-by @#'filing/in-all (@#'filing/by-each state))))
 (def ^:private in-two-views
   "An agent that has one more sense, which always shows the same, so as likely as not it tells of the agent itself. What
   the visits were is asked by either: the state, and what is found by each that reads them in several ways."
@@ -246,7 +246,7 @@
 (deftest no-visit-is-counted-twice
   (doseq [name (keys twins)]
     (testing name
-      (let [{:keys [after]} (story name 0 {}) over (count (:moments after)) ways (@#'frames/by-each after)]
+      (let [{:keys [after]} (story name 0 {}) over (count (:moments after)) ways (@#'filing/by-each after)]
         (is (= [4 (count (:log after))] [(count ways) (+ over (count (:trail after)))]))
         (doseq [{:keys [memory log moments]} ways]
           (is (= [(map pop (:log after)) over over]
@@ -264,11 +264,11 @@
   ;; all is, so that is asked of how it was in the same way
   (doseq [[name [world seed]] {"rooms" [@#'generative-test/house 1] "algebra" [@#'generative-test/numbers 5]}]
     (testing name
-      (let [settled @#'frames/settled cost @#'frames/all-surprise stands? #(= :stands (@#'frames/role %)) found (atom []) telling @#'frames/telling
-            told (fn [asks level] (@#'frames/learned level [(telling (update asks :mine? complement) level) (telling asks level)]))
+      (let [settled @#'memory/settled cost @#'memory/all-surprise stands? #(= :stands (@#'memory/role %)) found (atom []) telling @#'memory/telling
+            told (fn [asks level] (@#'memory/learned level [(telling (update asks :mine? complement) level) (telling asks level)]))
             watched (fn [asks level] (let [now (settled asks level) met (remove stands? (keys (:where level))) all (assoc asks :mine? (complement stands?))]
                                        (when (some (:mine? asks) met) (swap! found conj [(boolean (some (or (:stays? asks) #{}) met)) (- (double (cost all now)) (double (cost all (told asks level))))])) now))]
-        (with-redefs [frames/settled watched]
+        (with-redefs [memory/settled watched]
           (reduce (fn [state [signal at]] (:state (frames/observe-transition state {:signal signal :shows {:look (walks/pattern ((:see world) at))}} {}))) frames/nothing (wandered world seed 60)))
         (is (= [false true] (sort (distinct (map first @found)))) "some had to stay, and some were free to go")
         (is (= [] (take 5 (reverse (sort (filter #(< 1.0e-9 %) (map second @found)))))))))))

@@ -1,7 +1,7 @@
 (ns holon.columns.two-senses
   "Two worlds, rooms and algebra, in which it takes two senses to tell the places apart, and what
   an agent makes of them if a sense tells nothing for a while, or what is not so."
-  (:require [holon.columns.frames :as frames]
+  (:require [holon.columns.frame-api :as frames]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]))

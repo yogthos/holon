@@ -2,7 +2,7 @@
   "Senses that tell what is not so. Whoever knows its way takes that for what it is: nothing is
   known by it, as if that sense had told nothing. But if a place shows it again and again it has changed."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.senses :as senses]
             [holon.columns.structure-test :as structure-test]
             [holon.columns.two-senses :refer [at by-one-sense called foretold known likely lived look-of sensed senses-of step visit worlds]]

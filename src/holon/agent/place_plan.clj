@@ -61,7 +61,7 @@
   (:require [clojure.set :as set]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.preference :as preference]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.place-rules :as place]
             [holon.free-energy :as fe]
             [holon.numeric :as numeric]

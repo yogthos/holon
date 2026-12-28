@@ -2,7 +2,7 @@
   "What has to hold of any agent in the worlds of the cutover, asked of the runtime on places.
   What the engine can not do yet is `waiting`: that has to fail until it can, and only there."
   (:require [clojure.test :as test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.looks :as looks]
             [holon.columns.senses :as senses]
             [holon.columns.walks :as walks]

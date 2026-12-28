@@ -11,7 +11,7 @@
             [holon.agent.place-plan :as plan]
             [holon.agent.table-world :as table]
             [holon.columns.elsewhere-test :as elsewhere]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.generative-test :as generative]
             [holon.columns.looks :as looks]
             [holon.columns.walks :as walks]

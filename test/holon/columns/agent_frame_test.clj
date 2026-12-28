@@ -6,7 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-memory :as memory]
             [holon.columns.grid-compiler :as compiler]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
@@ -118,9 +118,9 @@
   ;; when all is gone through again they are asked roughly, and what is likely then is asked for good
   (doseq [[name seed] {"rooms" 2 "algebra" 6}]
     (testing name
-      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'frames/in-all (@#'frames/by-each (@#'frames/again (assoc state :asked {:rules 0 :ties 0 :readings 0 :views 0}))))]
+      (let [world (worlds name) state (peek (lived world {:p :place :q :has} (knowing world) (walks/wandered world seed 16))) [one other] (sort-by @#'filing/in-all (@#'filing/by-each (@#'filing/again (assoc state :asked {:rules 0 :ties 0 :readings 0 :views 0}))))]
         (is (= #{#{:p} #{:q}} (set (map :its-own [one other]))))
-        (is (<= 0.0 (- (@#'frames/in-all other) (@#'frames/in-all one)) 3.0))
+        (is (<= 0.0 (- (@#'filing/in-all other) (@#'filing/in-all one)) 3.0))
         (is (= 4 (:enough other)) "so many it had at least")
         (is (< 4 (count (:guesses other))))))))
 
@@ -236,12 +236,12 @@
         (is (< 0.0 (weights nil) 0.2) "and what was not asked yet is told")
         (if (= name "algebra")
           (testing "in a map without an order, as long as that is cheaper"
-            (let [in-all (fn [known] (double (first (@#'frames/with-rules (assoc now :others []) nil [known] nil)))) held (:held now)]
+            (let [in-all (fn [known] (double (first (@#'filing/with-rules (assoc now :others []) nil [known] nil)))) held (:held now)]
               (is (= [(:shape (:as-given in-order))] (map :shape held)))
               (is (< (in-all (:as-given in-order)) (in-all (:any in-order))) "if not, all is to be in one map here as well")))
           (is (= [(count (distinct (map (comp :at second) walk)))] (frames/outline now)) "in one map"))
         (when-not (= name "rooms")
-          (let [said (fn [known] (@#'frames/to-say now [(known in-order)])) looks (count (distinct (map (comp (:place world) second) walk))) saves (* (in-two-ways walk) (Math/log looks)) costs (- (said :any) (said :as-given))]
+          (let [said (fn [known] (@#'filing/to-say now [(known in-order)])) looks (count (distinct (map (comp (:place world) second) walk))) saves (* (in-two-ways walk) (Math/log looks)) costs (- (said :any) (said :as-given))]
             (is (= (= name "larger algebra") (< (* 2.0 costs) saves) (< costs saves)) [name saves costs])))
         (is (= [] (into [] (comp (mapcat @#'structure-test/strange) (take 3)) (conj (vec (take-nth 16 before)) now))))))))
 
@@ -252,12 +252,12 @@
                                                                             through (fn [] (reduce (fn [state [signal w]] (let [{:keys [p q]} (sensed world {:p :place :q :has} w)] (:state (frames/observe-transition state {:signal signal :shows {:q q} :agent {:p p}} budget)))) (assoc frames/nothing :next-fit steps) walk))]]
     (testing (str name " " steps)
       (let [weights (into {} (map (juxt :own :weight)) (frames/explanations (through)))
-            nats (into {} (for [own (all-ways (keys hints))] [own (@#'frames/in-all (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))])) all (fe/log-sum-exp (map - (vals nats)))]
+            nats (into {} (for [own (all-ways (keys hints))] [own (@#'filing/in-all (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))])) all (fe/log-sum-exp (map - (vals nats)))]
         (doseq [[own nats] nats :let [alone (- (- nats) all)] :when (< -7.0 alone)] (is (< (abs (- (Math/log (max 1.0e-300 (double (weights own 0.0)))) alone)) 1.0) (str own " " (weights own) " " (Math/exp alone))))))))
 
 (deftest what-was-broken-off-is-taken-to-go-on-like-that
   ;; so one that is dear from the beginning and one that was gone through to the end can be told apart
-  (let [log (vec (range 12)) dear (fn [through] (@#'frames/at-this-rate {:log log} {:log (subvec log 0 through) :before {:cost 10.0} :surprise 14.0 :hindsight 1.0}))]
+  (let [log (vec (range 12)) dear (fn [through] (@#'filing/at-this-rate {:log log} {:log (subvec log 0 through) :before {:cost 10.0} :surprise 14.0 :hindsight 1.0}))]
     (is (close? 30.0 (dear 4)) "a third of all took ten")
     (is (close? 13.0 (dear 12)) "it took what it took, by what is known of it now")))
 
@@ -266,10 +266,10 @@
   ;; gone through again they begin with what the likeliest had learned by then of how much is alike and in doubt, so each alone is given that as well
   (doseq [[name world] worlds]
     (testing name
-      (let [walk (tried-out world 17) hints (zipmap (keys threefold) (repeat 0.1)) all {:ways :all :guesses 8 :asked {:views :all :rules 1 :ties 0 :readings 0}} odds @#'frames/odds begins (atom #{})
+      (let [walk (tried-out world 17) hints (zipmap (keys threefold) (repeat 0.1)) all {:ways :all :guesses 8 :asked {:views :all :rules 1 :ties 0 :readings 0}} odds @#'memory/odds begins (atom #{})
             through (fn [] (vec (rest (reductions (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} all)) {:state (from-scratch world)} walk))))
-            in-all (fn [state] (- (fe/log-sum-exp (map (comp - @#'frames/in-all) (@#'frames/by-each state))))) together (with-redefs [frames/odds (fn [memory] (let [begin (odds memory)] (swap! begins conj begin) begin))] (through))
-            alone (into {} (for [own (all-ways (keys threefold))] [own (mapv (comp in-all :state) (with-redefs [frames/odds (fn [_] (first @begins)) senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))]))]
+            in-all (fn [state] (- (fe/log-sum-exp (map (comp - @#'filing/in-all) (@#'filing/by-each state))))) together (with-redefs [memory/odds (fn [memory] (let [begin (odds memory)] (swap! begins conj begin) begin))] (through))
+            alone (into {} (for [own (all-ways (keys threefold))] [own (mapv (comp in-all :state) (with-redefs [memory/odds (fn [_] (first @begins)) senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))]))]
         (is (= 15 (count alone))) (is (= 1 (count @begins)))
         (doseq [[moment off] {2 1.0e-6 9 1.0e-6 14 1.0e-6 16 1.0e-6} :let [{:keys [state left-out]} (together moment) told (frames/explanations state) nats (update-vals alone #(nth % moment)) least (reduce min (vals nats)) likely (sum (map #(Math/exp (- least %)) (vals nats)))]]
           (testing (str "after " moment)
@@ -282,7 +282,7 @@
   (doseq [[name world] worlds]
     (testing name
       (let [walk (tried-out world 17) through (fn [views] (reduce (fn [{:keys [state]} [signal w]] (frames/observe-transition state {:signal signal :shows (sensed world threefold w)} {:guesses 8 :asked {:views views :rules 0 :ties 0}})) {:state (from-scratch world)} walk))
-            [few all] (map through [1 :all]) followed #(count (into #{} (map :its-own) (@#'frames/by-each (:state %))))]
+            [few all] (map through [1 :all]) followed #(count (into #{} (map :its-own) (@#'filing/by-each (:state %))))]
         (is (< 0 (:views (:left-out few)) 14) "of fifteen")
         (is (= 0 (:views (:left-out all))))
         (is (false? (:all-asked? few)))

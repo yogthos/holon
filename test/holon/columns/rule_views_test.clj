@@ -3,7 +3,7 @@
   which of its senses tell of itself. Each reading has rules of its own, and what one of
   them tells is neither lost nor taken for what another one does."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]))

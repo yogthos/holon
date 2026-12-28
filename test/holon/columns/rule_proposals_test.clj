@@ -9,7 +9,7 @@
             [holon.columns.frame-topology :as topology]
             [holon.columns.frame-topology-test :as topology-test]
             [holon.columns.grid-compiler :as compiler]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing]
             [holon.columns.ordered :as ordered]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
@@ -477,14 +477,14 @@
   (let [places (distinct (map second walk)) leads (into {} (map (fn [[[_ at] [signal to]]] [[at signal] to])) (partition 2 1 walk)) ends (memoize (fn [word] (mapv (fn [at] (reduce (fn [at signal] (let [to (leads [at signal])] (if (or (nil? to) (= to at)) (reduced nil) to))) at word)) places)))]
     (for [[u v] (two-words 2 longest) :let [[u v] (walk/postwalk-replace {0 :a 1 :b} [u v]) both (filter (partial every? some?) (map vector (ends u) (ends v)))] :when (and (seq both) (every? (partial apply =) both))] [u v])))
 
-(defn- lived "A walk gone through once more if a frame may have these rules, by a few guesses." [state rulesets] (@#'frames/lived state (into [ruled/links-only] rulesets) true))
+(defn- lived "A walk gone through once more if a frame may have these rules, by a few guesses." [state rulesets] (@#'filing/lived state (into [ruled/links-only] rulesets) true))
 (defn- once "A walk gone through once by links alone: by then it is known how much is in doubt." [walk]
   (let [looks (distinct (map second walk))] (lived (assoc frames/nothing :most 16 :senses {:look {:looks (zipmap looks (map vector looks))}} :log (mapv (fn [[signal look]] [signal {:look look} {:look look} nil 0.0]) walk)) [])))
 
 (defn- explained
   "How surprising a walk is by links alone, `:links`, and by rules that hold there, `:rules` [[nats what-it-takes-to-say-them] ..]: by all of them, and by each thing that they say."
   [walk]
-  (let [state (once walk) surprise (comp @#'frames/in-hindsight (partial lived state)) {:keys [back round same either]} (topology/says (frame (holding walk 6)))
+  (let [state (once walk) surprise (comp @#'filing/in-hindsight (partial lived state)) {:keys [back round same either]} (topology/says (frame (holding walk 6)))
         said (concat (map (fn [word] (map (juxt :left :right) (rules/back word))) (concat back round)) (map vector same) (when (pos? either) [[[[:a :b] [:b :a]]]]))]
     {:links (surprise []) :rules (mapv (fn [known] [(surprise [known]) (proposals/price [(topology/says known)] 2)]) (map frame (distinct (filter seq (cons (apply concat said) said)))))}))
 

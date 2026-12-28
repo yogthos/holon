@@ -7,7 +7,7 @@
             [holon.columns.algebra-test :as algebra-test]
             [holon.columns.grid-compiler]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]))
 
@@ -56,7 +56,7 @@
     (is (every? (fn [at] (let [ends (map (partial gone world at) [u v])] (or (some nil? ends) (apply = ends)))) (reached world)) [what u v])))
 
 (def ^:private walked (memoize (fn [what steps & [seed]] (let [{:keys [rules] :as world} (worlds what) walk (walks/wandered world (or seed 1) steps)] [walk (walks/lived (ruled/known-to (of rules)) walk)]))))
-(defn- ats "Where the best guess has the agent at each moment." [{:keys [guesses] :as state} walk] (mapv #(@#'frames/was-at state (first guesses) %) (range (count walk))))
+(defn- ats "Where the best guess has the agent at each moment." [{:keys [guesses] :as state} walk] (mapv #(@#'inference/was-at state (first guesses) %) (range (count walk))))
 
 (def ^:private held-twice
   "Here a signal leads to one place from everywhere, and the agent began there. That
@@ -136,7 +136,7 @@
 (defn- by-value "All of a state, and of its rules what they say: how they were found out is no matter." [state]
   (walk/prewalk (fn [x] (if (and (map? x) (contains? x :normal-forms)) [:says (topology/whose x) (set (map #(select-keys % [:frame-id :guard :left :right]) (topology/rules-of x))) (:shape x) (:names x) (:undone x) (:closed x)] x)) state))
 
-(defn- as-had "All gone through again with these rules. What is known of how much is in doubt, as `by` has it, is known from the start." [state known by] (@#'frames/lived (update state :memory merge (select-keys (:memory by) [:alike :along :doubts :news])) [known] true))
+(defn- as-had "All gone through again with these rules. What is known of how much is in doubt, as `by` has it, is known from the start." [state known by] (@#'filing/lived (update state :memory merge (select-keys (:memory by) [:alike :along :doubts :news])) [known] true))
 (defn- places-of "The places where the agent has been, by the best guess." [state] (set (mapcat val (:places (first (:guesses state))))))
 
 (deftest a-rule-that-is-taken-back-leaves-nothing-behind
@@ -165,7 +165,7 @@
 (deftest rules-that-do-not-pay-are-dropped-as-if-they-had-never-been-there
   (doseq [[name more] {"a ring" [[:on :on :on] []] "statements that are rewritten" [[:expand :swap] [:swap :expand]]}]
     (testing name
-      (let [[left right] more wrong (of [[left right]]) walk (walks/wandered (worlds name) 1 40) state (walks/lived (assoc frames/nothing :next-fit 1000000) walk) again (fn [held] (@#'frames/again (assoc state :held held)))
+      (let [[left right] more wrong (of [[left right]]) walk (walks/wandered (worlds name) 1 40) state (walks/lived (assoc frames/nothing :next-fit 1000000) walk) again (fn [held] (@#'filing/again (assoc state :held held)))
             [never dropped] [(again []) (again [wrong])]]
         (is (not-any? #(= (:shape wrong) (:shape %)) (concat (:held dropped) (vals (frames/rulesets dropped)))))
         (is (= (by-value never) (by-value dropped)))))))
@@ -174,9 +174,9 @@
   ;; a frame has them if that takes nothing, as they save something there. But after a short walk that is less than what it took to say them
   (doseq [name ["a ring" "four axes" "closed in two directions"]]
     (testing name
-      (let [{:keys [rules] :as world} (worlds name) known (of rules) walk (walks/wandered world 1 32) state (walks/lived (assoc frames/nothing :next-fit 1000000) walk) again (fn [held asked] (@#'frames/again (assoc state :held held :asked asked)))
+      (let [{:keys [rules] :as world} (worlds name) known (of rules) walk (walks/wandered world 1 32) state (walks/lived (assoc frames/nothing :next-fit 1000000) walk) again (fn [held asked] (@#'filing/again (assoc state :held held :asked asked)))
             [never dropped] (map #(again % (:asked state)) [[] [known]])]
-        (is (contains? (@#'frames/in-use (@#'frames/lived state [ruled/links-only known] true)) (:shape known)))
+        (is (contains? (@#'filing/in-use (@#'filing/lived state [ruled/links-only known] true)) (:shape known)))
         (is (= [] (:held dropped)))
         (is (= (by-value never) (by-value dropped)))
         (is (= [known] (:held (again [known] (assoc (:asked state) :rules 0 :readings 0)))) "unless nobody is to ask")))))

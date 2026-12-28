@@ -4,7 +4,7 @@
   any other, whichever the agent was in first, and to any depth. What lies where
   is not kept, it follows from what the frames show."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference] [holon.columns.frame-memory :as memory]
             [holon.columns.place-rules :as place]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
@@ -52,13 +52,13 @@
           :else (recur (conj seen to) more (if (before (looks to)) (conj out right?) out)))))
 
 (defn- met "The looks that were met on some steps." [looks from steps] (into #{(looks from)} (map (comp looks second)) steps))
-(defn- been "The frames the agent was in, {id {place what-is-there}}." [state] (into {} (for [[id {:keys [size table]}] (:frames (:memory (@#'frames/ended state))) :when (:met size)] [id table])))
+(defn- been "The frames the agent was in, {id {place what-is-there}}." [state] (into {} (for [[id {:keys [size table]}] (:frames (:memory (@#'filing/ended state))) :when (:met size)] [id table])))
 (defn- places "How many places each of them has." [state] (vec (sort (map count (vals (been state))))))
 (defn- by-size "Their ids, the smallest one first." [state] (map key (sort-by (comp count val) (been state))))
 (defn- showing "The one that shows what is sensed." [state sensed] (let [look (second (looks/learn (:looks state) sensed))] (some (fn [[id table]] (when (some #(contains? (@#'place/shown %) look) (vals table)) id)) (been state))))
 (def ^:private in-world "Where a place of a frame is in the world, by how the signals move there." (memoize (fn [grid] (into {} (map (fn [[at place]] [place at])) (ruled/places grid 12)))))
 (defn- lies "Where one frame most likely lies in another one, [place likely]." [grid state frame part] (when-let [all (seq (filter #(= [frame part] [(:frame %) (:part %)]) (frames/parts state)))] ((juxt (comp (in-world grid) :at) :likely) (apply max-key :likely all))))
-(defn- paid "How surprising it was from one state to another, by all ways to explain it." [before after] (let [in-all (fn [state] (fe/log-sum-exp (map (comp - @#'frames/in-all) (@#'frames/by-each state))))] (- (double (in-all before)) (double (in-all after)))))
+(defn- paid "How surprising it was from one state to another, by all ways to explain it." [before after] (let [in-all (fn [state] (fe/log-sum-exp (map (comp - @#'filing/in-all) (@#'filing/by-each state))))] (- (double (in-all before)) (double (in-all after)))))
 (defn- chance "How likely it is that the signal leads to what is sensed." [state signal sensed] (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look sensed}} {}))))
 (def ^:private no-frames (assoc frames/nothing :next-fit 1000000))
 (defn- moving "Nothing is known yet but how signals move." [grid] (assoc no-frames :rulesets [(ruled/by-moves grid)]))
@@ -93,7 +93,7 @@
     (testing name
       (let [pattern (patterns) handle (of-size [2 2] :handle) door (lying handle [1 1] (of-size [3 4] :door)) tray (of-size [3 2] :tray) hall (->> (of-size [10 6] :hall) (lying door [1 1]) (lying table [5 1]) (lying tray [7 2]))
             walks [[1 handle 30] [2 door 100] [3 table 80] [4 tray 50] [12 hall 250]] states (rest (reductions (fn [state [seed looks steps]] (first (walked state grid (rng/make-rng seed) pattern looks [0 0] steps))) (moving grid) walks))
-            state (@#'frames/ended (last states)) at-moment #(@#'frames/at-moment state nil %) [a-handle a-door a-table a-tray whole :as all] (map (comp first at-moment) (reductions + 0 (map (comp inc peek) (butlast walks))))
+            state (@#'filing/ended (last states)) at-moment #(@#'inference/at-moment state nil %) [a-handle a-door a-table a-tray whole :as all] (map (comp first at-moment) (reductions + 0 (map (comp inc peek) (butlast walks))))
             in (fn [frame part] (let [[at likely] (lies grid state frame part)] (when (and likely (< 0.99 likely)) at)))]
         (is (= (set all) (set (keys (been state)))) "each is a frame of its own")
         (is (= [[2 2] [1 1] [5 1] [7 2]] (map #(in whole %) [a-handle a-door a-table a-tray])) "it is told of each where it lies, however many others lie there")
@@ -126,22 +126,22 @@
 (deftest two-may-lie-in-each-other
   ;; what lies in a frame follows from the places both have, so a frame may lie in one that lies in it. Here two halls
   ;; are given that have a passage in common. Each was seen where the other one was not
-  (let [known (ruled/by-moves {:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]}) put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::place/first] {look 1}})) known)) passage (fn [xs] (for [x xs y [0 1]] [[x y] (+ 10 (* 2 x) y)]))
+  (let [known (ruled/by-moves {:a [1 0] :b [-1 0] :c [0 1] :d [0 -1]}) put (fn [level [visit shows]] (@#'memory/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::place/first] {look 1}})) known)) passage (fn [xs] (for [x xs y [0 1]] [[x y] (+ 10 (* 2 x) y)]))
         one (into {[0 2] 50 [1 2] 51} (passage (range 0 4))) other (into {[4 2] 60 [5 2] 61} (passage (range 1 6)))
-        world (reduce put (@#'frames/none) [[0 one] [1 other]]) state (@#'frames/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))}))
-        [i j] (sort-by (fn [id] (contains? (get-in world [:frames id :table]) [4 2])) (keys (:frames world))) told (fn [id at] (@#'frames/foreseen state {} (set (keys (get-in world [:frames id :table]))) [id at]))]
+        world (reduce put (@#'memory/none) [[0 one] [1 other]]) state (@#'inference/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))}))
+        [i j] (sort-by (fn [id] (contains? (get-in world [:frames id :table]) [4 2])) (keys (:frames world))) told (fn [id at] (@#'inference/foreseen state {} (set (keys (get-in world [:frames id :table]))) [id at]))]
     (is (every? #(< 0.7 % 1.0) [(get (told i [5 1]) 21) (get (told j [0 0]) 10)]) "each knows from the other what it did not see itself")
     (is (= [{} {}] [(told i [6 0]) (told j [6 0])]) "but not what neither has seen")
     (let [more (put world [2 {[4 0] 18 [5 1] 21}]) [k] (remove #{i j} (keys (:frames more)))]
       (is (= (dissoc (:frames more) k) (:frames world)) "what one shows is filed there alone"))
     ;; so to see whether two are one, it is enough to know what they show if that is too dear with this off
-    (is (< 1.0 (@#'frames/arranged (@#'frames/within state i) world i (@#'place/all-found (get-in world [:frames i :table])) {[4 0] 18 [5 0] 20 [5 1] 21}) (* 3 (Math/log 101.0))) "it saves no more than three of a hundred looks cost")))
+    (is (< 1.0 (@#'memory/arranged (@#'memory/within state i) world i (@#'place/all-found (get-in world [:frames i :table])) {[4 0] 18 [5 0] 20 [5 1] 21}) (* 3 (Math/log 101.0))) "it saves no more than three of a hundred looks cost")))
 
 (deftest how-rare-a-part-is-goes-by-the-frames-there-are
   ;; a frame begins at a place as often as there are frames for each place. That what stands at places was hardly ever new, or always, makes no difference to that
-  (let [known (ruled/by-moves {:a [1 0] :b [-1 0]}) put (fn [level [visit shows]] (@#'frames/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::place/first] {look 1}})) known)) row (fn [looks] (into {} (map-indexed (fn [x look] [[x] look])) looks))
-        world (-> (reduce put (@#'frames/none) [[0 (row [0 1 2 3])] [1 (row [10 11 0 1])]]) (assoc-in [:size :stands] 8)) [part whole] (sort-by (fn [id] (contains? (get-in world [:frames id :looks [0]] #{}) 10)) (keys (:frames world)))
-        told (fn [world] (get (@#'frames/foreseen (@#'frames/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))})) {} (set (keys (get-in world [:frames whole :table]))) [whole [4]]) 2 0.0))
+  (let [known (ruled/by-moves {:a [1 0] :b [-1 0]}) put (fn [level [visit shows]] (@#'memory/put-in level [visit 0] :new nil (update-vals shows (fn [look] {[nil ::place/first] {look 1}})) known)) row (fn [looks] (into {} (map-indexed (fn [x look] [[x] look])) looks))
+        world (-> (reduce put (@#'memory/none) [[0 (row [0 1 2 3])] [1 (row [10 11 0 1])]]) (assoc-in [:size :stands] 8)) [part whole] (sort-by (fn [id] (contains? (get-in world [:frames id :looks [0]] #{}) 10)) (keys (:frames world)))
+        told (fn [world] (get (@#'inference/foreseen (@#'inference/asking (assoc frames/nothing :rulesets [known] :memory world :before {:memory world :usual {}} :looks {:looks (zipmap (range 100) (range 100))})) {} (set (keys (get-in world [:frames whole :table]))) [whole [4]]) 2 0.0))
         by-news (fn [odds] (told (assoc-in world [:news :stands] odds)))]
     (is (< 0.7 (told world)) "two of its places tell the next one")
     (is (< (abs (- (by-news [1.0 0.0 0.0 0.0]) (by-news [0.0 0.0 0.0 1.0]))) 1.0e-9))

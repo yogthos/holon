@@ -4,7 +4,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.ordered :as ordered]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
@@ -38,7 +38,7 @@
       (is (= [(count (ordered/places world))] (frames/outline state)) "all is in one map")
       (testing "that takes as much to say as there are looks to choose from"
         (let [price (fn [looks] (proposals/price (map topology/says held) (count signals) looks))]
-          (is (= (price (count (distinct (map (comp shows second) walk)))) (@#'frames/to-say state held)))
+          (is (= (price (count (distinct (map (comp shows second) walk)))) (@#'filing/to-say state held)))
           (is (< (price 4) (price 6) (price 60)))))
       (doseq [[at signal] (not-tried kind) :let [to (leads at signal) here (through (assoc state :next-fit 1000000) world (way-to walk (second (peek walk)) at))]]
         (testing [at signal]
@@ -62,13 +62,13 @@
           (is (= [] (for [[[from given] to] by [at name] called :when (and (= name from) (not= to (called (leads at given))))] [at given to]))))))))
 
 (deftest what-goes-by-a-look-is-not-known-where-that-is-not
-  (doseq [kind kinds :let [signal (by-look kind)] :let [[world walk {:keys [guesses] :as state}] (learned kind) {:keys [frame at] :as guess} (apply min-key :cost guesses) here [frame at] state (@#'frames/asking state)
-                         to (fn [supposed] (first (@#'frames/step-to state (assoc guess :supposed (if supposed {here [supposed 1 []]} {})) signal))) looks (vals (looks-of state world walk))]]
+  (doseq [kind kinds :let [signal (by-look kind)] :let [[world walk {:keys [guesses] :as state}] (learned kind) {:keys [frame at] :as guess} (apply min-key :cost guesses) here [frame at] state (@#'inference/asking state)
+                         to (fn [supposed] (first (@#'inference/step-to state (assoc guess :supposed (if supposed {here [supposed 1 []]} {})) signal))) looks (vals (looks-of state world walk))]]
     (testing kind
       (is (= #{true} (set (map (comp vector? to) looks))) "each look that was met tells where it leads")
       (is (= 2 (count (distinct (map to looks)))) "to one of two places")
       (is (= (to (get-in guess [:last here])) (to nil)) "it goes by what is seen there")
-      (is (= (map to looks) (map #(topology/leads (@#'frames/as-shown state guess frame {at #{%}}) at signal) looks)) "or by what it is said to have shown at another time")
+      (is (= (map to looks) (map #(topology/leads (@#'inference/as-shown state guess frame {at #{%}}) at signal) looks)) "or by what it is said to have shown at another time")
       (is (= [:unknown :unknown] (map to [:other {:shows 0}])) "but if it is one that was never met, nobody knows"))))
 
 (deftest who-goes-on-in-the-dark-from-where-nobody-knows-has-a-way-there-or-none
@@ -84,13 +84,13 @@
       (is (every? (some-fn nil? vector?) (map :place belief))))))
 
 (deftest what-goes-by-a-look-stays-if-the-looks-are-called-otherwise
-  (doseq [kind kinds :let [[_ walk {:keys [held] :as state}] (learned kind) by-moments (@#'frames/by-moments state) guards (fn [{:keys [held]}] (set (map :guard (remove (comp #{:all} :guard) (mapcat topology/rules-of held)))))]]
+  (doseq [kind kinds :let [[_ walk {:keys [held] :as state}] (learned kind) by-moments (@#'filing/by-moments state) guards (fn [{:keys [held]}] (set (map :guard (remove (comp #{:all} :guard) (mapcat topology/rules-of held)))))]]
     (testing kind
-      (is (= (map topology/says held) (map topology/says (:held (@#'frames/by-looks by-moments)))))
+      (is (= (map topology/says held) (map topology/says (:held (@#'filing/by-looks by-moments)))))
       (is (= #{(count walk)} (into #{} (map #(count (reduce into #{} %))) [(guards by-moments)])) "each moment is one of when that was shown")
-      (is (= (into #{} (map (fn [guard] (into #{} (keep-indexed (fn [moment look] (when (contains? guard look) moment))) (@#'frames/looks-then state)))) (guards state)) (guards by-moments)) "all moments when that was shown")
-      (let [once (first (keep (fn [[_ all]] (when (< 2 (count all)) (first all))) (dissoc (group-by (@#'frames/looks-then state) (range (count walk))) nil))) mixed (@#'frames/said-of by-moments #(conj % once))]
-        (is (= (map topology/says held) (map topology/says (:held (@#'frames/by-looks mixed))))) "a look that was mostly shown when it did not hold is none of them"))))
+      (is (= (into #{} (map (fn [guard] (into #{} (keep-indexed (fn [moment look] (when (contains? guard look) moment))) (@#'filing/looks-then state)))) (guards state)) (guards by-moments)) "all moments when that was shown")
+      (let [once (first (keep (fn [[_ all]] (when (< 2 (count all)) (first all))) (dissoc (group-by (@#'filing/looks-then state) (range (count walk))) nil))) mixed (@#'filing/said-of by-moments #(conj % once))]
+        (is (= (map topology/says held) (map topology/says (:held (@#'filing/by-looks mixed))))) "a look that was mostly shown when it did not hold is none of them"))))
 
 (deftest a-sense-that-is-new-leaves-what-goes-by-a-look
   (let [[world walk state] (learned :algebra) [signal at] [:less (dec (second (peek walk)))]
@@ -100,7 +100,7 @@
 
 (deftest what-goes-by-a-look-is-not-held-if-links-are-cheaper
   ;; by chance the agent stayed among eight numbers. That the other one of a pair comes there is true, but takes more to say than it saves
-  (let [world (:algebra ordered/by-look) walk (walks/wandered world 2 128) state (through (assoc frames/nothing :next-fit 128) world walk) in-all (fn [known] (double (first (@#'frames/with-rules (assoc state :others []) nil [known] nil))))]
+  (let [world (:algebra ordered/by-look) walk (walks/wandered world 2 128) state (through (assoc frames/nothing :next-fit 128) world walk) in-all (fn [known] (double (first (@#'filing/with-rules (assoc state :others []) nil [known] nil))))]
     (is (= 8 (count (distinct (map second walk)))))
     (is (not-any? topology/guarded? (:held state)))
     (is (< (in-all (first (:held state))) (in-all (truth-as-seen :algebra state walk))))))

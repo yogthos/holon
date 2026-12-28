@@ -5,7 +5,7 @@
   would win by it."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [holon.columns.algebra-test :as algebra-test]
-            [holon.columns.frames :as models]
+            [holon.columns.frame-api :as models] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.links-test :as links-test]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
@@ -35,14 +35,14 @@
 
 (def ^:private in-brief (of-length 24))
 
-(defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'models/step (assoc state :looks (get-in state [:senses :look])) signal look nil nil nil))
+(defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'filing/step (assoc state :looks (get-in state [:senses :look])) signal look nil nil nil))
 
 (defn- before
   "What is known before the walk, had these rules been known from the start."
   [walk known]
-  (let [looks (distinct (map second walk))] (@#'models/lived (assoc models/nothing :senses {:look {:looks (zipmap looks (map vector looks))}}) [known] true)))
+  (let [looks (distinct (map second walk))] (@#'filing/lived (assoc models/nothing :senses {:look {:looks (zipmap looks (map vector looks))}}) [known] true)))
 
-(defn- on [state [signal look]] (@#'models/reconsidered (@#'models/logged state [signal {:look look} {:look look} nil])))
+(defn- on [state [signal look]] (@#'filing/reconsidered (@#'filing/logged state [signal {:look look} {:look look} nil])))
 
 (defn- chances
   "How likely all looks are together at each step of the walk."
@@ -77,7 +77,7 @@
   ;; another look came of the signal: it changed what is there, or it led on. What
   ;; it does next is one thing by the first reading, and another by the second
   (let [walk [[nil 0] [:e 1] [:e 2]] state (assoc (reduce on (before walk ruled/links-only) (pop walk)) :again 100) [here gone :as both] (map #(assoc % :cost 0.0) (:guesses state))
-        after (fn [guesses look] (let [now (on (@#'models/noted (assoc state :guesses (vec guesses))) [:e look])] [(:surprise now) (into {} (map (juxt (juxt :rows :frame :at) :cost)) (:guesses now))]))]
+        after (fn [guesses look] (let [now (on (@#'filing/noted (assoc state :guesses (vec guesses))) [:e look])] [(:surprise now) (into {} (map (juxt (juxt :rows :frame :at) :cost)) (:guesses now))]))]
     (is (= [1 2] (map (comp count :pieces) both)) "one is where it was, one went on")
     (doseq [look [0 1 2] :let [[surprise costs] (after [here gone] look) [surprise' costs'] (after [gone here] look)]]
       (testing look
@@ -120,7 +120,7 @@
 
 (deftest how-much-doubt-is-due-by-now-counts-for-all-that-came
   ;; it is asked again when twice as much is known, and the guesses are weighed again then
-  (doseq [[what [walk true-rules]] in-brief known [ruled/links-only true-rules] :let [{:keys [guesses] :as state} (reduce on (before walk known) (take 16 walk)) costs (map :cost (@#'models/weighed state guesses)) best (reduce min costs)]]
+  (doseq [[what [walk true-rules]] in-brief known [ruled/links-only true-rules] :let [{:keys [guesses] :as state} (reduce on (before walk known) (take 16 walk)) costs (map :cost (@#'inference/weighed state guesses)) best (reduce min costs)]]
     (testing (str what (when (= known true-rules) ", as they do"))
       (is (= 32 (:again state)) "it was asked just now")
       (is (every? #(< (abs %) 1e-9) (map #(- %1 best (:cost %2)) costs guesses)) "so to weigh them once more changes nothing"))))

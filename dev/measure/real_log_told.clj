@@ -1,7 +1,7 @@
 ;; FILE [BUDGET [MOMENTS]] : what real_log.clj wrote, given to the core on frames moment by moment. BUDGET is EDN and handed on
 ;; to `observe-transition` as it is, {} if not told. One line of EDN: `:seconds` in all and `:longest` for a moment, both of the
 ;; processor and not by the clock, and `:nats`, the log probability of all that came, each moment before it was learned from
-(require '[clojure.edn :as edn] '[holon.columns.frames :as frames])
+(require '[clojure.edn :as edn] '[holon.columns.frame-api :as frames])
 (let [[file budget moments] *command-line-args* {:keys [world seed] :as lived} (edn/read-string (slurp file)) budget (edn/read-string (or budget "{}"))
       log (cond->> (:moments lived) moments (take (parse-long moments)))
       worked #(/ (.getCurrentThreadCpuTime (java.lang.management.ManagementFactory/getThreadMXBean)) 1.0e9) short #(/ (Math/round (* 1000.0 %)) 1000.0)

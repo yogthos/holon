@@ -3,7 +3,7 @@
   agent that only counts passes them all, and none that gets one thing wrong does."
   (:require [clojure.edn :as edn]
             [clojure.test :as test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.walks :as walks]
             [holon.sensorimotor.cutover-places :as cases]))
 

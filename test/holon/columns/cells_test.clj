@@ -5,7 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-rules :as rules]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.ordered :as ordered]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]))
@@ -41,10 +41,10 @@
   (doseq [[name {:keys [on back] :as world}] worlds]
     (testing name
       (let [now (begun world) dark (gone world now on false) id (peek (here (first dark))) [seen] (gone world (gone world dark back true) on true)
-            place (fn [state] (let [state (@#'frames/asking state) {:keys [frame at] :as guess} (first (:guesses state))
+            place (fn [state] (let [state (@#'inference/asking state) {:keys [frame at] :as guess} (first (:guesses state))
                                     stays (topology/by-rules nil [{:left (vec (take 1 on)) :right []}] 1000)
                                     otherwise (if (vector? frame) (update state :rulesets (partial mapv (constantly stays))) (assoc-in state [:memory :frames frame :rules] stays))]
-                                [(= [frame at] (@#'frames/place-of state guess id)) (= [frame at] (@#'frames/place-of otherwise guess id))]))]
+                                [(= [frame at] (@#'inference/place-of state guess id)) (= [frame at] (@#'inference/place-of otherwise guess id))]))]
         (is (= [true false] (place (first dark))) "by the way, and that led elsewhere if the signal did nothing")
         (is (= [true true] (place seen)))))))
 
@@ -53,12 +53,12 @@
   (doseq [[name {:keys [on back] :as world}] worlds]
     (testing name
       (let [now (begun world) [dark] (gone world now on false) id (peek (here dark)) [seen] (gone world (gone world (gone world now on false) back true) on true)
-            {:keys [guesses log] :as asked} (@#'frames/asking seen) moment (dec (count log)) then (fn [guess] (@#'frames/at-moment asked guess moment)) by-way (assoc asked :cells (:cells dark))
-            {there true elsewhere false} (group-by #(= (then %) (@#'frames/place-of by-way % id)) (filter then guesses)) [one other] (map first [there elsewhere])
-            found? (fn [p q] (= [moment []] (get-in (@#'frames/found-again (:cells dark) [[by-way one (then one) p] [by-way other (then other) q]] moment) [:ways id])))]
+            {:keys [guesses log] :as asked} (@#'inference/asking seen) moment (dec (count log)) then (fn [guess] (@#'inference/at-moment asked guess moment)) by-way (assoc asked :cells (:cells dark))
+            {there true elsewhere false} (group-by #(= (then %) (@#'inference/place-of by-way % id)) (filter then guesses)) [one other] (map first [there elsewhere])
+            found? (fn [p q] (= [moment []] (get-in (@#'filing/found-again (:cells dark) [[by-way one (then one) p] [by-way other (then other) q]] moment) [:ways id])))]
         (is (and one other) "they do not agree")
         (is (= [true false] [(found? 0.51 0.49) (found? 0.49 0.51)]) "it is tied to that by what is more likely than not")
-        (is (every? #(= (then %) (@#'frames/place-of asked % id)) (filter then guesses)))
+        (is (every? #(= (then %) (@#'inference/place-of asked % id)) (filter then guesses)))
         (is (= (count guesses) (count (:guesses (edn/read-string (pr-str seen))))) "all guesses are still there")
         (doseq [state [seen (edn/read-string (pr-str seen))] :let [turned (update state :guesses (fn [guesses] (vec (sort-by :cost (map #(assoc % :cost (if (= (select-keys % [:frame :at :way]) (select-keys other [:frame :at :way])) 0.0 (+ 30.0 (:cost %)))) guesses)))))]]
           (is (= [0 id] (here state)))

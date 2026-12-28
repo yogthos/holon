@@ -2,7 +2,7 @@
   "Whatever stands at a place is a frame of its own, in memory as a room is, and
   a feature at that place. The next one like it is the same frame met again."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as models]
+            [holon.columns.frame-api :as models] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.links-test :as links-test]
             [holon.columns.ruled :as ruled]
             [holon.rng :as rng]))
@@ -148,7 +148,7 @@
   by the rules of the four signals of `walk`."
   [walked]
   (let [looks (zipmap (distinct (map second walked)) (range))]
-    (@#'models/lived (assoc models/nothing :senses {:look {:looks (update-vals (zipmap (range (count looks)) (range)) vector)}} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal {:look at} {:look (looks at)}]) walked)) [(ruled/by-moves walk)] true)))
+    (@#'filing/lived (assoc models/nothing :senses {:look {:looks (update-vals (zipmap (range (count looks)) (range)) vector)}} :next-fit (* 2 (count walked)) :log (mapv (fn [[signal at]] [signal {:look at} {:look (looks at)}]) walked)) [(ruled/by-moves walk)] true)))
 
 (deftest a-way-may-lead-to-a-place-not-seen-yet
   ;; into another room by one way, and back by a second one to a place of the
@@ -170,7 +170,7 @@
     {:frame [:new 0] :at [0.0 0.0] :last {here 7} :sizes {[:new 0] 2} :places {[:new 0] #{[0.0 0.0] from}} :cost cost :prior 1.0 :nats {}
      :rows {[[:new 0] from] {row {out 1}}} :pieces [[[:new 0] {from {row {[:to 1 [0.0 0.0]] 1}}} nil] [[:new 0] {} nil]] :said {[[[:new 0] from] row out] 0.5}}))
 
-(defn- likeliest [guesses] (@#'models/likeliest guesses 64))
+(defn- likeliest [guesses] (@#'inference/likeliest guesses 64))
 
 (deftest guesses-are-one-only-if-they-hold-the-same
   (testing "they are at the same place and saw the same last, but by different ways"
@@ -229,7 +229,7 @@
   ;; a dial in a corridor, and the rule that makes i of a one, -1 of that and so on. No two places look the same, so what
   ;; followed says nothing that was not known. In a ring where two do, it does
   (let [r (rng/make-rng 1) looks (vec (repeatedly 12 #(vec (sort (rng/sample-indices r 150 10)))))
-        read-again (fn [walk] (first (@#'models/read-again (reduce (fn [state [signal at]] (models/observe state signal (looks at))) models/nothing walk))))]
+        read-again (fn [walk] (first (@#'filing/read-again (reduce (fn [state [signal at]] (models/observe state signal (looks at))) models/nothing walk))))]
     (doseq [[what on turn turns] [["a corridor" :right :press 3] ["the powers of x" :times-x :turn 4]]]
       (is (nil? (read-again (concat [[nil 0]] (map (fn [i] [turn (if (zero? (mod i turns)) 0 (+ 7 (mod i turns)))]) (range 1 (inc (* 2 turns)))) (map (fn [at] [on at]) (range 1 5))))) what))
     (is (seq (read-again [[nil 0] [:on 1] [:on 0] [:on 2] [:on 0] [:on 1] [:on 0]])) "a, b, a, c in a ring, by the time it closes")))
@@ -254,7 +254,7 @@
 
 (deftest something-new-is-likely-once-it-came-often
   ;; statements that rules lead to, or rooms behind doors: how often one is new shows on the way, not only when all is filed
-  (let [state (@#'models/asking models/nothing) new-after (fn [frames] (reduce + (map :likely (:new (@#'models/choices state {:pieces (vec frames) :sizes (update-keys (frequencies frames) (fn [k] [:new k 0])) :places {}})))))]
+  (let [state (@#'inference/asking models/nothing) new-after (fn [frames] (reduce + (map :likely (:new (@#'inference/choices state {:pieces (vec frames) :sizes (update-keys (frequencies frames) (fn [k] [:new k 0])) :places {}})))))]
     (is (< 0.5 (new-after (range 8))) "all eight were new")
     (is (< (new-after (repeat 8 0)) 0.02) "only the first was")
     (is (< (new-after (repeat 8 0)) (new-after [0 1 0 1 0 1 2 0]) (new-after (range 8))) "and some were")))

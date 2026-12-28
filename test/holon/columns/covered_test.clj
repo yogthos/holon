@@ -2,7 +2,7 @@
   "Senses that tell nothing for a while. That is not that there is nothing: of what is missing
   nothing is known, and nothing is learned. If all are the agent goes on in the dark."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.senses :as senses]
@@ -142,8 +142,8 @@
 
 (deftest a-place-that-was-seen-in-part-may-still-be-like-that-if-something-was-done-elsewhere
   (doseq [[of [_ state]] @new-to-one]
-    (let [{:keys [guesses] :as asked} (@#'frames/asking state) {:keys [frame at] :as guess} (first (filter #(map? (first (get-in % [:supposed [(:frame %) (:at %)]]))) (sort-by :cost guesses))) here [frame at] part (first (get-in guess [:supposed here]))
-          left (-> guess (assoc-in [:last here] {:was 0 :since [[[::place/from 1] 1]]}) (assoc-in [:supposed here 1] 0)) ways (@#'frames/by-now asked left here)]
+    (let [{:keys [guesses] :as asked} (@#'inference/asking state) {:keys [frame at] :as guess} (first (filter #(map? (first (get-in % [:supposed [(:frame %) (:at %)]]))) (sort-by :cost guesses))) here [frame at] part (first (get-in guess [:supposed here]))
+          left (-> guess (assoc-in [:last here] {:was 0 :since [[[::place/from 1] 1]]}) (assoc-in [:supposed here 1] 0)) ways (@#'inference/by-now asked left here)]
       (is (map? part))
       ;; nobody knows what that signal does, so there is no telling how likely, but it is not ruled out
       (is (< 0.1 (reduce + (for [[guess p] ways :when (= part (first (get-in guess [:supposed here])))] p))) (pr-str of)))))
@@ -157,7 +157,7 @@
         (doseq [[what steps] {"at first" [[nil w #{sense}]] "and then" [[nil w #{sense}] [use (leads w use)]] "nothing came" [[nil w] [use w #{sense}]]}]
           (testing what
             (let [[after nats] (reduce (fn [[state nats] now] (let [{next-one :state :keys [log-likelihood]} (step world state now)] [next-one (- nats (double log-likelihood))])) [state 0.0] steps)
-                  [guesses costs] (@#'frames/gone-through after (constantly true)) best (fn [guesses] ((juxt :frame :at) (apply min-key :cost guesses)))]
+                  [guesses costs] (@#'filing/gone-through after (constantly true)) best (fn [guesses] ((juxt :frame :at) (apply min-key :cost guesses)))]
               (is (close? nats (peek costs) 0.35))
               (is (= (best (:guesses after)) (best guesses))))))))))
 
@@ -289,7 +289,7 @@
   ;; that the way leads there is told, and how often it is something new, only by who saw it
   (doseq [[name {:keys [on back over] :as world}] lines]
     (testing name
-      (let [[state] (told world (one-way world) (apply concat (repeat 3 (along world [on on over on on back back back on on over on back])))) visit (along world [on on]) known-of (fn [walk] (let [{:keys [memory]} (@#'frames/ended (first (told world state walk)))] [(:size memory) (update-vals (:frames memory) :size) (set (keys (:where memory)))]))]
+      (let [[state] (told world (one-way world) (apply concat (repeat 3 (along world [on on over on on back back back on on over on back])))) visit (along world [on on]) known-of (fn [walk] (let [{:keys [memory]} (@#'filing/ended (first (told world state walk)))] [(:size memory) (update-vals (:frames memory) :size) (set (keys (:where memory)))]))]
         (is (= [3 4] (frames/outline state)))
         (is (= (known-of visit) (known-of (concat visit [[over nil]])) (known-of (concat visit [[over nil] [on nil]]))))))))
 

@@ -2,7 +2,7 @@
   "Following a visit without learning from it. It is known where the agent is and what comes
   next as well as ever, and once the visit is over all is as it was before."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing]
             [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
             [holon.columns.structure-test :as structure-test]
@@ -65,7 +65,7 @@
     (testing name
       (let [state (known name) [begun more] (split-at 2 (visit world 4 4)) {[other & others] :others :keys [kept] :as now} (lived state begun only)
             turned (assoc other :kept kept :others (into [(assoc now :kept nil :others [])] others)) followed (lived turned more only)]
-        (is (= (@#'frames/way (lived now more only)) (@#'frames/way followed)) "the likeliest is the first one again")
+        (is (= (@#'filing/way (lived now more only)) (@#'filing/way followed)) "the likeliest is the first one again")
         (is (= [] (take 3 (@#'structure-test/strange followed))))
         (is (= state kept (:kept followed)))))))
 
@@ -92,8 +92,8 @@
 (deftest nothing-is-looked-for-meanwhile
   (doseq [[name world] worlds]
     (testing name
-      (let [state (assoc (known name) :next-fit 1) times (atom 0) again (deref #'frames/again)]
-        (with-redefs [frames/again (fn [state] (swap! times inc) (again state))]
+      (let [state (assoc (known name) :next-fit 1) times (atom 0) again (deref #'filing/again)]
+        (with-redefs [filing/again (fn [state] (swap! times inc) (again state))]
           (let [followed (lived state (visit world 4 14) only)]
             (is (zero? (long @times)))
             (is (= (select-keys state [:rulesets :held :ties :hints :its-own]) (select-keys followed [:rulesets :held :ties :hints :its-own])))
@@ -124,7 +124,7 @@
   ;; what a place did in this visit goes on from what it did before. It is as much in doubt as once the visit is over
   (doseq [[name world] worlds]
     (testing name
-      (let [now (lived (known name) (visit world 4 14)) after (lived now [[nil (:from world) false]]) doubts (fn [state] (get-in (@#'frames/doubted state) [:memory :doubts]))]
+      (let [now (lived (known name) (visit world 4 14)) after (lived now [[nil (:from world) false]]) doubts (fn [state] (get-in (@#'filing/doubted state) [:memory :doubts]))]
         (is (= 4 (count (doubts now)) (count (doubts after))))
         (is (every? #(< (abs %) 1.0e-9) (map - (doubts now) (doubts after))))
         (is (not= [0.25 0.25 0.25 0.25] (doubts now)))))))

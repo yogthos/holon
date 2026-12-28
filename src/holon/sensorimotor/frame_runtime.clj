@@ -29,7 +29,7 @@
             [holon.canonical :as canonical]
             [holon.columns.column :as column]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.sensory :as sensory]))
 
 ;; ---- the options ----

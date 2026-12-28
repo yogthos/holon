@@ -11,11 +11,11 @@
   "The agent after the walk, and what it did in each search. `whole?` if nothing is left out."
   [walk whole?]
   (let [through (core 'lived) again (core 'again) hind (core 'in-hindsight) now (atom nil) searches (atom []) start (System/nanoTime) named (fn [some] (set (map (comp set words) some)))
-        state (with-redefs-fn {(ns-resolve 'holon.columns.frames 'lived)
+        state (with-redefs-fn {(core-var 'lived)
                                (fn [state some leads? & [most]]
                                  (let [out (through state some leads? (when-not whole? most))]
                                    (swap! now conj {:rules (named some) :steps (count (:log out)) :left? (< (count (:log out)) (count (:log state))) :over (:cost (:before out)) :most most}) out))
-                               (ns-resolve 'holon.columns.frames 'again)
+                               (core-var 'again)
                                (fn [state] (reset! now []) (let [{:keys [held] :as out} (again state)] (swap! searches conj {:at (count (:log state)) :chosen (named held) :nats (round (hind out)) :passes @now}) out))}
                 #(reduce (fn [state [signal _ sensed]] (f/observe state signal sensed)) f/nothing walk))]
     {:searches @searches :frames (f/outline state) :links (frequencies (map (fn [[from signal to n]] [(:shows from) signal (:shows to) n]) (f/links state))) :nats (round (hind state)) :shapes (set (map :shape (vals (f/rulesets state)))) :took (quot (- (System/nanoTime) start) 1000000000)}))

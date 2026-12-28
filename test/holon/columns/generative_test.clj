@@ -4,7 +4,7 @@
   there, whatever was found out about its frame since."
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference]
             [holon.columns.frame-topology :as topology]
             [holon.columns.looks :as looks]
             [holon.columns.rule-proposals :as proposals]
@@ -88,9 +88,9 @@
   ;; so whatever is asked then, each way to explain it is asked by the same
   (doseq [[name world] worlds]
     (testing name
-      (let [walk (walks/wandered world 2 40) state (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) step @#'frames/step
-            asked (fn [f] (let [found (atom [])] (with-redefs [frames/step (fn [state & more] (swap! found conj (senses/how-many state)) (apply step state more))] (f)) @found)) n (count (get-in state [:looks :looks]))]
-        (is (= (repeat (count walk) n) (asked #(@#'frames/lived state (:rulesets state) false))))
+      (let [walk (walks/wandered world 2 40) state (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) step @#'filing/step
+            asked (fn [f] (let [found (atom [])] (with-redefs [filing/step (fn [state & more] (swap! found conj (senses/how-many state)) (apply step state more))] (f)) @found)) n (count (get-in state [:looks :looks]))]
+        (is (= (repeat (count walk) n) (asked #(@#'filing/lived state (:rulesets state) false))))
         (is (= (map #(count (distinct (map (comp (:see world) second) (take % walk)))) (range (count walk))) (asked #(lived world (assoc frames/nothing :next-fit 1000000) walk))) "and on the way those that came before")))))
 
 (deftest what-came-last-is-what-it-foretold
@@ -134,7 +134,7 @@
             (is (= (map called moments) (map #(frames/place-ref state (frames/place-ref (states then) %)) moments)) then)))
         (testing "nothing but what was sensed goes into a name"
           (is (= called (names (edn/read-string (pr-str state)))) "a state that was written down and read again")
-          (is (= called (names (@#'frames/ended state))) "a visit that is over")
+          (is (= called (names (@#'filing/ended state))) "a visit that is over")
           (is (= called (names (peek (lived world (assoc state :visit 0 :moments [] :log [] :guesses [] :best nil :trail [] :memory (:memory frames/nothing) :before (:before frames/nothing)) walk)))) "all of it gone through again, with the rules known"))))))
 
 (def ^:private with-rules
@@ -188,7 +188,7 @@
   ;; comes back there. Only what was done at a place before can be known, so only that is asked
   (doseq [[name {:keys [leads signals] :as world}] worlds]
     (testing name
-      (let [walk (walks/wandered world 1 220) state (@#'frames/asking (peek (lived world frames/nothing walk))) r (rng/make-rng 5) places (mapv (comp at second) walk) called (memoize (fn [place] (frames/place-ref state (.indexOf places place))))
+      (let [walk (walks/wandered world 1 220) state (@#'inference/asking (peek (lived world frames/nothing walk))) r (rng/make-rng 5) places (mapv (comp at second) walk) called (memoize (fn [place] (frames/place-ref state (.indexOf places place))))
             tried (reduce (fn [m [[_ w] [signal]]] (update m (at w) (fnil conj #{}) signal)) {} (partition 2 1 walk)) all (keys (:looks (:looks state))) look (fn [w] (second (looks/learn (:looks state) (sensed world w))))
             asked (apply concat (for [_ (range 16)]
                                   (loop [n 0 w (second (peek walk)) belief (frames/place-belief state) right []]

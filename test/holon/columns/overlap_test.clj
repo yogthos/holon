@@ -7,7 +7,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.all-sets :as all-sets]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-inference :as inference] [holon.columns.frame-memory :as memory]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]))
 
@@ -45,7 +45,7 @@
   frames by name, what the places are called and how the looks are numbered."
   [moves shows & [looks stand]]
   (let [rules (ruled/by-moves moves) place-of (ruled/places moves 40) number (zipmap (distinct (mapcat vals (vals shows))) (range)) rows (fn [looks] (into {} (map (fn [[at look]] [(place-of at) {[nil ::place/first] {(number look) 1}}])) looks))
-        [level ids] (reduce (fn [[level ids] [i [name looks]]] [(@#'frames/put-in level [i 0] :new nil (rows looks) rules) (assoc ids name (:next level))]) [(@#'frames/none) {}] (map-indexed vector (sort-by (comp str key) shows)))]
+        [level ids] (reduce (fn [[level ids] [i [name looks]]] [(@#'memory/put-in level [i 0] :new nil (rows looks) rules) (assoc ids name (:next level))]) [(@#'memory/none) {}] (map-indexed vector (sort-by (comp str key) shows)))]
     {:state (assoc frames/nothing :rulesets [rules] :memory (assoc-in level [:size :stands] (or stand (reduce + (map count (vals shows))))) :before {:memory level :usual {}} :looks {:looks (into {} (map (juxt identity identity)) (range (max (count number) (or looks 100))))})
      :ids ids :place-of place-of :number number}))
 
@@ -55,7 +55,7 @@
   "All others that may lie in one that shows these looks, each way to lay them that has a look in
   common, as `all-sets` takes them. This is how they are defined, one place after the other."
   [state id looks]
-  (let [{:keys [memory] :as state} (@#'frames/within state id) {:keys [frames size]} memory rules (:rules state) naming @#'frames/naming ; as often as there are frames for each place that is known
+  (let [{:keys [memory] :as state} (@#'memory/within state id) {:keys [frames size]} memory rules (:rules state) naming @#'memory/naming ; as often as there are frames for each place that is known
         others (dissoc frames id) all (reduce + (map (comp :met :size) (vals others))) found (fn [[_ {:keys [table]}]] (place/all-found table))]
     (for [[other {:keys [table]} :as frame] others :let [has (found frame)]
           shift (distinct (for [[at look] looks [there look'] has :when (= look look')] (topology/between rules at there)))]
@@ -65,7 +65,7 @@
                         [at (/ (place/first-look state memory (table there) look) (place/anywhere state [nil ::place/first] look))]))})))
 
 (defn- saves "What it saves that others may lie in a frame, `now` being new to it." [state id before now]
-  (@#'frames/arranged (@#'frames/within (@#'frames/asking state) id) (:memory state) id before now))
+  (@#'memory/arranged (@#'memory/within (@#'inference/asking state) id) (:memory state) id before now))
 
 (defn- near? [a b nats] (< (abs (- (double a) (double b))) nats))
 (defn- parts-of "What lies in a frame, as [name place-in-the-world likely]." [{:keys [state ids place-of]} name]
@@ -85,8 +85,8 @@
   ;; what is foretold of a place on the way is what the same frames save there once all is filed. If each of several took from the others it would be less
   (doseq [[domain moves] domains [what [shows]] worlds]
     (testing (str domain ", " what)
-      (let [{:keys [state ids] :as agent} (known moves shows) id (ids :whole) looks (shown agent :whole) {:keys [memory] :as asking} (@#'frames/within (@#'frames/asking state) id) rules (:rules asking)]
-        (doseq [at (take-last 8 (sort (keys looks))) :let [before (dissoc looks at) told (@#'frames/foreseen asking {} (set (keys before)) [id at])
+      (let [{:keys [state ids] :as agent} (known moves shows) id (ids :whole) looks (shown agent :whole) {:keys [memory] :as asking} (@#'memory/within (@#'inference/asking state) id) rules (:rules asking)]
+        (doseq [at (take-last 8 (sort (keys looks))) :let [before (dissoc looks at) told (@#'inference/foreseen asking {} (set (keys before)) [id at])
                                                            these (for [{:keys [frame shift] :as one} (may-lie state id before) :let [there (get-in memory [:frames frame :table (topology/on rules at shift)])]]
                                                                    [there one])
                                                            by-all (fn [look] (Math/exp (all-sets/saved (for [[there one] these] (cond-> one there (assoc-in [:more at] (/ (place/first-look state memory there look) (place/anywhere state [nil ::place/first] look))))) [at])))]]
@@ -109,7 +109,7 @@
     (testing (str domain ", " looks " looks")
       (let [left (of-size [2 2] :left) right (of-size [2 2] :right) here {:left [1 1] :right [0 0]} open (dissoc (put left right [1 1]) [1 1])
             told (fn [shows] (let [{:keys [state ids place-of] :as agent} (known moves {:left left :right right :whole shows} looks 100) id (ids :whole) names (into {} (map (fn [[name id]] [id name])) ids)
-                                   {:keys [memory rules]} (@#'frames/within (@#'frames/asking state) id) these (vec (may-lie state id (shown agent :whole)))
+                                   {:keys [memory rules]} (@#'memory/within (@#'inference/asking state) id) these (vec (may-lie state id (shown agent :whole)))
                                    says (mapv (fn [{:keys [frame shift]}] (into {} (keep (fn [[at look]] (when-let [there (topology/off rules at shift)] [there look]))) (place/all-found (get-in memory [:frames frame :table])))) these)
                                    sets (all-sets/sets (range (count these))) weight (fn [those] (all-sets/weight (map these those))) all (reduce + (map weight sets)) at (zipmap (map (comp place-of {:left [0 0] :right [1 1]}) [:left :right]) [:left :right])]
                                [(into {} (for [[name place likely] (parts-of agent :whole) :when (= place ({:left [0 0] :right [1 1]} name))] [name likely]))
@@ -185,7 +185,7 @@
 (deftest what-lies-elsewhere-is-only-read
   (doseq [[domain moves] domains [what [shows]] worlds]
     (testing (str domain ", " what)
-      (let [{:keys [state ids place-of number]} (known moves (dissoc shows :whole)) rows (into {} (map (fn [[at look]] [(place-of at) {[nil ::place/first] {(get number look 99) 1}}])) (:whole shows)) level (:memory state) asked (@#'frames/asking state) rules (first (:rulesets state))
-            cost ((@#'frames/in-frame (assoc asked :rules rules) (fn [_ _ rows] (reduce + 0.0 (map (fn [[_ outs]] (* 5.0 (reduce + (vals outs)))) rows)))) level :new rows nil) filed (@#'frames/put-in level [9 0] :new nil rows rules)]
+      (let [{:keys [state ids place-of number]} (known moves (dissoc shows :whole)) rows (into {} (map (fn [[at look]] [(place-of at) {[nil ::place/first] {(get number look 99) 1}}])) (:whole shows)) level (:memory state) asked (@#'inference/asking state) rules (first (:rulesets state))
+            cost ((@#'memory/in-frame (assoc asked :rules rules) (fn [_ _ rows] (reduce + 0.0 (map (fn [[_ outs]] (* 5.0 (reduce + (vals outs)))) rows)))) level :new rows nil) filed (@#'memory/put-in level [9 0] :new nil rows rules)]
         (is (< cost (* 5.0 (count rows))) "it saves something that they are known")
         (is (= #{(:next level)} (set (remove (set (keys (:frames level))) (keys (:frames filed)))))) (is (= (:frames level) (dissoc (:frames filed) (:next level))) "what the whole shows is filed there alone")))))

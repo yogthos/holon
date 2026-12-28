@@ -4,7 +4,7 @@
   here may depend on what another place shows."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :refer [postwalk]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-generative :as generative] [holon.columns.frame-inference :as inference] [holon.columns.frame-memory :as memory]
             [holon.columns.generative-test :as generative-test]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
@@ -139,13 +139,13 @@
     (testing name
       (let [{:keys [signals gives] :as world} (worlds name) begun (walked world seed 60) walk (goes world (goes-to world begun (first gives)) [(second gives)])
             state (peek (lived world (knowing world begun true) walk)) next-one {:signal (first signals) :shows {:look (sensed world ((:leads world) (second (peek walk)) (first signals)))}}
-            by @#'frames/up-to-now weighed (atom 0) counted (fn [ask state] (reset! weighed 0) [(with-redefs-fn {#'frames/up-to-now (fn [state] (swap! weighed inc) (by state))} #(ask state)) @weighed])
+            by @#'generative/up-to-now weighed (atom 0) counted (fn [ask state] (reset! weighed 0) [(with-redefs-fn {#'generative/up-to-now (fn [state] (swap! weighed inc) (by state))} #(ask state)) @weighed])
             think (fn [state] (let [belief (frames/place-belief state) steps (mapv #(frames/generative-step state belief % {}) signals)]
                                 [belief steps (vec (for [{:keys [hypotheses]} steps signal signals] (frames/generative-step state hypotheses signal {}))) (frames/feature-rules state (:place (first belief)))]))
             [told often] (counted think state) [told-in-thought once] (counted (comp think frames/in-thought) state)]
-        (is (seq (:unseen (first (:guesses (by (@#'frames/asking state)))))) "it was not there since")
+        (is (seq (:unseen (first (:guesses (by (@#'inference/asking state)))))) "it was not there since")
         (is (= (rounded told) (rounded told-in-thought)))
-        (is (= (count (@#'frames/by-each state)) once))
+        (is (= (count (@#'filing/by-each state)) once))
         (is (< (* 20 once) often))
         (is (= (frames/observe-transition state next-one {}) (frames/observe-transition (frames/in-thought state) next-one {})) "nothing of that is kept once something is sensed")))))
 
@@ -154,7 +154,7 @@
   (doseq [[name world] @#'generative-test/worlds ties [[[:asks 0 10]] [[:does 0 10]]]]
     (testing (str name " " ties)
       (let [walk (into (walks/wandered world 4 90) (walks/wandered world 5 40)) state (peek (lived world (assoc frames/nothing :ties ties :next-fit 1000000) walk))
-            {:keys [log visit memory] :as over} (@#'frames/ended state)]
+            {:keys [log visit memory] :as over} (@#'filing/ended state)]
         (is (= [(count walk) 2] [(count log) visit]))
         (is (< 1 (count (filter (comp :met :size) (vals (:frames memory))))) "several frames")
         (is (= [] (take 3 (@#'structure-test/strange over))))))))
@@ -260,7 +260,7 @@
               (is (< 0.7 (shows (think pressed (frames/place-belief pressed) by) end)) "once it did it")
               (is (= (sensed world end) (frames/expected (first (went world pressed w' (butlast by))) (last by))) "and when it comes there"))))
         ;; so what it finds then is not how a visit begins
-        (let [[after] (went world state w (cons given by)) firsts (fn [state] (let [state (@#'frames/ended state) [frame at] (@#'frames/at-moment state nil (dec (count (:moments state))))] (get-in state [:memory :frames frame :table at [nil ::place/first]])))
+        (let [[after] (went world state w (cons given by)) firsts (fn [state] (let [state (@#'filing/ended state) [frame at] (@#'inference/at-moment state nil (dec (count (:moments state))))] (get-in state [:memory :frames frame :table at [nil ::place/first]])))
               [plain] (went world state w by)]
           (is (= (inc (reduce + (vals (firsts after)))) (reduce + (vals (firsts plain))))))))))
 
@@ -282,7 +282,7 @@
             (is (= (if seen? #{nil} #{#{place}}) unseen) "and what nobody saw since is told")))))))
 
 (defn- asked-for "What comes by each signal and each look, as it is foretold and as it costs once it comes, with all guesses for each way to explain it." [{:keys [signals]} state]
-  (let [state (@#'frames/in-each state {:next-fit 1000000 :again 1000000 :enough 64}) belief (frames/place-belief state) all (keys (get-in state [:senses :look :looks]))]
+  (let [state (@#'filing/in-each state {:next-fit 1000000 :again 1000000 :enough 64}) belief (frames/place-belief state) all (keys (get-in state [:senses :look :looks]))]
     (for [signal signals :let [{:keys [hypotheses]} (frames/generative-step state belief signal {})] look all
           :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (get-in state [:senses :look]) look)}} {}))) [named open] (walks/look-told state hypotheses all look)]]
       {:signal signal :look look :foretold named :costs comes :open open :all (reduce + (map :weight hypotheses)) :unseen? (< 0.1 (reduce + (map :weight (filter (comp seq :places :overlay) belief))))})))
@@ -291,12 +291,12 @@
 (deftest what-a-signal-does-to-what-nobody-knows-adds-up-to-one
   ;; it may stay as it is as well, and that is likelier than any other look
   (let [known (for [[kind worlds] {:opens worlds :levers levers :chains chains} [name {[_ given] :gives}] worlds
-                    :let [[state] (ready name 1 0 worlds) state (@#'frames/asking state) guess (first (:guesses state)) reaches (@#'frames/reaches state guess :does given)] :when (seq reaches)]
+                    :let [[state] (ready name 1 0 worlds) state (@#'inference/asking state) guess (first (:guesses state)) reaches (@#'inference/reaches state guess :does given)] :when (seq reaches)]
                 [[kind name] state guess reaches])]
     (is (= #{"rooms" "algebra"} (set (map (comp second first) known))))
     (is (<= 4 (count known)) "in some it is not known yet that the signal does something there")
     (doseq [[name state guess reaches] known :let [[place] (keys reaches)] was [:other 0 1]
-            :let [ways (@#'frames/done-elsewhere state guess (assoc-in guess [:last place] was) {} reaches) shown (into {} (map (fn [[guess _ p]] [(get-in guess [:last place]) p])) ways)]]
+            :let [ways (@#'generative/done-elsewhere state guess (assoc-in guess [:last place] was) {} reaches) shown (into {} (map (fn [[guess _ p]] [(get-in guess [:last place]) p])) ways)]]
       (testing [name place was]
         (is (< (abs (- 1.0 (reduce + (vals shown)))) 1.0e-9))
         (is (= (count ways) (count shown)))
@@ -320,9 +320,9 @@
   (doseq [[worlds with] [[worlds lived] [levers lived] [chains lived] [worlds lived-with]] name (keys worlds)]
     (testing name
       (let [{:keys [signals] :as world} (worlds name) walk (walked world 1 70)
-            asked (for [all (take-nth 9 (drop 25 (with world (knowing world walk true) walk))) :let [unseen? (boolean (some (comp seq :unseen :overlay) (frames/place-belief all)))] {:keys [senses its-own] :as state} (@#'frames/by-each all) :when (= 1 (count (remove its-own (keys senses))))
+            asked (for [all (take-nth 9 (drop 25 (with world (knowing world walk true) walk))) :let [unseen? (boolean (some (comp seq :unseen :overlay) (frames/place-belief all)))] {:keys [senses its-own] :as state} (@#'filing/by-each all) :when (= 1 (count (remove its-own (keys senses))))
                         signal signals sensed (reduce (fn [all [sense {:keys [looks] :as known}]] (for [sensed all look [(looks/pattern known (first (keys looks))) (walks/pattern [:never-met sense])]] (assoc sensed sense look))) [{}] senses)
-                        :let [[learned seen] (senses/learn senses sensed) nats (fn [state] (- (:surprise (@#'frames/logged state [signal sensed seen nil])) (:surprise state)))]]
+                        :let [[learned seen] (senses/learn senses sensed) nats (fn [state] (- (:surprise (@#'filing/logged state [signal sensed seen nil])) (:surprise state)))]]
                     [(nats state) (nats (senses/just-learned state learned (:outcomes state))) unseen?])]
         (is (= [] (take 3 (remove (fn [[before since]] (= before since)) asked))) "[not-learned learned]")
         (is (= (not= levers worlds) (boolean (some peek asked))) "something may have changed out of sight")))))
@@ -337,7 +337,7 @@
             ;; when it had seen twice before what comes of that by what it has, and what the other place shows
             moments (filter (fn [moment] (and (could-tell? (seen (dec moment))) (< 1 (count (filter #(and (< % moment) (looked? %) (alike? % moment)) gave))))) gave)
             gets (fn [moment] (let [state (states (dec moment)) {:keys [hypotheses]} (frames/generative-step state (frames/place-belief state) way {})] (likely hypotheses #(= {(sign state (:has (second (walk moment)))) 1.0} (get-in % [:features :sign])))))
-            rows (for [frame (filter (comp :met :size) (vals (get-in (@#'frames/ended state) [:memory :frames]))) [_ rows] (:table frame) [[look signal had] outs] rows :when (and (vector? look) (= [(shown-as world state {:at there :on 0}) way] [(first look) signal])) out outs] [had out])]
+            rows (for [frame (filter (comp :met :size) (vals (get-in (@#'filing/ended state) [:memory :frames]))) [_ rows] (:table frame) [[look signal had] outs] rows :when (and (vector? look) (= [(shown-as world state {:at there :on 0}) way] [(first look) signal])) out outs] [had out])]
         (is (= #{:sign} (:its-own state)))
         (is (some #(pos? (second (seen (dec %)))) moments) "it did not always go and see")
         (is (= [] (remove #(< 0.5 (gets %)) moments)) "it foretells what it gets")
@@ -349,7 +349,7 @@
 (deftest what-was-paid-is-what-it-costs
   ;; whenever all is gone through again the guesses are weighed by what is filed, and what was only supposed is not. So what that took has to be kept.
   ;; It may be cheaper by then, as what came makes other things usual, but it does not get dearer
-  (let [evidence @#'frames/evidence again (fn [state] (evidence (@#'frames/weighed state (:guesses state)))) steady #(assoc % :again 1000000 :next-fit 1000000)]
+  (let [evidence @#'inference/evidence again (fn [state] (evidence (@#'inference/weighed state (:guesses state)))) steady #(assoc % :again 1000000 :next-fit 1000000)]
     (doseq [[worlds live] [[chains lived] [carriers lived-with]] name (keys worlds) seed [1 2]]
       (testing (str name " " seed)
         (let [{[given lamp] :does [[there way]] :asks} (of-ties (worlds name)) world (worlds name) walk (walked world seed 120) state (peek (live world (steady (knowing world walk true)) walk))
@@ -372,7 +372,7 @@
 ;; ------------------------------------------------------------- what was seen of it
 
 (defn- as-counted "The same as it is filed once the visit is over. What a signal that asks for something finds is told by all of its rows." [world state]
-  (let [{[[_ way]] :asks} (of-ties world) looks (fn [{:keys [table]}] (into #{} (mapcat place/shown) (vals table))) met (filter (comp :met :size) (vals (get-in (@#'frames/ended state) [:memory :frames])))
+  (let [{[[_ way]] :asks} (of-ties world) looks (fn [{:keys [table]}] (into #{} (mapcat place/shown) (vals table))) met (filter (comp :met :size) (vals (get-in (@#'filing/ended state) [:memory :frames])))
         rows (for [frame met [_ rows] (:table frame) [[look signal had] outs] rows] [look signal had outs]) add (partial merge-with +)
         there (into #{} (comp (filter (fn [[_ signal had]] (and (= way signal) (some vector? (keys had))))) (map first)) rows)] ; what the place shows where it asks
     (cond-> {}
@@ -506,7 +506,7 @@
   (doseq [[name seed] {"rooms" 6 "algebra" 1} :let [world (chains name)]]
     (testing name
       (let [walk (walked world seed 120) state (peek (lived world (knowing world walk true) walk)) several? (fn [[row]] (place/several? row)) without (fn [table] (update-vals table #(into {} (remove several?) %)))
-            others (-> state (update-in [:memory :frames] update-vals #(update % :table without)) (update-in [:best :rows] without)) known (fn [state] (select-keys (:memory (@#'frames/doubted state)) [:doubts :guarded :news]))]
+            others (-> state (update-in [:memory :frames] update-vals #(update % :table without)) (update-in [:best :rows] without)) known (fn [state] (select-keys (:memory (@#'filing/doubted state)) [:doubts :guarded :news]))]
         (is (some #(< 1 (reduce + (vals (val %)))) (filter several? (mapcat val (:rows (:best state))))))
         (is (= (known others) (known state)))))))
 
@@ -634,13 +634,13 @@
         (is (< 0.01 foretold 0.95) "nobody can tell")
         (is (< (abs (- foretold (weight links))) 0.05) "and the rules say so"))))
   (testing "each look that the other place had by then has a rule, and so has that nobody saw it"
-    (with-redefs [place/place-rules (fn [& _] [{:signal :open :to :beyond :weight 0.3 :guard {:there {[::place/there 3] #{nil 5}}}}]) frames/at-moment (constantly :lever) frames/known-at (constantly nil)]
-      (is (= [{:lever {:look #{nil}}} {:lever {:look #{5}}}] (map #(get-in % [:guard :there]) (@#'frames/rules-there (assoc frames/nothing :senses {:look nil} :nats (constantly 0.0) :alike (constantly 0.0) :before {:memory (@#'frames/none)} :memory (@#'frames/none)) {:rows {} :said {} :usual {}} [0 []] (constantly true))))))))
+    (with-redefs [place/place-rules (fn [& _] [{:signal :open :to :beyond :weight 0.3 :guard {:there {[::place/there 3] #{nil 5}}}}]) inference/at-moment (constantly :lever) inference/known-at (constantly nil)]
+      (is (= [{:lever {:look #{nil}}} {:lever {:look #{5}}}] (map #(get-in % [:guard :there]) (@#'generative/rules-there (assoc frames/nothing :senses {:look nil} :nats (constantly 0.0) :alike (constantly 0.0) :before {:memory (@#'memory/none)} :memory (@#'memory/none)) {:rows {} :said {} :usual {}} [0 []] (constantly true))))))))
 
 (deftest what-is-done-elsewhere-keeps-all-that-its-rule-asks-for
-  (with-redefs [frames/tied-by (fn [& _] [[:does :here :press :far [::place/from 3]]]) frames/rules-there (fn [_ _ place _] (when (= :far place) [{:signal [::place/from 3] :of 7 :weight 0.5 :guard {:at #{:far} :shows {:look #{1}} :agent {:hand #{2}} :there {:third {:look #{4}}}} :effects [{:target :current-place}]}]))]
+  (with-redefs [inference/tied-by (fn [& _] [[:does :here :press :far [::place/from 3]]]) generative/rules-there (fn [_ _ place _] (when (= :far place) [{:signal [::place/from 3] :of 7 :weight 0.5 :guard {:at #{:far} :shows {:look #{1}} :agent {:hand #{2}} :there {:third {:look #{4}}}} :effects [{:target :current-place}]}]))]
     (is (= [{:signal :press :weight 0.5 :guard {:at #{:here} :agent {:hand #{2}} :there {:third {:look #{4}} :far {:look #{1}}}} :effects [{:target :far}]}]
-           (@#'frames/rules-given {} {} :here)))))
+           (@#'generative/rules-given {} {} :here)))))
 
 (deftest a-rule-tells-of-what-was-seen-and-not-of-what-came-since
   ;; the lamp was seen on, and the signal that changes it came since. That the way is open then does not tell what comes of it with the lamp on
@@ -677,7 +677,7 @@
   (set (for [[kind given there] ties] [kind (first (log (inc given))) (frames/place-ref state given) (frames/place-ref state there)])))
 
 (defn- all-costs "What all that was sensed costs one that knows which places have to do with each other, and to say so." [{:keys [rulesets] :as state} ties]
-  (let [now (@#'frames/lived (assoc state :ties ties) rulesets true)] (+ (@#'frames/in-hindsight now) (@#'frames/tie-price now))))
+  (let [now (@#'filing/lived (assoc state :ties ties) rulesets true)] (+ (@#'filing/in-hindsight now) (@#'filing/tie-price now))))
 
 (deftest which-places-have-to-do-with-each-other-is-found-out
   ;; nobody tells it, and how signals lead on it knows. In some of these walks there is not enough to see to make up for what
@@ -690,7 +690,7 @@
                       then (filter #(< since %) (if (= :levers kind) (when-given world walk) (unseen world walk)))]
                   (testing (str kind " " name " " seed)
                     (is (contains? (cond (< more -3.0) #{told} (< 3.0 more) #{#{}} :else #{told #{}}) (as-told state)) "that if it pays, and nothing else")
-                    (when (< (abs more) 3.0) (is (every? (set (map :ties (@#'frames/by-each state))) [truth []]) "and as long as that is not clear the other as well"))
+                    (when (< (abs more) 3.0) (is (every? (set (map :ties (@#'filing/by-each state))) [truth []]) "and as long as that is not clear the other as well"))
                     (when pays?
                       (is (every? (fn [moment] (let [[signal w] (walk moment)] (= (sensed world w) (frames/expected (states (dec moment)) signal)))) then) "so it is foretold right from then on")))
                   [kind name (and pays? (count then))]))]
@@ -748,9 +748,9 @@
   (doseq [[name seed] {"rooms" 8 "algebra" 65}]
     (testing name
       (let [world (worlds name) walk (walked world seed 64) state (peek (lived world (looking world) walk)) right (:ties (knowing world walk true))
-            dearer (fn [state guesses] (- (double (@#'frames/in-hindsight (@#'frames/lived (assoc state :most guesses) (:rulesets state) true))) (double (@#'frames/in-hindsight state))))]
+            dearer (fn [state guesses] (- (double (@#'filing/in-hindsight (@#'filing/lived (assoc state :most guesses) (:rulesets state) true))) (double (@#'filing/in-hindsight state))))]
         (is (< 1.0 (dearer (assoc state :ties []) 4)) "few are not enough")
-        (is (some #{right} (map :ties (@#'frames/by-each state))) "what a signal does elsewhere is found all the same")))))
+        (is (some #{right} (map :ties (@#'filing/by-each state))) "what a signal does elsewhere is found all the same")))))
 
 (deftest what-is-not-followed-any-more-has-its-share
   ;; once something tells them apart the one that is far less likely is not gone on with. How likely it was by then stays open
@@ -764,31 +764,31 @@
         (is (every? (fn [{:keys [weight]}] (<= 0.0 weight (Math/exp -10.0))) gone))
         (is (<= (reduce + (map :weight gone)) (+ (likely belief (comp nil? :place)) 1.0e-12)) "nothing is known of what that would be")
         (is (close? 1.0 (reduce + (map :weight told))))
-        (is (= (set (map @#'frames/way (cons state (:others state)))) (disj (set (map (comp peek :reading) belief)) nil)) "and what is believed is by those that are followed")))))
+        (is (= (set (map @#'filing/way (cons state (:others state)))) (disj (set (map (comp peek :reading) belief)) nil)) "and what is believed is by those that are followed")))))
 
 (deftest what-is-followed-is-asked-again
   ;; whenever all is gone through once more, though nothing new is asked for and nothing says that it would be a good idea.
   ;; Each goes on with as many guesses as it is likely, and by whatever moments it is called it is there once
   (doseq [[name [seed]] together]
     (testing name
-      (let [world (worlds name) state (peek (lived world (looking world) (subvec (walked world seed 126) 0 65))) ways (fn [state] (sort-by @#'frames/in-all (@#'frames/by-each state))) [one other :as followed] (ways state)
-            nothing-new (assoc state :asked {:rules 0 :ties 0 :readings 0 :views 0}) again (ways (@#'frames/again nothing-new)) read (@#'frames/as-read state)
+      (let [world (worlds name) state (peek (lived world (looking world) (subvec (walked world seed 126) 0 65))) ways (fn [state] (sort-by @#'filing/in-all (@#'filing/by-each state))) [one other :as followed] (ways state)
+            nothing-new (assoc state :asked {:rules 0 :ties 0 :readings 0 :views 0}) again (ways (@#'filing/again nothing-new)) read (@#'filing/as-read state)
             ;; the last time that the signal was given there
             otherwise (fn [[kind given there]] (let [of (fn [moment] [(:at (read moment)) (:signal (read (inc moment)))])] [kind (last (filter #(= (of given) (of %)) (range (dec (count read))))) there]))]
         (is (= (set (map :ties followed)) (set (map :ties again))))
         (is (< 1 (count followed)))
-        (is (every? (fn [[a b]] (< (abs (- (@#'frames/in-all a) (@#'frames/in-all b))) 1.0)) (map vector (take 2 followed) (take 2 again))) "and it costs what it did")
+        (is (every? (fn [[a b]] (< (abs (- (@#'filing/in-all a) (@#'filing/in-all b))) 1.0)) (map vector (take 2 followed) (take 2 again))) "and it costs what it did")
         (is (< 4 (count (:guesses other)) (* 2 (count (:guesses one)))) "both are as likely")
-        (doseq [ties (map :ties [one other]) :let [called (mapv otherwise ties) rivals (map (juxt @#'frames/says @#'frames/as) (map #(assoc nothing-new :ties %) [ties called]))]]
+        (doseq [ties (map :ties [one other]) :let [called (mapv otherwise ties) rivals (map (juxt @#'filing/says @#'filing/as) (map #(assoc nothing-new :ties %) [ties called]))]]
           (is (not= ties called))
-          (is (= 1 (count (filter #(= ties (proposals/named read (:ties %))) (@#'frames/tied nothing-new (:memory state) rivals))))))))))
+          (is (= 1 (count (filter #(= ties (proposals/named read (:ties %))) (@#'filing/tied nothing-new (:memory state) rivals))))))))))
 
 (deftest however-dear-it-is-it-is-held-if-none-is-given-up
   ;; in these walks it saves a lot to say what a signal does elsewhere. That it does nothing is ten nats dearer once the visit is over, and is only gone on with if all is
   (doseq [[name world] worlds]
     (testing name
       (let [walk (into (walked world 1 160) (take 5 (walked world 2 20))) {:keys [ties] :as state} (assoc (peek (lived world (knowing world walk true) walk)) :asked {:rules 0 :ties 0 :readings 0 :views 0}) rival (assoc state :ties [])
-            followed (fn [ways] (map :ties (@#'frames/tied (assoc state :ways ways) (:memory state) [[(@#'frames/says rival) (@#'frames/as rival)]])))]
+            followed (fn [ways] (map :ties (@#'filing/tied (assoc state :ways ways) (:memory state) [[(@#'filing/says rival) (@#'filing/as rival)]])))]
         (is (seq ties))
         (is (< 10.0 (- (all-costs state []) (all-costs state ties))))
         (is (= [ties] (followed 3)))
@@ -810,9 +810,9 @@
   ;; learned by another one it would be cheaper for that alone
   (doseq [[name seed] {"rooms" 3 "algebra" 5}]
     (testing name
-      (let [world (worlds name) state (peek (lived world (looking world) (walked world seed 100))) whole @#'frames/lived began (atom [])]
-        (with-redefs-fn {#'frames/lived (fn [state rulesets leads? & [most]] (swap! began conj [(count (:ties state)) (@#'frames/odds (:memory state))]) (whole state rulesets leads? most))}
-          #(@#'frames/again state))
+      (let [world (worlds name) state (peek (lived world (looking world) (walked world seed 100))) whole @#'filing/lived began (atom [])]
+        (with-redefs-fn {#'filing/lived (fn [state rulesets leads? & [most]] (swap! began conj [(count (:ties state)) (@#'memory/odds (:memory state))]) (whole state rulesets leads? most))}
+          #(@#'filing/again state))
         (is (< 1 (count (distinct (map first @began)))) "with ties and without them")
         (is (= 1 (count (distinct (map second @began)))))))))
 
@@ -821,7 +821,7 @@
   ;; there by rows of that place, in this visit and in the next one
   (doseq [[kind by-name] {:gates worlds :levers levers :chains chains} [name {:keys [tied] :as world}] by-name]
     (testing (str kind " " name)
-      (let [visits [(walked world 3 60) (walked world 4 40)] states (lived world (knowing world (first visits) true) (apply concat visits)) over (@#'frames/ended (peek states))
+      (let [visits [(walked world 3 60) (walked world 4 40)] states (lived world (knowing world (first visits) true) (apply concat visits)) over (@#'filing/ended (peek states))
             rows (for [[_ {:keys [table size]}] (get-in over [:memory :frames]) :when (:met size) [_ rows] table [[_ signal had]] rows] [signal had])]
         (is (= [] (into [] (comp (mapcat @#'structure-test/strange) (take 3)) states)) "on the way")
         (is (= [] (take 3 (@#'structure-test/strange over))) "and when the visit is over")
@@ -841,7 +841,7 @@
       ;; it changed once since the agent left, and twice it did not. Each signal that came only then may have done it
       (let [goes (fn [walk at & signals] (reduce (fn [walk signal] (conj walk [signal (leads (second (peek walk)) signal)])) walk (concat (route world (second (peek walk)) #(= at (:at %))) signals)))
             there-first (goes [[nil from]] there) away (:at (second (peek (pop there-first)))) walk (-> there-first (goes here given) (goes there) (goes away) (goes there) (goes away) (goes there))
-            state (peek (lived world (knowing world walk false) walk)) may-be (count (proposals/tied (@#'frames/as-read state) [])) tied (fn [asked] (first (@#'frames/tied (assoc-in state [:asked :ties] asked) (:memory state) [])))]
+            state (peek (lived world (knowing world walk false) walk)) may-be (count (proposals/tied (@#'filing/as-read state) [])) tied (fn [asked] (first (@#'filing/tied (assoc-in state [:asked :ties] asked) (:memory state) [])))]
         (is (< 3 may-be))
         (is (= [(dec may-be) (- may-be 3) 0] (map #(get-in (tied %) [:left-out :ties]) [1 3 may-be])))
         (is (= [] (:ties (tied may-be))) "once is not enough to say which it was")))))

@@ -9,7 +9,7 @@
   so of powers and not of rewriting. What was tried is known without one, so a
   grid has to show in what was not tried yet, and may not cost what was."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as models]
+            [holon.columns.frame-api :as models] [holon.columns.frame-filing :as filing]
             [holon.columns.frame-topology :as topology]
             [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
@@ -108,7 +108,7 @@
   grid and by links alone, each with what its rules take to say."
   [seed steps & [of]]
   (let [{:keys [rules]} powers of (or of 64) {:keys [state]} (walked powers seed of) log (subvec (:log state) (- of steps) of)
-        price (fn [& some] (+ (#'models/in-hindsight (#'models/lived (assoc state :log log) (into [ruled/links-only] some) true)) (proposals/price (map topology/says some) (count rules))))]
+        price (fn [& some] (+ (#'filing/in-hindsight (#'filing/lived (assoc state :log log) (into [ruled/links-only] some) true)) (proposals/price (map topology/says some) (count rules))))]
     {:grid (price letters) :links (price) :found (= #{of-letters} (set (vals (models/grids state))))}))
 
 (deftest what-a-relation-takes-to-say-is-weighed-against-all-that-was-sensed

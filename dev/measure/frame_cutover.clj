@@ -74,7 +74,7 @@
 ;; - `why squares 34 128 0`: on the map of the old one no way leads to 0. All that it may do comes to 33.6, and it never arrives.
 (require '[clojure.edn :as edn] '[clojure.java.shell :as shell] '[clojure.string :as str] '[clojure.test :as t :refer [deftest is testing]]
          '[holon.agent.efe :as efe] '[holon.agent.efe-math :as efe-math] '[holon.agent.frame-plan :as frame-plan] '[holon.agent.place-plan :as place-plan]
-         '[holon.columns.atlas :as atlas] '[holon.columns.frames :as frames] '[holon.columns.looks :as looks] '[holon.columns.models :as models]
+         '[holon.columns.atlas :as atlas] '[holon.columns.frame-api :as frames] '[holon.columns.looks :as looks] '[holon.columns.models :as models]
          '[holon.columns.walks :as walks] '[holon.region.belief :as belief] '[holon.rng :as rng])
 
 (def preferences [0.0 1.5])

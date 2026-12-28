@@ -4,7 +4,7 @@
   a place that is known otherwise. One that turns out to be different stays so, and says next
   to nothing of the others."
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-inference :as inference] [holon.columns.frame-memory :as memory]
             [holon.columns.looks :as looks]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
@@ -113,11 +113,11 @@
 (deftest how-the-place-itself-was-filed-is-no-proof
   (doseq [name (keys worlds) [never seed] (chosen name)]
     (testing [name never]
-      (let [[{:keys [moves] :as world} _ state] (known name never seed #{}) now (by-now world state never) here (dec (count (:log now))) place (@#'frames/at-moment now (first (:guesses now)) here)
-            may-stand (fn [state] (@#'frames/may-stand (@#'frames/asking state) (set (keys moves)) place))]
+      (let [[{:keys [moves] :as world} _ state] (known name never seed #{}) now (by-now world state never) here (dec (count (:log now))) place (@#'inference/at-moment now (first (:guesses now)) here)
+            may-stand (fn [state] (@#'inference/may-stand (@#'inference/asking state) (set (keys moves)) place))]
         (is (get-in now [:before :memory :where place]) "it is filed as what stands there")
         (is (< 1 (count (may-stand now))))
-        (is (= (may-stand now) (may-stand (update-in now [:before :memory] @#'frames/taken-out place))))))))
+        (is (= (may-stand now) (may-stand (update-in now [:before :memory] @#'memory/taken-out place))))))))
 
 (deftest one-that-is-different-stays-so
   ;; at one of them it was tried and does nothing. That is known of this one, the next one is still more likely to be as those are of which there are more
@@ -188,7 +188,7 @@
             visit (fn [state k] (let [shows (fn [at] (if (= from at) [:lamp] [:only-in k at]))]
                                   (loop [state (seen state nil (shows from)) at from n 0] (if (= n 40) state (let [signal (nth signals (.nextInt r 4)) to (go at signal)] (recur (seen state signal (shows to)) to (inc n)))))))
             now (seen (reduce visit (ruled/known-to (ruled/by-moves moves)) (range 5)) nil [:lamp]) new (reduce + 0.0 (map :weight (filter #(= (dec (count (:log now))) (first (:place %))) (frames/place-belief now))))
-            often (fn [role] (reduce + 0.0 (map * (get-in now [:memory :news role]) @#'frames/news)))]
+            often (fn [role] (reduce + 0.0 (map * (get-in now [:memory :news role]) @#'memory/news)))]
         (is (= 5 (count (frames/outline now))) "each is a frame of its own")
         (is (< (often :stands) 0.3) "that a new one stands somewhere, against that it is one that is known from one place")
         (is (< 5.0 (often :met)) "that the agent comes to a new one, against that it was there once")
@@ -203,7 +203,7 @@
                   (let [{:keys [guesses] :as state} (:state (frames/observe-transition state {:signal (when (< 1 n) signal) :shows {:look (walks/pattern [name n])}} {})) guess (some (fn [{:keys [sizes] :as guess}] (when (= n (count (filter vector? (keys sizes)))) guess)) guesses)]
                     (testing (str "after " n)
                       (is (= n (count (:pieces guess))) "one guess has it like that")
-                      (is (< (abs (- (/ (in-a-row (inc n)) (in-a-row n)) (reduce + (map :likely (:new (@#'frames/choices state guess)))))) 1.0e-9)))
+                      (is (< (abs (- (/ (in-a-row (inc n)) (in-a-row n)) (reduce + (map :likely (:new (@#'inference/choices state guess)))))) 1.0e-9)))
                     state))
                 (assoc frames/nothing :next-fit 1000000) (range 1 7))))))
 
@@ -285,7 +285,7 @@
 
 (deftest what-is-next-to-impossible-is-still-told
   ;; both ways that it may be are less likely than any number can tell
-  (with-redefs [frames/met-there (fn [& _] #{}) senses/unmet? (constantly true) senses/as-one (fn [& _] [0.5 0.5])]
-    (is (< (abs (- 800.0 (@#'frames/still-the-other {} {} [0 []] [:some] :look (fn [_ _] 800.0)))) 1.0e-9)))
-  (with-redefs [frames/by-now (fn [_ guess & _] [[guess 0.5] [guess 0.5]]) frames/dearer (fn [& _] (fn [_ _] 800.0)) frames/arriving (fn [& _] 3.0)]
-    (is (< (abs (- 797.0 (:cost (@#'frames/found-now {} {:cost 0.0 :prior 0.0 :last {[0 []] {:was 1 :since [:a]}}} [0 []] :look)))) 1.0e-9))))
+  (with-redefs [inference/met-there (fn [& _] #{}) senses/unmet? (constantly true) senses/as-one (fn [& _] [0.5 0.5])]
+    (is (< (abs (- 800.0 (@#'inference/still-the-other {} {} [0 []] [:some] :look (fn [_ _] 800.0)))) 1.0e-9)))
+  (with-redefs [inference/by-now (fn [_ guess & _] [[guess 0.5] [guess 0.5]]) inference/dearer (fn [& _] (fn [_ _] 800.0)) inference/arriving (fn [& _] 3.0)]
+    (is (< (abs (- 797.0 (:cost (@#'inference/found-now {} {:cost 0.0 :prior 0.0 :last {[0 []] {:was 1 :since [:a]}}} [0 []] :look)))) 1.0e-9))))

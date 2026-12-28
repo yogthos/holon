@@ -7,7 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.columns.column :as column]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
             [holon.rng :as rng]))

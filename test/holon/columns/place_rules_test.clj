@@ -3,7 +3,7 @@
   that it is told apart from where the signals lead in the frame."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.columns.frame-topology :as topology]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing] [holon.columns.frame-inference :as inference] [holon.columns.frame-memory :as memory]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
@@ -130,7 +130,7 @@
     (is (= [0 1 2 3 3] (map (comp deepest state) [0 1 2 3 :all])))
     (is (apply > (map (comp in-all state) [0 1 2 3])) "the more it may depend on the better it is told")
     (let [kept (volatile! {})] (doseq [n [2 3]] (is (= (in-all (state n)) (in-all (assoc (state n) :priced kept))))))
-    (is (= [1 0 0] (map #(@#'frames/guards-left-out (state %)) [nil 3 :all])) "what is not asked is told")))
+    (is (= [1 0 0] (map #(@#'filing/guards-left-out (state %)) [nil 3 :all])) "what is not asked is told")))
 
 (deftest the-ways-to-tell-it-apart-are-one-in-all
   (doseq [[state known] [[one (by [:hand] {[0] {:p 3 :q 1} [1] {:q 2} [2] {:p 1}})] [two (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3} [1 2] {:r 1}})]] had (keys known)]
@@ -148,7 +148,7 @@
     (is (< 5.9 (often (tried apart {:hand 0 :mode 0})) 7.0) "if it does make a difference only those count that had the same")
     (is (= [[1.0 0.0]] (tried nil {:hand 0 :mode 0})))
     (is (= [[1.0 3.0]] (place/tried (assoc state :its-own #{}) level {[:x :a] {:p 2}} {[:x :a] {:q 1}} [:x :a])))
-    (let [teaches (fn [known had] (first (@#'frames/to-learn (assoc state :known (constantly (into {} (map (fn [[had outs]] [[:x :a had] outs])) known)) :memory (assoc level :frames {}) :tries 1) {:usual {} :rows {}} [7 []] [:x :a had] [[0.9 1] [0.1 1]])))]
+    (let [teaches (fn [known had] (first (@#'inference/to-learn (assoc state :known (constantly (into {} (map (fn [[had outs]] [[:x :a had] outs])) known)) :memory (assoc level :frames {}) :tries 1) {:usual {} :rows {}} [7 []] [:x :a had] [[0.9 1] [0.1 1]])))]
       (is (< (teaches same {:hand 0 :mode 1}) (* 0.3 (teaches nil {:hand 0 :mode 1}))) "so there is as little to learn as if nothing had changed")
       (is (< (* 1.5 (teaches same {:hand 1 :mode 0})) (teaches apart {:hand 2 :mode 0})) "but there is for who has what may matter"))))
 
@@ -267,7 +267,7 @@
   (doseq [[name {:keys [places moves by at] :as world}] worlds seed (take 2 (filter #(tried-both-ways? world (wandered world % 200)) (range 1 50)))]
     (testing (str name " " seed)
       (let [walk (wandered world seed 200) state (walks/lived frames/nothing walk) best (first (:guesses state))
-            ats (map #(@#'frames/was-at state best %) (range (count walk))) of (fn [place] (set (keep (fn [[was [_ [there]]]] (when (= place there) was)) (map vector ats walk)))) rules (@#'frames/rules-of state (:frame best))]
+            ats (map #(@#'inference/was-at state best %) (range (count walk))) of (fn [place] (set (keep (fn [[was [_ [there]]]] (when (= place there) was)) (map vector ats walk)))) rules (@#'memory/rules-of state (:frame best))]
         (is (every? #(topology/names? rules %) (keys moves)) "where it leads on is known by rules")
         (is (not (topology/names? rules by)) "that it is back after twice is none of them")
         (is (= 1 (count (of at))) "it is one place that shows both")

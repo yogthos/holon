@@ -4,7 +4,7 @@
             [clojure.walk :as walk]
             [holon.agent.place-plan :as plan]
             [holon.columns.elsewhere-test :as elsewhere]
-            [holon.columns.frames :as frames]
+            [holon.columns.frame-api :as frames] [holon.columns.frame-filing :as filing]
             [holon.columns.outcomes-test :as outcomes]
             [holon.columns.senses :as senses]
             [holon.sensorimotor.frame-runtime :as rt]
@@ -462,7 +462,7 @@
     (testing domain
       (let [runtime (made world {:policy anywhere}) found (endings world runtime 24 (update (rt/start runtime) :columns update-vals #(assoc-in % [:map :next-fit] 1000000))) unseen (remove :seen found) over (reductions + (map #(if (= :terminal? (:ends %)) 1 0) found))
             times (fn [known] (reduce + 0 (for [[_ _ what value n] (@#'outcomes/rows-of known) :when (and (= :over what) (true? (get-in known [:outcomes :over :values value])))] n)))
-            what-is-kept (fn [moments known] (frequencies (for [each (@#'frames/by-each known)] [((juxt :its-own :ties frames/outline frames/rulesets :held led-on) each) (map #(frames/place-ref each %) (range moments))])))]
+            what-is-kept (fn [moments known] (frequencies (for [each (@#'filing/by-each known)] [((juxt :its-own :ties frames/outline frames/rulesets :held led-on) each) (map #(frames/place-ref each %) (range moments))])))]
         (is (= [:terminal? :truncated? :terminal? :truncated?] (map :ends unseen)))
         (doseq [[{on :next} over] (map vector found over) known (vals (maps on))] (is (= over (times known)) "each end counts once, by the signal that brought it"))
         (doseq [{:keys [before after ends] on :next} unseen id (keys (:columns before))
