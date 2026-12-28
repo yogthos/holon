@@ -286,16 +286,46 @@
 
 (def code-size "How many bits the code of a place has, and how many of them are active." {:width 1024 :active 20})
 
+;; A place is called by a number that says nothing of where it is. It gets one when a guess
+;; has the agent there and it has none yet, and is that for good: coordinates change when rules
+;; are compiled again, and by the number it is found as well then. Where the agent was seen the
+;; number is that of the moment. Of a place that it only came to in the dark it is below zero, and a way
+;; there from another one is told, until it is seen. Two that turn out to be one have the older number,
+;; and the other one leads there too. Nothing is thrown away for that: if they are two after all, each has its own.
+
+(def no-cells "The numbers of all places in the order they were given, `:ids`, how some are found: `:ways` {id [id-from signals]},
+  and those that only what is not likely ever asked for, `:loose`: they come after all others. So many were found by a way so far, `:led`." {:ids [] :ways {} :loose [] :led 0})
+
+(defn new-cell "With one more number: for where the agent was at a `moment`, or for where a `way` leads."
+  ([cells moment] (update cells :ids conj moment))
+  ([{:keys [led] :as cells} _ way] (let [led (inc (long led)) id (- led)] (-> cells (assoc :led led) (update :ids conj id) (assoc-in [:ways id] way)))))
+
+(defn all-ids "All numbers, the older one first of two that are one." [{:keys [ids loose]}] (into ids loose))
+
+(defn settled-cell "With one that is not `:loose` any more." [cells id] (if (some #{id} (:loose cells)) (-> cells (update :ids conj id) (update :loose (partial into [] (remove #{id})))) cells))
+
+(defn without-cells "Without some that nothing needs. One that others are found from stays, and no number is given twice." [{:keys [ids ways loose] :as cells} gone]
+  (let [gone (reduce disj (set gone) (map first (vals (reduce dissoc ways gone))))] (assoc cells :ids (into [] (remove gone) ids) :ways (reduce dissoc ways gone) :loose (into [] (remove gone) loose))))
+
+(defn corresponding
+  "Which number is which place now, if `at` tells the place of a number and nil where none is known:
+  `:cell->key` {id place}, the other way round `:key->cell`, and those that are one with an older one, `:merged` {id older}."
+  [cells at]
+  (reduce (fn [known id] (if-let [place (at id)]
+                           (let [older (get-in known [:key->cell place])] (cond-> (assoc-in known [:cell->key id] place) older (assoc-in [:merged id] older) (nil? older) (assoc-in [:key->cell place] id)))
+                           known)) {:cell->key {} :key->cell {} :merged {}} (all-ids cells)))
+
 (defn cell->sdr
   "The code of a place for the memories of a column, a sorted vector of active bits. It
-  is drawn from the name that the map has for the place and from nothing else, and
-  nothing is read from that name. Coordinates change when rules are compiled again,
-  and what was learned by them would then be said of other places. So two places that
-  are near each other share no more bits than any other two.
+  is drawn from the number that the place has for good and from nothing else, not from the frame either, as that
+  may turn out to be a part of another one. So two places that
+  are near each other share no more bits than any other two. A way to where the agent never was is no
+  number, and what was learned by it would be lost once it comes there, so it has no code.
 
-  A name is of one map, and so is its code. Who mixes places of several maps has to
+  A number is of one map, and so is its code. Who mixes places of several maps has to
   put the column before the name."
-  [place]
+  [[_ cell :as place]]
+  (when-not (int? cell) (throw (ex-info "This place has no number yet" {:place place})))
   (let [{:keys [width active]} code-size
-        drawn (reduce (fn [drawn letter] (rng/set-state! drawn (bit-xor (rng/next-long! drawn) (long (int letter))))) (rng/make-rng 0) (canonical/canonical-edn place))]
+        drawn (reduce (fn [drawn letter] (rng/set-state! drawn (bit-xor (rng/next-long! drawn) (long (int letter))))) (rng/make-rng 0) (canonical/canonical-edn cell))]
     (vec (sort (rng/sample-indices drawn width active)))))

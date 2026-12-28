@@ -48,7 +48,8 @@
         (is (= [nil [[::place/from 3]] [[::place/from 3] [::place/from 7]]] (map place/since [:p once twice])))
         (is (= {[:p [::place/from 3]] {:q 1}} (after once)) "one of them did it")
         (is (= {[:p [::place/from 3 7]] {:q 1}} (after twice)) "or they did it together, and nobody saw which of them")
-        (is (= {[nil ::place/first] {:q 1}} (after (place/reached nil [::place/from 3]))) "if it was not there before, it comes for the first time")
+        (is (= {[nil [::place/from 3]] {:q 1}} (after (place/reached nil [::place/from 3]))) "if it was not there before, that is no first look but what was done to what nobody saw")
+        (is (= {[nil ::place/first] {:q 1}} (after nil)) "if nothing was done to it, it comes for the first time")
         (is (= [false false true false] (map place/several? [[:p nil] [:p [::place/from 3]] [:p [::place/from 3 7]] [:p [:a :b :c]]])))))))
 
 (deftest what-several-signals-did-together-is-not-what-any-of-them-did
@@ -236,6 +237,7 @@
     (is (true? (place/holds? guard here)))
     (is (true? (place/holds? {} {})) "one that asks for nothing holds everywhere")
     (is (= [true false] (map #(place/holds? {:there {[7 []] {:look #{nil}}}} {:there {[7 []] %}}) [{} {:look 3}])) "one may ask that nothing is known of another place")
+    (is (= [true :unknown] (map #(place/holds? {:there {[7 []] {:look %}}} {:there {[8 []] {:look 3}}}) [#{nil} #{3}])) "it is not among those that are known of")
     (is (= :unknown (place/holds? {:there {[7 []] {:look #{nil}}}} {})) "but it has to be told")
     (doseq [other [(assoc here :at [0 1]) (assoc here :shows {:look 3}) (assoc here :agent {:hand 1})]] (is (false? (place/holds? guard other))))
     (doseq [part [:at :shows :agent]] (is (= :unknown (place/holds? guard (dissoc here part))) part))

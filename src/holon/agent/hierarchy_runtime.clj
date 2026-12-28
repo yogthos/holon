@@ -138,6 +138,31 @@
           (for [k [:shock-residual :drive-residual :critic-residual :td-residual]]
             [k (some k [result ctx look])]))))
 
+(defn shock-step
+  "The step whose shock is to be handled now, or nil: `step` itself, or the one before if
+  it only shows now. `handled` is the last one that was. What the inference and the
+  coordinator tell of a step may come a step late, so each shock could be told twice."
+  [{:keys [open-step? hierarchy] :as ctx} step handled]
+  (let [sources (set (get-in ctx [:inference :last-metrics :shock-sources]))
+        told (get-in ctx [:runtime :inference :pending-signals])
+        before (dec (long step))
+        ;; a residual or a damage that was told of the last step is seen in this one
+        late-alarm? (some? (:shock-residual told))
+        late-damage? (pos? (double (:damage told 0.0)))
+        counted (fn [h] (long (get-in h [:shock :shock-count] 0)))
+        ;; while steps stay open the coordinator is told of the one before
+        closes-handled? (and (get-in ctx [:runtime :grounding-pending]) (= before handled))
+        coordinator? (< (+ (counted (get-in ctx [:runtime :hierarchy])) (if closes-handled? 1 0))
+                        (counted hierarchy))]
+    (cond
+      (or (:shock? (step-signals ctx))
+          (and (sources :cusum) (not late-alarm?))
+          (and (sources :damage) (not late-damage?))
+          (and coordinator? (not open-step?)))
+      step
+      (and (or (sources :cusum) (sources :damage) coordinator?) (not= before handled))
+      before)))
+
 (defn- fresh-observation-id [ctx]
   (or (hmodel/observation-state-id ctx)
       (prev-external-id ctx)))
@@ -160,6 +185,7 @@
                                   (assoc ctx :next-need-values
                                          (:need-values ctx)))
           :grounding (:grounding ctx)
+          :action-model (hmodel/action-model-of ctx)
           :outcome-schema (outcome-schema-of state ctx)})
         state))))
 
@@ -204,6 +230,7 @@
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
     :beliefs (:beliefs ctx)
+    :action-model (hmodel/action-model-of ctx)
     :learn? (get-in ctx [:config :learn?] true)
     ;; a frozen agent recalls but does not add to its memory
     :episodic-store (when (get-in ctx [:config :learn?] true)
@@ -216,10 +243,7 @@
     :active-columns (or (get-in ctx [:sensed :active-columns])
                         (:features ctx) (:spatial-columns ctx))
     :interoceptive-bits (:interoceptive-bits ctx)
-    ;; the coordinator counts the regimes
-    :spacetime-frame (some-> (:spacetime-frame ctx)
-                             (assoc :regime-epoch
-                                    (get-in state [:shock :shock-count] 0)))
+    :spacetime-frame (:spacetime-frame ctx)
     :outcome-schema (outcome-schema-of state ctx)}
    (step-preference-providers state ctx)))
 
@@ -491,12 +515,21 @@
         inf' (or (:state res) inf)
         action-model (:action-model inf')]
     (cond-> (assoc ctx :inference inf')
-      res (assoc :inference-decision (:decision res))
+      res (assoc :inference-decision (:decision res)
+                 :unaided-inference-decision (:unaided res))
       action-model (assoc-in [:beliefs :action-model] action-model)
       action-model (assoc-in [:regions :action-model] action-model)
       (:alias-proposal inf') (assoc :alias-proposal (:alias-proposal inf'))
       (get-in ctx [:working-context :rerun?])
       (update :working-context assoc :rerun? false :passes passes))))
+
+(defn unaided
+  "`ctx` of `attach-inference` as if nothing had been recalled in this step."
+  [ctx]
+  (let [ctx (working-context/without-recall ctx)]
+    (cond-> ctx
+      (:inference-decision ctx)
+      (assoc :inference-decision (:unaided-inference-decision ctx)))))
 
 (defn finalize-inference [inf env-result ended?]
   (when inf

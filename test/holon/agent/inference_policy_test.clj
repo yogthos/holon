@@ -371,6 +371,52 @@
     (is (apply > spreads) (str world " " spreads))
     (is (< (peek spreads) (* 0.5 (first spreads))) (str world " " spreads))))
 
+(deftest the-vote-of-an-arbiter-takes-nothing-from-chance
+  (doseq [[world features] known-by
+          explore [:thompson :greedy]
+          :let [arb (-> (reduce arbiter/add-candidate
+                                (arbiter/make-arbiter {:feature-width 4 :prior-var 0.04 :sigma2 0.25
+                                                       :explore explore :seed 7})
+                                [0 1])
+                        (arbiter/observe 1 (features 1) 1.0))
+                [after proposal] (habitual/arbiter-proposal arb features)]]
+    (testing (str world " " explore)
+      (is (= (vec (:rng arb)) (vec (:rng after))) "nothing is drawn that does not count")
+      (is (= (:means proposal) (:scores proposal)))
+      (is (= 1 (:action proposal)) "it proposes what paid"))))
+
+(deftest a-prior-without-variance-is-refused
+  ;; Nothing could be learned from there, and one over its spread has no limit.
+  (doseq [prior-var [0.0 -0.1 Double/NaN Double/POSITIVE_INFINITY]
+          :let [proposal {:means {0 1.0 1 0.0} :vars {0 0.01 1 0.04} :prior-var prior-var}]]
+    (testing (str "prior variance " prior-var)
+      (is (thrown? Exception (arbiter/make-arbiter {:feature-width 4 :prior-var prior-var})))
+      (is (thrown? Exception (policy/arbiter-term-proposal proposal)))
+      (is (thrown? Exception (vote proposal)))
+      (is (thrown? Exception (vote (assoc proposal :normalized? true :precisions {0 1.0 1 1.0})))))))
+
+(deftest a-precision-that-is-none-is-refused
+  (doseq [precision [Double/NaN Double/POSITIVE_INFINITY -1.0 nil]
+          normalized? [true false]]
+    (is (thrown? Exception (vote {:means {0 1.0 1 0.0} :precisions {0 precision 1 1.0}
+                                  :prior-var 0.04 :normalized? normalized?}))
+        (str precision (when normalized? ", relative")))))
+
+(deftest an-action-the-arbiter-is-silent-on-counts-as-one-it-never-tried
+  ;; Of action 1 it does not say how sure it is, so that is as open as it was
+  ;; before anything was learned. All in units of the payoff, as for action 0:
+  ;; 0.05 / sqrt (0.04 + 0.01) + 0.05 / sqrt (0.04 + 0.04).
+  (let [means {0 0.6 1 0.5}]
+    (doseq [[how proposal] {"variances" {:vars {0 0.01}}
+                            "precisions" {:precisions {0 100.0}}
+                            "relative precisions" {:precisions {0 4.0} :normalized? true}}
+            :let [proposal (merge {:means means :prior-var 0.04} proposal)]]
+      (is (approx? 0.4003834930 (leaning proposal) 1e-9) how)
+      (is (approx? 0.4003834930 (leaning (if (:normalized? proposal)
+                                           proposal
+                                           (policy/arbiter-term-proposal proposal))) 1e-9)
+          (str how ", made relative")))))
+
 (deftest a-constant-on-all-rewards-does-not-move-the-vote-of-an-arbiter
   ;; The means are 0.1 apart and so 0.05 from the middle. The variances with the
   ;; one from before are 0.04 + 0.01 and 0.04 + 0.04:

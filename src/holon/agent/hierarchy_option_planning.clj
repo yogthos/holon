@@ -366,10 +366,13 @@
 (defn- option-unseen? [row]
   (zero? (reduce + 0.0 (vals (:transition-counts row)))))
 
-(defn- root-bonus [pm cfg state-index oid]
-  (let [row (get-in pm [:rows-by-index [(long state-index) oid]])
-        w (double (or (:option-exploration-weight cfg) 1.0))]
-    (if (and (= :reach (:kind row)) (option-unseen? row)) w 0.0)))
+(defn- root-bonus
+  "What it is worth to try an option for the first time. Nothing to an agent that
+  does not learn from it."
+  [{:keys [ctx cfg]} row]
+  (if (and (= :reach (:kind row)) (option-unseen? row) (not (false? (get-in ctx [:config :learn?]))))
+    (double (or (:option-exploration-weight cfg) 1.0))
+    0.0))
 
 (defn- sequence-meta [trace]
   {:continuation (mapv :action trace)
@@ -520,8 +523,7 @@
 
 (defn- plan-candidates [rctx oids plans horizon]
   (let [root-state (:root-state rctx)
-        pm (:pm rctx)
-        cfg (:cfg rctx)]
+        pm (:pm rctx)]
     (into {}
           (for [[idx oid] (map-indexed vector oids)
                 :let [row (get-in pm [:rows-by-index [(long root-state) oid]])]
@@ -529,40 +531,42 @@
             [(long idx)
              (root-candidate rctx
                              {:root-state root-state :idx idx :row row
-                              :root-bonus (root-bonus pm cfg root-state oid)
+                              :root-bonus (root-bonus rctx row)
                               :plans plans :horizon horizon})]))))
 
-(defn- basin-option-row [pm b oid root-basin]
+(defn- basin-option-row
+  "What the option `oid` of the root basin is in basin `b`: to stay there, or to
+  reach the same target from there."
+  [pm b oid root-basin]
   (let [sidx (get (:basin-index pm) b)
-        oid (if (= oid (sm/stay-option-id root-basin))
-              (sm/stay-option-id b)
-              oid)]
-    (when (and (some? sidx) (some? oid))
-      (let [row (get-in pm [:rows-by-index [(long sidx) oid]])]
-        (when row {:state-index (long sidx) :oid oid :row row})))))
+        {:keys [kind target]} (get-in pm [:option-rows [root-basin oid]])
+        oid (if (= :stay kind) (sm/stay-option-id b) (sm/reach-option-id b target))
+        row (when sidx (get-in pm [:rows-by-index [(long sidx) oid]]))]
+    (when row {:state-index (long sidx) :row row})))
 
 (defn- basin-root-entry
   [rctx {:keys [idx oid plans horizon]} b q]
   (when-let [br (basin-option-row (:pm rctx) b oid (:root-basin rctx))]
-    (let [pm (:pm rctx) cfg (:cfg rctx)
-          sidx (:state-index br)
-          res (root-candidate
+    (let [res (root-candidate
                rctx
-               {:root-state sidx :idx idx :row (:row br)
-                :root-bonus (root-bonus pm cfg sidx (:oid br))
+               {:root-state (:state-index br) :idx idx :row (:row br)
+                :root-bonus (root-bonus rctx (:row br))
                 :plans plans :horizon horizon})]
       {:basin b :mass (double q) :result res})))
 
 (defn- belief-outcome-info
   "What the outcome of the root step is expected to tell about the basin, as
-  [total by-modality], see `efe-math/told-by`. A flat model has no modalities."
-  [{:keys [pm]} contribs mass]
+  [total by-modality], see `efe-math/told-by`. A flat model has no modalities.
+  Nothing if the step rests on too few observations to say."
+  [{:keys [pm common]} contribs mass]
   (let [belief (mapv #(/ (double (:mass %)) mass) contribs)
         rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
-    (if (= :factored (:mode pm))
+    (cond
+      (efe-math/fallback-step? (:observations pm) common) [0.0 nil]
+      (= :factored (:mode pm))
       (let [told (efe-math/told-by (for [{:keys [id]} (:modalities pm)] [id (mapv #(get % id) rows)]) belief)]
         [(reduce + 0.0 (vals told)) told])
-      [(:flat (efe-math/told-by [[:flat rows]] belief)) nil])))
+      :else [(:flat (efe-math/told-by [[:flat rows]] belief)) nil])))
 
 (defn- root-summary [rctx contribs mass idx]
   (let [expected (/ (reduce + 0.0

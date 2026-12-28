@@ -217,6 +217,26 @@
    :drive-features {:needs {} :total-drive 0.0} :uncertainty 0.0
    :preferences [0.0 0.0 0.0]})
 
+(deftest a-way-counts-for-as-much-as-the-best-action-on-it
+  ;; One action always leads on, the other always stays, and staying was done more
+  ;; often. The way there is as sure as if there was nothing else to do.
+  (doseq [[where stays goes] [["rooms" 0 1] ["adding nothing or one, by two" 1 0]]
+          :let [steps (cycle (concat (repeat 3 [:a :a stays]) [[:a :b goes]] (repeat 3 [:b :b stays]) [[:b :a goes]]))
+                slot {:a 0 :b 1}
+                [coord] (reduce (fn [[coord model] [prev next action]]
+                                  (let [cell (+ (* 8 (+ (* 8 action) (slot prev))) (slot next))
+                                        model (update-in model [:transition-counts cell] (fnil inc 0.0))]
+                                    [(h/step coord (assoc (h-step-data prev next) :action action
+                                                          :action-model model
+                                                          :grounding {:registry (h-registry)}))
+                                     model]))
+                                [(h/attach-partition (h-coord {:portal-diffusion-steps 1 :portal-diffusion-decay 0.5 :portal-weight 0.0})
+                                                     (test-partition [:a :b] [A B] {A #{B} B #{A}}))
+                                 {:actions 2 :states 8 :transition-counts {}}]
+                                (take 24 steps))
+                potential (get-in coord [:levels 1 :cache :top-down :V])]]
+    (is (= [0.5 1.0] (sort (vals potential))) where)))
+
 (deftest level2-portal-diffusion-uses-child-basin-transitions
   (let [c0 (seeded-coord nil)
         cd (seeded-coord {:portal-diffusion-steps 2

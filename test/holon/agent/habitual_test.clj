@@ -495,13 +495,29 @@
               "until it proposes what was chosen, whatever the food says"))
         (is (= sure (habitual/restore (habitual/snapshot sure))))))))
 
+(deftest a-step-that-teaches-nothing-is-not-counted
+  ;; How long a habit was trained says how much it has a say
+  (doseq [[where here there] [["rooms" [:kitchen] [:hall]] ["algebra" [6] [3]]]
+          :let [fresh (habitual/make-habitual {:actions 2 :n-inputs 8 :lambda 0.9})
+                sure {:action-probs [0.9 0.1] :margin 1.0 :uncertainty 0.0}
+                distilled #(habitual/distill % [] sure {:rate 0.5})]]
+    (testing where
+      (is (= fresh (distilled fresh)) "no name for the place, so no habit there")
+      (is (= 0 (:step (habitual/learn fresh [] 0 1.0 there false))) "nor is any earlier step there to be rewarded")
+      (let [once (habitual/learn fresh here 0 0.0 there false)
+            later (habitual/learn once [] 1 1.0 there false)]
+        (is (= 1 (:step once)))
+        (is (= 2 (:step later)) "it counts if it tells of an earlier one")
+        (is (not= (:weights once) (:weights later)))
+        (is (= later (distilled later)))))))
+
 (deftest ex-post-distillation-rejects-confident-damaging-choices
   (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 1})
         trajectory {:provenance :realized :kind :option-terminated
                     :phi [0] :target-probs {0 0.95 1 0.05}
                     :margin 0.9 :uncertainty 0.0
                     :expected-utility 0.5 :realized-utility -1.0
-                    :reward -1.0 :drive-reduction 0.0 :log-score-lift 0.0
+                    :reward -1.0 :drive-reduction 0.0
                     :damage 1.0 :failure? true :shock? false}
         rejected (consolidation/distill-trajectory h0 trajectory {})
         accepted (consolidation/distill-trajectory
@@ -515,7 +531,12 @@
                h0 (assoc trajectory :target-probs {} :expected-utility -2.0 :realized-utility 1.0
                          :reward 1.0 :damage 0.0 :failure? false)
                {:min-confidence 0.0 :min-margin 0.0}))
-        "nothing was chosen")))
+        "nothing was chosen")
+    (is (= h0 (consolidation/distill-trajectory
+               h0 (assoc trajectory :expected-utility 0.0 :realized-utility 0.0
+                         :reward 0.0 :damage 0.0 :failure? false :log-score-lift 1.0)
+               {}))
+        "that memory foretold it well does not make it a success")))
 
 
 (deftest positive-macro-trajectory-consolidates-realized-steps
@@ -524,7 +545,7 @@
                {:phi [0] :target-probs {0 0.9 1 0.1}
                 :margin 0.8 :uncertainty 0.0
                 :expected-utility 0.0 :realized-utility reward
-                :reward reward :drive-reduction reward :log-score-lift 0.0
+                :reward reward :drive-reduction reward
                 :damage 0.0 :failure? false :shock? false})
         trajectory {:provenance :realized :kind :option-terminated
                     :steps [(step 0.2) (step 0.1)]}

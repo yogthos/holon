@@ -106,6 +106,7 @@
    :hindsight 0.0 ; how much less it would have been with what was only found out later
    :log [] ; all that was sensed, what the signals brought, and what it costs by what is known now, [[signal sensed looks brought nats] ..]
    :moments [] ; where that was, for all visits that are over: [[piece place-in-it] ..], nil if nobody saw it
+   :cells topology/no-cells ; what places are called
    :kept nil ; all as it was before a visit that is not learned from, and is to be again once that is over
    :next-fit 16})
 
@@ -463,7 +464,7 @@
   [{:keys [memory]} [id at]]
   (some->> (get-in memory [:frames id :table at]) (resolved memory)))
 
-(declare first-moments met-there)
+(declare numbers met-there)
 
 (defn- may-stand
   "What may stand at a place that is known, by all that was known of it before the visit: [[nats rows id] ..] with
@@ -475,12 +476,12 @@
 (defn- asking
   "The state for as long as nothing is learned. What is filed of a place is asked
   once, and so is what may stand at places that tell the same, in which frames
-  the agent has been, `:been`: it may be led there again, and when it was where
-  for the first time, `:first-at`. What was never tried at a known place is told by what stands `:alike` places. What rows cost may be known from the steps before, `:priced`, if
+  the agent has been, `:been`: it may be led there again, and what all places
+  are called, `:first-at`. What was never tried at a known place is told by what stands `:alike` places. What rows cost may be known from the steps before, `:priced`, if
   all is gone through again (`lived`)."
   [{:keys [before memory known priced] :as state}]
   (if known state
-      (assoc (remembering state) :alike (let [may-stand (memoize (partial may-stand state))] (memoize (fn [names usual place rows] (place/as-others (assoc state :usual usual :rules {:names names}) (:memory before) (may-stand names place) rows)))) :priced (or priced (volatile! {})) :been (into [] (comp (filter (comp :met :size val)) (map key)) (:frames memory)) :known (memoize #(known-at state %)) :together (memoize #(place/together state (known-at state %))) :first-at (first-moments state)
+      (assoc (remembering state) :alike (let [may-stand (memoize (partial may-stand state))] (memoize (fn [names usual place rows] (place/as-others (assoc state :usual usual :rules {:names names}) (:memory before) (may-stand names place) rows)))) :priced (or priced (volatile! {})) :been (into [] (comp (filter (comp :met :size val)) (map key)) (:frames memory)) :known (memoize #(known-at state %)) :together (memoize #(place/together state (known-at state %))) :first-at (numbers state)
              :nats (memoize (fn [names usual rows] (standing-cost (assoc state :usual usual :rules {:names names}) (:memory before) nil rows)))))) ; of the rules only which signals they name counts there
 
 (defn- led-to
@@ -1605,6 +1606,8 @@
 (defn- guards-left-out "On how many more senses together it may depend what comes of a signal than are asked for, those of the agent and other places." [{:keys [its-own ties] :as state}]
   (let [n (+ (count its-own) (count (filter #(= :asks (first %)) ties)))] (- n (long (place/guards-at-most state n)))))
 
+(declare with-cells)
+
 (defn observe-transition
   "Learns from what was sensed after a signal, {:signal s :shows {sense sensed} :agent {sense
   sensed} :outcome {what value}}. Without a signal the agent finds itself somewhere. What is told of
@@ -1645,7 +1648,7 @@
         nats (mapv (fn [[was] {:keys [log looks apart]}] (+ (double (peek (peek log))) (- (double (:cost looks 0.0)) (double (:cost (:looks was) 0.0))) (- (double apart) (double (:apart was))))) on after)
         now (among (if (or kept (< (count (:log (first after))) (long (:next-fit state)))) (map reconsidered after) (by-each (again (assoc (among after) :most (:guesses budget most))))))
         left-out (assoc (:left-out now) :readings (reduce + (map :unread (by-each now)))) deeper (reduce max 0 (map guards-left-out (by-each now))) left-out (cond-> (dissoc left-out :guards) (pos? (long deeper)) (assoc :guards deeper)) now (in-each now {:most most :asked asked :ways ways}) of (fn [some] (not-empty (select-keys seen (keys some))))]
-    {:state (assoc now :kept kept) :left-out left-out :all-asked? (every? zero? (vals left-out))
+    {:state (assoc (with-cells state now) :kept kept) :left-out left-out :all-asked? (every? zero? (vals left-out))
      :log-likelihood (if (next nats) (let [all (double (fe/log-sum-exp (map (comp - in-all) before))) likely (zipmap (map way before) (map #(- (- (double (in-all %))) all) before))] (double (fe/log-sum-exp (map (fn [[was] nats] (- (double (likely (way was))) (double nats))) on nats)))) (- (double (first nats))))
      :evidence (when-not kept (cond-> {:moment (dec (count (:log now))) :signal signal :shows (or (of shows) {})} (of agent) (assoc :agent (of agent)) (seq outcome) (assoc :outcome outcome)))}))
 
@@ -1656,32 +1659,46 @@
 
 ;; ------------------------------------------------------------ what places are called
 
-;; A frame is called by the first moment in it, and a place by the frame and the first
-;; moment there. Moments are what is in the `:log`, so these names are read off what is
-;; filed and go with all that is found out later: what turns out to be one place has the
-;; earlier of two names, and by any other moment there it is found as well. Where the agent
-;; never was, a place is called by a moment and the way from there, [moment signals].
+;; A place is called by its frame and a number that it keeps (`topology/no-cells`), and a frame by
+;; the oldest number in it. Which place a number is of is read off what is filed and goes with all
+;; that is found out later: what turns out to be one place has the older of two names, and by the
+;; other one, or by any moment there, it is found as well. Where the agent never was, a place is
+;; called by a number and the way from there, [number signals]. That is no name, only what is asked for.
+
+(defn- led-by "Where signals lead from a place, nil if the rules do not lead there any more." [state [frame at] way]
+  (when-let [to (when frame (reduce (fn [at signal] (or (topology/leads (rules-of state frame) at signal) (reduced nil))) at way))] [frame to]))
+
+(defn- place-of "The place that a number is of by a guess, nil if it is not known any more." [{:keys [cells] :as state} guess id]
+  (if-let [[from way] (get-in cells [:ways id])] (led-by state (place-of state guess from) way) (at-moment state guess id)))
+
+(defn- numbers
+  "What all frames and places are called, {[frame] number [frame place] number}, as a function of which guess
+  that is by, nil for none."
+  [{:keys [cells guesses] :as state}]
+  (memoize (fn [k] (let [guess (when k (nth guesses k)) {:keys [cell->key key->cell]} (topology/corresponding cells (partial place-of state guess))]
+                     (reduce (fn [called id] (let [frame (some-> (cell->key id) (subvec 0 1))] (cond-> called (and frame (not (called frame))) (assoc frame id)))) key->cell (topology/all-ids cells))))))
 
 (defn- name-of
-  "What a place is called, `first-at` being when the agent was where first. `reached` is a
+  "What a place is called, `first-at` telling all numbers there are. `reached` is a
   way there, if the rules tell of none from where the frame began."
   [state guess first-at [frame at :as place] reached]
   (let [began (first-at [frame])]
-    [began (or (first-at place) (if-let [way (when began (topology/way-from (rules-of state frame) (peek (at-moment state guess began)) at))] [began way] reached))]))
+    [began (or (first-at place) (if-let [way (when began (topology/way-from (rules-of state frame) (peek (place-of state guess began)) at))] [began way] reached))]))
 
-(defn- named "The place that has a name, as a moment or as `name-of` gives it, nil if the rules do not lead there any more." [state guess name]
-  (let [[moment way] (let [cell (if (vector? name) (peek name) name)] (if (vector? cell) cell [cell []])) [frame at] (at-moment state guess moment)]
-    (when-let [to (when frame (reduce (fn [at signal] (or (topology/leads (rules-of state frame) at signal) (reduced nil))) at way))] [frame to])))
+(defn- named "The place that has a name, as a moment or as `name-of` gives it, nil if it is not known any more." [state guess name]
+  (let [cell (if (vector? name) (peek name) name)]
+    (cond (vector? cell) (let [[from way] cell] (led-by state (place-of state guess from) way))
+          (vector? name) (place-of state guess cell)
+          :else (at-moment state guess name))))
 
-(defn- name-now "What a place that has a name (`named`) is called by a guess, `first-at` being when the agent was where first." [state guess first-at name]
+(defn- name-now "What a place that has a name (`named`) is called by a guess, `first-at` telling all numbers there are." [state guess first-at name]
   (when-let [place (named state guess name)] (name-of state guess first-at place (when (vector? name) (peek name)))))
 
 ;; ------------------------------------------------------- what signals do, as rules
 
 
 (defn- as-reached
-  "When the agent was where first (`first-moments`), and how the place is called where it is in the dark, if
-  it was never seen there: by a way from one where it was."
+  "What all is called (`numbers`), and the way to where the agent is in the dark, if that has no number: from one that has."
   [{:keys [guesses trail] :as state} first-at]
   (memoize (fn [k]
              (let [known (first-at k) {:keys [frame at] :as guess} (when k (nth guesses k)) rules (when guess (rules-of state frame))]
@@ -1689,6 +1706,82 @@
                    (let [on (fn [ways [signal]] (merge (into {} (for [[at [moment way]] ways :let [signal (topology/called (lies guess) signal) to (topology/leads rules at signal)] :when to] [to [moment (conj way signal)]])) ways))
                          ways (reduce on (into {} (for [at (met state guess frame) :let [moment (known [frame at])] :when moment] [at [moment []]])) (take-last (count (take-while nil? (rseq (:way guess)))) trail))]
                      (assoc known [frame at] (peek (name-of state guess known [frame at] (ways at))))))))))
+
+(defn- uncalled
+  "The numbers there are and those that are missing for where a guess has the agent now, or for all places where it
+  has it at any time, of a state that is told as `asking`."
+  [{:keys [guesses moments log] :as state} k all? cells]
+  (let [now (dec (count log)) state (assoc state :cells cells) {:keys [frame at] :as guess} (when k (nth guesses k)) dark? (and guess (in-the-dark? guess)) place [frame at]
+        been? (fn [place] (some #(= place (at-moment state guess %)) (range (count moments) now)))]
+    (cond all? (let [cells (first (reduce (fn [[cells called :as so-far] moment] (let [place (at-moment state guess moment)] (if (or (nil? place) (called place)) so-far [(topology/new-cell cells moment) (assoc called place moment)]))) [cells ((numbers state) k)] (range (inc now))))]
+                 (if dark? (recur state k false cells) cells))
+          (or (nil? guess) (some #{now} (if dark? [] (topology/all-ids cells)))) cells
+          ;; what is filed has its numbers, and what was there before in this visit
+          (or (known-at state place) (been? place) (some #(= place (place-of state guess %)) (keys (:ways cells)))) cells
+          dark? (let [way (get ((as-reached state (numbers state)) k) place)] (cond-> cells (vector? way) (topology/new-cell nil way)))
+          :else (topology/new-cell cells now))))
+
+(defn- guess-at "A guess of a state by its number, nil if there is none." [{:keys [guesses]} k] (when k (nth guesses k)))
+
+(defn- likely-each
+  "How likely each guess of each of the `states` is, for `each`, [[state k] ..], nil where there is no guess."
+  [states each]
+  (let [likely (memoize (fn [{:keys [guesses]}] (fe/belief (map (comp - :cost) guesses)))) of-each (zipmap (map way states) (fe/belief (map (comp - in-all) states)))]
+    (mapv (fn [[state k]] (when k (* (double (of-each (way state))) (double (nth (likely state) k))))) each)))
+
+(defn- found-again
+  "The numbers as they are once the agent sees where it is, `seen` being [[state guess place how-likely] ..]: where it only was in the
+  dark is found by this `moment` from then on, if it is more likely than not that it is there. What is learned now is learned by
+  that name, so it means this place whatever is found out later of the way there."
+  [cells seen moment]
+  (let [in-the-dark (for [[id [_ way]] (:ways cells) :when (seq way)] id)
+        there? (fn [cells id] (< 0.5 (double (reduce + 0.0 (for [[state guess place p] seen :when (= place (place-of (assoc state :cells cells) guess id))] p)))))]
+    (if (or (empty? in-the-dark) (empty? seen)) cells
+        (reduce (fn [cells id] (cond-> cells (there? cells id) (assoc-in [:ways id] [moment []]))) cells in-the-dark))))
+
+(defn- numbered
+  "The numbers with one for wherever the agent may be by `each` way to explain it, [[state k] ..], or for all places of the states
+  that are `anew?`. Those are loose at first."
+  [cells each anew?]
+  (let [given (count (:ids cells)) cells (reduce (fn [cells [state k]] (uncalled state k (anew? state) cells)) cells each)]
+    (-> cells (update :loose into (subvec (:ids cells) given)) (update :ids subvec 0 given))))
+
+(defn- likeliest-names
+  "What the place is called where the agent is most likely, by all guesses that call it so, if `each` of them is so likely (`likely-each`)
+  and calls the places as `called` says. There are several if they are as likely."
+  [each likely called]
+  (let [told (reduce (fn [told [[state k] p called]]
+                       (let [{:keys [frame at] :as guess} (guess-at state k) name (when guess (called [frame at]))] (cond-> told name (update name (fnil + 0.0) p))))
+                     {} (map vector each likely called))
+        most (reduce max 0.0 (vals told))]
+    (for [[name p] told :when (<= (- (double most) 1.0e-9) (double p))] name)))
+
+(defn- called-for-good
+  "The numbers with those `names` settled that were loose. No place that was `seen` is told by a way that something else made up, so
+  that is called by this `moment`."
+  [cells names seen moment]
+  (reduce (fn [cells id]
+            (cond (not (some #{id} (:loose cells))) cells
+                  (and (neg? (long id)) (seq seen) (not (some #{moment} (topology/all-ids cells)))) (topology/new-cell cells moment)
+                  :else (topology/settled-cell cells id)))
+          cells (sort names)))
+
+(defn- with-cells
+  "The state with a number for each place where the agent may be, by any way to explain it, those first that have it that the
+  agent saw something. If something was filed since it `was` so far, or a visit gone through again, all places are asked, as what
+  was one may be two now. What the place is called where the agent is most likely may be learned by, so that number stays.
+  Others go once none needs them."
+  [was now]
+  (let [moment (dec (count (:log now))) before (by-each was) states (mapv asking (by-each now))
+        anew? (memoize (fn [{:keys [memory again]}] (not-any? #(and (identical? memory (:memory %)) (= again (:again %))) before)))
+        dark? (fn [[state k]] (boolean (some-> (guess-at state k) in-the-dark?)))
+        each (sort-by dark? (for [state states k (if (seq (:guesses state)) (range (count (:guesses state))) [nil])] [state k]))
+        likely (likely-each states each) seen (for [[[state k] p] (map vector each likely) :let [guess (guess-at state k) place (at-moment state guess moment)] :when place] [state guess place p])
+        cells (-> (:cells was) (found-again seen moment) (numbered each anew?))]
+    (if (empty? (:loose cells)) (in-each now {:cells cells})
+        (let [called (mapv (fn [[state k]] ((numbers (assoc state :cells cells)) k)) each)
+              cells (called-for-good cells (likeliest-names each likely called) seen moment)]
+          (in-each now {:cells (cond-> cells (some anew? states) (topology/without-cells (remove (into #{} (mapcat vals) called) (:loose cells))))})))))
 
 (defn- up-to-now
   "The state with what other places show by now that nobody saw, each way that it may be being a
@@ -1704,8 +1797,8 @@
                                (if (as-ever? guess place look) (as-seen then place was) (-> then (assoc-in [:unseen place] was) (as-seen place look) (cond-> (not= [unseen-too] (place/since (get-in guess [:last place]))) (update :reached (fnil conj #{}) place))))))
         shows (fn [{:keys [frame at supposed] :as guess}] (let [here [frame at]] (-> guess (assoc :shows (if-let [[look] (get supposed here)] {look 1.0} (shows-there state guess here))) (as-seen here (seen-last guess here)) (update :supposed dissoc here))))]
     (if-not (or dark? (some (comp seq open) guesses)) state
-            (let [now (vec (take most (sort-by :cost (mapcat (fn [guess] (reduce (fn [ways place] (take most (sort-by :cost (mapcat #(as % place) ways)))) [(assoc guess :seen (select-keys guess [:rows :usual]))] (open guess))) guesses)))) state (assoc state :guesses (mapv #(cond-> % (in-the-dark? %) shows) now)) first-at (first-moments state)]
-              (assoc state :first-at (if dark? (as-reached state first-at) first-at) :unsaid (max 0.0 (- 1.0 (Math/exp (- (evidence guesses) (evidence now))))))))))
+            (let [now (vec (take most (sort-by :cost (mapcat (fn [guess] (reduce (fn [ways place] (take most (sort-by :cost (mapcat #(as % place) ways)))) [(assoc guess :seen (select-keys guess [:rows :usual]))] (open guess))) guesses)))) state (assoc state :guesses (mapv #(cond-> % (in-the-dark? %) shows) now)) first-at (numbers state)]
+              (assoc state :first-at first-at :unsaid (max 0.0 (- 1.0 (Math/exp (- (evidence guesses) (evidence now))))))))))
 
 (defn- as-asked
   "The state by each way to explain what was sensed that is followed, {way state}, as it takes to
@@ -1738,6 +1831,13 @@
   it is told by the likeliest."
   ([state name] (place-by (by-likeliest state) name))
   ([state reading name] (place-by (guess-of state reading) name)))
+
+(defn cells
+  "Which place each number is of now, `:cell->key` {number [frame at]}, the other way round `:key->cell`, and which are one with
+  an older one, `:merged` {number older}, by a `reading` of the `place-belief` or by the likeliest. What is
+  a key here is told by the rules and is another one once these are compiled again."
+  ([state] (cells state nil))
+  ([state reading] (let [[state guess] (if reading (guess-of state reading) (by-likeliest state))] (topology/corresponding (:cells state) (partial place-of state guess)))))
 
 (defn own-senses "Which senses tell of the agent itself and not of the place, by a `reading` of the `place-belief`." [state reading] (:its-own (first (guess-of state reading))))
 

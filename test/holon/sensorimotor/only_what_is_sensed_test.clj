@@ -77,18 +77,24 @@
                       (if spared? [state' (assoc (select-keys sensed [:features :columns]) :filled? false)] out)))]
       [(f) @filled])))
 
+(defn- content
+  "`x` with what is in its arrays and references, so that it can be compared."
+  [x]
+  (walk/prewalk #(cond (and (some? %) (.isArray (class %))) (vec %)
+                       (instance? clojure.lang.IDeref %) (deref %)
+                       :else %)
+                x))
+
 (defn- known
-  "All that the agent knows and is busy with, but for what it decided."
+  "All that the agent knows and is busy with. Of what it decided that is what it keeps of
+  the actions, and how far its chance has got."
   [agent]
-  (let [content (fn [x] (walk/prewalk #(cond (and (some? %) (.isArray (class %))) (vec %)
-                                             (instance? clojure.lang.IDeref %) (deref %)
-                                             :else %)
-                                      x))]
-    (-> (rt/snapshot agent)
-        (dissoc ::rt/config ::rt/collaborators :decision :telemetry :retrieval)
-        (update :working-context dissoc :latencies-ms)
-        content
-        (assoc :episodes (some-> (get-in agent [::rt/config :config :episodic-store]) (store/query-episodes {}))))))
+  (-> (rt/snapshot agent)
+      (dissoc ::rt/config ::rt/collaborators :telemetry :retrieval)
+      (update :decision select-keys [:head :action-rng-state])
+      (update :working-context dissoc :latencies-ms)
+      content
+      (assoc :episodes (some-> (get-in agent [::rt/config :config :episodic-store]) (store/query-episodes {})))))
 
 (defn- shown
   "What there is to sense in the first `n` steps in `world`, as the map is given it."
@@ -102,19 +108,23 @@
 (deftest what-is-filled-in-is-not-learned
   (doseq [[domain world] worlds]
     (testing domain
-      (let [;; it can learn in all ways there are
+      (let [;; it can learn in all ways there are, and leaves something to chance
             agent (update (bench-agent {:frames? true}) :config merge
-                          {:credit {} :curiosity {} :consolidation {:enabled? true}})
+                          {:credit {} :curiosity {} :consolidation {:enabled? true}
+                           :combine {:selection-mode :sample}})
             after (fn [spared?]
                     (let [agent (assoc-in agent [:config :episodic-store] (episodic/memory-episodic-store))]
-                      (noting spared? #(known (peek (lived agent world (shown-the-way world) 100))))))
-            [learned filled] (after false)
-            [from-what-was-seen] (after true)]
+                      (noting spared? #(let [agents (lived agent world (shown-the-way world) 100)]
+                                         [(known (peek agents))
+                                          (mapv #(content (select-keys (:decision %) [:head :action-rng-state])) agents)]))))
+            [[learned decided] filled] (after false)
+            [[from-what-was-seen decided-by-that]] (after true)]
         (is (<= 3 (count filled)))
         (is (= [] (for [[step there [_ look]] (map vector (range) (shown world 100) (get-in learned [:frame-tracker :log]))
                         :when (not= there (vec look))]
                     step))
             "what is learned of a bad look is what was seen")
+        (is (= [] (remove #(= (decided %) (decided-by-that %)) filled)))
         (is (= #{} (set (remove #(= (learned %) (from-what-was-seen %)) (keys learned)))))))))
 
 (deftest what-is-filled-in-tells-what-to-do
@@ -133,6 +143,22 @@
         ;; it has a look when it is made
         (is (= (for [step (range 120) what [:looks :acts]] [what step]) (rest @went)))))))
 
+(deftest what-is-filled-in-is-decided-by-what-was-known-before-the-look
+  (doseq [[domain {:keys [spoiled] :as world}] worlds]
+    (testing domain
+      (let [seen (atom {})
+            step rt/step
+            ;; the pooler as a step finds it: that of the agent, and that of its copy
+            agent (bench-agent {})
+            [_ filled]
+            (with-redefs [rt/step (fn [runtime]
+                                    (when (<= 50 (:step runtime))
+                                      (swap! seen update (:step runtime) (fnil conj []) (content (:spatial-pooler runtime))))
+                                    (step runtime))]
+              (noting false #(lived agent world (shown-the-way world) 76)))]
+        (is (<= 2 (count filled)))
+        (is (= [] (remove #(let [[own copy] (@seen %)] (and copy (= own copy))) filled)))))))
+
 (deftest what-was-chosen-but-not-done-is-not-learned
   (doseq [[domain {:keys [spoiled] :as world}] worlds]
     (testing domain
@@ -149,16 +175,25 @@
 (deftest what-is-recalled-is-not-learned
   (doseq [[domain world] worlds]
     (testing domain
-      (let [agent (update (bench-agent {:frames? true}) :config merge {:credit {} :curiosity {}})
+      (let [;; it is curious about what is uncertain, saves often and makes a habit of
+            ;; whatever it chose with some success
+            agent (update (bench-agent {:frames? true}) :config merge
+                          {:credit {} :curiosity {:uncertainty-weight 1.0}
+                           :consolidation {:enabled? true :min-interval 1 :idle-interval 10}
+                           :habitual-distill-min-confidence 0.0 :habitual-distill-min-margin 0.0
+                           :habitual-distill-max-uncertainty 1.0})
             reminded (assoc-in agent [:config :episodic-store] (episodic/memory-episodic-store))
             [reminded alone] (for [agent [reminded agent]] (lived agent world (shown-the-way world) 60))
             believes #(get-in % [:inference :last-decision :state-belief])
             learned #(-> (known (peek %))
                          ;; what it recalls and which run of that memory this is
                          (dissoc :working-context :episodes :named-by :memory-offset)
+                         ;; and what it thought of the actions, which nothing reads
+                         (update :decision dissoc :head)
                          (update :inference dissoc :last-decision))
             [as-reminded as-alone] (map learned [reminded alone])]
         (is (not= (map believes alone) (map believes reminded)))
+        (is (seq (get-in as-alone [:habitual :choice-weights])))
         (is (= #{} (set (remove #(= (as-alone %) (as-reminded %)) (keys as-reminded)))))))))
 
 (deftest what-is-recalled-teaches-the-sequence-memory-nothing

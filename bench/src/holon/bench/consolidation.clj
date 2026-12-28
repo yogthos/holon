@@ -22,7 +22,7 @@
    :expected-utility 0.0 :realized-utility reward :reward reward
    :phi [state] :target-probs {action 0.95}
    :margin 0.9 :uncertainty 0.0 :drive-reduction (max 0.0 reward)
-   :log-score-lift 0.0 :damage damage :failure? (pos? damage) :shock? false})
+   :damage damage :failure? (pos? damage) :shock? false})
 
 (defn- safe-trajectories [action]
   (vec (for [state (range 6)]

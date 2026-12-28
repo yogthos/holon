@@ -8,8 +8,6 @@
   velocity) preserving reach escape while keeping hard safety vetoes."
   (:require [holon.agent.goals :as goals]
             [holon.agent.graph :as graph]
-            [holon.agent.hierarchy-consolidation :as hcons]
-            [holon.agent.hierarchy-model :as hmodel]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]
             [holon.region.calibration :as calibration]))
@@ -54,15 +52,21 @@
          (for [[p members] (:basin->micros partition)]
            [p (normalized-child-row members counts)]))))
 
+(defn rows-by-action
+  "What was counted under [state action], as {state [{next probability} ..]} with
+  a row for each action that was tried there."
+  [counts]
+  (reduce-kv (fn [rows [state _action] row]
+               (let [total (double (reduce + 0.0 (vals row)))]
+                 (cond-> rows
+                   (pos? total) (update state (fnil conj []) (update-vals row #(/ (double %) total))))))
+             {} counts))
+
 (defn empirical-rows
-  "Normalized empirical transition rows among `level`'s basins, aggregated
-  over sparse (basin, option) transition counts."
+  "Where every option was seen to lead from each of `level`'s basins, see
+  `rows-by-action`."
   [level]
-  (let [counts (hcons/level-transition-counts level)
-        states (hmodel/basin-ids level)]
-    (:rows (graph/transition-graph
-            {:states states :counts counts}
-            {:min-edge-count 1.0e-12}))))
+  (rows-by-action (get-in level [:semimarkov :transition-counts] {})))
 
 (defn- check-option-basin! [kind G from target]
   (when-not (contains? #{:stay :reach} kind)
