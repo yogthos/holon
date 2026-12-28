@@ -577,9 +577,9 @@
 
 (defn- to-learn
   "What it would teach once more what comes of a row of a place by a guess, that being foretold in
-  `groups` (`place/to-learn`)."
-  ^double [{:keys [known memory]} guess place row groups]
-  (place/to-learn memory row (reduce + 0 (mapcat vals [(get-in guess [:rows place row]) (get (known place) row)])) groups))
+  `groups`, and what to do so again and again, for as many `tries` as are asked for (`place/to-learn`)."
+  [{:keys [known memory tries]} guess place row groups]
+  (let [tried (reduce + 0 (mapcat vals [(get-in guess [:rows place row]) (get (known place) row)]))] (mapv #(place/to-learn memory row tried groups %) (range tries))))
 
 (defn- lies "How the piece where the agent is lies in its frame, by a guess." [{:keys [pieces]}] (peek (peek pieces)))
 (defn- was-at "Where the agent was at a moment, as the pieces of the guess lie now, nil if nobody saw it." [state {:keys [pieces way]} moment]
@@ -1925,7 +1925,7 @@
                     (leading guess there (nats out (* (double p) (double left))) true))))
         stays (spread n (told-of state guess place row) #(nats % nil)) sum (fn [looks] (double (reduce + 0.0 (vals looks)))) went (mapv (comp sum second) (concat on links))]
     {:teaches (to-learn state guess place row (concat (in-groups n stays) (map #(vector % 1) (conj went (- 1.0 (sum stays) (double (reduce + 0.0 went)))))))
-     :ways (cond-> (concat [[place stays nil signal 0.0]] on links)
+     :ways (cond-> (concat [[place stays nil signal]] on links)
              (and (recalled signal) (empty? (place/came (get-in guess [:rows place]) row))) (led-as-recalled (recalled signal) #(shows-there state guess %)))
      :told? (or (some? to) (not (topology/names? rules signal)))}))
 
@@ -1940,8 +1940,8 @@
                            may-be (into #{was} (mapcat keys) (list* (place/came rows row) (place/came (known place) row) (get usual [sense was as-called]) (map #(place/came % row) (that-may-stand state guess place))))]
                      :let [n (senses/how-many state sense) shows (spread n may-be #(nats % nil)) more (to-learn state guess place row (in-groups n shows))]
                      [look likely] shows :when (pos? (double likely))]
-                 [(told state guess row look [own-row look] 0.0) (assoc gets sense look) (* (double p) (double likely)) (+ (double teaches) more)]))
-             [[guess {} 1.0 0.0]] had))
+                 [(told state guess row look [own-row look] 0.0) (assoc gets sense look) (* (double p) (double likely)) (mapv + teaches more)]))
+             [[guess {} 1.0 (vec (repeat (:tries state) 0.0))]] had))
 
 (defn- left-behind
   "What is changed once the agent leaves a place that shows a look. What the place is known
@@ -1969,20 +1969,22 @@
 
 (defn- will-bring
   "What a signal may bring by a guess, for each thing that any ever brought, {what {number p}}. What
-  is missing to one is something that it never was. With nil is what it teaches to see that."
+  is missing to one is something that it never was. With [n] is what it teaches to see that after n
+  tries in thought."
   [{:keys [outcomes] :as state} {:keys [frame at last] :as guess} signal had]
   (into {} (for [[what {:keys [values]}] outcomes :let [place [frame at] row (row-there (place/row [(last place) what] signal had) (lies guess)) nats (dearer state guess place row) likely (mapv #(Math/exp (- (double (nats % nil)))) (range (count values)))]]
-             [what (assoc (zipmap (range) likely) nil (to-learn state guess place row (map #(vector % 1) (conj likely (- 1.0 (double (reduce + 0.0 likely)))))))])))
+             [what (into (zipmap (range) likely) (map-indexed (fn [n nats] [[n] nats])) (to-learn state guess place row (map #(vector % 1) (conj likely (- 1.0 (double (reduce + 0.0 likely)))))))])))
 
 (defn- by-usual "What a signal brings by what is usual, as `will-bring` tells it, if nothing is known of where it is given." [{:keys [outcomes] :as state} signal]
-  (into {} (map (fn [[what {:keys [values]}]] [what (into {nil 0.0} (map (fn [n] [n (place/anywhere state [[nil what] signal] n)])) (range (count values)))])) outcomes))
+  (into {} (map (fn [[what {:keys [values]}]] [what (into {} (map (fn [n] [n (place/anywhere state [[nil what] signal] n)])) (range (count values)))])) outcomes))
 
 (defn- mixed "What a signal brings by some of its ways, [[weight {what {number p}}] ..], each counting as much as its weight." [ways]
   (reduce (fn [all [weight brings]] (merge-with (partial merge-with +) all (update-vals brings (fn [likely] (update-vals likely #(* (double weight) (double %))))))) {} ways))
 
-(defn- as-brought "What is told of what a signal brings, if that is `mixed` by so much in all." [{:keys [outcomes]} all brings]
+(defn- as-brought "What is told of what a signal brings, if that is `mixed` by so much in all." [{:keys [outcomes tries]} all brings]
   (let [part (fn [x] (max 0.0 (/ (double x) (double all))))]
-    {:outcome-dist (into {} (map (fn [[what likely]] [what (update-keys (update-vals (dissoc likely nil) part) (get-in outcomes [what :values]))])) brings) :parameter-novelty (update-vals brings #(part (get % nil)))}))
+    {:outcome-dist (into {} (map (fn [[what likely]] [what (into {} (keep (fn [[n p]] (when-not (vector? n) [(get-in outcomes [what :values n]) (part p)]))) likely)])) brings)
+     :parameter-novelty (update-vals brings (fn [likely] (mapv #(part (get likely [%] 0.0)) (range tries))))}))
 
 (defn- applied "Those rules that tell of what came: what the agent `gets`, that the place where it `stays?` changed, and what other places show by now, `there`." [rules gets stays? there]
   (filter (fn [{[{:keys [target after]}] :effects}] (if (= :current-place target) stays? (let [shown (if (= :agent target) gets (there target))] (every? (fn [[sense look]] (= look (get shown sense))) after)))) rules))
@@ -2008,7 +2010,7 @@
           :let [stays? (nil? link?) afresh? (or afresh? (and link? (topology/renames? (lies base)))) changed (if stays? changed (left-behind state base changed at look)) unseen (disj (into unseen (keys reached)) there) cell (peek place)]
           looks (apart state looks) :let [look (when (:ids (:looks state)) (key (first looks))) sum (double (reduce + (vals looks)))] :when (pos? sum)]
       [(cond-> [by k (boolean afresh?) there changed unseen gets look] recalled (conj recalled)) (* (double weight) (double p) (double o) (double q) (double r) sum) (update-vals looks #(/ (double %) sum)) (and told? alone?) (when-not stays? (if (vector? cell) (update cell 1 conj signal) [cell [signal]]))
-       (applied @holding gets stays? (others guess)) brings (+ (* whole (+ (double teaches) (double more))) (double (or then 0.0))) whole])))
+       (applied @holding gets stays? (others guess)) brings (cond->> (mapv #(* whole (+ (double %1) (double %2))) teaches more) then (mapv + then)) whole])))
 
 (defn generative-step
   "What comes of a signal by a `belief` where the agent is (`place-belief`), and what is
@@ -2022,9 +2024,10 @@
   comes of it, what is missing to one being something that it never was. What comes to the same is one. All that may come and that nothing is told
   of has no `:place`, and its weight is what is missing to one.
 
-  What it would teach is told as well, in nats: the `:parameter-novelty` {what nats} of each of them
-  by what the signal brings, and the `:transition-novelty` by where it leads, what is shown there and
-  what the agent shows then.
+  What it would teach is told as well, in nats: the `:parameter-novelty` {what [nats ..]} of each of them
+  by what the signal brings, and the `:transition-novelty` [nats ..] by where it leads, what is shown
+  there and what the agent shows then. The first is for the next try, and those after it for as many
+  more, as if all of them led to the same: whoever imagines to give a signal there again learns less.
 
   A hypothesis may have what is `:recalled` and hands it on. What `:places` showed, {place {sense
   look}}, is what they show, unless they were seen in this visit or are changed. And `:links`,
@@ -2035,11 +2038,12 @@
   signal and do not say where it leads, or that it does something to a place that is `:unseen`. What
   it does there alone is told then, and what comes of several together may be something else.
 
-  `budget` tells how many `:hypotheses` with a place there may be. If none were left out, and
+  `budget` tells how many `:hypotheses` with a place there may be, and of how many `:tries` it is told
+  what they teach, of the next one if that is not given. If none were left out, and
   nothing is `:untold`, it is `:complete?`. That is said of this step alone. It does not say that the
   `belief` has all that may be the case."
-  [{:keys [log] :as state} belief signal {:keys [hypotheses]}]
-  (let [states (as-asked state) all (reduce + 0.0 (map :weight belief))
+  [{:keys [log] :as state} belief signal {:keys [hypotheses tries] :or {tries 1}}]
+  (let [state (assoc state :tries tries) states (update-vals (as-asked state) #(assoc % :tries tries)) all (reduce + 0.0 (map :weight belief))
         ways (for [[by belief] (group-by (comp #(nth % 2) :reading) (filter :place belief)) way (ahead (or (states by) (throw (ex-info "This belief explains what was sensed in a way that is not followed any more" {:way by}))) belief signal)] way)
         by-name (memoize (fn [by k place] (let [{:keys [first-at guesses] :as state} (states by)] (name-of state (nth guesses k) (first-at k) place nil))))
         names (reduce (fn [names [[by k _ there] _ _ _ name]] (if (and name (not (names [by k there]))) (assoc names [by k there] name) names)) {} ways)
@@ -2060,7 +2064,7 @@
                                           (as-brought state weight brought))
                                    recalled (assoc :recalled recalled)))) kept)
                        (merge {:place nil :applied-rules #{} :weight (max 0.0 (/ open (double all))) :features {} :overlay {}} (apply as-brought state brings-then)))
-     :transition-novelty (/ (sum (map (fn [[_ weight _ _ _ _ _ teaches]] (* (double weight) (double teaches))) ways)) (double all))
+     :transition-novelty (mapv (fn [n] (/ (sum (map (fn [[_ weight _ _ _ _ _ teaches]] (* (double weight) (double (nth teaches n)))) ways)) (double all))) (range tries))
      :untold (/ (double untold) (double all)) :complete? (and (= (count kept) (count same)) (zero? (double untold)))}))
 
 (defn available-links

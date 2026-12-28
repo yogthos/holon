@@ -179,7 +179,7 @@
 (defn- come-back "The agent there in another visit." [[{:keys [from] :as world} _ state] at]
   (lived (assoc state :next-fit 1000000) (map #(dissoc % :outcome) (came world (into [[nil from]] (walk-to world from at))))))
 (defn- time-taken "How long a signal is foretold to take, {time p}, and what it teaches to see that." [state signal]
-  (reduce (fn [[all teaches] {:keys [weight outcome-dist parameter-novelty]}] [(merge-with + all (update-vals (:took outcome-dist) #(* weight %))) (+ teaches (* weight (:took parameter-novelty)))]) [{} 0.0] (:hypotheses (frames/generative-step state (frames/place-belief state) signal {}))))
+  (reduce (fn [[all teaches] {:keys [weight outcome-dist parameter-novelty]}] [(merge-with + all (update-vals (:took outcome-dist) #(* weight %))) (+ teaches (* weight (first (:took parameter-novelty))))]) [{} 0.0] (:hypotheses (frames/generative-step state (frames/place-belief state) signal {}))))
 
 (deftest what-comes-by-chance-everywhere-does-so-where-it-was-hardly-tried
   ;; where it was given once or twice, and took as long each time, the next time may well be otherwise. Of all else a first
@@ -240,7 +240,7 @@
     (testing name
       (let [walk (walks/wandered world 7 40) state (lived (knowing world) (came world walk)) here (second (peek walk)) tried (frequencies (map (fn [[[_ from] [signal]]] [from signal]) (partition 2 1 walk)))
             told (for [at (distinct (map second walk)) :let [there (lived state (rest (came world (into [[nil here]] (walk-to world here at))))) {:keys [hypotheses]} (frames/generative-step there (frames/place-belief there) use {}) {:keys [parameter-novelty] :as best} (first hypotheses)]]
-                   [(tried [at use] 0) (:got parameter-novelty) (uncertain best :got)])
+                   [(tried [at use] 0) (first (:got parameter-novelty)) (uncertain best :got)])
             at-most (fn [from to] (for [[n teaches] told :when (<= from n to)] teaches))]
         (is (every? (fn [[_ teaches uncertain]] (<= 0.0 teaches (+ uncertain 1.0e-9))) told) "no more than is uncertain")
         (is (every? seq [(at-most 0 0) (at-most 2 100)]))
@@ -255,17 +255,41 @@
             states (iterate (fn [state] (lived state (map (fn [n] {:signal signal :shows shows :outcome {:took n}}) [1 3 3 1]))) (assoc there :next-fit 1000000))
             [few more many] (map (fn [n] (first (:hypotheses (frames/generative-step (nth states n) (frames/place-belief (nth states n)) signal {})))) [1 4 10])]
         (is (every? #(< 0.5 (uncertain % :took)) [few more many]))
-        (is (apply > (map (comp :took :parameter-novelty) [few more many])))
-        (is (< (:took (:parameter-novelty many)) 0.03))))))
+        (is (apply > (map (comp first :took :parameter-novelty) [few more many])))
+        (is (< (first (:took (:parameter-novelty many))) 0.03))))))
 
 (deftest where-it-never-was-has-most-to-teach
   ;; a step to a place that it never saw, against one back to where it was
   (doseq [[name on back walk] [["rooms" :a :b [[nil [0 0]] [:a [0 1]] [:b [0 0]] [:c [1 0]] [:d [0 0]] [:c [1 0]] [:a [1 1]] [:b [1 0]] [:a [1 1]]]]
                                ["algebra" :triple :third [[nil 1] [:double 2] [:halve 1] [:double 2] [:triple 6] [:third 2] [:triple 6] [:third 2] [:triple 6]]]]]
     (testing name
-      (let [state (lived (knowing (worlds name)) (came (worlds name) walk)) teaches (fn [signal] (:transition-novelty (frames/generative-step state (frames/place-belief state) signal {})))]
+      (let [state (lived (knowing (worlds name)) (came (worlds name) walk)) teaches (fn [signal] (first (:transition-novelty (frames/generative-step state (frames/place-belief state) signal {}))))]
         (is (< (* 5.0 (teaches back)) (teaches on)) (pr-str (teaches back) (teaches on)))
         (is (< 1.0 (teaches on)) "what is shown there may be anything")))))
+
+(deftest each-further-try-teaches-less
+  ;; who only thinks of trying again and again is told what each of these would teach once the others came. Where nobody
+  ;; tried it the first one tells most of what there is, and less than half as much is left for the second
+  (doseq [[name {:keys [use] :as world}] worlds]
+    (testing name
+      (let [walk (walks/wandered world 7 40) state (lived (knowing world) (came world walk)) here (second (peek walk)) tried (frequencies (map (fn [[[_ from] [signal]]] [from signal]) (partition 2 1 walk)))
+            asked (for [at (distinct (map second walk)) :let [there (lived state (rest (came world (into [[nil here]] (walk-to world here at))))) step (fn [budget] (frames/generative-step there (frames/place-belief there) use budget))]] [(tried [at use] 0) (step {:tries 3}) (step {}) (step {:tries 0})])
+            lists (fn [{:keys [transition-novelty hypotheses]}] (cons transition-novelty (map (comp :got :parameter-novelty) hypotheses))) got (fn [step] (:got (:parameter-novelty (first (:hypotheses step)))))]
+        (doseq [[n thought next-one none] asked]
+          (is (= #{3} (set (map count (lists thought)))))
+          (is (= (map (comp vector first) (lists thought)) (lists next-one)) "without more to ask for it is told of the next one")
+          (is (every? empty? (lists none)) "and who does not learn asks for none")
+          (is (every? (fn [teaches] (apply >= (conj (vec teaches) 0.0))) (lists thought)) (pr-str n (lists thought))))
+        (let [never (keep (fn [[n thought]] (when (zero? n) (got thought))) asked)]
+          (is (seq never))
+          (is (every? (fn [[one two]] (< two (* 0.5 one))) never) (pr-str never)))))))
+
+(deftest where-it-is-by-chance-more-than-half-is-left-for-the-second-try
+  (doseq [[name seed] [["rooms" 7] ["algebra" 5]]]
+    (testing (str name " " seed)
+      (let [[_ signal _ _ tries :as all] (tossed name seed) never (keep (fn [[at took]] (when (empty? took) at)) tries)]
+        (doseq [at never :let [there (gone-to all at) [one two] (:took (:parameter-novelty (first (:hypotheses (frames/generative-step there (frames/place-belief there) signal {:tries 2})))))]]
+          (is (< (* 0.5 one) two one) (pr-str at one two)))))))
 
 ;; -------------------------------------------------------- what else it depends on
 
@@ -299,7 +323,7 @@
             [never often] (for [ask [(fn [n other] (and (zero? n) (<= 3 other))) (fn [n _] (<= 3 n))]]
                             (vec (for [at (distinct (map (comp first second) walk)) has [0 1] :when (ask (tried [at has] 0) (tried [at (- 1 has)] 0))
                                        :let [there (lived (assoc state :next-fit 1000000) (rest (told (into [[nil here]] (walk-to world here [at has]))))) {:keys [transition-novelty hypotheses]} (frames/generative-step there (frames/place-belief there) use {})]]
-                                   [[at has] transition-novelty (fe/entropy (vals (reduce (fn [m {:keys [weight overlay]}] (update m (:agent overlay) (fnil + 0.0) weight)) {} hypotheses)))])))]
+                                   [[at has] (first transition-novelty) (fe/entropy (vals (reduce (fn [m {:keys [weight overlay]}] (update m (:agent overlay) (fnil + 0.0) weight)) {} hypotheses)))])))]
         (is (= #{:has} (:its-own state)))
         (is (every? seq [never often]))
         (doseq [[from teaches uncertain] never]
