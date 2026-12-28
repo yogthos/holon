@@ -5,8 +5,7 @@
             [holon.agent.preference :as preference]
             [holon.free-energy :as fe]
             [holon.canonical :as canon]
-            [holon.numeric :as numeric]
-            [holon.region.belief :as belief]))
+            [holon.numeric :as numeric]))
 
 (set! *unchecked-math* true)
 
@@ -72,43 +71,11 @@
                       {:error :invalid-efe-input :action action :cost c})))
     c))
 
-(defn- dirichlet-row-alphas [model action state]
-  (belief/outcome-row-alphas model action state))
-
 (defn dirichlet-novelty
   "What one more draw is expected to teach about a Dirichlet row with these
   concentrations, all of them positive."
   [alphas]
   (fe/to-learn (mapv #(vector % 1) alphas)))
-
-(defn dirichlet-row-novelty
-  "Expected parameter information gain about one outcome Dirichlet row from
-  one additional outcome draw (closed-form expected entropy difference)."
-  ^double [model action state]
-  (dirichlet-novelty (dirichlet-row-alphas model action state)))
-
-(defn transition-dirichlet-row-novelty
-  "Expected parameter information gain for one transition Dirichlet row."
-  ^double [model action state]
-  (fe/to-learn (belief/transition-alphas model action state)))
-
-(defn transition-table
-  "Rows and novelty of all transitions, as [action][state]."
-  [model]
-  (let [table (belief/transition-table model)]
-    {:transition-rows (mapv #(mapv :row %) table)
-     :transition-novelty (mapv (fn [rows] (mapv #(fe/to-learn (:alphas %)) rows)) table)}))
-
-(defn modality-dirichlet-row-novelty
-  "Expected parameter information gain for one modality Dirichlet row."
-  ^double [model modality action state]
-  (dirichlet-novelty
-   (belief/modality-row-alphas model modality action state)))
-
-(defn dirichlet-parameter-novelty
-  "Public helper: posterior Dirichlet parameter novelty for (action,state)."
-  [model action state]
-  (dirichlet-row-novelty model action state))
 
 (defn dirichlet-novelty-from-counts
   "Posterior Dirichlet parameter novelty from dense outcome counts and a

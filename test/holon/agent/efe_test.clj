@@ -2,7 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
             [holon.agent.efe :as efe]
-            [holon.agent.efe-math :as efe-math]
+            [holon.agent.efe-model :as efe-model]
             [holon.agent.goals :as goals]
             [holon.sensorimotor :as sm]))
 
@@ -57,7 +57,7 @@
                                        :prior 1.0 :forget 1.0})
                  :transition-counts [2.0 1.0 0.0 0.0])
         alphas (b/transition-row-alphas m 0 0)
-        actual (efe-math/transition-dirichlet-row-novelty m 0 0)]
+        actual (efe-model/transition-dirichlet-row-novelty m 0 0)]
     (is (< (Math/abs (- actual (brute-transition-novelty alphas))) 1e-4))))
 
 (deftest transition-novelty-drives-cold-start-learning-and-decays
@@ -74,7 +74,7 @@
         learned (efe/step-efe after 1 [1.0 0.0] [0.0 0.0] {})
         without (efe/step-efe m0 1 [1.0 0.0] [0.0 0.0]
                               {:transition-novelty-weight 0.0})
-        deterministic (efe-math/transition-dirichlet-row-novelty
+        deterministic (efe-model/transition-dirichlet-row-novelty
                        (assoc m0 :transition-counts
                               [1000.0 0.0 1000.0 0.0 1000.0 0.0 1000.0 0.0]) 1 0)]
     (is (> (double (get-in d1 [:terms :transition-novelty]))
@@ -552,7 +552,7 @@
                         (range 10)))
         small (model 8)
         large (model 64)
-        novelty #(efe-math/transition-dirichlet-row-novelty % 0 0)]
+        novelty #(efe-model/transition-dirichlet-row-novelty % 0 0)]
     (is (= (novelty small) (novelty large))
         "what is left to learn does not depend on the size of the table")
     (testing "novelty and prediction describe the same row"
