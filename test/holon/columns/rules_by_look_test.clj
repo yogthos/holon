@@ -7,7 +7,8 @@
             [holon.columns.grid-compiler :as compiler]
             [holon.columns.ordered :as ordered]
             [holon.columns.rule-proposals :as proposals]
-            [holon.columns.walks :as walks]))
+            [holon.columns.walks :as walks]
+            [holon.rng :as rng]))
 
 (def ^:private plenty 3000)
 (defn- as-sensed
@@ -46,6 +47,22 @@
       (is (= (topology/says (true-by-look kind)) (topology/says (:rules (first asked)))) "that comes first")
       (is (= [] (mapcat (comp by-look :rules) everywhere)) "it is only asked for if it is told how many looks there may be")
       (is (< (+ 5.0 (:gain (first everywhere))) (:gain (first asked))) "and it tells more than all that holds everywhere"))))
+
+(def ^:private half-by-chance "Which looks are those of the second half, and which signal goes by what is shown." {:places [:follow :north] :algebra [:other-one :odd]})
+(defn- walked-by-chance
+  "A walk in one of the worlds, [[signal place] ..], but what the signal does that goes by what is shown is a rule with the first half of the looks only.
+  With the others it leads anywhere, each time anew."
+  [kind seed steps]
+  (let [{:keys [from signals leads shows] :as world} (ordered/by-look kind) [one half] (half-by-chance kind) places (vec (ordered/places world)) r (rng/make-rng seed) any (fn [all] (nth all (rng/next-int! r (count all))))]
+    (vec (take steps (iterate (fn [[_ at]] (let [signal (any signals)] [signal (if (and (= one signal) (= half (first (shows at)))) (any places) (leads at signal))])) [nil from])))))
+
+(deftest what-chance-does-with-some-looks-is-no-rule
+  ;; that the same word was told with other looks before makes it cheaper to tell more of it, but it has to hold
+  (doseq [kind [:places :algebra] seed [1 2] :let [{:keys [signals] :as world} (ordered/by-look kind) [_ half] (half-by-chance kind) [seen guesses] (as-sensed world (walked-by-chance kind seed 256))
+                                                   asked (proposals/proposed seen (count signals) [] guesses (count (distinct (map second seen))))]]
+    (testing [kind seed]
+      (is (seq asked))
+      (is (= [] (filter (fn [{:keys [guard]}] (some (comp #{half} first) guard)) (by-look (:rules (first asked)))))))))
 
 (deftest what-is-held-with-some-looks-is-no-news
   (let [{:keys [signals] :as world} (:algebra ordered/by-look) truth (true-by-look :algebra) [seen guesses] (as-sensed world (ordered/explored world)) looks (count (distinct (map second seen))) proposed (fn [& held] (proposals/proposed seen (count signals) held guesses looks)) best (comp first proposed) price (fn [& known] (proposals/price (map topology/says known) (count signals) looks))

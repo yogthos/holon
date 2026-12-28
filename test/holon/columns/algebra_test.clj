@@ -121,9 +121,9 @@
 
 (deftest as-long-as-both-cost-the-same-neither-is-claimed
   ;; That a rule does what it did at a statement before counts once for what it does
-  ;; elsewhere. By that the grid takes 67.9 nats in the seventh walk after 64 steps, and
-  ;; links alone 67.2. After 80 it is 72.4 against 74.8
-  (let [{:keys [grid links]} (priced 7 64 64) {:keys [told]} (after powers 7 64)]
+  ;; elsewhere. By that the grid takes 74.96 nats in the seventh walk after 74 steps, and
+  ;; links alone 75.63. After 64 it is 70.42 against 68.15
+  (let [{:keys [grid links]} (priced 7 74 74) {:keys [told]} (after powers 7 74)]
     (is (< (abs (- grid links)) 1.0))
     (is (= #{:right} (set (for [[known said] (keys told) :when (= known :tried)] said))) "what was tried is known either way")
     (is (not-any? #(= :wrong (second %)) (keys told)) "and nothing wrong is said of the rest")))

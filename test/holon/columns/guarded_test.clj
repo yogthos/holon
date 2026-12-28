@@ -39,7 +39,9 @@
       (testing "that takes as much to say as there are looks to choose from"
         (let [price (fn [looks] (proposals/price (map topology/says held) (count signals) looks))]
           (is (= (price (count (distinct (map (comp shows second) walk)))) (@#'frames/to-say state held)))
-          (is (< (price 4) (price 6) (price 60)))))
+          ;; there are at least as many as the rules name, 6 or 8
+          (is (= (price 1) (price (count (reduce into #{} (keep #(when-not (rules/everywhere? %) (:guard %)) (mapcat topology/rules-of held)))))))
+          (is (< (price 8) (price 12) (price 60)))))
       (doseq [[at signal] (not-tried kind) :let [to (leads at signal) here (through (assoc state :next-fit 1000000) world (way-to walk (second (peek walk)) at))]]
         (testing [at signal]
           (is (not= (shows at) (shows to)))
@@ -91,6 +93,14 @@
       (is (= (into #{} (map (fn [guard] (into #{} (keep-indexed (fn [moment look] (when (contains? guard look) moment))) (@#'frames/looks-then state)))) (guards state)) (guards by-moments)) "all moments when that was shown")
       (let [once (first (keep (fn [[_ all]] (when (< 2 (count all)) (first all))) (dissoc (group-by (@#'frames/looks-then state) (range (count walk))) nil))) mixed (@#'frames/said-of by-moments #(conj % once))]
         (is (= (map topology/says held) (map topology/says (:held (@#'frames/by-looks mixed))))) "a look that was mostly shown when it did not hold is none of them"))))
+
+(deftest what-chance-does-with-some-looks-is-not-held
+  ;; with half of the looks the signal does what a rule tells, and with the others it leads anywhere. That something was said of it already makes the rest cheaper, but no truer
+  (doseq [kind kinds :let [{:keys [shows] :as world} (ordered/by-look kind) walk (@#'rules-by-look-test/walked-by-chance kind 1 256) {:keys [held] :as state} (through (assoc frames/nothing :next-fit (count walk)) world walk)
+                           [_ half] (@#'rules-by-look-test/half-by-chance kind) others (into #{} (keep (fn [[shown look]] (when (= half (first shown)) look))) (looks-of state world walk))]]
+    (testing kind
+      (is (seq held)) (is (seq others))
+      (is (= [] (filter #(and (not (rules/everywhere? %)) (some others (:guard %))) (mapcat topology/rules-of held)))))))
 
 (deftest a-sense-that-is-new-leaves-what-goes-by-a-look
   (let [[world walk state] (learned :algebra) [signal at] [:less (dec (second (peek walk)))]

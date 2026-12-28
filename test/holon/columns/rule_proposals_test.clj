@@ -446,9 +446,56 @@
   (let [says (fn [& guards] [{:back [] :guarded (map (fn [signal guard] [[signal signal] [signal] guard]) [:a :b] guards) :either 0}]) price #(proposals/price % 2 4)]
     (is (< (abs (- (price (says #{1} #{1 2})) (price (says #{1} #{1})) (Math/log (/ 6.0 4.0)))) 1.0e-9) "it takes as much more as there are more looks to choose from")))
 
+(defn- by-look "What it takes to say of one frame that some rules hold with some looks only, [[u v looks] ..]." [n looks & rules] (proposals/price [{:back [] :guarded rules :either 0}] n looks))
+(def ^:private each-some "All of some looks, none of them too." (memoize (fn [looks] (cons #{} (some-of looks)))))
+
+(deftest with-which-looks-the-same-words-lead-elsewhere-is-chosen-from-those-that-are-open
+  ;; six looks, and with three of them x leads as m does. That it leads as l does with the others is one of the 560 = 28 * 20 ways to
+  ;; sort six looks into two sorts and those of neither: there are 28 for how many are of each, and then 20 for which. As a look may be of both, that is
+  ;; so in one half of the cases, and in the other each is chosen from all, one of 7 * 20 ways each. With y in place of x nothing is said of one word twice
+  (let [once (* 7.0 20.0) apart (by-look 4 6 [[:x] [:m] #{0 1 2}] [[:y] [:l] #{3 4 5}]) more (fn [& rules] (- (apply by-look 4 6 rules) (- apart (* 2 (Math/log once)))))]
+    (is (< (abs (- (more [[:x] [:m] #{0 1 2}] [[:x] [:l] #{3 4 5}]) (- (Math/log (+ (/ 0.5 560.0) (/ 0.5 (* once once))))))) 1.0e-9))
+    (is (< (abs (- (more [[:x] [:m] #{0 1 2}] [[:x] [:l] #{2 3 4}]) (- (Math/log (/ 0.5 (* once once)))))) 1.0e-9) "with one look it leads as both do")
+    (is (< (abs (- (by-look 4 6 [[:m] [:x] #{0 1 2}] [[:x] [:l] #{3 4 5}]) (by-look 4 6 [[:x] [:m] #{0 1 2}] [[:x] [:l] #{3 4 5}]))) 1.0e-9) "whichever of two words is told first"))
+  (is (< (abs (- (by-look 4 6 [[:a :b] [] #{0 1 2}] [[:c :d] [] #{3 4 5}]) (by-look 4 6 [[:a :b] [] #{0 1 2}] [[:c :d] [] #{0 1 2}]))) 1.0e-9) "that two words lead back says nothing twice"))
+
+(deftest that-each-side-is-told-once-costs-what-it-did
+  (doseq [[n looks sets nats] [[3 6 [[[[:x] [:m] #{0 1 2}]]] 12.883489963894027] [4 5 [[[[:x] [:m] #{0}] [[:y] [:l] #{1 2}]]] 19.048747782024815] [2 3 [[[[:a :a] [:a] #{0 1}] [[:b :b] [] #{1}]]] 18.427979771512653]
+                               [5 8 [[[[:x] [:m] #{0 1}]] [[[:x] [:l] #{4 3 2}]]] 26.063773505072703] [3 4 [[[[:a :b] [] #{1}] [[:c :c] [] #{3 2}]]] 20.375451062376683]]]
+    (is (= nats (proposals/price (map (fn [rules] {:back [] :guarded rules :either 0}) sets) n looks)) sets)))
+
+(def ^:private told-together
+  "Pairs of words that may be told by looks, some words in several of them: one with others, in a row, in a ring, two with two others, each with each other."
+  {"one with others" [[0 1] [0 2] [0 3]] "in a row" [[0 1] [1 2] [2 3]] "in a ring" [[0 1] [1 2] [2 3] [3 0]] "two with two" [[0 2] [0 3] [1 2] [1 3]] "each with each" [[0 1] [1 2] [0 2]] "two apart" [[0 1] [0 2] [3 4] [3 5]]})
+
+(deftest all-looks-that-rules-may-have-are-one-share-together
+  ;; whichever words are told together, with the looks that they may have, none or any, it adds up to one: nothing is left out and nothing is counted twice
+  (doseq [[what pairs] told-together looks [1 2 3] :when (< (* looks (count pairs)) 10)
+          :let [nats (fn [guards] (reduce + 0.0 (@#'proposals/with-which looks (map (fn [[u v] guard] [[u] [v] guard]) pairs guards))))
+                all (reduce (fn [all _] (for [some all guard (each-some looks)] (conj some guard))) [[]] pairs)]]
+    (is (< (abs (- 1.0 (reduce + (map #(Math/exp (- (nats %))) all)))) 1.0e-9) [what looks]))
+  ;; and so with the rules themselves, each of all sets said one by one
+  (doseq [[n longest looks things] [[3 2 3 (fn [[u v]] (seq v))] [2 2 2 (constantly true)] [2 3 1 (fn [[u v]] (seq v))]]
+          :let [pairs (filter things (two-words n longest)) all (reduce (fn [all [u v]] (into all (for [some all guard (some-of looks)] (conj some [u v guard])))) [[]] pairs) share (reduce + (map #(Math/exp (- (apply by-look n looks %))) all))]]
+    (println "  " n "signals, words of" longest "," looks "looks, all told by looks:" (count all) "together" share)
+    (is (< 0.0 share 0.25) "there is one frame, and that is less than all of it")))
+
+(deftest looks-of-many-signals-are-priced-in-time
+  ;; those that have no word in common are told one after the other, and not in each order that there is
+  (let [of (fn [signals] (reduce + 0.0 (@#'proposals/with-which 6 (mapcat (fn [signal] [[[signal] [[signal :m]] #{0 1 2}] [[signal] [[signal :l]] #{3 4}]]) signals)))) all (future (of (range 24)))]
+    (is (< (abs (- (* 24.0 (double (of [0]))) (double (deref all 20000 0.0)))) 1.0e-9))))
+
+(deftest looks-cost-the-same-however-they-are-told
+  (let [r (rng/make-rng 3) shuffled (fn [some] (vec (sort-by (fn [_] (rng/next-double! r)) (vec some))))]
+    (doseq [[what pairs] told-together guards [[#{0 1} #{2} #{3 4 5} #{0 2}] [#{0 1 2} #{3} #{4} #{5}]]
+            :let [rules (map (fn [[u v] guard] [[u] [v] guard]) pairs guards) nats (apply by-look 6 6 rules)] _ (range 3)
+            :let [names (zipmap (range 6) (shuffled [:z "y" 7 'x [1 2] :a])) looks (zipmap (range 6) (shuffled [:red 3 "blue" [:on 1] 'c 0])) other (map (fn [[[u] [v] guard]] (conj (shuffled [[(names u)] [(names v)]]) (set (map looks guard)))) (shuffled rules))]]
+      (is (< (abs (- nats (apply by-look 6 6 other))) 1.0e-9) [what other]))))
+
 (deftest what-never-came-may-be-said-and-nothing-twice
   (is (= (proposals/price [(leading-back [1 2] [3 4])] 4) (proposals/price [(leading-back [1 2] [3 4])] 1)) "signals that are named are there")
   (is (= (proposals/price [{:back [] :guarded [[[:a] [:b] #{1 2 3}]] :either 0}] 2 3) (proposals/price [{:back [] :guarded [[[:a] [:b] #{1 2 3}]] :either 0}] 2)) "and so are looks")
+  (is (= (by-look 3 2 [[:a] [:b] #{1 2}] [[:a] [:c] #{3 4}]) (by-look 3 4 [[:a] [:b] #{1 2}] [[:a] [:c] #{3 4}])) "all that are named, whichever rules name them")
   (is (thrown? Exception (proposals/price [{:back [] :either 2}] 2)))
   (is (thrown? Exception (fe/log-evidence-of 3.0 2.0 1.0 1.0)))
   (is (= 0.0 (fe/rising 1.0 0.0) (fe/rising 1.0 -1.0e-12)) "less than nothing by rounding is nothing"))
