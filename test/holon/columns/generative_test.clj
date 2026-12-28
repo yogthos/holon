@@ -7,6 +7,7 @@
             [holon.columns.frames :as frames]
             [holon.columns.frame-topology :as topology]
             [holon.columns.looks :as looks]
+            [holon.columns.rule-proposals :as proposals]
             [holon.columns.ruled :as ruled]
             [holon.columns.senses :as senses]
             [holon.columns.walks :as walks]
@@ -119,10 +120,11 @@
 ;; --------------------------------------------------------- what a place is called
 
 (deftest a-place-is-called-by-when-the-agent-was-there-first
-  ;; walks after which the map is complete, so that it can be compared with the world
+  ;; walks after which the map is complete, so that it can be compared with the world. In algebra 1 it is held after 128 steps that
+  ;; one signal undoes itself, which is so and pays then. By the end it does not pay any more, and that is asked for with 256 steps
   (doseq [[name world] worlds seed ({"rooms" [1 3] "algebra" [1 2]} name)]
     (testing (str name " " seed)
-      (let [walk (walks/wandered world seed 220) states (lived world frames/nothing walk) state (peek states) places (mapv (comp at second) walk) n (count walk)
+      (let [walk (walks/wandered world seed (if (= ["algebra" 1] [name seed]) 260 220)) states (lived world frames/nothing walk) state (peek states) places (mapv (comp at second) walk) n (count walk)
             first-at (reduce-kv (fn [m moment place] (if (m place) m (assoc m place moment))) {} places) first-in (reduce-kv (fn [m moment {:keys [in]}] (if (m in) m (assoc m in moment))) {} places)
             called (mapv (fn [{:keys [in] :as place}] [(first-in in) (first-at place)]) places) names (fn [state] (mapv #(frames/place-ref state %) (range n)))]
         (is (= called (names state)) "in the end each place has one name, and it is that of the first moment there")
@@ -280,3 +282,20 @@
           (is (= 1 (count (filter :place (:hypotheses some-of)))))
           (is (close? 1.0 (reduce + (map :weight (:hypotheses some-of)))) "and it is what is left open")
           (is (= (:place (apply max-key :weight (filter :place (:hypotheses all)))) (:place (first (:hypotheses some-of))))))))))
+
+(deftest what-may-hold-is-asked-by-what-was-seen-and-where-the-agent-was
+  ;; it was in the dark twice, the second time for two steps. What came after that did not come of the signal from any place that was seen
+  (doseq [[name {:keys [see] :as world}] worlds]
+    (testing name
+      (let [walk (vec (walks/wandered world 1 16)) unseen #{4 9 10} asked (atom []) proposed proposals/proposed]
+        (with-redefs [proposals/proposed (fn [walk n held & [guesses :as more]] (swap! asked conj [walk guesses]) (apply proposed walk n held more))]
+          (reduce (fn [state [moment [signal w]]] (frames/observe state signal (when-not (unseen moment) (sensed world w)))) (assoc frames/nothing :next-fit 16) (map-indexed vector walk)))
+        (is (seq @asked))
+        (doseq [[asked-by guesses] @asked :let [kept (remove unseen (range 16)) by-look (fn [looks] (map (zipmap (distinct looks) (range)) looks))]]
+          (is (= (map #(when-not (unseen (dec %)) (first (walk %))) kept) (map first asked-by)) "what was given in the dark led from nowhere that is known")
+          (is (= (by-look (map (comp see second walk) kept)) (by-look (map second asked-by))))
+          (is (seq guesses))
+          (is (close? 1.0 (reduce + (map first guesses))))
+          (is (every? (fn [[_ places]] (and (= (count kept) (count places)) (every? some? places))) guesses) "and each guess tells where it was each time"))
+        (let [left (fn [seven] (get-in (with-redefs [proposals/proposed (fn [& more] (vary-meta (apply proposed more) update :left-out + seven))] (peek (lived world (assoc frames/nothing :next-fit 16) walk))) [:left-out :rules]))]
+          (is (= 7 (- (left 7) (left 0))) "how much was not asked for there is told as well"))))))
