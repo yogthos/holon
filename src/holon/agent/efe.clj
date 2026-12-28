@@ -400,13 +400,14 @@
 
 (defn- swept-candidate [{:keys [plan] :as ctx} a]
   (let [{:keys [told ahead]} (sweep/after-action plan a)
+        worth (* (double (:iw (math/term-weights (:opts ctx)))) (double told))
         step (update (root-step ctx a) :terms
                      (fn [terms]
                        (-> terms
                            (assoc :recognition-gain told)
                            (update :info-gain + told)
-                           (update :efe - told)
-                           (update :total-efe - told))))]
+                           (update :efe - worth)
+                           (update :total-efe - worth))))]
     (vswap! (:evaluated ctx) inc)
     (build-candidate ctx a step {:total ahead :steps [] :sequence [] :evaluated 0})))
 

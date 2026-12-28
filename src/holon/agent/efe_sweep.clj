@@ -63,6 +63,7 @@
                        (range states))
         unused (remove (set named) (range states))]
     {:named named :alike (first unused) :n-alike (count unused)
+     :states (cond-> (mapv vector named) (seq unused) (conj (vec unused)))
      :belief (let [out (double-array (cond-> (mapv #(nth belief %) named)
                                        (seq unused) (conj (reduce + 0.0 (map #(nth belief %) unused)))))]
                out)}))
@@ -154,13 +155,16 @@
 
 (defn- recognition-table
   "P(taken for member k | in member i). `recognition` is how often a state is
-  recognized, any other being as likely a mistake, or rows [state][state]. nil
-  if the agent will not be told anything about where it is."
-  [recognition {:keys [ids n]}]
+  recognized, any other being as likely a mistake, or rows [state][state]. Then
+  the one that stands for many is taken for any of them, whichever of them it is.
+  nil if the agent will not be told anything about where it is."
+  [recognition {:keys [states]} {:keys [n]}]
   (cond (nil? recognition) nil
         (number? recognition) (let [r (if (= 1 n) 1.0 (double recognition))]
                                 {:right r :wrong (/ (- 1.0 r) (Math/max 1.0 (double (dec (long n)))))})
-        :else {:p (double-array (for [i ids k ids] (get-in recognition [i k])))}))
+        :else {:p (double-array (for [from states to states]
+                                  (/ (double (reduce + 0.0 (for [i from k to] (get-in recognition [i k]))))
+                                     (count from))))}))
 
 (defn- seen-after
   "What the agent will take itself to be, if the next state is as `v` says."
@@ -507,10 +511,11 @@
         net (transitions prep who)
         tables (mapv #(assoc % :entropy (row-entropies %)) (outcome-tables prep net opts))
         {:keys [iw]} (math/term-weights opts)
-        recognition (recognition-table (:recognition opts) net)
+        recognition (recognition-table (:recognition opts) who net)
+        tells (if (math/fallback-step? (:observations prep) opts) 0.0 1.0)
         A (:A net)
         base {:net net :tables tables :recognition recognition
-              :info-weight (if (math/fallback-step? (:observations prep) opts) 0.0 iw)
+              :tells tells :info-weight (* tells (double iw))
               :belief (:belief who) :horizon horizon
               :look-ahead (setting opts :look-ahead #(and (integer? %) (<= 0 (long %))))
               :observation-mass (setting opts :observation-mass #(and (number? %) (< 0.0 (double %) 1.0000001)))
@@ -547,13 +552,16 @@
       (assoc plan :values (sweep plan (dec (long horizon)))))))
 
 (defn after-action
-  "What a plan says about taking action `a` now: `:told`, what the sensation
-  that follows tells about where it was taken beyond the outcome, and `:ahead`,
-  the expected free energy of all that comes after."
-  [{:keys [net belief horizon look-ahead] :as plan} a]
+  "What a plan says about taking action `a` now: `:told`, the nats that the
+  sensation that follows tells about where it was taken beyond the outcome, and
+  `:ahead`, the expected free energy of all that comes after. As many combinations
+  of outcomes count as in `efe-math/told-by`."
+  [{:keys [net belief horizon look-ahead tells] :as plan} a]
   (let [plan (having-tried plan a)
         after (advance net a belief)]
-    {:told (:sensation (telling (assoc plan :min-news 0.0 :certain 1.0 :observation-mass 1.0) a belief after))
+    {:told (:sensation (telling (assoc plan :info-weight tells :min-news 0.0 :certain 1.0 :observation-mass 1.0
+                                       :observation-width math/together)
+                                a belief after))
      :ahead (first (onward plan (:parts (telling plan a belief after)) after (dec (long horizon)) look-ahead))}))
 
 (defn size

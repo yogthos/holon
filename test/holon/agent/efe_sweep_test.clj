@@ -132,6 +132,46 @@
           a (range 2)]
     (is (close? (exact m prefs opts start a horizon) (efes a)) [seed horizon a (some? recognition)])))
 
+(deftest states-that-count-as-one-are-recognized-together
+  ;; Of eight places three are in use. Any may be taken for another, those never met
+  ;; for each other just as well as for themselves.
+  (let [recognition (vec (for [i (range 8)]
+                           (vec (for [k (range 8)]
+                                  (cond (= i k 0) 0.7 (= i k) (if (< i 3) 0.5 0.1) (and (< 2 i) (< 2 k)) 0.1
+                                        (= 0 i) (/ 0.3 7) :else (/ 0.5 (if (< i 3) 7 3)))))))]
+    (is (every? #(close? 1.0 (reduce + %)) recognition))
+    (doseq [seed (range 3) horizon [2 3]
+            :let [m (nth (iterate (let [rng (java.util.Random. seed)]
+                                    #(b/action-model-update % (.nextInt rng 2) (.nextInt rng 3) (.nextInt rng 3) (.nextInt rng 2)))
+                                  (b/make-action-model {:actions 2 :states 8 :outcomes 2 :active-state-indices [0 1 2]}))
+                         15)
+                  opts {:gamma 0.9 :recognition recognition :horizon horizon}
+                  start (into [0.5 0.3 0.2] (repeat 5 0.0))
+                  {:keys [efes]} (efe/rollout m (merge opts everything {:state-belief start :preferences [0.0 1.0]
+                                                                       :look-ahead (dec horizon)}))]
+            a (range 2)]
+      (is (close? (exact m [0.0 1.0] opts start a horizon) (efes a)) [seed horizon a]))))
+
+(deftest what-the-first-step-tells-is-told-in-full-and-in-nats
+  (doseq [seed (range 3)
+          [what spec prefs] [["one outcome of forty" {:outcomes 40} (vec (repeat 40 0.0))]
+                             ["three outcomes, 60 together"
+                              {:modalities [{:id :x :K 3} {:id :y :K 4} {:id :z :K 5}]}
+                              {:x [0.0 1.0 0.0] :y [0.5 -0.5 0.0 0.0] :z [0.0 0.0 0.0 0.0 0.0]}]]
+          weight [1.0 0.3]
+          :let [m (random-model seed (merge {:actions 2 :states 3} spec))
+                recognition [[0.8 0.2 0.0] [0.3 0.5 0.2] [0.0 0.1 0.9]]
+                start [0.5 0.3 0.2]
+                {:keys [candidate-scores]} (efe/rollout m {:state-belief start :preferences prefs :horizon 2
+                                                           :recognition recognition :info-gain-weight weight})]
+          a (range 2)
+          :let [{:keys [info-gain efe total-efe pragmatic-cost parameter-novelty]} (get-in candidate-scores [a :terms])
+                told (- (entropy start) (sum (fn [[p before]] (* p (entropy before))) (seen m recognition start a)))]]
+    (testing (str what ", weight " weight)
+      (is (close? told info-gain))
+      (is (close? (- pragmatic-cost (* weight told)) efe))
+      (is (close? (- efe parameter-novelty) total-efe)))))
+
 (deftest leaving-things-out-never-makes-a-plan-look-better
   (doseq [seed (range 8) width [1 2 3] mass [0.3 0.7 1.0]
           :let [m (random-model seed {:actions 2 :states 3 :outcomes 3})
