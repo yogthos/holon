@@ -506,6 +506,17 @@
         (let [deaf (made (update (worlds domain) :shows (partial comp #(dissoc % :ear))))]
           (is (= {:eye {:state {} :step 1} :ear {:state {} :step 0}} (:sensors (rt/begin deaf (rt/start deaf)))) "a sensor that had nothing yet is where it began"))))))
 
+(deftest what-a-code-does-not-tell-of-is-told
+  ;; What is near always comes with a sixth input. With one bit for the code of a sense all but one of the inputs are cut, which nobody would notice otherwise
+  (doseq [[domain world] worlds
+          :let [world (update world :shows (fn [shows] (fn [at] (update-in (shows at) [:eye :near] conj 5))))
+                cuts (fn [more] (let [make (:make rt/a-column) runtime (made world {:policy anywhere :htm (assoc rt/a-column :make #(make (merge % more)))})]
+                                  (map (fn [state] (update-vals (get-in state [:last :columns]) :cut)) (rest (run runtime 3)))))
+                near (count (get-in ((:shows world) (:begin world)) [:eye :near]))]]
+    (testing domain
+      (is (= (repeat 3 {:seeing {:eye/near (dec near)} :hearing nil}) (cuts {:active 1})) "by each step, for the column and the sense that it is of")
+      (is (= (repeat 3 {:seeing nil :hearing nil}) (cuts {}))))))
+
 (deftest what-the-agent-needs-and-what-a-step-brought
   (doseq [[domain world] worlds]
     (testing domain

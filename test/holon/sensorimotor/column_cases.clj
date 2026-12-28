@@ -25,7 +25,7 @@
   (loop [column (begin column) from nil [look & more :as looks] (seq looks) told []]
     (cond (empty? looks) [column told]
           (nil? look) (recur (begin column) nil more told)
-          :else (let [[column codes] (encode (if from (expect column [0] (merge {:place (cell->sdr from) :weight 1.0 :reading 0} above) how) column) look how)]
+          :else (let [[column codes] (encode (if from (expect column [0] (merge {:place (cell->sdr [0 (hash from)]) :weight 1.0 :reading 0} above) how) column) look how)]
                   (recur column look more (conj told codes))))))
 
 (defn- shown [told] (mapv :shows told))
