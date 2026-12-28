@@ -121,6 +121,16 @@
         (is (< 0.9 (likely two both {:hand 1 :mode 1} :q)))
         (doseq [other [{:hand 0 :mode 0} {:hand 1 :mode 0} {:hand 0 :mode 1}]] (is (< 0.9 (likely two both other :p))))))))
 
+(deftest it-depends-on-as-many-as-are-asked-for
+  ;; something else comes only if all three are as they never were before
+  (let [state (fn [n] (cond-> three n (assoc :asked {:guards n}))) hads (for [a [0 1] b [0 1] c [0 1]] [a b c]) known (by [:hand :mode :mood] (into {} (map (fn [had] [had (if (= [1 1 1] had) {:q 12} {:p 12})])) hads)) in-all (fn [state] (place/guarded-cost state level nil known base))
+        deepest (fn [state] (reduce max (map (comp count second) (place/told-apart state level known nil base))))]
+    (is (= (in-all (state nil)) (in-all (state 2)))) (is (= (in-all (state 3)) (in-all (state :all))))
+    (is (= [0 1 2 3 3] (map (comp deepest state) [0 1 2 3 :all])))
+    (is (apply > (map (comp in-all state) [0 1 2 3])) "the more it may depend on the better it is told")
+    (let [kept (volatile! {})] (doseq [n [2 3]] (is (= (in-all (state n)) (in-all (assoc (state n) :priced kept))))))
+    (is (= [1 0 0] (map #(@#'frames/guards-left-out (state %)) [nil 3 :all])) "what is not asked is told")))
+
 (deftest the-ways-to-tell-it-apart-are-one-in-all
   (doseq [[state known] [[one (by [:hand] {[0] {:p 3 :q 1} [1] {:q 2} [2] {:p 1}})] [two (by [:hand :mode] {[0 0] {:p 2} [1 0] {:p 1} [0 1] {:q 3} [1 2] {:r 1}})]] had (keys known)]
     (let [ways (filter (fn [[_ guard]] (true? (place/holds? {:agent guard} {:agent had}))) (place/told-apart state level known nil base))]

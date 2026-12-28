@@ -234,7 +234,10 @@
 
 (def ^:private guards "How often what comes of a signal may depend on what the agent shows. How likely each is, is learned." [0.01 0.03 0.1 0.3])
 
-(def ^:private together-at-most "On how many senses together it may depend what comes of a signal." 2)
+(defn guards-at-most
+  "On how many senses together it may depend what comes of a signal, of so many: as many as are `:asked` for, `:guards`, `:all`
+  being no limit, and two if nothing is said. Each one more takes as many times longer as there are senses."
+  [{:keys [asked]} n] (let [most (get asked :guards 2)] (if (= :all most) n (min (long n) (long most)))))
 
 (defn- set-apart
   "The ways in which it may make a difference what the agent had `by` one of its senses, for some
@@ -280,7 +283,7 @@
   (let [base (memoize base)] (once-each hads (fn [hads] (let [before (in-one known hads)] (+ (run-cost level nil before base) (run-cost level before (in-one outs hads) base)))))))
 
 (defn- all-cost "The same in whichever way it depends on what the agent `hads`." ^double [state level known outs base hads]
-  (depending state level (in-part level known outs base hads) (asked-by state hads) together-at-most hads))
+  (let [by (asked-by state hads)] (depending state level (in-part level known outs base hads) by (guards-at-most state (count by)) hads)))
 
 (defn guarded-cost
   "How surprising the outcomes of rows that go together are after `known`, both {had outs}.
@@ -290,7 +293,7 @@
   ^double [{:keys [priced] :as state} {:keys [guarded doubts] :as level} known outs base]
   (let [hads (distinct (concat (keys known) (keys outs)))]
     (if (nil? (next hads)) (run-cost level (get known (first hads)) (get outs (first hads)) base)
-        (let [by (asked-by state hads) open (into {} (map (juxt identity base)) (into #{} (mapcat keys) (concat (vals known) (vals outs)))) asked [known outs open guarded doubts (into {} (map (juxt identity #(senses/how-many state (when-not (of-other? %) %)))) by)]]
+        (let [by (asked-by state hads) open (into {} (map (juxt identity base)) (into #{} (mapcat keys) (concat (vals known) (vals outs)))) asked [known outs open guarded doubts (guards-at-most state (count by)) (into {} (map (juxt identity #(senses/how-many state (when-not (of-other? %) %)))) by)]]
           (or (when priced (get @priced asked))
               (let [nats (- (all-cost state level known outs open hads) (all-cost state level known nil open hads))] (when priced (vswap! priced assoc asked nats)) nats))))))
 
@@ -315,7 +318,7 @@
                   (for [[odds [_ sense parts]] (map vector (fe/belief (map (comp - first) ways)) ways) part parts [p guard within] (if sense (apart cost (disj by sense) (dec (long left)) part) [[1.0 {} part]])]
                     [(* (double odds) (double p)) (if (= (count part) (count hads)) guard (assoc guard sense (into #{} (map #(get % sense)) part))) within]))))]
     ;; the same may be told apart in more than one order
-    (for [hads [(distinct (concat (keys known) (keys outs)))] [[guard hads] ways] (group-by (fn [[_ guard hads]] [guard (set hads)]) (apart (in-part level known outs base hads) (asked-by state hads) together-at-most hads))]
+    (for [hads [(distinct (concat (keys known) (keys outs)))] [[guard hads] ways] (group-by (fn [[_ guard hads]] [guard (set hads)]) (apart (in-part level known outs base hads) (asked-by state hads) (guards-at-most state (count (asked-by state hads))) hads))]
       [(double (reduce + (map first ways))) guard (in-one known hads) (in-one outs hads)])))
 
 (defn- foretelling
