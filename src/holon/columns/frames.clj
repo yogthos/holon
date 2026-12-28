@@ -699,10 +699,10 @@
 
 (defn- reaching
   "The guess with what a signal does at other places. Nobody sees that, so it is only told that
-  it came there. Where the agent was not in this visit, and nothing is supposed, there is nothing
-  to change from."
+  it came there. If the agent was not there in this visit it is what the place showed when a visit came
+  there first that is changed. Of a place that nobody knows there is nothing to tell."
   [state guess signal]
-  (reduce-kv (fn [{:keys [last supposed] :as guess} place signal] (let [was (get last place)] (if (or was (get supposed place)) (left-as state guess place (place/reached was signal)) guess)))
+  (reduce-kv (fn [{:keys [last supposed] :as guess} place signal] (let [was (get last place)] (if (or was (get supposed place) (known-at state place)) (left-as state guess place (place/reached was signal)) guess)))
              guess (reaches state guess :does signal)))
 
 (defn- found-now
@@ -716,7 +716,7 @@
             (-> guess (paid more) (update :supposed dissoc place)))))
 
 (defn- arrived [state {:keys [frame at own pieces] :as guess} look nats]
-  (let [row (coming guess [frame at]) own-row (if (get-in (peek pieces) [1 own]) row [nil ::place/first])]
+  (let [row (coming guess [frame at]) own-row (if (or (get-in (peek pieces) [1 own]) (place/never-seen? row)) row [nil ::place/first])]
     (-> (told state guess row look [own-row look] nats) (showing look) (update-in [:places frame] (fnil conj #{}) at))))
 
 (defn- met
@@ -1787,14 +1787,15 @@
   "What the signals that are `asked?` for do at a place by a guess, as rules
   (`place/place-rules`). What is known by what came there tells of no other place, and that is
   asked by its guard. If the agent was not there in this visit it shows what it mostly did when it
-  came. Of what another place shows there is one rule for each look."
+  came. Of what another place shows there is one rule for each look,
+  and one that asks for nil if nobody had seen it."
   [{:keys [memory before nats alike] :as state} {:keys [said usual rows] :as guess} [id :as place] asked?]
   (let [{:keys [names] :as rules} (rules-of state id) state (assoc state :usual usual :rules rules) known (known-at state place) rows (or (get rows place) (when-let [look (some-> known place/found)] {[nil ::place/first] {look 1}}))
         usual (place/usual-of usual rules rows) named (assoc state :usual usual :rules {:names names}) by-odds (fn [all ids] (zipmap ids (fe/belief (map (comp - first) all)))) may-stand-now (delay (let [all (standing named (:memory before) nil (place/plain rows))] (by-odds all (map second all))))
         likes (when known (may-stand state names place)) may-be (delay (by-odds (place/once-came named (:memory before) likes (place/plain (place/untried (into #{} (map place/bare) (keys known)) rows))) (map peek likes)))]
     (for [{:keys [of] :as rule} (place/place-rules state memory {:to (led-to state said place) :other #(nats names usual %) :known known :alike #(alike names usual place %) :likes (for [[_ rows id] likes :when (not= :new id)] [(delay (@may-be id)) id rows])
                                                                        :standing (for [id (keys (alikes (:memory before) :stands {spot rows}))] [(delay (@may-stand-now id)) id (at-each (:memory before) id)])} rows asked?)
-          rule (reduce-kv (fn [rules [_ moment] looks] (for [rule rules look looks :when look] (assoc-in rule [:guard :there (at-moment state guess moment)] (update-vals (senses/shown state look) hash-set)))) [(update rule :guard dissoc :there)] (get-in rule [:guard :there]))]
+          rule (reduce-kv (fn [rules [_ moment] looks] (for [rule rules look looks] (assoc-in rule [:guard :there (at-moment state guess moment)] (update-vals (senses/shown state look) hash-set)))) [(update rule :guard dissoc :there)] (get-in rule [:guard :there]))]
       (cond-> rule (nil? of) (assoc-in [:guard :at] #{place})))))
 
 (defn- rules-given
@@ -1805,7 +1806,7 @@
   (let [guess (merge guess (:seen guess)) asked? #(if signal (= signal %) (not (place/from? %)))]
     (concat (rules-there state guess place asked?)
             (for [[kind at done there by] (tied-by state guess) :when (and (= :does kind) (= at place) (asked? done)) rule (rules-there state guess there #{by})]
-              (-> rule (assoc :signal done :guard {:at #{place} :there {there (get-in rule [:guard :shows])}}) (dissoc :of) (update :effects (partial mapv #(assoc % :target there))))))))
+              (-> rule (assoc :signal done) (update :guard #(-> (dissoc % :shows) (assoc :at #{place}) (assoc-in [:there there] (:shows %)))) (dissoc :of) (update :effects (partial mapv #(assoc % :target there))))))))
 
 (defn- called-by "A rule with its places as others call them, and the `:rule-id`, which is all that it says." [rule called]
   (let [{:keys [signal guard effects to brings] :as rule} (cond-> rule (get-in rule [:guard :at]) (update-in [:guard :at] #(into #{} (map called) %)) (get-in rule [:guard :there]) (update-in [:guard :there] update-keys called) (:to rule) (update :to called)
@@ -2007,12 +2008,14 @@
           [[guess changed 1.0]] (filter #(nil? (get-in guess [:last %])) (keys (reaches state guess :asks signal)))))
 
 (defn- done-elsewhere
-  "What the signal may do at those other places that it `reaches` by a guess, each as it does alone, after what is `changed` there already: [[guess changed how-likely] ..]."
+  "What the signal may do at those other places that it `reaches` by a guess, each as it does alone, after what is `changed` there already: [[guess changed how-likely] ..].
+  Where the agent was not in this visit it is done to what the place shows when a visit comes there first."
   [{:keys [known] :as state} base guess changed reaches]
   (reduce-kv (fn [ways place signal]
-               (for [[guess changed p] ways :let [was (get-in guess [:last place])]
-                     [look q] (if was (spread (senses/how-many state) (into (place/shown (get-in guess [:rows place])) (place/shown (known place))) (let [nats (dearer state guess place [was signal])] #(nats % nil))) {nil 1.0})]
-                 (if was [(assoc-in guess [:last place] look) (left-behind state base changed place look) (* (double p) (double q))] [guess changed p])))
+               (for [[guess changed p] ways
+                     [was q] (if-let [was (get-in guess [:last place])] {was 1.0} (if (known place) (shows-there state guess place) {nil 1.0}))
+                     [look r] (if was (spread (senses/how-many state) (into (place/shown (get-in guess [:rows place])) (place/shown (known place))) (let [nats (dearer state guess place [was signal])] #(nats % nil))) {nil 1.0})]
+                 [(cond-> guess was (assoc-in [:last place] look)) (if was (left-behind state base changed place look) changed) (* (double p) (double q) (double r))]))
              [[guess changed 1.0]] reaches))
 
 (defn- will-bring

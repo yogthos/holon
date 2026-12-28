@@ -84,8 +84,14 @@
   :since [signal ..]}. What they did is not known until the agent comes there."
   [was signal] (update (if (map? was) was {:was was :since []}) :since conj signal))
 (defn since "The signals that came to a place since the agent left it, one after the other." [was] (when (map? was) (:since was)))
-(defn coming "The row that tells what a place shows when the agent comes there, by how it was left, nil if it was not there yet." [was]
-  (let [since (since was) was (if since (:was was) was)] (if (nil? was) [nil ::first] [was (when since (into [::from] (mapcat rest) since))])))
+(defn coming
+  "The row that tells what a place shows when the agent comes there, by how it was left. If it was not there yet
+  that is what it shows at first, unless signals did something there from elsewhere."
+  [was]
+  (let [since (since was) was (if since (:was was) was)]
+    (if (and (nil? was) (every? #(= ::unseen (peek %)) since)) [nil ::first] [was (when since (into [::from] (mapcat rest) since))])))
+
+(defn never-seen? "Whether a row tells what a place shows that something was done to before the agent came there in a visit." [[was signal]] (and (nil? was) (from? signal)))
 
 (defn after
   "The rows of a place in a piece as they count if an earlier piece of the visit
@@ -341,10 +347,11 @@
 (defn holds?
   "Whether a guard holds where a place and the agent show this, {sense look}, and other places
   what is `there`, {place {sense look}} or a function. `:unknown` if it asks for what is not told,
-  unless what is told is against it already."
+  unless what is told is against it already. If nil is one of the looks that it asks for it holds as well where
+  that sense is known to have told nothing."
   [guard {:keys [at shows agent there]}]
   (let [all (concat (when (:at guard) [(if at (contains? (:at guard) at) :unknown)])
-                    (for [[asked told] (list* [(:shows guard) shows] [(:agent guard) agent] (map (fn [[place asked]] [asked (when there (there place))]) (:there guard))) [sense looks] asked] (if-let [look (get told sense)] (contains? looks look) :unknown)))]
+                    (for [[asked told] (list* [(:shows guard) shows] [(:agent guard) agent] (map (fn [[place asked]] [asked (when there (or (there place) {}))]) (:there guard))) [sense looks] asked :let [look (get told sense)]] (if (or look (and told (contains? looks nil))) (contains? looks look) :unknown)))]
     (cond (some false? all) false (some #{:unknown} all) :unknown :else true)))
 
 (defn- by-doubt
