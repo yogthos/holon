@@ -237,6 +237,7 @@
     (is (true? (place/holds? guard here)))
     (is (true? (place/holds? {} {})) "one that asks for nothing holds everywhere")
     (is (= [true false] (map #(place/holds? {:there {[7 []] {:look #{nil}}}} {:there {[7 []] %}}) [{} {:look 3}])) "one may ask that nothing is known of another place")
+    (is (= [true :unknown] (map #(place/holds? {:there {[7 []] {:look %}}} {:there {[8 []] {:look 3}}}) [#{nil} #{3}])) "it is not among those that are known of")
     (is (= :unknown (place/holds? {:there {[7 []] {:look #{nil}}}} {})) "but it has to be told")
     (doseq [other [(assoc here :at [0 1]) (assoc here :shows {:look 3}) (assoc here :agent {:hand 1})]] (is (false? (place/holds? guard other))))
     (doseq [part [:at :shows :agent]] (is (= :unknown (place/holds? guard (dissoc here part))) part))

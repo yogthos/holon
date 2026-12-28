@@ -386,11 +386,73 @@
           (is (= enough? (every? #(< 2 (times %)) [0 1])))
           (is (every? #(< 1 (get does % 2)) [[0 1 1] [1 1 0]]))
           (is (< 0.9 at-there))
-          (cond enough? (is (< 0.94 (/ on at-there)) "whether the way leads on from there is told by what it did before")
+          (cond (= [chains "algebra" 50 2] [worlds name seed presses]) nil ; `what-is-thought-comes-to-what-the-rows-say` has that one
+                enough? (is (< 0.95 (/ on at-there)) "whether the way leads on from there is told by what it did before")
                 (< 2 (times (:on end))) (is (< 0.6 on))
                 :else (is (< 0.3 on 0.7) "nobody knows")))))))
 
 (defn- sees "The agent once it was shown the place where it is as it would be in this state of the world." [world [state] w signal] [(frames/observe state signal (sensed world w)) w])
+
+;; ---- the same by hand ----
+
+;; What an agent knew that was in the second of the `chains` for 120 steps (algebra, 50), and what follows from that if one try is
+;; counted after the other. Nothing here is asked of the engine
+
+(def ^:private rows
+  "How often each row of a place came, always the same, and how likely that is if nothing is known, [times open]."
+  [[2 5/48] [4 85/86] [3 39/80] [2 11/16] [4 39/80] [3 11/16] [4 85/86] [2 11/16] [10 85/86] [8 247/378] [4 247/378] [6 85/86] [2 39/80] [3 7/9] [3 39/80] [7 85/86] [5 11/16] [2 247/378] [5 85/86] [4 39/80]
+   [2 39/80] [6 85/86] [4 11/16]])
+(def ^:private one-by-lever "And the one of which something else came as well: what, by what the lever showed." {:came {0 {:stay 3} 4 {:on 1}} :open {:stay 7/30 :on 11/16}})
+(def ^:private gate-by-lever "The same row in the end. At times the lever was not seen, nil." {:came {0 {:stay 5} 4 {:on 3} nil {:on 2 :stay 1}} :open {:stay 5/18 :on 25/36}})
+(def ^:private doubts-asked [0.001 0.01 0.1 1.0])
+(def ^:private all-looks "How many things may be shown." 8)
+
+(defn- after-another "How likely outcomes are, {what times}, one after the other, with so much doubt." [doubt open outs]
+  (first (reduce (fn [[p had n] what] [(* p (/ (+ (get had what 0) (* doubt (double (open what)))) (+ n doubt))) (update had what (fnil inc 0)) (inc n)]) [1.0 {} 0] (mapcat (fn [[what times]] (repeat times what)) outs))))
+(defn- what-came [came shown] (reduce (partial merge-with +) {} (map came shown)))
+(defn- by-lever
+  "The ways in which it may depend on the lever, that being so `often`, for all that it showed: [[how-likely parts] ..]. It does not, or each look is another
+  thing, or one of all looks is. That may be one that was never there, and then it makes no difference."
+  [often shown]
+  (concat [[(- 1.0 often) [shown]] [(* often 0.5) (map vector shown)]]
+          (for [look (concat shown (repeat (- all-looks (count shown)) ::never))] [(/ (* often 0.5) all-looks) (remove empty? [(filter #{look} shown) (remove #{look} shown)])])))
+(defn- share [weights] (let [all (reduce + weights)] (mapv #(/ % all) weights)))
+(defn- doubt-by "How likely each doubt is by all rows, if it depends on the lever in these `ways`." [ways {:keys [came open]}]
+  (share (for [doubt doubts-asked]
+           (* (reduce * (for [[times open] rows] (after-another doubt {:same open} {:same times})))
+              (reduce + (for [[p parts] ways] (* p (reduce * (map #(after-another doubt open (what-came came %)) parts)))))))))
+(defn- next-by "How likely `what` comes next if the lever shows a look." [doubts often {:keys [came open]} look what]
+  (let [shown (distinct (cons look (keys came))) likely (fn [outs] (reduce + (map #(* %1 (after-another %2 open outs)) doubts doubts-asked)))
+        ways (for [[p parts] (by-lever often shown) :let [here (what-came came (first (filter #(some #{look} %) parts)))]] [(* p (reduce * (map #(likely (what-came came %)) parts))) (/ (likely (update here what (fnil inc 0))) (likely here))])]
+    (/ (reduce + (map (partial apply *) ways)) (reduce + (map first ways)))))
+(defn- pressed "What the lever shows after a signal, {look p}, by what it showed. From 4 it went to 0 twice, and from 0 to 4 three times." [doubts showed]
+  (reduce (partial merge-with +)
+          (for [[look p] showed :let [[to times] ({4 [0 2] 0 [4 3]} look [nil 0])
+                                      gives (fn [out open] (reduce + (map (fn [w doubt] (* w (/ (+ (if (= out to) times 0) (* doubt open)) (+ times doubt)))) doubts doubts-asked)))
+                                      there (into {} (for [out [0 4] :when (not= out look)] [out (gives out 5/48)])) stays (gives look 1/6)]]
+            (update-vals (merge-with + (assoc there look stays) {:other (- 1.0 stays (reduce + (vals there)))}) #(* p %)))))
+
+(deftest what-is-thought-comes-to-what-the-rows-say
+  ;; `what-another-place-shows-by-then-is-thought-of` asked for .95 here as well. It was .9503 as long as the doubt was learned as if it were certain that the lever matters,
+  ;; which was held to be likely by .15 then. If that may be so or not it is .9484
+  (let [name "algebra" {[here given] :gives [there way] :opens :keys [leads] :as world} (chains name) [state w names] (ready name 50 0 chains) belief (frames/place-belief state) by (route world w #(= there (:at %)))
+        often 0.14865434503062794 later 0.21798637087247338 ; how often anything depends on something, by what was learned before that and with it
+        doubts (doubt-by (by-lever often [0 4]) one-by-lever) far (fn [other] (reduce max (map (comp abs -) doubts other))) near? (fn [a b most] (< (abs (- a b)) most))
+        ratio (fn [doubts presses] (let [end (reduce leads w (repeat presses given)) what (if (= 1 (:on end)) :on :stay)] (reduce + (for [[look p] (nth (iterate (partial pressed doubts) {4 1.0}) presses)] (* p (next-by doubts later gate-by-lever look what))))))]
+    (is (near? later (:guarded (:memory state)) 1.0e-9))
+    (is (every? true? (map #(near? %1 %2 1.0e-6) doubts (:doubts (:memory state)))) "the doubt")
+    (testing "it would be told if that were learned otherwise"
+      (is (every? true? (map #(near? %1 %2 1.0e-4) [0.4430 0.4008 0.1559 0.0004] (doubt-by [[1.0 [[0] [4]]]] one-by-lever))) "the lever matters for sure, as it was")
+      (doseq [[what ways came] [["it never matters" [[1.0 [[0 4]]]] one-by-lever] ["it is one of these looks" [[(- 1.0 often) [[0 4]]] [often [[0] [4]]]] one-by-lever] ["it matters for sure" [[1.0 [[0] [4]]]] one-by-lever]
+                                ["one look counts twice" (by-lever often [0 4]) (update-in one-by-lever [:came 0 :stay] * 2)] ["and the other" (by-lever often [0 4]) (update-in one-by-lever [:came 4 :on] * 2)]]]
+        (is (< 1.0e-3 (far (doubt-by ways came))) what)))
+    ;; of those that are there: from elsewhere it may come there by that signal too. After a third press this is .003 less than the engine has, as the lever may show what it
+    ;; never did by then, by .02, and what comes of that is not worked out as finely here
+    (doseq [presses [0 1 2] :let [signals (concat (repeat presses given) by) there-by-now (filter #(= (names there) (:place %)) (think state belief signals)) all (reduce + (map :weight there-by-now))
+                                    end (reduce leads w signals) goes-on (likely (think state (map #(update % :weight / all) there-by-now) [way]) #(= (names (:at (leads end way))) (:place %)))]]
+      (is (near? (ratio doubts presses) goes-on (if (= 2 presses) 5.0e-4 2.0e-3)) [presses (ratio doubts presses) goes-on]))
+    (is (near? 0.9484 (ratio doubts 2) 1.0e-3))
+    (is (< 1.0e-3 (- (ratio (doubt-by [[1.0 [[0] [4]]]] one-by-lever) 2) (ratio doubts 2))) "that was the .95")))
 
 (deftest what-was-only-inferred-is-no-evidence
   ;; one looks whether the way is open, and knows by that what the lamp shows. Another one does not look. Both have seen the same of the lamp.

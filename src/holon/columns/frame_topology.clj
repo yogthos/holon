@@ -358,7 +358,7 @@
 ;; and the other one leads there too. Nothing is thrown away for that: if they are two after all, each has its own.
 
 (def no-cells "The numbers of all places in the order they were given, `:ids`, how some are found: `:ways` {id [id-from signals]},
-  and those that only what is not likely ever asked for, `:loose`: they come after all others, and those that were only led to last. So many were found by a way so far, `:led`." {:ids [] :ways {} :loose [] :led 0})
+  and those that only what is not likely ever asked for, `:loose`: they come after all others. So many were found by a way so far, `:led`." {:ids [] :ways {} :loose [] :led 0})
 
 (defn new-cell "With one more number: for where the agent was at a `moment`, or for where a `way` leads."
   ([cells moment] (update cells :ids conj moment))
