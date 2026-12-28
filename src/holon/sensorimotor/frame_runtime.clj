@@ -114,13 +114,19 @@
     (:agent guard) (update :agent (partial looks-called f))
     (:there guard) (update :there (partial places-called f))))
 
-(defn- called "A hypothesis with all its names by `f`." [f {:keys [place reading overlay applied-rules] :as hypothesis}]
+(defn- recalled-called [f {:keys [places links] :as recalled}]
+  (cond-> recalled
+    places (update :places (partial places-called f))
+    links (assoc :links (into {} (map (fn [[[from looks signal to] p]] [[(f from) (looks-called f looks) signal (f to)] p])) links))))
+
+(defn- called "A hypothesis with all its names by `f`." [f {:keys [place reading overlay recalled applied-rules] :as hypothesis}]
   (cond-> (update hypothesis :features (partial looks-called f))
     place (update :place f)
     reading (update :reading f)
     (:places overlay) (update-in [:overlay :places] (partial places-called f))
     (:unseen overlay) (update-in [:overlay :unseen] #(into #{} (map f) %))
     (:agent overlay) (update-in [:overlay :agent] (partial looks-called f))
+    recalled (update :recalled (partial recalled-called f))
     applied-rules (assoc :applied-rules (into #{} (map (fn [rule-id] (update rule-id 1 (partial guard-called f)))) applied-rules))))
 
 (defn- as-one
@@ -142,9 +148,9 @@
             (update (frames/generative-step (maps column) [(called peek here)] signal budget)
                     :hypotheses (partial mapv (partial called (partial vector column)))))))
 
-(defn- links-from "How signals lead on from a place, as its column tells it." [maps [column place]]
+(defn- links-from "How signals lead on from a place, as its column tells it. Nobody can tell that of where nothing is known." [maps [column place]]
   (let [f (partial vector column)]
-    (for [link (frames/guarded-links (maps column) place)] (cond-> (update link :guard (partial guard-called f)) (:to link) (update :to f)))))
+    (for [link (when place (frames/guarded-links (maps column) place))] (cond-> (update link :guard (partial guard-called f)) (:to link) (update :to f)))))
 
 ;; ---- the stages ----
 
@@ -159,13 +165,14 @@
 
 (defn- decide
   "Takes the signal that the policy draws by how good each is by the plan. That knows that all is over if the
-  world says so, and there is nothing to find out for who does not learn."
+  world says so, and there is nothing to find out of the world for who does not learn."
   [{:keys [signals preferences plan policy] :as runtime} {:keys [columns agreed needs random] :as state}]
   (let [belief (vec (for [[column belief] (in-order agreed) h belief] (called (partial vector column) h)))
         {:keys [scores focus] :as planned}
         (plan/rollout (update-vals columns (comp frames/in-thought :map)) belief signals
                       (cond-> (assoc plan :step foretold :links links-from :ending (assoc (:ending plan) :over #{true})
                                      :preferences (if (fn? preferences) (preferences needs) preferences))
+                        ;; what it is told of where it is counts all the same, as that is nothing learned
                         (not (learns? runtime state)) (assoc :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0)))
         by-number (into {} (keep-indexed (fn [n signal] (when-let [score (scores signal)] [n score]))) signals)
         {:keys [action rng-state] likely :scores}

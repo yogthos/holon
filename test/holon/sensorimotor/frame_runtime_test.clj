@@ -206,6 +206,27 @@
             (is (= [4 4] (map (comp count beside) each)) "what each of three tries teaches, and what is not told")
             (is (= (rounded (apply mapv (fn [one other] (* 0.5 (+ one other))) (map beside each))) (rounded (beside all))))))))))
 
+(deftest whose-a-name-is-stands-with-each-of-them
+  ;; P2-3. Two columns may call different places the same. That goes for what is recalled as well
+  (doseq [[domain [from to signal sense look]] {"rooms" [:hall :kitchen [1 0] :wall 3] "algebra" [4 8 [2] :residue 1]}]
+    (testing domain
+      (let [plain {:place from :reading [0 1] :weight 1.0 :features {sense {look 1.0}} :overlay {:places {to {sense look}} :unseen #{to} :agent {sense look}}
+                   :recalled {:places {to {sense look}} :links {[from {sense look} signal to] 0.75}}}
+            mine (fn [name] [:here name]) called (@#'rt/called mine plain)]
+        (is (= {:places {(mine to) {(mine sense) look}} :links {[(mine from) {(mine sense) look} signal (mine to)] 0.75}} (:recalled called)))
+        (is (= plain (@#'rt/called peek called)) "and is taken off again")
+        (doseq [part [:places :links] :let [only (update plain :recalled select-keys [part])]]
+          (is (= only (@#'rt/called peek (@#'rt/called mine only)))))))))
+
+(deftest no-ways-are-known-from-where-nothing-is-known
+  ;; P2-3. Who asks what a signal wants where the agent is nowhere it knows gets no answer, not an error
+  (doseq [[domain world] worlds]
+    (testing domain
+      (let [columns (maps (peek (run (made world) 3)))]
+        (is (seq (mapcat #(@#'rt/links-from columns [% (:place (first (filter :place (frames/place-belief (columns %)))))]) (keys columns))))
+        (is (= [] (@#'rt/links-from columns nil)))
+        (is (every? #(= [] (@#'rt/links-from columns [% nil])) (keys columns)))))))
+
 (deftest what-the-next-tries-teach-is-the-mean-of-each
   (doseq [[domain teaches means] [["rooms" {:seeing [0.75 0.5 0.0] :hearing [0.25 0.0 0.0]} [0.5 0.25 0.0]]
                                   ["algebra" {:seeing [1.0] :hearing [0.0] :feeling [0.5]} [0.5]]]]
@@ -247,6 +268,12 @@
             decided (fn [more] (let [runtime (merge runtime more)] (get-in (rt/step runtime (rt/restored runtime data)) [:decision :efes])))
             without {:parameter-novelty-weight 0.0 :transition-novelty-weight 0.0}]
         (is (= (decided {:plan (merge short-sighted without)}) (decided {:learn? false})))
+        (testing "but wants to know where it is as much as who learns (P2-1)"
+          (let [asked (atom []) rollout plan/rollout]
+            (with-redefs [plan/rollout (fn [maps belief signals opts] (swap! asked conj opts) (rollout maps belief signals opts))]
+              (doseq [more [{} {:learn? false} {:learn? false :plan (assoc short-sighted :info-gain-weight 0.5)}]] (decided more)))
+            (is (= [nil nil 0.5] (map :info-gain-weight @asked)) "nobody takes that away")
+            (is (= [[nil nil] [0.0 0.0] [0.0 0.0]] (map (juxt :parameter-novelty-weight :transition-novelty-weight) @asked)))))
         (is (not= (decided {}) (decided {:learn? false})))))))
 
 (deftest what-was-followed-for-a-while-is-not-learned-to-its-end
