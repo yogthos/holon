@@ -168,7 +168,9 @@
   (doseq [[name {:keys [leads signals] :as world}] worlds seed [5 6] steps [1 2 3]]
     (testing (str name " " seed " " steps)
       (let [[walk state] (known name world) all (set (senses-of world)) [before after] (split-at 4 (visit world seed 12)) begun (lived world state before) dark (map #(assoc % 2 all) (take steps after)) given (mapv first dark)
-            in-the-dark (lived world begun dark) belief (frames/place-belief in-the-dark) [believed foretold'] (map by-place [belief (thought begun given)]) open (get foretold' nil 0.0) as-thought? (fn [p by] (<= (- by 0.02) p (+ by open 0.02)))]
+            in-the-dark (lived world begun dark) belief (frames/place-belief in-the-dark) believed (by-place belief)
+            ;; in thought a place where the agent never was is called by the way there, and by its number once it came there
+            foretold' (reduce-kv (fn [m place p] (update m (if (vector? (peek place)) (frames/place-ref in-the-dark place) place) (fnil + 0.0) p)) {} (by-place (thought begun given))) open (get foretold' nil 0.0) as-thought? (fn [p by] (<= (- by 0.02) p (+ by open 0.02)))]
         (doseq [[place p] foretold' :when place] (is (as-thought? (get believed place 0.0) p) (pr-str place)))
         (is (< (get believed nil 0.0) (+ open 0.01)))
         (is (close? 1.0 (reduce + (vals believed))))

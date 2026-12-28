@@ -34,6 +34,18 @@
         (is (= called (frames/place-ref (frames/observe state nil (walks/pattern there)) called)) "the visit is over")
         (is (= called (here (first (gone world [(edn/read-string (pr-str (first dark))) there] [] true)))) "and it was stored in between")))))
 
+(deftest what-was-seen-is-called-so-however-it-came-there
+  ;; in the dark a place is known by the way there. Once the agent sees it the way is not needed any more, whatever is found out later of where the signals lead
+  (doseq [[name {:keys [on back] :as world}] worlds]
+    (testing name
+      (let [now (begun world) dark (gone world now on false) id (peek (here (first dark))) [seen] (gone world (gone world dark back true) on true)
+            place (fn [state] (let [state (@#'frames/asking state) {:keys [frame at] :as guess} (first (:guesses state))
+                                    stays (topology/by-rules nil [{:left (vec (take 1 on)) :right []}] 1000)
+                                    otherwise (if (vector? frame) (update state :rulesets (partial mapv (constantly stays))) (assoc-in state [:memory :frames frame :rules] stays))]
+                                [(= [frame at] (@#'frames/place-of state guess id)) (= [frame at] (@#'frames/place-of otherwise guess id))]))]
+        (is (= [true false] (place (first dark))) "by the way, and that led elsewhere if the signal did nothing")
+        (is (= [true true] (place seen)))))))
+
 (deftest a-way-there-is-no-name
   ;; where the agent never was may be asked for, by the way there. That has no code, and once the agent comes there it is told by it
   (doseq [[name {:keys [on] :as world}] worlds]
