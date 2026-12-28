@@ -420,8 +420,10 @@
                   (mapv update-edge pi0)
                   (update-edge pi0)))))))
 
+(defn- wing-of [step] (or (:wing step) :global))
+
 (defn- shock-affected? [shock-wings current-epoch step]
-  (or (contains? shock-wings (:wing step))
+  (or (and (:wing step) (contains? shock-wings (:wing step)))
       (and (nil? (:wing step))
            (< (long (:regime-epoch step 0)) (long current-epoch)))))
 
@@ -438,21 +440,25 @@
                    (remove (comp affected? first) (partition-by affected? steps))))))
 
 (defn- shock-sweep
-  "Each step is asked by itself: what a trajectory says of itself is only so of
-  the last one."
+  "Drops what is known of the wings with a shock, and of all steps without a wing from
+  before `:regime-epoch`. Each step is asked by itself: what a trajectory says of itself
+  is only so of the last one. What was made of the evidence goes with it."
   [components cfg]
   (let [state (:state components)
         current-epoch (long (:regime-epoch components 0))
         steps (fn [trajectories] (mapcat trajectory-steps trajectories))
-        shock-wings (into #{} (keep #(when (:shock? %) (:wing %))) (steps (:pending state)))
+        shock-wings (into #{} (comp (filter :shock?) (map wing-of)) (steps (:pending state)))
         affected? #(shock-affected? shock-wings current-epoch %)
         removed (filter affected? (steps (concat (:pending state) (:baseline state))))
         left (fn [trajectories] (vec (mapcat #(without affected? %) trajectories)))
+        doubtful (into shock-wings (map wing-of) removed)
+        of-other-wings (fn [wing-kinds] (into {} (remove (comp doubtful ffirst)) wing-kinds))
         state' (-> state
                    (update :pending left)
                    (update :baseline left)
                    (assoc :pi0-samples [] :quiet-reason :shock
-                          :prior-evidence {} :seen-at {} :priors-consolidated? false))
+                          :prior-evidence {} :seen-at {} :priors-consolidated? false)
+                   (update :wing-statistics of-other-wings))
         factor (double (:shock-factor cfg))
         action-rows (distinct
                      (keep (fn [step]
@@ -467,11 +473,17 @@
                                   model {:factor factor :action action :state state})
                                  model))
                              (:action-model components) action-rows)
+        action-model (if (:prior-table action-model)
+                       (belief/reset-prepared-cache (dissoc action-model :prior-table))
+                       action-model)
         semimarkov-model (reduce (fn [model state]
                                    (if model
                                      (semimarkov/shock-discount-state model state factor)
                                      model))
                                  (:semimarkov components) semimarkov-states)
+        semimarkov-model (cond-> semimarkov-model
+                           (get-in semimarkov-model [:group-duration-priors :priors])
+                           (update-in [:group-duration-priors :priors] #(reduce dissoc % doubtful)))
         inference-model (some-> (:inference-model components)
                                 (update :pi0 relax-pi0))]
     (assoc components

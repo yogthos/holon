@@ -1397,8 +1397,7 @@
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
      :damage (double (or (:damage (:env-result ctx)) 0.0))
      :failure? (boolean (:failure? (:env-result ctx)))
-     :shock? (boolean (or (:shock? (:env-result ctx))
-                          (get-in ctx [:inference :last-metrics :shock?])))}))
+     :shock? (some? (:shock-step ctx))}))
 
 (defn- enqueue-realized-step [state item]
   (let [previous (last (:pending state))
@@ -1576,9 +1575,29 @@
            :payload (if (some? to) {:to-micro to} {})})
          {:named-by (long (:named-by ctx 0))})))))
 
+(defn- regime-epoch
+  "How many shocks there were when the agent looked. The coordinator counts them, but one
+  that came with a step still open, or with this look, it will only be told of."
+  [ctx]
+  (let [look (:env-observation ctx)]
+    (if-let [counted (get-in ctx [:hierarchy :shock :shock-count])]
+      (cond-> (long counted)
+        (get-in ctx [:runtime :grounding-pending :shock?]) inc
+        (or (true? (:shock? look)) (true? (:shock look))) inc)
+      0)))
+
+(defn- as-of-shock
+  "The `frame` of the step of `ctx`, once it is known what came of it. A shock starts a
+  new regime, and what brought it is the first that is known of that."
+  [frame ctx {:keys [shock?]}]
+  (cond-> frame
+    (and frame shock? (:hierarchy ctx)
+         (= (:regime-epoch frame) (regime-epoch (update ctx :env-observation dissoc :shock? :shock))))
+    (update :regime-epoch inc)))
+
 (defn- with-spacetime-frames [ctx step-no]
   (let [layout (:spatial-layout ctx)
-        regime (long (get-in ctx [:hierarchy :shock :shock-count] 0))
+        regime (regime-epoch ctx)
         level (get-in ctx [:hierarchy :levels 0] {:level 0})
         frame (spacetime/level-frame
                {:level level :layout layout
@@ -1616,7 +1635,7 @@
    :named-by (long (:named-by ctx 0))
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
    :surprise (double (or (:prediction-error ctx) 0.0))
-   :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
+   :regime-epoch (regime-epoch ctx)})
 
 (defn- p99 [xs]
   (let [xs (vec (sort xs))]
@@ -2386,6 +2405,9 @@
                    (commit-transition current-tr)
                    (terminal-destination? grounding')
                    (absorb-terminal-transition current-tr))
+        signals (hierarchy-runtime/step-signals (assoc ctx5 :regions regions2))
+        sensed (update sensed :frame as-of-shock ctx5 signals)
+        ctx5-commit (assoc ctx5-commit :sensed sensed :spacetime-frame (:frame sensed))
         ;; only now is it known where the last step led, and how surprising
         ;; that was
         _ (write-primitive-events!
@@ -2403,8 +2425,7 @@
                                :result {:reward reward :need-deltas deltas
                                         :damage (double (or (:damage env-result) 0.0))
                                         :failure? (:failure? env-result)
-                                        :shock? (:shock? (hierarchy-runtime/step-signals
-                                                          (assoc ctx5 :regions regions2)))}})))
+                                        :shock? (:shock? signals)}})))
         beliefs2 (if-let [am (:action-model regions2)]
                    (assoc beliefs2 :action-model am)
                    beliefs2)
@@ -2431,13 +2452,18 @@
                          (hierarchy-runtime/run-stage
                           (assoc runtime :hierarchy base)
                           (assoc ctx5 :drive-features df) collab))))
-        ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
+        ctx5' (cond-> (assoc ctx5 :open-step? defer-active?)
+                hierarchy' (assoc :hierarchy hierarchy'))
+        shock-step (when (:consolidation runtime)
+                     (hierarchy-runtime/shock-step
+                      ctx5' step-no (get-in runtime [:consolidation :shock-step])))
+        ctx5' (assoc ctx5' :shock-step shock-step)
         consolidation' (update-consolidation
                         (cond-> (:consolidation runtime)
                           close (close-last-step
                                  (dec step-no) closed-pending
                                  (ended-option ctx5' (if defer-active? 0 1))))
-                        (cond-> (assoc ctx5' :open-step? defer-active?)
+                        (cond-> ctx5'
                           (:reference-frames-fn ecfg)
                           (assoc :reference-frames ((:reference-frames-fn ecfg) ctx5')))
                         ended? step-no)
@@ -2462,12 +2488,11 @@
                     habitual-pre-learn)
         inference' (hierarchy-runtime/finalize-inference
                      (:inference ctx5) env-result ended?)
-        current-shock? (boolean (or (:shock? env-result)
-                                    (get-in ctx5 [:inference :last-metrics :shock?])))
+        consolidation' (cond-> consolidation' shock-step (assoc :shock-step shock-step))
         quiet-consolidate?
         (and consolidation'
              (learning? ecfg)
-             (or (:quiet-reason consolidation') current-shock?))
+             (or (:quiet-reason consolidation') shock-step))
         consolidated
         (if quiet-consolidate?
           (consolidate
@@ -2476,9 +2501,10 @@
             :action-model (:action-model beliefs2)
             :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
             :inference-model (get-in inference' [:learner :model])
-            :shock? current-shock?
-            :regime-epoch (:regime-epoch (or (:first-of-frame consolidation')
-                                             (last (:pending consolidation'))) 0)
+            :shock? (some? shock-step)
+            ;; all that waits is from before
+            :regime-epoch (inc (long (:regime-epoch (or (:first-of-frame consolidation')
+                                                        (last (:pending consolidation'))) 0)))
             :options {:distill-rate (* (double (or (:habitual-distill-rate ecfg) 0.15))
                                        (hierarchy-runtime/learning-gain ecfg ctx5))
                       :min-confidence (:habitual-distill-min-confidence ecfg)
@@ -2544,7 +2570,7 @@
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
                       :grounding-pending (some-> pending-grounding'
-                                                 (merge (hierarchy-runtime/step-signals ctx5)))
+                                                 (merge signals {:sensed sensed}))
                       :terminal? terminal?
                       :truncated? truncated?
                       :habitual-pending (:habitual-pending learn-res)
