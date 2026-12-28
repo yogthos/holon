@@ -7,7 +7,8 @@
   and inhibition are plain array loops.
 
   State is a map of mutable primitive arrays (like connections): after
-  `step!` only the returned pooler state is valid. An output SDR is the
+  a learning `step!` only the returned pooler state is valid, and an older one
+  is refused, also by what only reads. An output SDR is the
   sorted long-array of active column ids under :active-columns in the info
   map. Params default to comportex's spatial-pooling defaults; `:input-size`
   (or :input-dimensions, product) is required because the standalone pooler
@@ -380,6 +381,7 @@
   "Span of connected presynaptic input bits on column `col`'s proximal
   segment in input topography coordinates."
   [conn input-topo col pcon]
+  (conn/check-conn! conn)
   (let [^longs sh (:seg-head conn)
         ^longs sp (:syn-pre conn)
         ^longs sn (:syn-next conn)
@@ -614,7 +616,8 @@
 
 (defn active-columns
   "Activate `sp` on `active-bits` (SDR / collection of input bit ids);
-  returns [active-columns-sorted-long-array info] without learning."
+  returns [active-columns-sorted-long-array info] without learning. A pooler
+  that was learned on since is refused, as its arrays are of a later one."
   [sp active-bits]
   (let [params (:params sp)
         ncols (long (:n-columns sp))
@@ -623,7 +626,7 @@
                 (sdr/sdr active-bits))
         pcon (double (get-in params [:proximal :perm-connected]))
         stim (long (get-in params [:proximal :stimulus-threshold]))
-        conn (:proximal-sg sp)
+        conn (conn/check-conn! (:proximal-sg sp))
         act (conn/activity conn input pcon)
         ^longs con (:connected act)
         ^doubles boosts (:boosts sp)
