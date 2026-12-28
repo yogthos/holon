@@ -52,7 +52,6 @@
    :enough 4 ; and as many do to ask roughly, as that was found out the last time (`roughly`)
    :asked {:rules 3 :ties 3 :readings 1 :views 7} ; as many rules are asked for at a time that may hold as well, as many ties, as many other readings of visits, and as many other ways to take what the senses tell for the agent's own. If none are, what is held is left as it is
    :left-out {} ; how many of each were not when all was gone through again, as they seemed to save less
-   :parts {} ; what only some senses told of the place at a moment of this visit, {moment {sense look}}
    :trail [] ; what was sensed in this visit, and what each signal brought, [[signal look brought had] ..], without a look if nobody saw what the place shows then
    :surprise 0.0 ; of all steps, one after the other
    :hindsight 0.0 ; how much less it would have been with what was only found out later
@@ -132,7 +131,7 @@
   with the same `rules` for each way to lay it there, {shift places}."
   [rules looks-of looks]
   (let [at-look (reduce-kv (fn [m at looks] (reduce (fn [m look] (update m look (fnil conj []) at)) m looks)) {} looks-of)]
-    (frequencies (for [[at some-looks] looks look some-looks to (at-look look) shift (topology/origins rules at to (keys looks-of))] shift))))
+    (frequencies (for [[at some-looks] looks look some-looks to (senses/found-by at-look look) shift (topology/origins rules at to (keys looks-of))] shift))))
 
 (defn lays
   "The ways to lay a piece on a frame, those that agree in most places first. A
@@ -153,7 +152,7 @@
   tells what it makes of it with others. Both have the same `:rules`. `:but` is a frame
   of the level that is left out."
   [{:keys [rules] :as state} {:keys [frames size but with] :as level} id looks]
-  (let [alike (into #{} (mapcat with) (vals looks))
+  (let [alike (into #{} (mapcat (partial senses/found-by with)) (vals looks))
         others (filterv (fn [[other frame]] (and (next (:looks frame)) (topology/same? rules (:rules frame)) (not= other id) (not= other but))) frames) all (reduce + 0 (map (comp :met :size val) others))
         begins (- (Math/log (/ (+ (double (count others)) 0.5) (+ (double (get size :stands 0)) 1.0)))) looks' (update-vals looks vector)]
     (sort-by (comp - first)
@@ -183,7 +182,7 @@
   many pieces of it are where this one is}. What came of signals there tells how
   well it fits. Did it name more frames as well, it would count twice."
   [{:keys [frames with]} role piece]
-  (into {} (comp (mapcat (fn [[_ rows]] (keys (get rows [nil ::place/first])))) (mapcat with) (distinct) (keep (fn [id] (when-let [size (get-in frames [id :size role])] [id size])))) piece))
+  (into {} (comp (mapcat (fn [[_ rows]] (keys (get rows [nil ::place/first])))) (mapcat (partial senses/found-by with)) (distinct) (keep (fn [id] (when-let [size (get-in frames [id :size role])] [id size])))) piece))
 
 (defn- fits
   "The frames a piece may belong to, and how it lies there: [[nats id shift] ..],
@@ -298,7 +297,7 @@
   the way leads."
   [{:keys [state entry]} level key]
   (when-let [[_ _ row to :as from] (get entry key)]
-    (let [[row' rows] (way-in level from) came (fn [rows] (get (place/together state rows) (place/bare row'))) known (came rows) cost (place/costs state)]
+    (let [[row' rows] (way-in level from) came (fn [rows] (get (place/together state rows) (place/led-by row'))) known (came rows) cost (place/costs state)]
       (fn [id shift] (cost level known (came {row' {[:to id (topology/on (get-in level [:frames id :rules]) to shift)] 1}}) #(place/usually state (fn [_ [_ id]] (into-filed level id)) row %))))))
 
 (defn- ruled "What it takes to say which rules a piece has that is in a new frame. What stands at a place has none." ^double [{:keys [state rules]} level key] (if (= :stands (role key)) 0.0 (which-rules state (rules-had level) (rules key))))
