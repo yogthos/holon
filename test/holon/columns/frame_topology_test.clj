@@ -11,6 +11,8 @@
 (defn- undo [a b] [[[a b] []] [[b a] []]])
 (defn- swap [a b] [[[a b] [b a]]])
 (defn- of "The rules of a frame, [[left right] ..]." [pairs] (topology/by-rules :here (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) plenty))
+(defn- where-shown "A frame with rules that hold in some places only, [[left right looks] ..], next to others." [pairs guarded]
+  (topology/by-rules :here (concat (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) (map (fn [[left right looks :as rule]] {:left left :right right :guard looks :provenance #{rule}}) guarded)) plenty))
 (defn- gone "Where a way leads." [known way] (reduce #(topology/leads known %1 %2) (topology/origin known) way))
 (defn- ways "All words of these signals up to a length." [signals most] (vec (mapcat identity (take (inc most) (iterate (fn [some] (for [w some s signals] (conj w s))) [[]])))))
 
@@ -119,9 +121,6 @@
 ;; ------------------------------------------------------ what has to be said of the rules
 
 (defn- turns "That a word leads back, wherever in it one begins." [word] (map (fn [i] [(into (subvec word i) (subvec word 0 i)) []]) (range (count word))))
-(defn- where-shown "A frame with rules that hold in some places only, [[left right looks] ..], next to others." [pairs guarded]
-  (topology/by-rules :here (concat (map (fn [[left right]] {:left left :right right :provenance #{[left right]}}) pairs) (map (fn [[left right looks :as rule]] {:left left :right right :guard looks :provenance #{rule}}) guarded)) plenty))
-
 (def ^:private in-other-words
   "Frames where the order matters, or where some signals can not be undone, each by rules
   that say the same in other ways, and what has to be said of them."
@@ -182,9 +181,10 @@
   (testing "if it holds everywhere there is nothing more to say"
     (is (= {:back [[:e :e]] :either [0 0]} (topology/says (where-shown [[[:e :e] []]] [[[:e :e] [] #{1}] [[:e :e :e] [:e] #{2}]])))))
   (testing "all else is said as if there were no such rule"
-    (doseq [[pairs rule] [[plane [[:a :a] [:c] #{3}]] [torus [[:a :a] [:c] #{3}]] [turning [[:turn :turn] [] #{3}]] [rewriting [[:swap :expand] [:expand] #{3}]]] :let [told (topology/says (where-shown pairs [rule]))]]
+    ;; what follows is said if it is shorter. If a a leads where c does, on a torus c leads nowhere there and a leads where b does
+    (doseq [[pairs rule more] [[plane [[:a :a] [:c] #{3}]] [torus [[:a :a] [:c] #{3}] [[[:c] [] #{3}] [[:b] [:a] #{3}]]] [turning [[:turn :turn] [] #{3}]] [rewriting [[:swap :expand] [:expand] #{3}] [[[:swap] [] #{3}]]]] :let [told (topology/says (where-shown pairs [rule]))]]
       (is (= (topology/says (of pairs)) (dissoc told :guarded)))
-      (is (= 1 (count (:guarded told))) (:guarded told)))))
+      (is (= (or more [rule]) (:guarded told))))))
 
 ;; ---------------------------------------------------- how one lies in another
 
@@ -291,7 +291,80 @@
   (let [known (of turning) at (gone known [:turn :turn]) frame {:rules known :table {}}]
     (is (= {:place nil :status :unknown} (topology/went frame at :on {} 1) (dissoc (topology/step frame at :on {} 1) :proof)))
     (is (= {:place (gone known [:back :turn :turn]) :status :moved} (topology/went frame at :on {} plenty)))
-    (is (nil? (topology/leads known at :on 1)) "so the rules do not tell where it leads")))
+    (is (= :unknown (topology/leads known at :on 1)) "so the rules do not tell where it leads, and not that it leads nowhere")
+    (is (= :unknown (topology/leads (of plane) [0 0] :a 0)) "with coordinates or without")
+    (is (nil? (topology/along known at [:back :on :door])) "nor then where a way leads that goes on by a link")))
+
+;; ------------------------------------------- where it goes by what a place shows
+
+(def ^:private as-shown
+  "x leads as its place shows: as an arrow on the floor points, to the other one of a pair of numbers, or on or round by a quarter. The last one has no coordinates."
+  {"arrows on a plane" [plane [[[:x] [:a] #{1 2}] [[:x] [:c] #{3}]]]
+   "the other one of a pair" [(undo :a :b) [[[:x] [:a] #{1 2}] [[:x] [:b] #{3}]]]
+   "on or round" [(concat (undo :a :b) [[[:c :c :c :c] []] [[:c :c :a] [:b :c :c]] [[:c :a :c :c :c :a] [:a :c :a :c :c :c]]]) [[[:x] [:a] #{1 2}] [[:x] [:c] #{3}]]]})
+
+(deftest where-a-signal-leads-as-its-place-shows-is-not-known-in-the-dark
+  (doseq [[what [pairs guarded]] as-shown :let [known (where-shown pairs guarded) here (gone known [:a :a]) seen (fn [looks] (topology/showing known {here looks})) to (fn [looks] (topology/leads (seen looks) here :x))]]
+    (testing what
+      (is (topology/guarded? known))
+      (is (contains? (:names known) :x) "the rules name it, so it is no link")
+      (is (= (repeat 3 (gone known [:a :a :a])) (map to [#{1} #{2} #{1 2}])) "it leads there")
+      (is (= (gone known (into [:a :a] (second (second guarded)))) (to #{3})) "or elsewhere, by another look")
+      (is (= [:unknown :unknown :unknown :unknown] [(to nil) (to #{}) (to #{1 3}) (topology/leads known here :x)]) "but it is not known where if that is not, and nobody says that it leads nowhere")
+      (is (= [(to #{1}) nil] [(topology/along (seen #{1}) here [:x]) (topology/along (seen nil) here [:x])]))
+      (is (= (gone known [:a :a :a :b]) (topology/along (seen #{1}) here [:x :b])) "it is gone on from there")
+      (is (= (gone known [:a]) (topology/leads (seen nil) here :b)) "all others lead where they did")
+      (doseq [[shown told] {{here #{1}} {:place (to #{1}) :status :moved} {here #{1 3}} {:place nil :status :unknown} {} {:place nil :status :unknown}} :let [frame {:rules known :table {}}]]
+        (is (= told (topology/went frame here :x shown plenty) (dissoc (topology/step frame here :x shown plenty) :proof)) shown))))
+  (testing "where no rule tells of one like this"
+    (let [[grid by-side] (for [more [[] [[[:y :y] []]]]] (where-shown (into (vec plane) more) (second (as-shown "arrows on a plane")))) told (fn [known] (let [here (gone known [:a])] (topology/leads (topology/showing known {here #{4}}) here :x)))]
+      (is (= [true false] (map (comp some? :grid) [grid by-side])))
+      (is (= [nil nil] (map told [grid by-side])) "it is a link there, and may lead anywhere")
+      (is (= {:place nil :status :unknown} (topology/went {:rules grid :table {}} [1 0] :x {[1 0] #{4}} plenty) (dissoc (topology/step {:rules grid :table {}} [1 0] :x {[1 0] #{4}} plenty) :proof)))))
+  (testing "if all rules hold everywhere it does not matter what is shown" (let [known (of plane)] (is (identical? known (topology/showing known {}))) (is (not (topology/guarded? known))))))
+
+(deftest a-signal-is-a-link-where-no-rule-tells-of-what-is-shown
+  (doseq [[what [pairs guarded]] as-shown :let [known (where-shown pairs guarded) here (gone known [:a :a])]]
+    (testing what
+      (is (every? #(topology/names? known %) [:x :a]) "the rules name them")
+      (is (not-any? #(topology/names? known :y %) [nil 1 4]) "and not this one")
+      (doseq [signal [:x :a :b :y] look [1 2 3 4] :let [to (topology/leads (topology/showing known {here #{look}}) here signal)]]
+        (is (= (some? to) (topology/names? known signal look)) [signal look])
+        (is (= (topology/names? known signal look) (topology/names? (topology/naming known) signal look)) "that is told by what they name alone"))))
+  (is (= [true true true false] (map #(topology/names? (apply where-shown (as-shown "arrows on a plane")) :x %) [1 2 3 4]))))
+
+(deftest what-holds-with-some-looks-may-replace-what-is-held-everywhere
+  (doseq [[what [pairs [[x here] [_ there] :as guarded]]] as-shown :let [known (where-shown pairs guarded) also (fn [& more] (of (concat pairs more)))]]
+    (testing what
+      (is (every? #(topology/may-replace? known (also [x %])) [here there]) "that it is so everywhere is half of the truth")
+      (is (topology/may-replace? known (of pairs)) "it says more than that")
+      (is (topology/may-replace? known (where-shown pairs [[x here #{1 2 4}]])) "that it is so with one more look as well")
+      (is (not (topology/may-replace? known (also [x [:a :a]]))) "it does not say that of any look")
+      (is (not (topology/may-replace? known (also [x here] [[:y :y] []]))) "nor anything of this one")
+      (let [undone (fn [y] (topology/by-rules :here (concat (topology/rules-of (of pairs)) (map (fn [[left right]] {:guard :all :left left :right right :provenance #{:both}}) (undo (peek x) y))) plenty)) y (some (fn [[left right]] (when (= [] right) (let [[one other] left] (when (= [one] here) other)))) pairs)]
+        (is (topology/may-replace? known (undone y)) "of two that undo each other it is enough if it says one, as after the other it is not known what is shown"))
+      (is (not (topology/may-replace? known known)) "it is the same")
+      (is (not (topology/may-replace? (also [x here]) known)) "and what holds everywhere does not replace it"))))
+
+(deftest what-a-place-is-called-does-not-go-by-what-another-one-shows-later
+  ;; where b leads to a place with 1 it leads where x does. Who goes there does not know that yet, and calls the place by the way that was gone
+  ;; if x undoes itself a can not lead on where the place that it leads to shows the same, and that is only known there
+  (doseq [[what [pairs guarded]] (assoc as-shown "x undoes itself" [(conj (vec (undo :a :b)) [[:x :x] []]) [[[:x] [:a] #{1 2}] [[:x] [:b] #{3}]]]) :let [known (where-shown pairs guarded)]]
+    (testing what
+      (doseq [way (ways [:a (if (#{"arrows on a plane" "on or round"} what) :c :b) :x] 3) look [1 3]
+              :let [;; what each place shows is known once the agent is there, and then all is known
+                    [names _] (reduce (fn [[names shown] signal] (let [to (topology/leads (topology/showing known shown) (peek names) signal)] [(conj names to) (update shown to #(or % #{(if (even? (count names)) look 1)}))])) [[(topology/origin known)] {(topology/origin known) #{look}}] way)
+                    shown (reduce (fn [shown [i at]] (update shown at #(or % #{(if (zero? i) look (if (even? i) look 1))}))) {} (map-indexed vector names))]]
+        (is (= names (reductions #(topology/leads (topology/showing known shown) %1 %2) (topology/origin known) way)) [way look])))))
+
+(deftest rules-that-hold-with-some-looks-are-among-those-that-hold-with-more
+  (let [with (fn [& guarded] (where-shown plane guarded)) x-is (fn [to & looks] [[:x] [to] (set looks)]) all (of (conj (vec plane) [[:x] [:a]]))]
+    (is (topology/adds-to? (with (x-is :a 1 2)) (with (x-is :a 1))))
+    (is (not (topology/adds-to? (with (x-is :a 1)) (with (x-is :a 1 2)))))
+    (is (topology/adds-to? (with (x-is :a 1) (x-is :c 3)) (with (x-is :c 3))))
+    (is (not (topology/adds-to? (with (x-is :a 1)) (with (x-is :c 1)))))
+    (is (topology/adds-to? (with (x-is :a 1)) (of plane)))
+    (is (= [true false] [(topology/adds-to? all (with (x-is :a 1))) (topology/adds-to? (with (x-is :a 1)) all)]) "and what holds everywhere holds there")))
 
 ;; -------------------------------------- places once the rules are other ones
 

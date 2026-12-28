@@ -34,10 +34,32 @@
              :leads (fn [[x side floor] signal] (case signal :mirror [x (- 1 side) floor] :over [x side (- 1 floor)] [((within (set (range 6)) (fn [x signal] ((if (= (= :on signal) (= 0 floor)) + -) x 1))) x signal) side floor]))}
     :algebra {:from ['[* a [+ b c]] 0] :signals [:swap :inside :expand :collect :rename] :leads (fn [[statement names] signal] (if (= :rename signal) [statement (mod (inc names) 3)] [(@#'algebra-test/rewritten statement signal) names]))}}})
 
+(def by-look
+  "One world of each kind in which one signal leads as its place `:shows`: as an arrow on the floor points, or to the other one of two
+  numbers that make up a pair. Many places show the same, but no two that are next to each other."
+  {:places (let [colours ["01320" "23102" "10231" "32013" "02132"] go (within (cells 5 5) (fn [at signal] (mapv + at ({:east [1 0] :west [-1 0] :north [0 1] :south [0 -1]} signal)))) arrow (fn [[_ y]] (if (even? y) :east :north))]
+             {:from [0 0] :signals [:east :west :north :south :follow] :shows (fn [[x y :as at]] [(arrow at) (get-in colours [y x])]) :leads (fn [at signal] (go at (if (= :follow signal) (arrow at) signal)))})
+   :algebra (let [colours [0 2 1 1 0 2 2 0 1 0 1 2 0 0 2 1 2 1 1 0 2 0 1 2]]
+              {:from 0 :signals [:more :less :other-one] :shows (fn [n] [(if (even? n) :even :odd) (colours n)])
+               :leads (fn [n signal] (let [to (case signal :more (inc n) :less (dec n) :other-one ((if (even? n) inc dec) n))] (if (contains? colours to) to n)))})})
+
 (def each "All of them, [[what world] ..]." (for [[what kinds] (sort-by key worlds) [kind world] (sort-by key kinds)] [(str what ", " (name kind)) world]))
 
 (defn places "All places of a world, the first one first." [{:keys [from signals leads]}]
   (loop [all [from] seen #{from} [at & more] [from]] (if (nil? at) all (let [on (vec (remove seen (distinct (map (partial leads at) signals))))] (recur (into all on) (into seen on) (into (vec more) on))))))
+
+(defn explored
+  "A walk on which each signal is given once at each place, [[signal place] ..], each time the nearest one that was not tried yet.
+  Some may be left out, #{[place signal]}."
+  [{:keys [from signals leads]} & [but]]
+  (loop [walk [[nil from]] came {}]
+    (let [at (peek (peek walk)) new (fn [at] (first (remove #(or (get-in came [at %]) (contains? but [at %])) signals)))
+          way (loop [[[at way] & more] [[at []]] seen #{at}]
+                (cond (nil? way) nil (new at) (conj way (new at))
+                      :else (let [on (for [[signal to] (sort-by (comp str key) (came at)) :when (not (seen to))] [to (conj way signal)])] (recur (into (vec more) on) (into seen (map first) on)))))]
+      (if (nil? way) walk
+          (let [steps (reductions (fn [[_ at] signal] [signal (leads at signal)]) [nil at] way)]
+            (recur (into walk (rest steps)) (reduce (fn [came [[_ at] [signal to]]] (assoc-in came [at signal] to)) came (partition 2 1 steps))))))))
 
 (defn gone "Where a way leads if each signal of it leads somewhere, else nil." [{:keys [leads]} from way]
   (reduce (fn [at signal] (let [to (leads at signal)] (if (= to at) (reduced nil) to))) from way))

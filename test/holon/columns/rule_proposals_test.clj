@@ -169,7 +169,7 @@
 (deftest what-is-asked-for-is-one-list-by-what-it-saves
   ;; words without order that led back to what was shown, and any two that led to the same place, are told by the same measure: as far as each would have made the walk less surprising
   (let [{:keys [signals] :as world} (get-in ordered/worlds ["rewriting" :algebra]) walk (paid (walks/wandered world 1 200)) guesses [[1.0 (mapv second walk)]] n (count signals)
-        by-list (fn [most] (with-redefs [proposals/so-many-asked most] (#'proposals/may-hold walk guesses n))) [all left] (by-list 1000) kind (fn [{:keys [forms]}] (mapv (comp first keys) forms)) saves (fn [{:keys [tells costs]}] (- (reduce + (vals tells)) costs))]
+        by-list (fn [most] (with-redefs [proposals/so-many-asked most] (#'proposals/may-hold walk (@#'proposals/tables-of walk guesses) n))) [all left] (by-list 1000) kind (fn [{:keys [forms]}] (mapv (comp first keys) forms)) saves (fn [{:keys [tells costs]}] (- (reduce + (vals tells)) costs))]
     (is (= 0 left))
     (is (= #{[:words] [:rules] [:words :rules]} (set (map kind all))) "both kinds, and those that are both")
     (is (apply >= (map (comp #(/ (Math/round (* 1.0e6 %)) 1.0e6) saves) all)))
@@ -184,18 +184,23 @@
 (deftest what-a-signal-does-may-go-by-what-its-place-shows
   ;; one place leads on to the second or to the third, as it shows 0 or 2, and from either there is a way back. The other two show 1 and 3
   (let [looks (take 12 (cycle [0 1 0 2 3 2])) walk (mapv vector (cons nil (cycle [:on :back :turned])) looks (repeat 3.0)) at (map {0 :first 1 :second 2 :first 3 :third} looks)
-        proposed (fn [guesses] (into #{} (comp (mapcat :forms) (mapcat :rules) (map (juxt :left :right))) (first (@#'proposals/may-hold walk guesses 3))))]
+        proposed (fn [guesses] (into #{} (comp (mapcat :forms) (mapcat :rules) (map (juxt :left :right))) (first (@#'proposals/may-hold walk (@#'proposals/tables-of walk guesses) 3))))]
     (is (contains? (proposed [[1.0 at]]) [[:on :back] []]))
     (is (= #{} (proposed [[1.0 (map #(when (odd? %1) %2) (range) at)]])) "nothing is told of a way if nobody knows from where it led")))
 
 (deftest one-more-is-taken-or-one-less-as-long-as-that-saves-more
   ;; what they save together is given here for each set of them, and nothing by those that are not listed
-  (let [some-one (fn [name moments & forms] {:tells (zipmap moments (repeat 1.0)) :costs 0.0 :forms (or forms [name])}) names (fn [taken] (set (map peek taken))) grown (fn [saves asked] (map (fn [[taken nats]] [(names taken) nats]) (@#'proposals/grown (fn [taken] (saves (names taken))) asked [])))]
+  (let [some-one (fn [name moments & forms] {:tells (zipmap moments (repeat 1.0)) :costs 0.0 :forms (or forms [name])}) names (fn [taken] (set (map peek taken))) grown (fn [saves asked & [by-look]] (map (fn [[taken nats]] [(names taken) nats]) (@#'proposals/grown (fn [taken] (saves (names taken))) (or by-look (constantly nil)) asked [])))]
     (is (= [[#{:a} 1.0] [#{:a :b} 3.0]] (grown {#{:a} 1.0 #{:b} 0.5 #{:a :b} 3.0} [(some-one :a [1 2]) (some-one :b [3])])))
     (is (= [#{:a} #{:a :x} #{:a :x :b} #{:a :x :b :c} #{:a :b :c}]
            (map first (grown {#{:a} 1.0 #{:a :x} 2.0 #{:a :b} 1.5 #{:a :c} 1.5 #{:a :x :b} 3.0 #{:a :x :b :c} 4.0 #{:a :b :c} 5.0} [(some-one :a [1 2 3]) (some-one :x [4 5]) (some-one :b [6]) (some-one :c [7])]))) "one that is in the way once others are there goes")
     (is (= [#{:a} #{:a :b}] (map first (grown {#{:a} 2.0 #{:a :b} 3.0} (concat (for [i (range 9)] (some-one (if (zero? i) :a [:a i]) [1 2 3])) [(some-one :b [4])])))) "those that tell what is told do not hide one that tells more")
-    (is (= [#{:a} #{:a :in-turn}] (map first (grown {#{:a} 1.0 #{:a :in-turn} 2.0} [(some-one :a [1 2]) (some-one :b [3] :in-any-order :in-turn)]))) "in the form that saves more")))
+    (is (= [#{:a} #{:a :in-turn}] (map first (grown {#{:a} 1.0 #{:a :in-turn} 2.0} [(some-one :a [1 2]) (some-one :b [3] :in-any-order :in-turn)]))) "in the form that saves more")
+    (let [by-look (fn [taken] [(mapv (fn [[one form]] [one ({:a :a' :c :c'} form form)]) taken)]) asked [(some-one :a [1 2]) (some-one :b [3])]]
+      (is (= [#{:a} #{:a :b} #{:a' :b}] (map first (grown {#{:a} 1.0 #{:a'} 1.5 #{:a :b} 2.0 #{:a' :b} 3.0} asked by-look))) "said otherwise once nothing else saves more")
+      (is (= [#{:a} #{:a'} #{:a' :b}] (map first (grown {#{:a} 1.0 #{:a'} 1.5 #{:a' :b} 3.0} asked by-look))) "and then it goes on")
+      (is (= [#{:a} #{:a :b}] (map first (grown {#{:a} 1.0 #{:a :b} 2.0 #{:a' :b} 1.9} asked by-look))) "but only if that saves more")
+      (is (= [#{:a} #{:a :b} #{:a :b :c} #{:a' :b :c'}] (map first (grown {#{:a} 1.0 #{:a :b} 2.0 #{:a :b :c} 3.0 #{:a' :b :c'} 3.2 #{:b :c} 3.5} (conj asked (some-one :c [4])) by-look))) "one goes only if it cannot be said otherwise"))))
 
 (deftest no-word-is-left-out-silently
   (let [{:keys [signals] :as world} (get-in ordered/worlds ["heading and ahead" :places]) tables (all-steps world) ways (fn [most] (with-redefs [proposals/so-many-words most] (@#'proposals/ways-alike tables signals 3 36))) [all left] (ways 40000) [some more] (ways 3000)
@@ -218,12 +223,14 @@
 
 (deftest one-thing-less-may-be-said-of-what-is-held
   (let [of (fn [& all] (topology/by-rules nil (apply concat all) plenty)) in-any-order compiler/in-any-order one-way (fn [u v] [(rules/same u v :all)]) shapes (fn [some] (set (map :shape some)))
-        ab (of (rules/back [:a :b])) cd (of (rules/back [:c :d])) pairs (of (rules/back [:a :b]) (rules/back [:c :d])) ring (rules/back [:c :c :c]) clears [(rules/same [:a :o] [:o] :all) (rules/same [:b :o] [:o] :all)]]
+        ab (of (rules/back [:a :b])) cd (of (rules/back [:c :d])) pairs (of (rules/back [:a :b]) (rules/back [:c :d])) ring (rules/back [:c :c :c]) clears [(rules/same [:a :o] [:o] :all) (rules/same [:b :o] [:o] :all)] with-looks {1 [(rules/same [:x] [:a] #{:red})] 2 [(rules/same [:x] [:c] #{:blue})]}]
     (doseq [[what known less] [["on a grid each word, or that no order matters" (of (in-any-order [[:a :b] [:c :d]])) [pairs ab cd]]
                                ["the others keep that no order matters" (of (in-any-order [[:a :b] [:c :d] [:e :f]])) (cons (of (mapcat rules/back [[:a :b] [:c :d] [:e :f]])) (map (comp of in-any-order) [[[:a :b] [:c :d]] [[:a :b] [:e :f]] [[:c :d] [:e :f]]]))]
                                ["if the order matters each word" (of (rules/back [:a :b]) ring) [ab (of ring)]]
                                ["or each other rule" (of (rules/back [:a :b]) (one-way [:c :a :c] [:b])) [ab (of (one-way [:c :a :c] [:b]))]]
                                ["what follows from the others is not said, so it can not be left out" (of (rules/back [:a :b]) clears) [(of clears)]]
+                               ["on a grid that with some looks one signal leads as another one stays said, and is one thing itself" (of (in-any-order [[:a :b] [:c :d]]) (mapcat with-looks [1 2]))
+                                (concat [(of (rules/back [:a :b]) (rules/back [:c :d]) (mapcat with-looks [1 2]))] (for [word [[:a :b] [:c :d]]] (of (in-any-order [word]) (mapcat with-looks [1 2]))) (for [one [1 2]] (of (in-any-order [[:a :b] [:c :d]]) (with-looks one))))]
                                ["one alone is not left out" ab []] ["and of nothing nothing is" (of) []]]]
       (is (= (shapes less) (shapes (proposals/with-less known))) what))))
 
@@ -240,7 +247,7 @@
   (let [looks (count (distinct (map second walk))) costs (fn [p] (- (Math/log p)))
         links (first (reduce (fn [[out places came] [[_ was] [signal at]]] [(conj out [signal at (+ (if (came [was signal]) 0.1 (costs (/ 1.0 (inc (count places))))) (if (places at) 0.0 (costs (/ 1.0 (inc looks)))))]) (conj places at) (conj came [was signal])])
                              [[[nil (second (first walk)) 0.0]] #{(second (first walk))} #{}] (partition 2 1 walk)))
-        been (mapv (fn [place [_ at]] (or place [:out at])) (map (comp :at (partial apply max-key :nats) :readings) (rest (reductions @#'proposals/read-on (@#'proposals/begun known) (@#'proposals/in-steps links)))) walk)]
+        been (mapv (fn [place [_ at]] (or place [:out at])) (map (comp :at (partial apply max-key :nats) :readings) (rest (reductions @#'proposals/read-on (@#'proposals/begun known) (@#'proposals/in-steps links nil)))) walk)]
     [(first (reduce (fn [[out places came rates] [[was] [at [signal look]]]]
                       (let [[same all] (get rates signal [0 0]) stay (/ (+ 0.5 same) (+ 1.0 all)) new? (not (came [was signal])) by-rule (when (and (not= :out (first was)) (contains? (:names known) signal)) [(first was) (topology/leads known (second was) signal)])
                             went (cond (not new?) 0.1 (= at was) (costs stay) (= at by-rule) (costs (- 1.0 stay)) :else (+ (costs (- 1.0 stay)) (costs (/ 1.0 (inc (count places))))))]
@@ -252,7 +259,8 @@
   ;; it is held that each pair undoes itself, and by that a place is another one if the agent came to it by the other side of a square. So hardly anybody sees two ways meet there. That no order matters is asked for all the same
   (let [all (for [[kind {:keys [signals back] :as world}] undone seed (range 1 13)
                   :let [n (count signals) held (topology/by-rules nil (mapcat rules/back back) plenty) free (topology/by-rules nil (compiler/in-any-order back) plenty) [walk places] (gone-through (walks/wandered world seed 48) held)
-                        price (fn [known] (proposals/price [(topology/says known)] n)) gain (- (@#'proposals/saved (reduce @#'proposals/read-on (@#'proposals/begun free) (@#'proposals/in-steps walk))) (- (price free) (price held)))
+                        price (fn [& all] (proposals/price (map topology/says all) n)) saves (fn [owed?] (@#'proposals/saved (reduce @#'proposals/read-on (@#'proposals/begun free owed?) (@#'proposals/in-steps walk places))))
+                        gain (max (- (saves false) (- (price held free) (price held))) (- (saves true) (- (price free) (price held))))
                         found (proposals/proposed walk n [held] [[1.0 places]])]]
               [[kind seed] gain (reduce max -5.0 (map :gain found)) (boolean (some #(topology/same? free (:rules %)) found))])]
     (doseq [[what gain best asked?] all]

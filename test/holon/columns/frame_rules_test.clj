@@ -121,6 +121,13 @@
         (let [told (map (partial ask {[] #{1} [:b] #{2}}) (range 0 400 3))] (is (= [:unknown true] (distinct told)) "the more there is to spend the more is known, and it is never denied")))
       (is (false? (:complete? (rules/normalize (rules/ruleset :here all plenty) [:b :b :a] plenty))) "and it does not say that this is all"))))
 
+(deftest what-is-shown-is-asked-at-each-place-once
+  (let [places (fn [where & all] (@#'rules/as-places (rules/ruleset :here all plenty) where plenty))]
+    (is (= {[] #{2}} (places {[] #{1 2} [:a :b] #{2 3}} (rule [:a :b] []))) "two ways to one place ask for what both of them do")
+    (is (= {[] #{1} [:a] #{2}} (places {[] #{1} [:a] #{2}} (rule [:a :b] []))))
+    (is (= {[] #{1}} (places {[] #{1} [:b] #{1 2}} (rule [:b] [] #{1}))) "that they do may go by what has to be shown at the other")
+    (is (= {[] #{3} [:b] #{1 2}} (places {[] #{3} [:b] #{1 2}} (rule [:b] [] #{1}))))))
+
 (defn- one-place
   "Which words lead to the same place, the slow way: {word simplest one} for all these
   words, by going on until nothing more is said. nil if a place would show two things."

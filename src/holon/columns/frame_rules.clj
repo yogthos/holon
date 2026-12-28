@@ -22,7 +22,7 @@
 
   Nothing but words is known here. Where some signals lead may be told `quicker` by
   something else, as coordinates do (`grid-compiler`). It has to say what the rules do:
-  `:jump` makes the word one comes to out of a word and a signal, [word from], or tells
+  `:jump` makes the word one comes to out of a word and a signal, [word from open?], or tells
   nil, and of the signals that are `:settled` by that nothing more needs to follow.
 
   A ruleset is a value. A change makes the next `:version` and looks only at what it
@@ -63,14 +63,15 @@
 
 (defn- holds?
   "Whether a rule holds at a place, as far as `shows` tells what is shown there and
-  on the way, {word looks it may be}. nil if that does not tell. `here` makes the
-  place out of a way from there. That is only asked if something is shown: finding a
-  place asks for rules as well, and those would ask for it again without end."
+  on the way, {word looks it may be}, or a function that tells it of a word. nil if that
+  does not tell. `here` makes the place out of a way from there. That is only asked if
+  something is shown: finding a place asks for rules as well, and those would ask for it
+  again without end."
   [where shows here]
-  (if (empty? shows) (when (empty? where) true)
+  (if (or (nil? shows) (and (map? shows) (empty? shows))) (when (empty? where) true)
       (reduce (fn [so-far [way guard]]
-                (let [seen (get shows (here way))]
-                  (cond (nil? seen) nil (every? guard seen) so-far (not-any? guard seen) (reduced false) :else nil)))
+                (let [seen (shows (here way))]
+                  (cond (empty? seen) nil (every? guard seen) so-far (not-any? guard seen) (reduced false) :else nil)))
               true where)))
 
 (declare further)
@@ -78,12 +79,13 @@
 (defn- usable
   "The shortest rule that can be used at the end of a word, whether there may be one
   of which that is not known, and what is `left` of the budget: [rewrite open? left].
-  To find the place where something has to be shown takes as much as to go there."
-  [{:keys [index shows] :as known} out left quicker]
+  To find the place where something has to be shown takes as much as to go there. For
+  who is `going?` there only those count that ask for what is shown on the way."
+  [{:keys [index shows going?] :as known} out left quicker]
   (loop [node index i (count out) open? false left left]
     (let [left' (volatile! left)
           here (fn [way] (if (empty? way) (subvec out 0 i) (let [{:keys [out left]} (further (dissoc known :shows) (subvec out 0 i) way @left' quicker)] (vreset! left' left) out)))
-          [hit open?] (reduce (fn [[_ open?] {:keys [where] :as rewrite}] (let [holds? (holds? where shows here)] (if holds? (reduced [rewrite open?]) [nil (or open? (nil? holds?))]))) [nil open?] (:rewrites node))
+          [hit open?] (reduce (fn [[_ open?] {:keys [where] :as rewrite}] (let [holds? (holds? where shows here)] (if holds? (reduced [rewrite open?]) [nil (or open? (nil? holds?))]))) [nil open?] (cond->> (:rewrites node) going? (remove :aside?)))
           node (when (and (nil? hit) (pos? i)) (get-in node [:next (nth out (dec i))]))]
       (if node (recur node (dec i) open? @left') [hit open? @left']))))
 
@@ -98,9 +100,9 @@
      (cond (nil? in) {:out out :from from :steps steps :open? open? :left left}
            (<= left 0) {:out (into out in) :from from :steps steps :open? true :short? true :left 0}
            :else
-           (let [x (first in) left (dec left) [there by :as jumped] (when jump (jump out x))]
+           (let [x (first in) left (dec left) [there by may-be? :as jumped] (when jump (jump out x))]
              (if jumped
-               (recur there (next in) (into from by) steps open? left)
+               (recur there (next in) (into from by) steps (or open? may-be?) left)
                (let [out (conj out x) [{gone :left made :right by :from :as rewrite} may-be? left] (usable known out left quicker) open? (or open? may-be?)]
                  (if (nil? rewrite) (recur out (next in) from steps open? left)
                      (let [at (- (count out) (count gone))] (recur (subvec out 0 at) (seq (concat made (next in))) (into from by) (conj steps {:at at :left gone :right made :from by}) open? left))))))))))
@@ -112,9 +114,13 @@
 
 (defn- rewrite
   "Makes the simpler one of two words that lead to the same place out of the other.
-  `where` tells what has to be shown on the way, {way looks}. nil if there is none."
+  `where` tells what has to be shown on the way, {way looks}, or `:aside?` if the word
+  that it is used on does not lead through all of these places. nil if there is none."
   [u v where from]
-  (let [which (simpler u v)] (when-not (or (zero? which) (some empty? (vals where))) (let [[left right] (if (pos? which) [u v] [v u])] {:left left :right right :where where :from from}))))
+  (let [which (simpler u v)]
+    (when-not (or (zero? which) (some empty? (vals where)))
+      (let [[left right] (if (pos? which) [u v] [v u]) on-it? (fn [way] (and (< (count way) (count left)) (= way (subvec left 0 (count way)))))]
+        (cond-> {:left left :right right :where where :from from} (not-every? on-it? (keys where)) (assoc :aside? true))))))
 
 (defn- begins-in "Where a word has another one in it." [word part] (filter #(= part (subvec word % (+ (long %) (count part)))) (range (inc (- (count word) (count part))))))
 
@@ -138,6 +144,11 @@
     (-> known (assoc :rewrites rewrites :index (reduce indexed {} (vals rewrites)) :with (reduce-kv (fn [with n {:keys [left]}] (reduce #(update %1 %2 (fnil conj #{}) n) with left)) {} rewrites))
         (update :pending #(into (sorted-set) (filter both?) %)) (update :joined #(into {} (filter (comp both? key)) %)))))
 
+(defn- how-long
+  "How much there is to a rewrite: how long its left side is, and the ways to where something has to be shown."
+  [{:keys [left where]}]
+  (reduce #(+ (long %1) 1 (count %2)) (count left) (keys where)))
+
 (defn- added
   "The ruleset with one more rewrite. It has yet to be compared with those that have a
   signal in common with it. If it makes the left side of one of them simpler, that is
@@ -145,17 +156,26 @@
   [{:keys [next] :as known} {:keys [left where] :as rewrite}]
   (let [beside (fn [known] (map (juxt identity (:rewrites known)) (into (sorted-set) (mapcat (:with known)) left)))
         hit (into {} (filter (fn [[_ other]] (some #(holds? where (:where other) (fn [way] (into (subvec (:left other) 0 %) way))) (begins-in (:left other) left)))) (beside known))
-        known (if (empty? hit) known (-> known (only (reduce dissoc (:rewrites known) (keys hit))) (update :waiting into (vals hit)))) pair (fn [a b size] [size a b (first left)])]
+        known (if (empty? hit) known (-> known (only (reduce dissoc (:rewrites known) (keys hit))) (update :waiting into (vals hit)))) size (how-long rewrite) pair (fn [a b size] [size a b (first left)])]
     (-> known (assoc-in [:rewrites next] rewrite) (update :index indexed rewrite) (update :next inc) (update :with #(reduce (fn [with signal] (update with signal (fnil conj #{}) next)) % left))
-        (update :pending into (cons (pair next next (* 2 (count left))) (mapcat (fn [[other {left' :left}]] (let [size (+ (count left) (count left'))] [(pair next other size) (pair other next size)])) (beside known))))
+        (update :pending into (cons (pair next next (* 2 size)) (mapcat (fn [[n other]] (let [size (+ size (how-long other))] [(pair next n size) (pair n next size)])) (beside known))))
         (update :normal #(into {} (remove (fn [[_ {:keys [out]}]] (seq (begins-in out left)))) %)))))
+
+(defn- as-places
+  "What has to be shown on the way, {way looks}, told by the simplest ways to the places where that is, as far as what has
+  to be shown at the others tells them. Two ways to one place ask for what both of them do."
+  [known where budget]
+  (if (every? empty? (keys where)) where
+      (reduce (fn [where way]
+                (let [looks (where way) others (dissoc where way) at (:out (worked-on (assoc known :shows others) way budget nil))] (assoc others at (if-let [more (others at)] (set/intersection more looks) looks))))
+              where (sort simpler (keys where)))))
 
 (defn- taken-in
   "The ruleset with what one more rule says, as far as it is not known. Where others
   make its words simpler, that is said, and the rule itself is kept with which ones
   did it, `:by`. nil in place of the ruleset if the budget does not do."
-  [known {:keys [left right where from] :as rule} budget]
-  (let [seen (assoc known :shows where) u (worked-on seen left budget nil) v (worked-on seen right (:left u) nil) by (into (:from u) (:from v)) less (:left v)]
+  [known {:keys [left right from] :as rule} budget]
+  (let [where (as-places known (:where rule) budget) seen (assoc known :shows where) u (worked-on seen left budget nil) v (worked-on seen right (:left u) nil) by (into (:from u) (:from v)) less (:left v)]
     (if (or (:short? u) (:short? v)) [nil 0]
         (let [more (rewrite (:out u) (:out v) where (into from by)) known (if (= [left right] [(:out u) (:out v)]) known (update known :covered conj (assoc rule :by by)))]
           [(if more (added known more) known) less]))))
@@ -168,8 +188,8 @@
 
 (defn- follow
   "The ruleset with more of what follows from its rules, as far as the budget goes.
-  What waits comes first, then what can be used on the shortest words. Signals that
-  are `settled` need none of that."
+  What waits comes first, then what can be used on the shortest words and asks for
+  least to be shown. Signals that are `settled` need none of that."
   [known budget settled]
   (loop [{:keys [rewrites waiting pending] :as known} (in-order known) left (long budget)]
     (let [settled? (fn [{:keys [left right]}] (contains? settled (or (first left) (first right)))) rule (first (remove settled? waiting)) [_ a b :as pair] (when-not rule (first (remove (fn [[_ a]] (settled? (rewrites a))) pending)))]
@@ -230,6 +250,13 @@
                budget)))
 
 (defn for-frame "The same rules for another frame, that goes its own way from now on." [known frame-id] (-> known (assoc :frame-id frame-id) (update :rules (partial mapv #(assoc % :frame-id frame-id)))))
+
+(defn showing
+  "The ruleset as it holds for who goes there, if `looks-at` tells which looks the place may
+  have that a simple word leads to, #{look}, nil if that is not known. Only what is shown on the
+  way counts. So what a place is called does not change once it is known what another one shows."
+  [known looks-at]
+  (assoc known :shows looks-at :going? true))
 
 (defn seen-from
   "The ruleset at a place from where some places are known, by the way there and the

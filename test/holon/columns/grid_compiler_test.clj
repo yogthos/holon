@@ -87,6 +87,56 @@
     (is (true? (same? known [:a :e :b :d :e :c] [])))
     (is (= {} (topology/grid known)) "so there are no coordinates for all of it")))
 
+;; ---------------------------------------- signals that lead as their place shows
+
+(def ^:private plane-rules (concat (undo :a :b) (undo :c :d) (swap :a :c)))
+(defn- arrows "On a plane x leads as an arrow on the floor points, and on a line, as if by numbers, to the other one of a pair." [what]
+  ({"arrows on a plane" [[:a :b :c :d :x] (concat plane-rules [[[:x] [:a] #{1 2}] [[:x] [:c] #{3}]])]
+    "the other one of a pair" [[:a :b :x] (concat (undo :a :b) [[[:x] [:a] #{1 2}] [[:x] [:b] #{3}]])]
+    "pairs in a ring" [[:a :x] [[[:a :a :a :a :a :a] []] [[:x] [:a] #{1 2}] [[:x :a] [] #{3}]]]} what))
+
+(deftest a-signal-may-lead-on-a-grid-as-its-place-shows
+  (let [with (fn [& guarded] (topology/grid (of (concat plane-rules guarded)))) grid (with [[:x] [:a] #{1 2}] [[:x] [:c] #{3}])]
+    (is (= {:x {[1 0] #{1 2} [0 1] #{3}}} (:by-look grid)))
+    (is (= (topology/grid (of plane-rules)) (dissoc grid :by-look)) "all else is as it was")
+    (testing "in whatever words that is said"
+      (doseq [ways [[[[:x :b] [] #{1 2}] [[:x :a] [:a :c] #{3}]] [[[:x] [:a] #{1}] [[:x :d] [] #{3}] [[:x :c] [:c :a] #{2}]] [[[] [:x :d] #{3}] [[:a :c] [:x :c] #{1 2}]]]]
+        (is (= grid (apply with ways)) ways)))
+    (testing "that some of what holds everywhere holds with some looks says nothing"
+      (doseq [no-news [[[:a :b] [] #{1}] [[:a :c :b] [:c] #{3 4}] [[] [:d :c] #{2}]]]
+        (is (= (topology/grid (of plane-rules)) (with no-news)) no-news)
+        (is (= grid (with [[:x] [:a] #{1 2}] no-news [[:x] [:c] #{3}])) no-news)
+        (is (= (topology/says (of plane-rules)) (topology/says (of (conj (vec plane-rules) no-news)))) no-news))
+      (let [ring [[[:a :a :a] []]]] (is (= (topology/grid (of ring)) (topology/grid (of (conj ring [[:a :a] [:a :a :a :a :a] #{1}])))) "nor does it if it goes round")))
+    (testing "which look that is"
+      (is (= [[5 7] [5 7] [4 8] nil :unknown :unknown [5 7] :unknown :unknown] (map #(compiler/step grid [4 7] :x %) [#{1} #{2} #{3} #{4} #{} nil #{1 2} #{1 3} #{1 4}])))
+      (is (= [[5 7] nil] (map #(compiler/step grid [4 7] % #{3}) [:a :y])) "the others lead where they do"))
+    (testing "what else is said of some looks makes no grid"
+      (doseq [[what guarded] {"of a signal that leads as far everywhere" [[[:a] [:c] #{1}]] "of what is shown further on" [[[:a :x] [:c] #{1}]] "of two signals of which nothing else is known" [[[:x :y] [:a] #{1}]]
+                              "of one that is given twice" [[[:x :x] [] #{1}]] "that one leads as another that goes by its place itself" [[[:x] [:y] #{1}] [[:y] [:a] #{1}]] "two ways for one look" [[[:x] [:a] #{1 2}] [[:x] [:c] #{2 3}]] "next to one that does" [[[:x] [:a] #{1}] [[:a] [:c] #{2}]]}]
+        (is (= {} (apply with guarded)) what))
+      (is (= {} (topology/grid (of [[[:x] [:a] #{1}]]))) "nor does it if nothing is said that holds everywhere"))
+    (testing "a way on it goes by the others only, whatever the signals are called"
+      (doseq [name [:x :0 :z]] (is (= [:a :a :a :c] (compiler/way-to (get-in (of (conj (vec plane-rules) [[name] [:a] #{1}])) [:modules :a]) [3 1] 1000)) name)))
+    (testing "if no order matters only by what follows from the rules"
+      (let [follows (concat (undo :a :d) (undo :c :e) [[[:a :c] [:b]] [[:c :a] [:b]]])] (is (= {:x {[1 0] #{1}}} (:by-look (topology/grid (of (concat follows [[[:x] [:a] #{1}]]))))))))
+    (testing "where it leads rests on no rule as long as it is not known what is shown"
+      (let [known (of (concat plane-rules [[[:x] [:a] #{1}]])) from (fn [looks] (-> (topology/showing known (constantly looks)) (topology/normalize [:x] plenty) :proof :from))]
+        (is (= #{} (from nil)))
+        (is (contains? (from #{1}) [[:x] [:a]]))))
+    (testing "where the others can not be undone it takes more to know how far it leads"
+      (let [with (fn [& guarded] (topology/grid (of (concat (swap :a :c) guarded))))]
+        (is (= {:x {[1 1] #{1}}} (:by-look (with [[:x] [:a :c] #{1}]))))
+        (is (= {} (with [[:x :a] [:a :c] #{1}])) "x and then a leads as far as a and c, but from there a may lead to one place from two")))))
+
+(deftest what-a-signal-does-as-its-place-shows-is-said-in-as-few-words-as-can-be
+  (doseq [what ["arrows on a plane" "the other one of a pair" "pairs in a ring"] :let [[signals pairs] (arrows what) known (of pairs) {free true guarded false} (group-by #(= 2 (count %)) pairs) ruleset (fn [pairs] (rules/ruleset nil (map #(dissoc (apply rule %) :frame-id) pairs) 10000))]]
+    (testing what
+      (is (seq (:moves (topology/grid known))))
+      (is (= (update (rules/said (ruleset pairs) (map (partial apply rule) guarded) signals 10000 (ruleset free)) :guarded set) (update (select-keys (topology/says known) [:guarded]) :guarded set)) "as by the rules alone")
+      (is (= (dissoc (topology/says known) :guarded) (topology/says (of free))) "next to what is said without that")))
+  (is (= [[[:a :a] [:x] #{1}] [[:x] [:d] #{2}]] (sort-by (comp vec peek) (:guarded (topology/says (of (concat plane-rules [[[:x] [:a :a] #{1}] [[:x] [:d] #{2}]])))))) "the simpler one comes last"))
+
 ;; ----------------------------------------------------- only a quicker way to the rules
 
 (deftest a-grid-says-what-the-rules-say
@@ -99,6 +149,15 @@
     (is (= [] (filter (fn [[_ _ _ alone with]] (and (not= :unknown alone) (not= alone with))) asked)))
     (is (= #{true false} (set (map peek asked))) "with coordinates there is always an answer")
     (is (every? pos? (map (frequencies (map #(nth % 3) asked)) [true false])) "and there is something to compare")))
+
+(deftest with-looks-a-grid-says-what-the-rules-say
+  (let [asked (for [what ["arrows on a plane" "the other one of a pair" "pairs in a ring"] :let [[signals pairs] (arrows what) known (of pairs) alone (rules/ruleset :here (map (partial apply rule) pairs) plenty) all (words signals (if (< 4 (count signals)) 2 3))]
+                    shown [{} {[] #{1}} {[] #{3}} {[] #{4}} {[] #{1 3}} {[] #{1} [:a] #{3}} {[] #{3} [:a] #{2}} {[:a] #{1}}] [u v] (concat (partition 2 1 (sort-by hash all)) (partition 2 (sort-by (juxt (comp hash frequencies) hash) all)))]
+                [what shown u v (rules/equivalent? (rules/seen-from alone shown) u v plenty) (topology/equivalent? (topology/seen-from known shown) u v plenty)])]
+    (println "  asked" (count asked) "by the rules alone:" (frequencies (map #(nth % 4) asked)) "and with coordinates:" (frequencies (map peek asked)))
+    (is (= [] (take 5 (filter (fn [[_ _ _ _ alone with]] (and (not= :unknown alone) (not= alone with))) asked))))
+    (is (every? pos? (map (frequencies (map peek asked)) [true false :unknown])) "it is known, or not as something is not shown")
+    (is (every? pos? (map (frequencies (map #(nth % 4) asked)) [true false])) "and there is something to compare")))
 
 (deftest what-is-compiled-tells-which-rules-it-rests-on
   (let [pairs (concat (undo :a :b) [[[:e :f] [:g]] [[:f :h] [:i]]]) {:keys [version modules settled proof complete?] :as known} (of pairs)]
