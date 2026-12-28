@@ -1,7 +1,7 @@
 (ns holon.columns.generative-test
   "What the agent foretells is what it learns by: a look is as likely as the engine
-  takes it to be once it comes. And a place is called by the moment when the agent was
-  there first, whatever was found out about its frame since."
+  takes it to be once it comes. And a place is called by a moment when the agent was
+  there, whatever was found out about its frame since."
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.columns.frames :as frames]
@@ -118,14 +118,15 @@
 
 ;; --------------------------------------------------------- what a place is called
 
-(deftest a-place-is-called-by-when-the-agent-was-there-first
+(deftest each-place-has-one-name-and-keeps-it
   ;; walks after which the map is complete, so that it can be compared with the world
   (doseq [[name world] worlds seed ({"rooms" [1 3] "algebra" [1 2]} name)]
     (testing (str name " " seed)
       (let [walk (walks/wandered world seed 220) states (lived world frames/nothing walk) state (peek states) places (mapv (comp at second) walk) n (count walk)
-            first-at (reduce-kv (fn [m moment place] (if (m place) m (assoc m place moment))) {} places) first-in (reduce-kv (fn [m moment {:keys [in]}] (if (m in) m (assoc m in moment))) {} places)
-            called (mapv (fn [{:keys [in] :as place}] [(first-in in) (first-at place)]) places) names (fn [state] (mapv #(frames/place-ref state %) (range n)))]
-        (is (= called (names state)) "in the end each place has one name, and it is that of the first moment there")
+            names (fn [state] (mapv #(frames/place-ref state %) (range n))) called (names state) by-name (group-by called (range n))]
+        (is (= (count (set places)) (count by-name)) "in the end each place has one name")
+        (doseq [[[frame at] moments] by-name] (is (= #{(places at)} (set (map places moments))) "that of a moment there") (is (= (:in (places frame)) (:in (places at))) "and of one in its frame"))
+        (is (= (count (set (map :in places))) (count (set (map first called)))) "each frame has one as well")
         (testing "whatever was called something once the frames were known"
           (doseq [then (range 150 n 23) :let [moments (range (inc then))]]
             (is (= (map called moments) (map #(frames/place-ref state (frames/place-ref (states then) %)) moments)) then)))

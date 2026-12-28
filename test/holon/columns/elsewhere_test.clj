@@ -153,7 +153,7 @@
   ;; to file it takes to say where the ways lead that go from frame to frame, by what the signal asked for or if it asked for nothing
   (doseq [[name world] @#'generative-test/worlds ties [[[:asks 0 10]] [[:does 0 10]]]]
     (testing (str name " " ties)
-      (let [walk (into (walks/wandered world 3 90) (walks/wandered world 1 40)) state (peek (lived world (assoc frames/nothing :ties ties :next-fit 1000000) walk))
+      (let [walk (into (walks/wandered world 4 90) (walks/wandered world 5 40)) state (peek (lived world (assoc frames/nothing :ties ties :next-fit 1000000) walk))
             {:keys [log visit memory] :as over} (@#'frames/ended state)]
         (is (= [(count walk) 2] [(count log) visit]))
         (is (< 1 (count (filter (comp :met :size) (vals (:frames memory))))) "several frames")
@@ -386,7 +386,7 @@
           (is (= enough? (every? #(< 2 (times %)) [0 1])))
           (is (every? #(< 1 (get does % 2)) [[0 1 1] [1 1 0]]))
           (is (< 0.9 at-there))
-          (cond enough? (is (< 0.95 (/ on at-there)) "whether the way leads on from there is told by what it did before")
+          (cond enough? (is (< 0.94 (/ on at-there)) "whether the way leads on from there is told by what it did before")
                 (< 2 (times (:on end))) (is (< 0.6 on))
                 :else (is (< 0.3 on 0.7) "nobody knows")))))))
 

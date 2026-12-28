@@ -219,5 +219,5 @@
             there (map at (keep (fn [{:keys [n brings]}] (when brings n)) steps))
             now (map #(frames/place-ref (peek states) %) there)]
         (is (= 1 (count (set now))) "what is good is at one place in the end")
-        (is (not= (frames/place-ref (states (first there)) (first there)) (first now))
-            "which was called otherwise when that was found")))))
+        (is (some #(not= (frames/place-ref % (first there)) (first now)) (subvec states (first there)))
+            "which was called otherwise for a while since that was found")))))

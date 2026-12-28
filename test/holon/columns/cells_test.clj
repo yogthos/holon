@@ -1,0 +1,74 @@
+(ns holon.columns.cells-test
+  "A place has one name for as long as it is known: it stays when the agent sees at last what it came to in the
+  dark, when the rules are found and the places get other coordinates, and when little is left of the log. Two that turn out to be one have the older name."
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
+            [holon.columns.frame-topology :as topology]
+            [holon.columns.frames :as frames]
+            [holon.columns.ruled :as ruled]
+            [holon.columns.walks :as walks]))
+
+(def ^:private worlds
+  "Signals that lead somewhere, whatever there is: steps to the sides, and what is written and taken off again."
+  {"rooms" {:rules (ruled/by-moves {:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]}) :from [0 0] :leads (fn [at signal] (mapv + at ({:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]} signal)))
+            :seen (take 24 (cycle [:a :c :b :d])) :on [:c :c] :back [:d :d] :there [2 0]}
+   "algebra" {:rules (topology/by-rules nil [{:left [:x :off] :right []} {:left [:y :off] :right []}] 1000) :from [] :leads (fn [at signal] (if (= :off signal) (pop at) (conj at signal)))
+              :seen (take 24 (cycle [:x :y :off :off :y :off])) :on [:x :x] :back [:off :off] :there [:x :x]}})
+
+(defn- gone "[state at], each step seen or not." [{:keys [leads]} now signals seen?]
+  (reduce (fn [[state at] signal] (let [to (leads at signal)] [(:state (frames/observe-transition state {:signal signal :shows (if seen? {:look (walks/pattern to)} {})} {})) to])) now signals))
+
+(defn- begun [{:keys [rules from on back seen] :as world}]
+  (gone world [(frames/observe (assoc (ruled/known-to rules) :usual (zipmap (distinct (concat on back)) (repeat {:step 100 :same 1}))) nil (walks/pattern from)) from] seen true))
+
+(defn- here "What the place is called where the agent is most likely." [state] (:place (apply max-key :weight (frames/place-belief state))))
+
+(deftest what-it-came-to-in-the-dark-keeps-its-name
+  (doseq [[name {:keys [on back there] :as world}] worlds]
+    (testing name
+      (let [now (begun world) dark (gone world now on false) called (here (first dark)) back-again (gone world (gone world dark back true) on true) state (first back-again)]
+        (is (= there (peek dark) (peek back-again)))
+        (is (int? (peek called)) "it is a name of its own, and not a way there")
+        (is (= called (here state) (frames/place-ref state called)) "it is seen now")
+        (is (= (topology/cell->sdr called) (topology/cell->sdr (here state))) "so what was learned by its code holds on")
+        (is (= called (frames/place-ref (frames/observe state nil (walks/pattern there)) called)) "the visit is over")
+        (is (= called (here (first (gone world [(edn/read-string (pr-str (first dark))) there] [] true)))) "and it was stored in between")))))
+
+(deftest a-way-there-is-no-name
+  ;; where the agent never was may be asked for, by the way there. That has no code, and once the agent comes there it is told by it
+  (doseq [[name {:keys [on] :as world}] worlds]
+    (testing name
+      (let [[state :as now] (begun world) ways (reductions conj [] on) foretold (:place (apply max-key :weight (reduce (fn [belief signal] (:hypotheses (frames/generative-step state belief signal {}))) (frames/place-belief state) on)))]
+        (is (vector? (peek foretold))) (is (thrown? Exception (topology/cell->sdr foretold)))
+        (doseq [seen? [true false] :let [[there] (gone world now on seen?)]]
+          (is (= (here there) (frames/place-ref there foretold))) (is (seq (topology/cell->sdr (here there)))))
+        (is (= 3 (count ways)))))))
+
+(deftest a-name-does-not-need-the-log
+  (doseq [[name {:keys [on back from] :as world}] worlds]
+    (testing name
+      (let [[state] (gone world (gone world (gone world (begun world) on false) back true) on true) over (frames/observe state nil (walks/pattern from))
+            {:keys [cell->key merged]} (frames/cells over) needed (into (set (keys cell->key)) (map first) (vals (get-in over [:cells :ways]))) less (update over :moments (partial into [] (map-indexed (fn [moment at] (when (needed moment) at)))))
+            names (keys cell->key) ref (fn [state id] (frames/place-ref state [0 id]))]
+        (is (< (count (filter some? (:moments less))) (* 0.7 (count (filter some? (:moments over))))) "some of it can go")
+        (is (= (map (partial ref over) names) (map (partial ref less) names)))
+        (is (= (frames/cells over) (frames/cells less))) (is (= {} (into {} (filter (fn [[id to]] (= id to))) merged)))))))
+
+(def ^:private unknown
+  "Worlds of which nothing is known at first, some places of which look the same."
+  {"rooms" {:from [0 0] :signals [:a :b :c :d] :leads (fn [at signal] (let [to (mapv + at ({:a [0 1] :b [0 -1] :c [1 0] :d [-1 0]} signal))] (if (every? #{0 1 2} to) to at))) :look (fn [[x y :as at]] (if (= 2 x) [:bare (mod y 2)] at))}
+   "algebra" {:from 1 :signals [:next :before :twice] :leads (fn [n signal] (mod (case signal :next (inc n) :before (dec n) :twice (* 2 n)) 9)) :look (fn [n] (mod (* n n) 7))}})
+
+(deftest two-that-are-one-have-the-older-name
+  ;; no grid is known at first, so where a signal leads is new until it is seen. Whatever was called something then is found by the older name later on, and no two places by one
+  (doseq [[name {:keys [look] :as world}] unknown]
+    (testing name
+      (let [walk (walks/wandered world 1 200) states (vec (rest (reductions (fn [state [signal at]] (frames/observe state signal (walks/pattern (look at)))) frames/nothing walk))) state (peek states) at (mapv peek walk)
+            {:keys [cell->key key->cell merged]} (frames/cells state)]
+        (is (some (fn [then] (some (fn [[id key]] (and (cell->key id) (not= key (cell->key id)))) (:cell->key (frames/cells (nth states then))))) (range 20 200 20)) "coordinates changed, and the numbers did not")
+        (is (seq merged) "some were two") (is (every? (fn [[id to]] (= (cell->key id) (cell->key to))) merged))
+        (is (= key->cell (into {} (for [[id key] cell->key :when (not (merged id))] [key id]))) "there and back")
+        (is (= (count (distinct at)) (count key->cell)))
+        (doseq [then (range 160 200 13) :let [old (nth states then)] moment (range (inc (long then))) :let [name (frames/place-ref old moment)] :when name]
+          (is (= (at moment) (at (peek (frames/place-ref state name)))) [then moment]))
+        (is (< (count (get-in (frames/observe state nil (walks/pattern (look (first at)))) [:cells :ids])) 60) "not each moment is a name")))))
