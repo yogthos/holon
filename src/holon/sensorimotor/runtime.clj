@@ -1540,11 +1540,7 @@
 
 (defn- transition-hot-count [model state action]
   (if (and model (integer? state) (integer? action))
-    (let [S (long (:states model))
-          base (* (+ (* (long action) S) (long state)) S)]
-      (reduce + 0.0 (for [next-state (range S)]
-                      (double (get (:transition-counts model)
-                                   (+ base next-state) 0.0)))))
+    (working-context/transitions-counted model state action)
     0.0))
 
 (defn- write-primitive-events!
@@ -1846,12 +1842,58 @@
               (update :context-pending
                       #(when % (update % :sensed (fn [id] (get renamed id id)))))))))))
 
+(defn- recalled-of
+  "The entries that tell what came of `action-id` in the state `id`."
+  [ctx working id action-id]
+  (filterv #(and (= id (:state-id %)) (= action-id (:action-or-option %)))
+           (told-entries ctx (:entries working))))
+
+(defn- judge-recall
+  "`working` with the trust in what is recalled as `parts` leave it, those of a
+  step that came as recalled or not. With `since` they add to what others of the
+  same step said before."
+  [working ecfg entries parts step-no since]
+  (if (empty? parts)
+    working
+    (let [scored (working-context/score-parts {:log-weights (:blend-log-weights working [0.0 0.0])} parts)
+          gain (+ (double since)
+                  (double (working-context/update-recall-stats! (:episodic-store ecfg) entries scored step-no)))]
+      (assoc working :blend-log-weights (:log-weights scored)
+             :weight-scale (working-context/blend-context-scale (:log-weights scored))
+             :rerun? (neg? gain)
+             :context-gain gain :prequential-scores (:expert-log-scores scored)))))
+
+(defn- led-to-part
+  "What was recalled of where `action-id` leads from the state `id`, now that it is
+  known that it led to `came`. `known` has the model and the registry from before."
+  [known working id action-id came]
+  (let [model (get-in known [:beliefs :action-model])
+        registry (get-in known [:grounding :registry])]
+    (when (and model (integer? action-id))
+      (working-context/transition-part
+       model (mapv #(if registry (grounding/state-id registry %) %) (range (long (:states model))))
+       working [id action-id] came))))
+
+(defn- judge-where-it-led
+  "The working context of the last step, judged by where that step led, if that was
+  not known yet when it was judged by its outcome."
+  [ecfg runtime {:keys [state-id action next-state-id] :as closed} step-no]
+  (let [working (:working-context runtime)
+        entries (when closed (recalled-of runtime working state-id action))]
+    (if (and (learning? ecfg) (seq entries))
+      (judge-recall working ecfg entries
+                    (keep identity [(led-to-part runtime working state-id action next-state-id)])
+                    step-no (:context-gain working 0.0))
+      working)))
+
 (defn- score-working-context
   "Score what was recalled for the current state and action against the outcome
-  they just produced, by every part of it that something was recalled about. A
-  part counts as much as it does in planning. How much recalling is trusted has
-  no say in it, as that is what the score decides."
-  [ecfg ctx action-id outcome step-no]
+  they just produced, and where they led, `came`, unless that is not known yet:
+  by every part of it that something was recalled about. A part of the outcome
+  counts as much as it does in planning. How much recalling is trusted has no say
+  in it, as that is what the score decides. Nor has how a place looks: episodes
+  are recalled because it looks the same, so that would always speak for them."
+  [ecfg ctx action-id {:keys [outcome came]} step-no]
   (let [working (:working-context ctx)
         external-state (hierarchy-runtime/observation-state-id ctx)
         registry (get-in ctx [:grounding :registry])
@@ -1859,11 +1901,9 @@
                       (grounding/state-index registry external-state)
                       (when (integer? external-state) external-state))
         model (get-in ctx [:beliefs :action-model])
-        entries (filterv #(and (= external-state (:state-id %))
-                               (= action-id (:action-or-option %)))
-                         (told-entries ctx (:entries working)))
+        entries (recalled-of ctx working external-state action-id)
         recalled (get-in working [:overlays :outcomes [external-state action-id]])
-        weights (:blend-log-weights working [0.0 0.0])]
+        place {:state external-state :action action-id}]
     (if-not (and model (integer? action-id) (some? state-index) (seq entries))
       working
       (let [expected (belief/outcome-probs model action-id state-index)
@@ -1880,19 +1920,15 @@
                     (let [weight-of (efe-math/modality-weights model (:efe-opts ecfg))]
                       (keep (fn [{:keys [id]}]
                               (part (weight-of id) (get expected id)
-                                    (working-context/episodic-modality-probs recalled id)
+                                    (working-context/episodic-modality-probs
+                                     recalled id (count (get expected id)) place)
                                     (get outcome id)))
                             (:modalities model)))
-                    (keep identity [(part 1.0 expected recalled outcome)]))]
-        (if (empty? parts)
-          working
-          (let [scored (working-context/score-parts {:log-weights weights} parts)
-                gain (working-context/update-recall-stats!
-                      (:episodic-store ecfg) entries scored step-no)]
-            (assoc working :blend-log-weights (:log-weights scored)
-                   :weight-scale (working-context/blend-context-scale (:log-weights scored))
-                   :rerun? (neg? (double gain))
-                   :context-gain gain :prequential-scores (:expert-log-scores scored))))))))
+                    (keep identity [(part 1.0 expected
+                                          (working-context/check-recalled recalled (count expected) place)
+                                          outcome)]))
+            led-to (led-to-part ctx working external-state action-id came)]
+        (judge-recall working ecfg entries (cond-> (vec parts) led-to (conj led-to)) step-no 0.0)))))
 
 (defn- commit-transition [regions transition]
   (cond-> regions
@@ -2218,7 +2254,10 @@
                     ;; no action led to where an episode starts
                     (episode-end? runtime) (dissoc :last-transition)) step-no)
         [ctx4-work _working-state retrieval-tel]
-        (attach-working-context runtime ecfg ctx4-pre memory-tick)
+        (attach-working-context
+         (cond-> runtime
+           closed-pending (assoc :working-context (judge-where-it-led ecfg runtime closed-pending memory-tick)))
+         ecfg ctx4-pre memory-tick)
         prepared-hierarchy (when rt-hierarchy
                              (hierarchy-runtime/prepare-episode
                               rt-hierarchy ctx4-work))
@@ -2375,7 +2414,8 @@
         (if (learning? ecfg)
           (score-working-context
            ecfg ctx4b action-id
-           (or (:outcome pending-tr) (:outcome env-result)) memory-tick)
+           {:outcome (or (:outcome pending-tr) (:outcome env-result))
+            :came (:next-state-id pending-tr)} memory-tick)
           (:working-context ctx4b))
         ctx5 (assoc ctx4b
                     :sensed sensed

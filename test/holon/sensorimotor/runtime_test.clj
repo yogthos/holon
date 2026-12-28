@@ -688,7 +688,7 @@
                           :env-observation {:state-id :room}
                           :grounding {:registry registry}
                           :beliefs {:action-model model}}
-                      0 0 0)]
+                      0 {:outcome 0} 0)]
     (is (contains? result :prequential-scores))
     (is (number? (:context-gain result)))))
 
@@ -3412,7 +3412,7 @@
 (deftest recalling-is-judged-by-all-parts-of-an-outcome
   (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
         gain (fn [recalled weights]
-               (let [r (rt/step (rt/make-runtime (recalling-opts recalled weights)))]
+               (let [r (rt/step (rt/make-runtime (recalling-opts recalled weights {:payload {}})))]
                  (is (= came (get-in r [:grounding :last-grounded :outcome])))
                  (get-in r [:working-context :context-gain])))
         rounded #(/ (Math/round (* 1.0e6 (double %))) 1.0e6)
@@ -3429,6 +3429,42 @@
     (testing "but not if nothing was recalled about it"
       (is (= (rounded (+ three three))
              (rounded (gain (select-keys came [:need/ammo :reward/external]) {})))))))
+
+(deftest recalling-is-judged-by-where-an-action-led
+  ;; Of the two states of this model both are in use, so a place is one of two. What
+  ;; was recalled of it is all that is told apart here. An open step is judged as soon
+  ;; as it is known where it led.
+  (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
+        opts (fn [open? leads-to]
+               (let [stay (fn [env] (assoc env :room :scope/a))]
+                 (-> (recalling-opts came {} {:outcome nil :payload (if leads-to {:to-micro leads-to} {})})
+                     (update-in [:env :step] (fn [step] (fn [env action]
+                                                          (let [r (update (step env action) :env stay)]
+                                                            (if open?
+                                                              (update r :transition dissoc :state-id :next-state-id)
+                                                              (assoc-in r [:transition :next-state-id] :scope/a))))))
+                     (assoc-in [:config :grounding :registry]
+                               (reduce (fn [reg id] (first (grounding/ensure-state reg id)))
+                                       (grounding/make-state-registry {:max-active 2}) [:scope/a :scope/b]))
+                     (cond-> open? (update-in [:config :grounding] dissoc :next-state-fn)))))
+        weights (fn [open? leads-to]
+                  (let [r (cond-> (rt/step (rt/make-runtime (opts open? leads-to))) open? rt/step)]
+                    (get-in r [:working-context :blend-log-weights])))
+        lead (fn [[without with]] (- (double with) (double without)))]
+    (doseq [open? [false true]]
+      (testing (if open? "a step that is still open" "a step that is closed at once")
+        (is (= [0.0 0.0] (weights open? nil)) "nothing was recalled about it")
+        (is (pos? (lead (weights open? :scope/a))))
+        (is (neg? (lead (weights open? :scope/b))))))))
+
+(deftest what-was-recalled-under-another-schema-is-not-judged
+  ;; However little it is trusted, or the score would pass over it in silence
+  (doseq [outcome [{:need/health 7 :need/ammo 1 :event/alarm 1 :reward/external 1} 1]
+          trust [0.0 -3000.0]]
+    (is (thrown-with-msg? Exception #"another outcome schema"
+                          (rt/step (assoc (rt/make-runtime (recalling-opts outcome {}))
+                                          :working-context {:blend-log-weights [0.0 trust]})))
+        [outcome trust])))
 
 (deftest recalling-is-judged-whatever-the-place-was-called
   (let [came {:need/health 1 :need/ammo 1 :event/alarm 1 :reward/external 1}
@@ -3451,8 +3487,8 @@
                                                (grounding/make-state-registry {:max-active 2}) :scope/a))
                                        :redirects {:scope/before :scope/a}
                                        :redirect-order [:scope/before]))))))
-    (testing "in another run, where it looked the same"
-      (is (= as-usual (judged {:state-id 7 :cue-sdr looks :payload {:named-by 0}} identity))))
+    (testing "in another run, where it looked the same, but for where it led, as names mean nothing here"
+      (is (= (judged {:payload {}} identity) (judged {:state-id 7 :cue-sdr looks :payload {:named-by 0}} identity))))
     (testing "but not what another run says about another place of this name"
       (is (= as-usual
              (judged {} (fn [opts]
