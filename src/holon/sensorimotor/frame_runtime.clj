@@ -26,6 +26,8 @@
   and what proposes a signal in another way, as a habit does, goes to the policy."
   (:require [holon.agent.inference-policy :as policy]
             [holon.agent.place-plan :as plan]
+            [holon.columns.column :as column]
+            [holon.columns.frame-topology :as topology]
             [holon.columns.frames :as frames]
             [holon.sensory :as sensory]))
 
@@ -38,10 +40,15 @@
   (let [share (/ 1.0 (count heard))]
     {:agreed (update-vals heard (fn [{:keys [belief]}] (mapv #(update % :weight * share) belief))) :links links}))
 
-(def ^:private needed #{:env :sensors :columns :htm :signals})
+(def a-column
+  "What makes the codes of a column, by what each function is called in the options."
+  {:make column/make :begin column/begin :encode column/encode :expect column/expect
+   :snapshot column/snapshot :restored column/restored :cell->sdr topology/cell->sdr})
+
+(def ^:private needed #{:env :sensors :columns :signals})
 
 (def ^:private defaults
-  {:vote each-by-itself :outcomes (constantly {}) :preferences {}
+  {:htm a-column :vote each-by-itself :outcomes (constantly {}) :preferences {}
    :budget {:guesses 16 :ways 1 :asked {:rules 1 :ties 1 :readings 0}}
    :plan {} :policy {} :learn? true :seed 42})
 
@@ -60,8 +67,8 @@
     :sensors      [{:id :adapter :opts} ..], see `sensory/make-pipeline`. A block is a sense, `:sensor/block`
     :columns      {id {:senses {sense width} :own [sense ..]}}, the patch of each, and which of its senses
                   are likely to tell of the agent itself. A sense may be in several patches
-    :htm          the functions of a column: `:make`, `:begin`, `:encode`, `:expect`, `:snapshot` and
-                  `:restored`, and `:cell->sdr`, that tells the code of a place
+    :htm          the functions of a column, `a-column` if not given: `:make`, `:begin`, `:encode`, `:expect`,
+                  `:snapshot` and `:restored`, and `:cell->sdr`, that tells the code of a place
     :signals      all that can be done, a signal being what the map and the world get, [2] or [1 0]
     :vote         tells what the columns agree on, `each-by-itself` if not given. It is asked once in each
                   step for {:agreed {column [hypothesis ..]} :links l}, the weights adding up to one, by
@@ -80,7 +87,7 @@
   (let [{:keys [sensors columns signals] :as runtime} (merge defaults options)]
     (when-let [unknown (seq (remove (into needed (keys defaults)) (keys options)))]
       (sensory/fail! "The runtime has no such option" {:unknown (vec unknown)}))
-    (when-let [missing (seq (concat (remove options needed) (for [[option ks] functions k ks :when (not (fn? (get-in options [option k])))] [option k])))]
+    (when-let [missing (seq (concat (remove options needed) (for [[option ks] functions k ks :when (not (fn? (get-in runtime [option k])))] [option k])))]
       (sensory/fail! "The runtime needs these options" {:missing (vec missing)}))
     (when-not (and (seq signals) (apply distinct? signals))
       (sensory/fail! "There have to be signals, and no two alike" {:signals signals}))
@@ -158,10 +165,6 @@
            :decision (assoc (select-keys planned [:chosen :efes :left-out :stopped])
                             :signal (signals action) :likely (update-keys likely signals) :way focus))))
 
-(defn- likeliest "The place where it most likely is, nil if nothing is known of that." [belief]
-  (let [places (reduce (fn [places {:keys [place weight]}] (update places place (fnil + 0.0) weight)) {} (filter :place belief))]
-    (when (seq places) (key (apply max-key val places)))))
-
 (defn- act
   "Gives the signal to the world, and keeps what that answers until it is told. A column only gets
   to know of it once it was done: where it was then by itself, and by all of them."
@@ -169,8 +172,8 @@
   (let [{:keys [signal]} decision {:keys [expect cell->sdr]} htm
         answer ((:step env) (:env state) {:action (.indexOf signals signal) :action-vector signal}) brought (outcomes needs answer)
         expecting (fn [[id {known :map :as column}]]
-                    (let [code #(some->> (likeliest %) (cell->sdr known))]
-                      [id (update column :htm expect signal {:place (code (frames/place-belief known)) :agreed (code (agreed id))} {:learn? learn?})]))]
+                    (let [likely #(some-> (column/likeliest %) (update :place cell->sdr))]
+                      [id (update column :htm expect signal (assoc (likely (frames/place-belief known)) :agreed (:place (likely (agreed id)))) {:learn? learn?})]))]
     (when-not (contains? answer :env)
       (sensory/fail! "The step of the :env has to tell the :env after it" {:answer answer}))
     (when (contains? brought :over)

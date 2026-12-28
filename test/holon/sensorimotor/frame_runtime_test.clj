@@ -6,7 +6,7 @@
             [holon.columns.elsewhere-test :as elsewhere]
             [holon.columns.frames :as frames]
             [holon.sensorimotor.frame-runtime :as rt]
-            [holon.sensorimotor.stand-in-column :as stand-in]))
+            [holon.sensorimotor.told-sensor :as sensor]))
 
 ;; --- worlds ----------------------------------------------------------------
 
@@ -57,8 +57,8 @@
 (def ^:private anywhere "A policy that takes any signal, whatever comes of it." {:selection-mode :sample :log-efe-precision 0.0})
 
 (defn- made "A runtime for a world." [world & [more]]
-  (rt/make-runtime (merge {:env (env world) :sensors [(stand-in/sensor :eye {:near 6 :far 3}) (stand-in/sensor :ear {:tone 5})]
-                           :columns patches :htm stand-in/functions :signals signals :budget quick :plan short-sighted :seed 6
+  (rt/make-runtime (merge {:env (env world) :sensors [(sensor/told :eye {:near 6 :far 3}) (sensor/told :ear {:tone 5})]
+                           :columns patches :signals signals :budget quick :plan short-sighted :seed 6
                            :outcomes (fn [_ {:keys [food]}] {:food food})}
                           more)))
 
@@ -83,14 +83,15 @@
   (into {} (for [[sensor blocks] (when at (shows at)) [block bits] blocks :when (not= :hidden bits)] [(keyword (name sensor) (name block)) bits])))
 
 (defn- told
-  "The maps of the columns if they were told by hand of what was `lived`, and of nothing else."
+  "The maps of the columns if they were told by hand of what was `lived`, and of nothing else. The codes
+  are those of columns that are new."
   [world lived]
-  (update-vals patches
-               (fn [{:keys [senses own]}]
-                 (reduce (fn [state {:keys [at] :as step}]
-                           (let [here (select-keys (sensed world at) (keys senses)) agent (select-keys here own)]
-                             (:state (frames/observe-transition state (cond-> (assoc (select-keys step [:signal :outcome]) :shows (apply dissoc here own)) (seq agent) (assoc :agent agent)) quick))))
-                         frames/nothing lived))))
+  (let [{:keys [encode]} rt/a-column fresh (update-vals (:columns (rt/start (made world))) :htm)]
+    (into {} (for [[id {:keys [senses own]}] patches]
+               [id (reduce (fn [state {:keys [at] :as step}]
+                             (let [{here :shows} (peek (encode (fresh id) (select-keys (sensed world at) (keys senses)) {:learn? false})) agent (select-keys here own)]
+                               (:state (frames/observe-transition state (cond-> (assoc (select-keys step [:signal :outcome]) :shows (apply dissoc here own)) (seq agent) (assoc :agent agent)) quick))))
+                           frames/nothing lived)]))))
 
 (defn- maps [state] (update-vals (:columns state) :map))
 
@@ -115,8 +116,8 @@
 (deftest a-step-goes-through-its-stages-in-order
   (doseq [[domain world] worlds]
     (testing domain
-      (let [log (atom []) htm (noting log (select-keys stand-in/functions [:begin :encode :expect]))
-            runtime (made world {:htm (merge stand-in/functions htm) :env (merge (env world) (noting log (dissoc (env world) :initial)))
+      (let [log (atom []) htm (noting log (select-keys rt/a-column [:begin :encode :expect]))
+            runtime (made world {:htm (merge rt/a-column htm) :env (merge (env world) (noting log (dissoc (env world) :initial)))
                                  :vote (:vote (noting log {:vote rt/each-by-itself})) :preferences (:needs (noting log {:needs (constantly {})}))})
             twice (fn [stage] [stage stage]) states (rest (run runtime 12)) ended (map #(get-in % [:last :ends]) states)]
         (is (= {nil 8 :terminal? 2 :truncated? 2} (frequencies ended)))
@@ -131,15 +132,15 @@
 (deftest a-column-is-told-what-was-done-and-what-is-agreed
   (doseq [[domain world] worlds]
     (testing domain
-      (let [log (atom []) runtime (made world {:vote turned-around :htm (merge stand-in/functions (noting log (select-keys stand-in/functions [:expect])))})
+      (let [log (atom []) runtime (made world {:vote turned-around :htm (merge rt/a-column (noting log (select-keys rt/a-column [:expect])))})
             likeliest (fn [belief] (let [places (reduce (fn [places {:keys [place weight]}] (update places place (fnil + 0.0) weight)) {} (filter :place belief)) most (reduce max (vals places))]
-                                     (into #{} (keep (fn [[place weight]] (when (= most weight) ((:cell->sdr stand-in/functions) nil place)))) places)))
+                                     (into #{} (keep (fn [[place weight]] (when (= most weight) ((:cell->sdr rt/a-column) place)))) places)))
             differs (reduce (fn [[state differs] _]
                               (let [{:keys [columns agreed] :as state} (rt/begin runtime state) _ (reset! log []) after (rt/step runtime state)]
                                 (is (= (count columns) (count @log)))
                                 [after (into differs (for [[[id column] [_ _ signal above how]] (map vector columns @log)
                                                            :let [own (likeliest (frames/place-belief (:map column))) all (likeliest (agreed id))]]
-                                                       (do (is (= [(get-in after [:decision :signal]) {:learn? true} #{:place :agreed}] [signal how (set (keys above))]))
+                                                       (do (is (= [(get-in after [:decision :signal]) {:learn? true} #{:place :weight :reading :agreed}] [signal how (set (keys above))]))
                                                            (is (own (:place above)))
                                                            (is (all (:agreed above)))
                                                            (= own all))))]))
@@ -228,10 +229,10 @@
           (is (= (rt/snapshot runtime (peek on)) (rt/snapshot runtime (peek copy)))))
         (testing "what was learned since can not be taken back"
           (doseq [old [was (nth states 3)] f [rt/step rt/snapshot]]
-            (is (= :stale-state (try (f runtime old) nil (catch Exception e (:error (ex-data e))))))
+            (is (= {:stale true} (try (f runtime old) nil (catch Exception e (ex-data e)))))
             (is (= [:place :weight] (keys (select-keys (first (frames/place-belief (get-in old [:columns :seeing :map]))) [:place :weight]))) "all else can be read")))
         (testing "of one that learns nothing more"
-          (let [frozen (assoc runtime :learn? false) learned (fn [state] (update-vals (:columns (rt/snapshot runtime state)) #(select-keys (:htm %) [:came :learned])))
+          (let [frozen (assoc runtime :learn? false) learned (fn [state] (update-vals (:columns (rt/snapshot runtime state)) #(:memories (:htm %))))
                 copy (rt/restored runtime data) later (run frozen 4 copy)]
             (is (= (learned copy) (learned (peek later))) "its columns are as they were")
             (is (= (without-handles (nth later 1)) (without-handles (rt/step frozen copy))) "so it can be stepped from anywhere again")))))))
@@ -242,7 +243,7 @@
     (testing domain
       (let [log (atom [])
             world (update world :shows (fn [shows] (fn [at] (cond-> (shows at) (hidden? at) (assoc-in [:eye :far] :hidden) (silent? at) (assoc :ear nil)))))
-            runtime (made world {:policy anywhere :htm (merge stand-in/functions (noting log (select-keys stand-in/functions [:encode])))})
+            runtime (made world {:policy anywhere :htm (merge rt/a-column (noting log (select-keys rt/a-column [:encode])))})
             states (run runtime 11) lived (lived world (did states))
             patch (fn [id at] (select-keys (sensed world at) (keys (get-in patches [id :senses]))))]
         (is (= [true true] (map #(boolean (some % (map :at lived))) [hidden? silent?])) "both came about")
@@ -275,7 +276,7 @@
     (is (nil? (wrong #(made world))))
     (doseq [[what tells make] [["an option that there is not" :unknown #(made world {:episodic-store {}})]
                                ["one that is missing" :missing #(rt/make-runtime {:signals signals})]
-                               ["a column that can not be stored" :missing #(made world {:htm (dissoc stand-in/functions :snapshot)})]
+                               ["a column that can not be stored" :missing #(made world {:htm (dissoc rt/a-column :snapshot)})]
                                ["two signals alike" :signals #(made world {:signals [[0] [1] [0]]})]
                                ["a column without a sense" :column #(made world {:columns (assoc patches :third {:senses {}})})]
                                ["a sense of its own that it has not" :own #(made world {:columns (assoc-in patches [:seeing :own] [:ear/tone])})]
@@ -286,6 +287,6 @@
                                ["an outcome that is called what the ending is called" :outcome #(made world {:outcomes (constantly {:over 1})})]
                                ["a vote by which nothing is agreed" :agreed #(made world {:vote (constantly {:links {}})})]
                                ["one that agrees on what no column believes" :agreed #(made world {:vote (constantly {:agreed {:third [{:place [0 0] :weight 1.0}]}})})]
-                               ["an input for no sensor" :unknown #(made world {:sensors [(stand-in/sensor :eye {:near 6 :far 3})] :columns (dissoc patches :hearing)})]]]
+                               ["an input for no sensor" :unknown #(made world {:sensors [(sensor/told :eye {:near 6 :far 3})] :columns (dissoc patches :hearing)})]]]
       (is (contains? (wrong make) tells) what))
     (is (nil? (wrong #(made world {:columns without-far}))) "each block is in one patch at least")))

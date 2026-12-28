@@ -9,7 +9,7 @@
             [holon.sensorimotor.cutover-places :as cases]
             [holon.sensorimotor.cutover-transitions :as steps]
             [holon.sensorimotor.frame-runtime :as rt]
-            [holon.sensorimotor.stand-in-column :as stand-in]))
+            [holon.sensorimotor.told-sensor :as sensor]))
 
 ;; --- the worlds of `cutover-places` as those of a runtime ---------------------
 
@@ -34,18 +34,25 @@
                (cond-> {:env (assoc then :did did) :events (if brings [brings] [])}
                  ends (assoc ends true :final-observation (see {:at to :step (inc (:step now))})))))}))
 
+(defn- coder
+  "What tells the code of what one sense of the only column senses: a column that is new, as codes do
+  not change by what is learned."
+  [runtime]
+  (let [fresh (get-in (rt/start runtime) [:columns :only :htm])]
+    (memoize (fn [sense bits] (get-in ((:encode rt/a-column) fresh {sense bits} {:learn? false}) [1 :shows sense])))))
+
 (def ^:private what-it-brings {nil 0 :goal 1 :hazard 2})
 (def ^:private wanting "What a step brings, and how good that is."
   {:outcomes (fn [_ {[brings] :events}] {:brings (what-it-brings brings)}) :preferences {:brings [0.0 2.0 -2.0]}})
 
 (defn- agent-in [world {:keys [hurried?]}]
   (let [widths (zipmap (senses-of world) (repeat 150))
-        options (merge wanting {:env (env world) :sensors [(stand-in/sensor :eye widths)] :htm stand-in/functions
+        options (merge wanting {:env (env world) :sensors [(sensor/told :eye widths)]
                                 :columns {:only {:senses (update-keys widths #(keyword "eye" (name %)))}}
                                 :signals (signals-of world) :policy {:selection-mode :argmax} :plan {:budget {:nodes 32}}})
         ;; what it does if nothing is said is to hurry
         runtime (rt/make-runtime (cond-> options (false? hurried?) (assoc :budget {:guesses 16 :ways 1 :asked {:rules 3 :ties 1 :readings 1}})))]
-    {:world world :runtime runtime :state (rt/start runtime)}))
+    {:world world :runtime runtime :code (coder runtime) :state (rt/start runtime)}))
 
 (defn- told-to "The runtime for one step in which the agent is told what to do. That is a proposal which outweighs all others." [{:keys [signals] :as runtime} act]
   (assoc runtime
@@ -54,13 +61,13 @@
 
 (defn- foretold
   "How likely each look is after an action, by what an agent `knew` when it decided."
-  [{:keys [knew world]} action]
-  (let [{known :map} (get-in knew [:columns :only]) signal (if (sequential? action) action [action])
+  [{:keys [knew world code]} action]
+  (let [{known :map} (get-in knew [:columns :only]) named (fn [sense] (keyword "eye" (name sense))) signal (if (sequential? action) action [action])
         all (distinct (map #(get (:looks world) % %) (concat (:starts world) (keep :to (concat (vals (:leads world)) (vals (:instead world)))))))
-        number (memoize (fn [sense what] (looks/recognize (get-in known [:senses (keyword "eye" (name sense))]) (bits what))))]
+        number (memoize (fn [sense what] (looks/recognize (get-in known [:senses (named sense)]) (code (named sense) (bits what)))))]
     (reduce (fn [likely {:keys [weight features]}]
               (reduce (fn [likely look]
-                        (let [p (reduce * weight (for [[sense what] (by-sense look)] (get-in features [(keyword "eye" (name sense)) (number sense what)] 0.0)))]
+                        (let [p (reduce * weight (for [[sense what] (by-sense look)] (get-in features [(named sense) (number sense what)] 0.0)))]
                           (cond-> likely (pos? p) (update look (fnil + 0.0) p))))
                       likely all))
             {} (filter :place (:hypotheses (frames/generative-step known (frames/place-belief known) signal {}))))))
@@ -79,12 +86,12 @@
 ;; --- those of `cutover-transitions` --------------------------------------------
 
 (def ^:private camera "Has a pattern for each picture." {:id :cam :adapter {:id :cam :observe (fn [_ picture] {:blocks {:look {:modality :cam :width 150 :sdr (walks/pattern picture)}}})}})
-(defn- seen-at "What is seen at a place of that name." [name] (walks/pattern (@#'steps/pictures name)))
+(defn- seen-at "The code of what is seen at a place of that name." [{:keys [code]} name] (code :cam/look (walks/pattern (@#'steps/pictures name))))
 
 (defn- walker-in "An agent that does what the world has it do, over and over." [{:keys [leads] :as world} how]
-  (let [runtime (rt/make-runtime (merge wanting {:env (steps/env world how) :sensors [camera] :htm stand-in/functions :columns {:only {:senses {:cam/look 150}}}
+  (let [runtime (rt/make-runtime (merge wanting {:env (steps/env world how) :sensors [camera] :columns {:only {:senses {:cam/look 150}}}
                                                  :signals (mapv vector (sort (distinct (map second (keys leads)))))}))]
-    {:world (update world :acts cycle) :runtime runtime :state (rt/start runtime)}))
+    {:world (update world :acts cycle) :runtime runtime :code (coder runtime) :state (rt/start runtime)}))
 
 (defn- known [{:keys [columns]}] (get-in columns [:only :map]))
 (defn- most "What there is most of, nil if there is nothing." [amounts] (when (seq amounts) (key (apply max-key val amounts))))
@@ -110,8 +117,8 @@
 (defn- table "What a map has counted, {[from action to] times}." [known]
   (frequencies (map (juxt :from :action :to) (filter :to (gone known)))))
 
-(defn- place-of "Where a map has what is seen at a place of that name. If that is at several places it is where it was most often." [{:keys [log] :as known} name]
-  (most (frequencies (keep (fn [[place [_ {seen :cam/look}]]] (when (= (seen-at name) seen) place)) (map vector (places known) log)))))
+(defn- place-of "Where a map has what is seen at a place of that name. If that is at several places it is where it was most often." [agent {:keys [log] :as known} name]
+  (most (frequencies (keep (fn [[place [_ {seen :cam/look}]]] (when (= (seen-at agent name) seen) place)) (map vector (places known) log)))))
 
 (defn- maps-in
   "What all maps that there are in an agent have learned, wherever they are. One that only follows a
@@ -124,13 +131,13 @@
 (defn- told-of "The agent, told of a step that it did not take. That is a visit of its own, with a look at either end." [agent {:keys [from action to]}]
   (update-in agent [:state :columns :only :map]
              (fn [known] (reduce (fn [known told] (:state (frames/observe-transition known told {}))) known
-                                 [{:shows {:cam/look (seen-at from)}} {:signal [action] :shows {:cam/look (seen-at to)}}]))))
+                                 [{:shows {:cam/look (seen-at agent from)}} {:signal [action] :shows {:cam/look (seen-at agent to)}}]))))
 
 (def ^:private on-steps
   (merge on-places
          {:start walker-in
           :learned told-of
-          :place (fn [{:keys [state]} name] (place-of (known state) name))
+          :place (fn [{:keys [state] :as agent} name] (place-of agent (known state) name))
           :transitions (comp table known :state)
           :stays (fn [{:keys [state]}]
                    (reduce (fn [stays [[from action to] times]] (update stays [from action] (fnil (partial mapv +) [0 0]) (if (= from to) [times 0] [0 times]))) {} (table (known state))))
@@ -141,7 +148,7 @@
   "Where the agent took itself to be when it acted, by what the plan was given, and what it took the
   places for by then. It may have changed its mind since, and take two of them for one."
   (merge on-steps {:from (fn [{:keys [knew]}] (likeliest shown-there (get-in knew [:agreed :only])))
-                   :place (fn [{:keys [knew]} name] (place-of (known knew) name))}))
+                   :place (fn [{:keys [knew] :as agent} name] (place-of agent (known knew) name))}))
 
 ;; --- the cases -------------------------------------------------------------
 

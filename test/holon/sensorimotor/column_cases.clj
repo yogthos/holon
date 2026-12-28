@@ -19,13 +19,14 @@
 
 (defn- through
   "[column told] after these looks, {sense bits}, with all that it told of each. Between two of them
-  the signal is given, and what comes from `above` with it. Where one is nil an episode is over."
-  [{:keys [begin encode expect]} column looks & [{:keys [above how] :or {above {} how learning}}]]
-  (loop [column (begin column) begun? true [look & more :as looks] (seq looks) told []]
+  the signal is given, and what comes from `above` with it. The places are as many as the looks, so
+  the map tells it that the agent was where the last one was. Where one is nil an episode is over."
+  [{:keys [begin encode expect cell->sdr]} column looks & [{:keys [above how] :or {above {} how learning}}]]
+  (loop [column (begin column) from nil [look & more :as looks] (seq looks) told []]
     (cond (empty? looks) [column told]
-          (nil? look) (recur (begin column) true more told)
-          :else (let [[column codes] (encode (if begun? column (expect column [0] above how)) look how)]
-                  (recur column false more (conj told codes))))))
+          (nil? look) (recur (begin column) nil more told)
+          :else (let [[column codes] (encode (if from (expect column [0] (merge {:place (cell->sdr from) :weight 1.0 :reading 0} above) how) column) look how)]
+                  (recur column look more (conj told codes))))))
 
 (defn- shown [told] (mapv :shows told))
 (defn- fails? [f] (try (f) false (catch Exception _ true)))
@@ -68,11 +69,11 @@
   "It tells which part of a code it did not expect, and nothing where it expected nothing: as an
   episode begins, and after all was covered. What always came after the same is no surprise."
   [functions]
-  (doseq [round (keys rounds) :let [looks (looks-of round) part (fn [{:keys [surprised shows]}] (when surprised (/ (count (mapcat val surprised)) (count (mapcat val shows)))))]]
+  (doseq [round (keys rounds) :let [looks (looks-of round) part (fn [{:keys [new surprised shows]}] (when (or new surprised) (/ (count (mapcat val (merge new surprised))) (count (mapcat val shows)))))]]
     (testing round
       (let [[column told] (through functions (made functions) (apply concat (repeat 30 looks)))]
         (is (nil? (:surprised (first told))))
-        (is (= 1 (part (second told))) "it was never there before")
+        (is (= [1 nil] [(part (second told)) (:surprised (second told))]) "it was never there before, so nothing else was foretold")
         (is (every? (fn [{:keys [surprised shows]}] (every? (fn [[sense code]] (every? (set (shows sense)) code)) surprised)) told) "it is a part of what shows")
         (is (every? #(> 1/4 (part %)) (take-last (count looks) told)))
         (let [[_ [_ covered after then]] (through functions column [(first looks) {} (nth looks 2) (nth looks 3)])]
