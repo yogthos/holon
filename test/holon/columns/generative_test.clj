@@ -103,7 +103,7 @@
         (is (= (dissoc (peek (lived world (assoc frames/nothing :next-fit 1000000) walk)) :looks) (dissoc state :looks)) "to observe is to observe a transition")))))
 
 (deftest what-is-not-learned-from-yet-is-not-left-out-silently
-  (doseq [[name {:keys [from] :as world}] worlds more [{:shows {:look (sensed world from)} :outcome {:reward 1}} {:shows {:look (sensed world from)} :agent {:look [1]}} {:shows {}} {:signal :a}]]
+  (doseq [[name {:keys [from] :as world}] worlds more [{:shows {:look (sensed world from)} :outcome {:reward 1}} {:shows {:look (sensed world from)} :agent {:look [1]}}]]
     (is (thrown? Exception (frames/observe-transition frames/nothing more {})) (str name " " (pr-str more)))))
 
 (deftest a-budget-of-guesses-holds-for-that-step

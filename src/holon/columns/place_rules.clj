@@ -289,7 +289,7 @@
   places, [[rules to rows] ..], `to` telling how likely a way leads to a place of a frame with
   those rules."
   [state level groups]
-  (let [groups (for [[rules to rows] groups :let [state (assoc state :rules rules)] [row by-had] (by-had rows) :when (next by-had)] [row by-had (if (some #(contains? % :out) (vals by-had)) #(anywhere state row %) #(usually state to row %))])
+  (let [groups (for [[rules to rows] groups :let [state (assoc state :rules rules)] [row by-had] (by-had rows) :when (next by-had)] [row by-had #(usually state to row %)])
         tells (mapv (fn [guarded] (- (double (reduce (fn [sum [row by-had base]] (+ (double sum) (all-cost state (assoc (as-sure level row) :guarded guarded) nil by-had base (keys by-had)))) 0.0 groups)))) guards)]
     (assoc level :guarded (reduce + (map * guards (fe/belief tells))))))
 
@@ -360,10 +360,14 @@
   `tried` times so far and is foretold as `groups` tell, [[p how-many] ..] for so many outcomes that
   are as likely as each other. If it was never tried there that is all that is uncertain about it.
   Once it was, what the place does by itself is known, or it is by chance, and more tries tell how
-  likely that is, but not what will come."
-  ^double [level row tried groups]
-  (let [groups (filter (fn [[p]] (pos? (double p))) groups)]
-    (double (reduce + 0.0 (map (fn [weight doubt] (let [all (+ (double tried) (double doubt))] (* (double weight) (fe/to-learn (map (fn [[p many]] [(* all (double p)) many]) groups))))) (:doubts (as-sure level row)) of-chance)))))
+  likely that is, but not what will come. With `before` it is the one after so many more that are
+  only thought of, on average over all that may come of those."
+  (^double [level row tried groups] (to-learn level row tried groups 0))
+  (^double [level row tried groups before]
+   (let [groups (filter (fn [[p]] (pos? (double p))) groups)]
+     (double (reduce + 0.0 (map (fn [weight doubt] (let [all (+ (double tried) (double doubt)) counts (map (fn [[p many]] [(* all (double p)) many]) groups)]
+                                                     (* (double weight) (if (zero? (long before)) (fe/to-learn counts) (fe/to-learn counts before)))))
+                                (:doubts (as-sure level row)) of-chance))))))
 
 (defn first-look "How likely a place of a frame shows the look when the agent comes for the first time." ^double [state level rows look] (Math/exp (- (run-cost level (get rows [nil ::first]) {look 1} #(anywhere state [nil ::first] %)))))
 
@@ -393,32 +397,101 @@
 
 (defn of-all ^double [cost rows] (reduce-kv (fn [sum row outs] (+ (double sum) (double (cost row outs)))) 0.0 rows))
 
+(defn- goes-along
+  "How much of what comes of a signal goes along with what stands at a place, wherever that stands. Where
+  signals lead tells more of the place, so for those that the rules name that is learned apart. What they
+  bring, or do to the agent, is as all else."
+  ^double [{:keys [rules]} {:keys [along]} [look signal]] (double (get along (and (not (vector? look)) (topology/names? rules signal)))))
+
+(defn- of-any "How surprising something is that may be so in some ways, by how surprising it is with each." ^double [nats] (if (next nats) (- (double (fe/log-sum-exp (map - nats)))) (double (first nats))))
+
+(defn by-place
+  "What came of each row at each of some places, {row [outs ..]}, `all` being the rows of each as they go `together`."
+  [all] (reduce (fn [m rows] (reduce-kv (fn [m row outs] (update m row (fnil conj []) outs)) m rows)) {} all))
+
+(def ^:private at-once "What came of a row at some places, taken as one." (partial reduce (partial merge-with +)))
+(defn- mostly "What came of a row most often at a place, #{out ..}." [outs] (let [most (reduce max (vals outs))] (into #{} (keep (fn [[out n]] (when (= most n) out))) outs)))
+
+(defn- wherever
+  "What is known of a row wherever the same stands, by what came of it at `each` place where that
+  stands: [[nats known] ..]. Any of them is as the others, or something else comes of it there, and then
+  it tells nothing of any other, however often it was tried. So it is as at all of them, or as at those where
+  mostly the same came of it, or as at those where mostly one of two things did. How much of it goes `along`,
+  what came is {had outs} if it is `by-had?` and else outs, and `cost` tells how surprising it is."
+  [level along cost by-had? each base]
+  (let [plain (if by-had? (mapv (comp at-once vals) each) each) at-once (if by-had? (partial reduce (partial merge-with (partial merge-with +))) at-once)]
+    (if (or (nil? (next each)) (nil? (next (distinct (mapcat keys plain))))) [[0.0 (at-once each)]]
+        (let [joins (- (Math/log (double along))) apart (- (Math/log (- 1.0 (double along)))) places (range (count each)) usual (mapv #(+ apart (double (cost level nil % base))) each)
+              most (mapv mostly plain) kinds (for [out (distinct (mapcat seq most))] (into #{} (filter #(contains? (most %) out)) places)) sets (distinct (cons (set places) (for [one kinds other kinds] (into one other))))
+              ways (for [those sets :let [known (at-once (map each (sort those)))]] [(+ (* joins (count those)) (double (cost level nil known base)) (double (reduce + 0.0 (map usual (remove those places))))) known])
+              all (of-any (map first ways))]
+          (mapv (fn [[nats known]] [(- (double nats) all) known]) ways)))))
+
+(defn as-stands
+  "How surprising the outcomes of a row are where a frame stands, if this came of it at `each` other
+  place where that stands, by those that go `together`: they are as there (`wherever`), or something else comes
+  of it, that is what is usual."
+  ^double [state level row each outs]
+  (let [level (as-sure level row) cost (costs state) base #(anywhere state row %) along (goes-along state level row) other (cost level nil outs base)]
+    (if (or (empty? each) (= ::first (second row)) (zero? along)) other
+        (either along (of-any (map (fn [[nats known]] (+ (double nats) (double (cost level known outs base)))) (wherever level along cost (not (alone? state)) each base))) other))))
+
+(defn untried "The rows of a place that nothing is `known` of there, by those that go `together`." [known rows] (into {} (remove (fn [[row]] (contains? known (bare row)))) rows))
+
+(defn once-came
+  "What may stand at a place, `alike` [[nats all ..] ..] with how surprising each is by all that is
+  known of the place, once these `rows` came there as well, that nothing was known of. `all` has the
+  rows of each other place where that stands."
+  [state level alike rows]
+  (let [by-row (together state rows)]
+    (mapv (fn [[nats all :as one]] (let [each (by-place (map #(together state %) all))] (assoc one 0 (+ (double nats) (of-all #(as-stands state level %1 (get each %1) %2) by-row))))) alike)))
+
+(defn as-others
+  "How surprising the rows of a place are that nothing was known of there, by what other places do where
+  the same may stand, `alike` (`once-came`). nil if none of those tells anything of these rows."
+  [state level alike rows]
+  (let [all (fn [alike] (fe/log-sum-exp (map (comp - first) alike))) kinds (into #{} (map bare) (keys rows))]
+    (when (some (fn [[_ of-each]] (some #(some (comp kinds bare) (keys %)) of-each)) alike) (- (double (all alike)) (double (all (once-came state level alike rows)))))))
+
+(defn as-it-is
+  "How surprising the rows of a place are if it is as it is `known` to be, by rows that go
+  `together`, as a function of them. What was never tried there is told by what others do that may
+  be the same, `alike` giving the nats of such rows, or nil if that tells nothing."
+  [state level to alike known]
+  (let [[as-known led] (row-costs state level to known)]
+    (fn [rows]
+      (let [by-row (together state rows) new (when alike (not-empty (untried known rows))) nats (when new (alike (plain new)))]
+        (if-not nats (of-all as-known by-row)
+                (let [new (together state new)] (+ (of-all as-known (reduce-kv (fn [m row _] (dissoc m row)) by-row new)) (double nats) (of-all led new))))))))
+
 (defn place-cost
   "How surprising the rows of a place are if the frame has `known` there, by those that go
-  `together`. Else something else stands there, that is a frame as any other. `other` gives
+  `together` (`as-it-is`). Else something else stands there, that is a frame as any other. `other` gives
   the nats of that."
-  ^double [state level to other known rows]
-  (let [[as-known led] (row-costs state level to known) by-row (together state rows) else (+ (double (other (plain rows))) (of-all led by-row))]
-    (if known (either (:alike level) (of-all as-known by-row) else) else)))
+  ^double [state level to other known rows & [alike]]
+  (let [[_ led] (row-costs state level to known) else (+ (double (other (plain rows))) (of-all led (together state rows)))]
+    (if known (either (:alike level) ((as-it-is state level to alike known) rows) else) else)))
 
 (defn- share "How much of what is told by `either` is told as it is known." ^double [^double alike as-told other] (/ 1.0 (inc (* (/ (- 1.0 alike) alike) (Math/exp (- (double as-told) (double other)))))))
 (defn- both "What holds if two guards do, nil if they never do together." [a b] (let [guard (merge-with #(into #{} (filter %1) %2) a b)] (when (every? seq (vals guard)) guard)))
 
 (defn- as-known-here
   "How much of what is told of a place is told as it is `known` of it, and not by what stands there (`place-cost`)."
-  [state level to other known rows]
+  [state level to {:keys [other known alike]} rows]
   (if-not known 0.0
-          (let [[as-known led] (row-costs state level to (together state known)) by-row (together state rows)]
-            (share (:alike level) (of-all as-known by-row) (+ (double (other (plain rows))) (of-all led by-row))))))
+          (let [known (together state known) [_ led] (row-costs state level to known)]
+            (share (:alike level) ((as-it-is state level to alike known) rows) (+ (double (other (plain rows))) (of-all led (together state rows)))))))
 
 (defn- by-what-stands
   "What may stand at a place and tell what comes of a signal there, [[how-much of known] ..]: the
-  frames that know of it, and nil for something new that knows nothing. `here`, a delay, is what is
-  told by the place itself, and `outs` came of it so far."
-  [state level here standing row outs base]
-  (let [cost (fn [known] (guarded-cost state level known outs base)) share-of (memoize (fn [known] (share (:alike level) (cost known) (cost nil))))
-        by-it (for [[odds id rows] standing :let [known (get rows row)] :when known] [(delay (* (- 1.0 (double @here)) (double @odds) (double (share-of known)))) id known])]
-    (conj by-it [(delay (- 1.0 (double @here) (double (reduce + 0.0 (map (comp deref first) by-it))))) nil nil])))
+  frames that know of it, and nil for something new that knows nothing. `all`, a delay, is what they
+  tell together, and `outs` came of it so far."
+  [state level all standing row outs base]
+  (let [cost (fn [known] (guarded-cost state level known outs base)) other (delay (cost nil)) along (goes-along state level row)
+        by-it (for [[odds id rows] standing :let [each (get rows row)] :when each
+                    :let [ways (wherever level along (partial guarded-cost state) true each base) nats (mapv (fn [[nats known]] (delay (+ (double nats) (double (cost known))))) ways) any (delay (of-any (map deref nats)))] [nats [_ known]] (map vector nats ways)]
+                [(delay (* (double @all) (double @odds) (share along @any @other) (Math/exp (- (double @any) (double @nats))))) id known])]
+    (conj by-it [(delay (- (double @all) (double (reduce + 0.0 (map (comp deref first) by-it))))) nil nil])))
 
 (defn- led-on
   "The parts of what comes of a signal that let the agent go, with where the ways lead. What
@@ -431,17 +504,19 @@
 (defn place-rules
   "What the rows of a place foretell of each signal that is `asked?` for, read as rules, [{:signal
   :guard :effects|:to :weight :of} ..]. As in `place-cost` it is as `:known` of the place, or by
-  what stands there, that is one of the frames that may, `:standing` [[odds id rows] ..], or
-  something new, `:other` telling the nats of that. `:of` is the frame that tells it, nil for what
-  is known by this place alone. The `:weight`, a delay, is how much of all that may come if the
+  what stands there, that is one of the frames that may, `:standing` [[odds id all] ..] with the rows of each place where that stands, or
+  something new, `:other` telling the nats of that. What was never tried at a place that is known is told
+  by the frames that may stand there by all that is known of it, `:likes` as `:standing`, `:alike`
+  telling the nats (`as-it-is`). `:of` is the frame that tells it, nil for what is known by this place alone. The `:weight`, a delay, is how much of all that may come if the
   guard holds is told by the rule. No two tell of the same, so together it is one at most, and the
   rest is what never came."
-  [state level {:keys [to other standing known]} rows asked?]
-  (let [known-here (by-had known) now (by-had rows) plain-now (by-had (plain rows)) standing (map (fn [[odds id rows]] [odds id (by-had rows)]) standing) here (delay (as-known-here state level to other known rows))
+  [state level {:keys [to standing likes known] :as may-be} rows asked?]
+  (let [known-here (by-had known) now (by-had rows) plain-now (by-had (plain rows)) with-had (partial map (fn [[odds id all]] [odds id (by-place (map by-had all))])) standing (with-had standing) likes (with-had likes) here (delay (as-known-here state level to may-be rows)) else (delay (- 1.0 (double @here)))
         part (fn [level [how-much of known] outs base] (for [[guard out p] (foretelling state level known outs base)] [of guard out (delay (* (double @how-much) (double @p)))]))
         parts (fn [row]
-                (let [level (as-sure level row) outs (get now row) plain-outs (get plain-now row) base #(anywhere state row %) whatever-stands (mapcat #(part level % plain-outs base) (by-what-stands state level here standing row plain-outs base))]
-                  (concat (when known (part level [here nil (get known-here row)] outs #(usually state to row %))) (remove (fn [[_ _ out]] (= :out out)) whatever-stands) (led-on state level to row outs whatever-stands))))]
-    (for [[look signal :as row] (distinct (mapcat keys (list* known-here now (map peek standing)))) :when (and look (not (contains? #{nil ::first ::left} signal)) (asked? signal))
+                (let [level (as-sure level row) outs (get now row) plain-outs (get plain-now row) base #(anywhere state row %) new? (and known (not (contains? known-here row)))
+                      whatever-stands (mapcat #(part level % plain-outs base) (concat (by-what-stands state level else standing row plain-outs base) (when new? (by-what-stands state level here likes row plain-outs base))))]
+                  (concat (when (and known (not new?)) (part level [here nil (get known-here row)] outs #(usually state to row %))) (remove (fn [[_ _ out]] (= :out out)) whatever-stands) (led-on state level to row outs whatever-stands))))]
+    (for [[look signal :as row] (distinct (mapcat keys (list* known-here now (map peek (concat standing likes))))) :when (and look (not (contains? #{nil ::first ::left} signal)) (asked? signal))
           [of guard out p] (parts row) :let [rule (as-rule state row guard out)] :when rule]
       (assoc rule :weight p :of of))))

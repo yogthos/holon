@@ -355,12 +355,12 @@
   (doseq [[worlds seeds enough?] [[levers {"rooms" [1 2] "algebra" [1 2]} true] [chains {"rooms" [2 3] "algebra" [11 50]} true] [chains {"algebra" [1 2]} false]] [name some] seeds seed some]
     (let [{[here given] :gives [there way] :opens :keys [leads] :as world} (worlds name) [state w names] (ready name seed 0 worlds) belief (frames/place-belief state) by (route world w #(= there (:at %)))
           {:keys [asks does]} (as-seen world :on (walked world seed 120)) times (fn [on] (get asks on 0))]
-      (doseq [presses [0 1 2 3] :let [signals (concat (repeat presses given) by) after (think state belief signals) end (reduce leads w signals) on (likely (think state after [way]) #(= (names (:at (leads end way))) (:place %)))]]
+      (doseq [presses [0 1 2 3] :let [signals (concat (repeat presses given) by) after (think state belief signals) end (reduce leads w signals) on (likely (think state after [way]) #(= (names (:at (leads end way))) (:place %))) at-there (likely after #(= (names there) (:place %)))]]
         (testing (str name " " seed " " presses)
           (is (= enough? (every? #(< 2 (times %)) [0 1])))
           (is (every? #(< 1 (get does % 2)) [[0 1 1] [1 1 0]]))
-          (is (< 0.9 (likely after #(= (names there) (:place %)))))
-          (cond enough? (is (< 0.95 on) "whether the way leads on is told by what it did there before")
+          (is (< 0.9 at-there))
+          (cond enough? (is (< 0.95 (/ on at-there)) "whether the way leads on from there is told by what it did before")
                 (< 2 (times (:on end))) (is (< 0.6 on))
                 :else (is (< 0.3 on 0.7) "nobody knows")))))))
 

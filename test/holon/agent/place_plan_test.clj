@@ -187,10 +187,19 @@
 
 (defn- unknown [weight] {:place nil :weight weight :features {} :overlay {}})
 
+(defn- teaching
+  "A `step` that tells something else of what so many tries teach, `(as tries lessons)` for each list of these."
+  [step as]
+  (fn [world belief signal {:keys [tries] :as budget}]
+    (-> (step world belief signal budget) (update :transition-novelty (partial as tries))
+        (update :hypotheses (partial mapv (fn [h] (cond-> h (:parameter-novelty h) (update :parameter-novelty update-vals (partial as tries)))))))))
+(defn- nothing-at-all [_ _] [])
+(defn- each-as-the-first [tries lessons] (vec (repeat tries (first lessons))))
+
 (deftest what-was-changed-before-is-so-from-the-start
   ;; What a place shows is changed at another one, and opens the way on from there. If
   ;; that was done, and the agent was not there since, only the overlay tells of it
-  (doseq [[name world [change there on :as signals] from place open back]
+  (doseq [[name world [change there :as signals] from place open back]
           [["rooms" {:shows {:hall {:look 0} :yard {:look :shut} :garden {:look 1}} :outcomes (wanted-at :garden [:hall :yard :garden])
                      :leads {:hall {:pull :hall :go :yard :through :hall} :yard {:pull :yard :go :hall :through :garden} :garden {:pull :garden :go :garden :through :garden}}
                      :needs {:yard {:through {:shows {:look #{:open}}}}}
@@ -272,6 +281,72 @@
           (is (every? #(close? 2.2314355131 %) (vals (efes unsure {:parameter-novelty-weight 1.0})))
               (efes unsure {:parameter-novelty-weight 1.0})))))))
 
+(deftest what-is-told-and-what-is-to-be-learned-does-not-hang-on-what-is-preferred
+  ;; Two places look the same, and what comes of a signal there tells them apart, which is worth log 2 = 0.6931471806.
+  ;; It teaches 0.2 nats of what is heard and 0.1 of the taste. One of these is preferred and hardly counts, the other one counts
+  ;; twice, and one is not preferred at all. Whatever tells it, it is as much in nats
+  (doseq [[name a b stay] [["rooms" :left-room :right-room :wait] ["numbers" -1 1 :keep]]
+          [what tells] [["what is preferred" {:sound true}] ["what counts twice" {:taste true}] ["what nobody prefers" {:smell true}] ["all of them the same" {:sound true :taste true :smell true}]]
+          by [nil :sweep :search]]
+    (testing [name what (or by "as needed")]
+      (let [comes (fn [value] (into {} (for [sense [:sound :taste :smell]] [sense {(if (tells sense) value 0) 1.0}])))
+            world {nil {:shows {a {:look 0} b {:look 0}} :leads {a {stay a} b {stay b}} :outcomes {a (comes 0) b (comes 1)}
+                        :teaches (zipmap [a b] (repeat {stay {:sound [0.2] :taste [0.1] :smell [0.3]}}))}}
+            opts {:gamma 0.0 :preferences {:sound [0.0 1.0] :taste [0.0 0.0]} :modality-weights {:sound 0.25 :taste 2.0} :parameter-novelty-weight 1.0 :transition-novelty-weight 0.0}
+            told (fn [more] (get-in (rollout world (table/belief world [[0.5 a] [0.5 b]]) [stay] (merge opts (when by {:by by}) more)) [:candidate-scores stay :terms]))
+            {:keys [info-gain parameter-novelty total-efe modality-terms]} (told {})]
+        (is (close? 0.6931471806 info-gain) info-gain)
+        (is (close? 0.6 parameter-novelty) "also what there is to learn of the smell")
+        (is (close? (- (:total-efe (told efe-math/no-parameter-learning)) 0.6931471806 0.6) total-efe) total-efe)
+        (is (every? true? (map close? [0.2 0.1] (map #(get-in modality-terms [% :parameter-novelty]) [:sound :taste]))) modality-terms)))))
+
+(deftest what-several-things-tell-is-told-once
+  ;; What is heard and the taste are right in 8 of 10 cases, each by itself. The first tells log 2 less the entropy of 0.8 and
+  ;; 0.2, 0.6931471806 - 0.5004024235 = 0.1927447571. Both agree in 0.34 of all cases on one place, in 0.34 on the other, and
+  ;; differ in 0.32, so together they tell 1.3200166381 - 2 * 0.5004024235 = 0.3192117911, and the second one the 0.1264670340 that
+  ;; is not told yet. If a third thing says the same as the first it tells nothing
+  (doseq [[name a b stay] [["rooms" :left-room :right-room :wait] ["numbers" -1 1 :keep]]]
+    (testing name
+      (let [right (fn [value] {value 0.8 (- 1 value) 0.2}) version (fn [more] {:shows {a {:look 0} b {:look 0}} :leads {a {stay a} b {stay b}} :outcomes (into {} (for [[place value] {a 0 b 1}] [place (merge {:sound (right value) :taste (right value)} (more value))]))})
+            told (fn [more] (let [world {nil (version more)}]
+                              (get-in (rollout world (table/belief world [[0.5 a] [0.5 b]]) [stay] {:gamma 0.0 :preferences {:sound [0.0 0.0] :taste [0.0 0.0]} :parameter-novelty-weight 1.0}) [:candidate-scores stay :terms])))
+            {:keys [info-gain modality-terms]} (told (constantly {}))]
+        (is (close? 0.3192117911 info-gain) info-gain)
+        (is (every? true? (map close? [0.1927447571 0.1264670340] (map #(get-in modality-terms [% :info-gain]) [:sound :taste]))) modality-terms)
+        (testing "and never more than there is to know"
+          (let [{:keys [info-gain modality-terms]} (told (fn [value] {:smell {value 1.0} :touch {value 1.0}}))]
+            (is (close? 0.6931471806 info-gain) info-gain)
+            (is (close? 0.1927447571 (get-in modality-terms [:sound :info-gain])) "what comes first is not less for that")))))))
+
+(deftest what-one-does-not-tell-of-may-be-anything
+  ;; By one of them the smell is :pine, in all cases, by the other nothing is known of it. Then it may be that or something
+  ;; else, as likely as each other. If it is :pine, that is 1 to 0.5, and so the entropy of 2/3 and 1/3 is left in 0.75 of
+  ;; all cases: 0.6931471806 - 0.75 * 0.6365141683 = 0.2157615543
+  (doseq [[name a b stay] [["rooms" :left-room :right-room :wait] ["numbers" -1 1 :keep]]]
+    (testing name
+      (let [world {nil {:shows {a {:look 0} b {:look 0}} :leads {a {stay a} b {stay b}} :outcomes {a {:sound {0 1.0} :smell {:pine 1.0}} b {:sound {0 1.0}}}}}
+            told (get-in (rollout world (table/belief world [[0.5 a] [0.5 b]]) [stay] {:gamma 0.0 :preferences {:sound [0.0 0.0]} :parameter-novelty-weight 1.0}) [:candidate-scores stay :terms :info-gain])]
+        (is (close? 0.2157615543 told) told)))))
+
+(deftest what-is-told-and-what-is-left-to-learn-is-all-that-a-step-tells
+  ;; Of two places that look the same nobody knows how likely it is what comes there. By the first it came 3 to 1, by the
+  ;; second 1 to 1, prior included, and it is even which it is. So 0 is expected with 0.625, of which the entropy is 0.6615632382.
+  ;; Who knew the place and how likely it is there would be left with psi(5) - 0.75 psi(4) - 0.25 psi(2) = 0.4583333333 at the
+  ;; first and psi(3) - psi(2) = 0.5 at the second, 0.4791666667 on average. The rest, 0.1823965715, is all that it can tell of both:
+  ;; 0.0338220756 of the place and (0.1040018113 + 0.1931471806) / 2 = 0.1485744960 of how likely it is
+  (doseq [[name a b stay] [["rooms" :left-room :right-room :wait] ["numbers" -1 1 :keep]] by [nil :sweep :search]]
+    (testing [name (or by "as needed")]
+      (let [counts {a [3.0 1.0] b [1.0 1.0]} teaches {a 0.1040018113 b 0.1931471806}
+            world {nil {:shows {a {:look 0} b {:look 0}} :leads {a {stay a} b {stay b}}
+                        :outcomes (update-vals counts (fn [[x y]] {:outcome {0 (/ x (+ x y)) 1 (/ y (+ x y))}}))
+                        :teaches (update-vals teaches (fn [nats] {stay {:outcome [nats]}}))}}
+            comes-to (fn [opts] (get-in (rollout world (table/belief world [[0.5 a] [0.5 b]]) [stay] (merge {:gamma 0.0 :preferences [0.0 0.0]} (when by {:by by}) opts)) [:efes stay]))
+            nothing (comes-to efe-math/no-parameter-learning) less (fn [opts] (- nothing (comes-to opts)))]
+        (is (close? 0.1823965715 (less {:parameter-novelty-weight 1.0})) "both, and nothing twice")
+        (testing "without one of them it is the other one"
+          (is (close? 0.1485744960 (less {:parameter-novelty-weight 1.0 :info-gain-weight 0.0})))
+          (is (close? 0.0338220756 (less {:parameter-novelty-weight 1.0 :step (teaching table/step nothing-at-all)}))))))))
+
 (deftest what-was-not-looked-for-tells-nothing
   ;; By both ways to see it a signal leads to one place with 0.6. By one nothing is
   ;; known of the rest, by the other that is left out, as only one hypothesis is
@@ -318,7 +393,7 @@
     (testing name
       (let [world {nil {:shows {from {:look 0} known {:look 1} new {:look 2}} :outcomes (wanted-at nil [from known new])
                         :leads {from (zipmap signals [known new]) known (zipmap signals (repeat known)) new (zipmap signals (repeat new))}
-                        :teaches {new {:outcome 0.3}}}}
+                        :teaches {from {(peek signals) {:outcome [0.3]}}}}}
             efes (fn [opts] (map (:efes (rollout world (table/belief world [[1.0 from]]) signals (merge wanted {:gamma 0.0} opts))) signals))]
         (is (every? true? (map close? [1.6094379124 1.6094379124] (efes {}))))
         (is (every? true? (map close? [1.6094379124 1.4594379124] (efes {:parameter-novelty-weight 0.5}))) (efes {:parameter-novelty-weight 0.5}))))))
@@ -328,21 +403,75 @@
   ;; twice, [0 2] for what is heard and [1 0 0] for the taste, of which log (1 + e^2)
   ;; and log (e + 2) are 2.1269280110 and 1.5514447139. So what comes of it costs
   ;;   2.1269280110 - 0.75 * 2 = 0.6269280110 and 0.5 * (1.5514447139 - 0.5 * 1) = 0.5257223570
-  ;; and all in all
-  ;;   0.7 * 1.1526503680 - 0.3 * (0.2 + 0.5 * 0.1) - 0.25 * 0.4 + 0.5 * 0.6 - 2 * 0.2 = 0.5318552576
+  ;; and with what it is worth by itself and its price
+  ;;   0.7 * 1.1526503680 + 0.5 * 0.6 - 2 * 0.2 = 0.7068552576
+  ;; What it teaches is in nats, whatever counts twice. It is less each time that this was tried before,
+  ;;   0.3 * (0.2 + 0.1) + 0.25 * 0.4 = 0.19, then 0.3 * 0.05 + 0.25 * 0.1 = 0.04, and then nothing
+  ;; So that comes to 0.5168552576, 0.6668552576 and 0.7068552576
   (doseq [[place signal] [[:hall :wait] [0 :square]]]
     (testing place
       (let [world {nil {:shows {place {:look 0}} :leads {place {signal place}}
-                        :outcomes {place {:sound {0 0.25 1 0.75} :taste {0 0.5 1 0.5}}} :teaches {place {:sound 0.2 :taste 0.1}}}}
+                        :outcomes {place {:sound {0 0.25 1 0.75} :taste {0 0.5 1 0.5}}} :teaches {place {signal {:sound [0.2 0.05] :taste [0.1]}}} :leaving {place {signal [0.4 0.1]}}}}
             comes-to (fn [steps] (get-in (rollout world (table/belief world [[1.0 place]]) [signal]
-                                                  {:step (fn [& given] (assoc (apply table/step given) :transition-novelty 0.4))
-                                                   :preferences {:sound [0.0 1.0] :taste [0.5 0.0 0.0]} :beta 2.0 :modality-weights {:taste 0.5}
+                                                  {:preferences {:sound [0.0 1.0] :taste [0.5 0.0 0.0]} :beta 2.0 :modality-weights {:taste 0.5}
                                                    :risk-weight 0.7 :parameter-novelty-weight 0.3 :transition-novelty-weight 0.25
                                                    :costs {signal 0.6} :cost-weight 0.5 :intrinsic-bonus {signal 0.2} :intrinsic-weight 2.0
                                                    :gamma 0.5 :budget {:steps steps}}) [:efes signal]))]
-        (is (close? 0.5318552576 (comes-to 1)) (comes-to 1))
-        (is (close? (* 1.5 0.5318552576) (comes-to 2)) (comes-to 2))
-        (is (close? (* 1.75 0.5318552576) (comes-to 3)) (comes-to 3))))))
+        (is (close? 0.5168552576 (comes-to 1)) (comes-to 1))
+        (is (close? (+ 0.5168552576 (* 0.5 0.6668552576)) (comes-to 2)) (comes-to 2))
+        (is (close? (+ 0.5168552576 (* 0.5 0.6668552576) (* 0.25 0.7068552576)) (comes-to 3)) (comes-to 3))
+        (is (close? (+ 0.5168552576 (* 0.5 0.6668552576) (* 0.5 0.7068552576)) (comes-to nil)) (comes-to nil))))))
+
+(deftest to-try-the-same-again-teaches-less
+  ;; All that may come is as good, which is log 2 = 0.6931471806 for each step, 6.9314718056 for ever.
+  ;; One of the signals leads from one place to the other and back, and from the first that teaches 0.3 nats and
+  ;; 0.1 more the second time. That is all there is to learn, 0.3 + 0.81 * 0.1 = 0.381. Who takes it for as
+  ;; much on every visit goes to and fro for ever, for 0.3 / (1 - 0.81) = 1.5789473684
+  (doseq [[name a b stay cross] [["rooms" :hall :kitchen :wait :through] ["numbers" 1 -1 :keep :negate]]
+          [what teaches weights] [["what comes of it" {:teaches {a {cross {:outcome [0.3 0.1]}}}} {:parameter-novelty-weight 1.0}]
+                                  ["where it leads" {:leaving {a {cross [0.6 0.2]}}} {:parameter-novelty-weight 0.0 :transition-novelty-weight 0.5}]]
+          by [nil :sweep :search]]
+    (testing [name what (or by "as needed")]
+      (let [world {nil (merge {:shows {a {:look 0} b {:look 1}} :leads {a {stay a cross b} b {stay b cross a}} :outcomes (wanted-at nil [a b])} teaches)}
+            told (fn [at opts] (rollout world (table/belief world [[1.0 at]]) [stay cross] (merge wanted {:preferences [0.0 0.0]} weights (when by {:by by}) opts)))
+            {:keys [efes chosen complete? uncounted]} (told a {})]
+        (is (= [cross true 0.0] [chosen complete? uncounted]))
+        (is (every? true? (map close? [(- 6.9314718056 (* 0.9 0.381)) (- 6.9314718056 0.381)] (map efes [stay cross]))) efes)
+        (is (close? (- 6.9314718056 (* 0.9 0.381)) (get-in (told b {}) [:efes cross])))
+        (testing "for as long as it looks ahead"
+          ;; 0.6931471806 * (1 + 0.9 + 0.81) = 1.8784288594
+          (is (close? (- 1.8784288594 0.381) (get-in (told a {:budget {:steps 3}}) [:efes cross])))
+          (testing "and if it is only told how much one try teaches, that is all that counts"
+            ;; the second one may teach as much, for all that is told, 0.81 * 0.3
+            (let [{:keys [efes complete? uncounted]} (told a {:budget {:steps 3 :tries 1}})]
+              (is (close? (- 1.8784288594 0.3) (efes cross)) efes)
+              (is (close? 0.243 uncounted) uncounted)
+              (is (false? complete?)))))))))
+
+(def ^:private two-or-one
+  "Where one way leads to two places where something was never tried, and the other one to a single
+  one where there is a little more to learn. That is as far for each of them, and it takes five steps to try
+  that and one of the others."
+  [["rooms" [:left :right :look] 0 [:left :right]
+    {0 {:left 1 :right 3 :look 0} 1 {:left 2 :right 0 :look 1} 2 {:left 2 :right 1 :look 2} 3 {:left 0 :right 3 :look 3}}
+    {1 {:look {:outcome [0.5]}} 2 {:look {:outcome [0.5]}} 3 {:look {:outcome [0.52]}}} (+ 0.9 0.729)]
+   ;; modulo 7 the inverse of 2 is 4, and that of 3 is 5, where there is nothing to learn. 5 * 3 = 1 leads back
+   ["numbers" [:double :triple :invert] 1 [:double :triple]
+    (into {} (for [x (range 1 7)] [x {:double (mod (* 2 x) 7) :triple (mod (* 3 x) 7) :invert (first (filter #(= 1 (mod (* x %) 7)) (range 1 7)))}]))
+    {2 {:invert {:outcome [0.5]}} 4 {:invert {:outcome [0.5]}} 3 {:invert {:outcome [0.52]}}} (+ 0.9 0.81)]])
+
+(deftest two-places-that-nobody-knows-count-for-more-than-one
+  ;; Each step costs log 2, five of them 0.6931471806 * 4.0951 = 2.8385070189. By the first way both are tried,
+  ;; which is 0.5 * (0.9 + 0.729) = 0.8145 in the rooms and 0.5 * (0.9 + 0.81) = 0.855 for the numbers. By the other
+  ;; one it is 0.52 * 0.9, and with the fifth step 0.5 * 0.6561 as well, 0.79605. If a way could only bring one of
+  ;; these in all, or each on every visit, the other way would be the better one in the rooms
+  (doseq [[name signals from [both one] leads teaches tried] two-or-one by [nil :sweep :search]]
+    (testing [name (or by "as needed")]
+      (let [places (keys leads) world {nil {:shows (into {} (for [place places] [place {:look place}])) :leads leads :outcomes (wanted-at nil places) :teaches teaches}}
+            {:keys [efes chosen complete? uncounted]} (rollout world (table/belief world [[1.0 from]]) signals (merge wanted {:preferences [0.0 0.0] :parameter-novelty-weight 1.0 :budget {:steps 5}} (when by {:by by})))]
+        (is (= [both true 0.0] [chosen complete? uncounted]) efes)
+        (is (close? (- 2.8385070189 (* 0.5 tried)) (efes both)) efes)
+        (is (close? (- 2.8385070189 (* 0.52 0.9) (* 0.5 0.6561)) (efes one)) efes)))))
 
 (deftest who-knows-nothing-goes-by-the-prices
   ;; Any outcome is as likely as any other, (1.6094379124 + 0.2231435513) / 2 =
@@ -421,49 +550,149 @@
       (let [world {nil {:shows {a {:look 0} b {:look 1}} :leads {a {stay a cross b} b {stay b cross a}} :outcomes (wanted-at b [a b])}}
             [low high] [(Math/log 0.2) (Math/log 0.8)] asked (atom [])
             of-the-other (fn [{:keys [state-belief] :as given}] (swap! asked conj given) (if (= a (:place (first state-belief))) [low high] [high low]))
-            go (fn [at opts] (try (rollout world (table/belief world [[1.0 at]]) [stay cross] (merge (dissoc wanted :preferences) opts)) (catch Exception e (ex-data e))))]
-        (doseq [[at preferred] [[a [low high]] [b [high low]]] :let [{:keys [efes chosen preferences] :as result} (go at {:preferences-fn of-the-other :budget {:steps 200}})]]
+            go (fn [world at opts] (try (rollout world (table/belief world [[1.0 at]]) [stay cross] (merge (dissoc wanted :preferences) opts)) (catch Exception e (ex-data e))))]
+        (doseq [[at preferred] [[a [low high]] [b [high low]]] :let [{:keys [efes chosen preferences] :as result} (go world at {:preferences-fn of-the-other :budget {:steps 200}})]]
           (is (= [cross preferred] [chosen preferences]) efes)
           (is (every? true? (map close? [(in-steps 2) (in-steps 1)] (map #(get efes %) [stay cross]))) efes)
-          (is (= (go at {:preferences preferred :budget {:steps 200}}) result) "as if that had been given"))
+          (is (= (go world at {:preferences preferred :budget {:steps 200}}) result) "as if that had been given"))
         (is (= (for [at [a b]] {:depth 0 :state-belief (table/belief world [[1.0 at]]) :gamma 0.9 :horizon 200}) @asked))
         (testing "for one of several modalities"
           (let [world (assoc-in world [nil :outcomes] {a {:sound {0 1.0} :taste {0 1.0}} b {:sound {0 1.0} :taste {1 1.0}}}) loud [0.0 0.0]
-                told (fn [opts] (select-keys (go a opts) [:efes :preferences]))
-                expected (told {:preferences {:sound loud :taste [low high]}})]
+                told (fn [opts] (select-keys (go world a opts) [:efes :preferences]))
+                expected (told {:preferences {:sound loud :taste [low high]} :budget {:steps 200}}) told (fn [opts] (told (assoc opts :budget {:steps 200})))]
             (is (= {:sound loud :taste [low high]} (:preferences expected)))
+            ;; what is heard is always as good, which is log 2 on every step
+            (is (every? true? (map close? (map #(+ (* 10.0 (Math/log 2.0)) (double (in-steps %))) [2 1]) (map (:efes expected) [stay cross]))) expected)
             (is (= expected (told {:preferences {:sound loud :taste [high low]} :modality-preferences-fns {:taste of-the-other}})))
             (is (= expected (told {:modality-preferences-fns {:taste of-the-other :sound (constantly loud)}})))
             (is (= expected (told {:preferences-fn (constantly {:sound loud :taste [0.0 0.0]}) :modality-preferences-fns {:taste of-the-other}})))))
         (testing "what goes wrong in it is not hidden"
-          (is (= {:lost :thread} (go a {:preferences-fn (fn [_] (throw (ex-info "no idea" {:lost :thread})))}))))))))
+          (is (= {:lost :thread} (go world a {:preferences-fn (fn [_] (throw (ex-info "no idea" {:lost :thread})))}))))))))
+
+;; ---- what ends it all ----
+;; Something good is four steps away, and at every step it can end badly at once. By 0 for nothing, 1 for what is good and -1
+;; for the bad end, log (1 + e + e^-1) = 1.4076059644 is what a step costs that brings nothing, 0.4076059644 one that brings what
+;; is good, and 2.4076059644 the bad end. What follows counts 0.95. If what the end brought counts for each step after it as
+;; well, that comes to 2.4076059644 / 0.05 = 48.1521192880 for the bad one, and
+;;   1.4076059644 * (1 + 0.95 + 0.9025) + 0.857375 * 0.4076059644 / 0.05 = 11.0046192880
+;; for the way on. If nothing counted after it, it would be 4.3646 against 2.4076, and so best to end it as soon as possible
+
+(def ^:private ends-badly 48.1521192880)
+(def ^:private ends-well 11.0046192880)
+
+(def ^:private to-the-end
+  "Worlds where a signal ends it badly, from everywhere, and four steps lead to what is good."
+  {"rooms" {:signals [:on :jump] :from 0 :goal 4 :pit :pit :leads (into {} (for [i (range 4)] [i {:on (inc i) :jump :pit}]))}
+   ;; 3^4 = 81 = 4 modulo 7 is what it wants from 1 on, and no number can be divided by 0
+   "numbers" {:signals [:triple :by-zero] :from 1 :goal 4 :pit :undefined :leads (into {} (for [x [1 3 2 6]] [x {:triple (mod (* 3 x) 7) :by-zero :undefined}]))}})
+
+(def ^:private valued {:gamma 0.95 :preferences {:outcome [0.0 1.0 -1.0]} :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0 :ending {:over #{true}}})
+
+(defn- ending-world
+  "Such a world. What comes of its end is told with `:over`, and more by `with`."
+  [{:keys [leads goal pit]} with]
+  (let [places (conj (vec (keys leads)) goal pit)]
+    (merge-with merge {:shows (into {} (for [place places] [place {:look place}])) :leads leads
+                       :outcomes (merge (into {} (for [place places] [place {:outcome {0 1.0}}])) {goal {:outcome {1 1.0} :over {true 1.0}} pit {:outcome {2 1.0} :over {true 1.0}}})}
+                with)))
+
+(deftest it-does-not-end-it-to-be-spared-what-follows
+  (doseq [[name {:keys [signals from pit] :as kind}] to-the-end by [nil :sweep :search]
+          [what with] [["with a last look" {}]
+                       ["without one" {:leads (update-vals (:leads kind) (fn [ways] (update-vals ways #(if (= pit %) [[1.0 nil]] %))))
+                                       :outcomes {nil {:outcome {2 1.0} :over {true 1.0}}}}]
+                       ["and nobody says what may be done there" {:untold {(:goal kind) (zipmap signals [1.0 1.0]) pit (zipmap signals [1.0 1.0])}}]]]
+    (testing [name what (or by "as needed")]
+      (let [asked (atom #{}) world {nil (ending-world kind with)}
+            step (fn [world [{:keys [place]} :as belief] signal budget] (swap! asked conj place) (table/step world belief signal budget))
+            {:keys [efes chosen complete? left-out focus candidate-scores]} (rollout world (table/belief world [[1.0 from]]) signals (merge valued {:step step :links table/links} (when by {:by by})))]
+        (is (= [(first signals) true 0.0] [chosen complete? left-out]))
+        (is (every? true? (map close? [ends-well ends-badly] (map efes signals))) efes)
+        (is (= 0.0 (get-in candidate-scores [chosen :left-along])))
+        (is (not-any? @asked [(:goal kind) pit]) "after the end it asks for nothing")
+        (is (= [4 :goal] [(count (:way focus)) (:ended focus)]))
+        (testing "for as long as it looks ahead"
+          ;; 2.4076059644 * (1 + 0.95 + 0.9025) = 6.8677 for three steps, 1.4076059644 * 2.8525 for the way on
+          (is (every? true? (map close? [4.0151960135 6.8676960135] (map (:efes (rollout world (table/belief world [[1.0 from]]) signals (assoc valued :budget {:steps 3}))) signals))))
+          (is (every? true? (map close? [1.4076059644 2.4076059644] (map (:efes (rollout world (table/belief world [[1.0 from]]) signals (assoc valued :budget {:steps 1}))) signals)))))
+        (testing "nobody but who asks knows what ends it"
+          (is (= (second signals) (:chosen (rollout {nil (ending-world kind {:shows {pit {:look 0}} :leads {pit (zipmap signals (repeat pit)) (:goal kind) (zipmap signals (repeat pit))}
+                                                                            :outcomes {pit {:outcome {1 1.0} :over {true 1.0}}}})}
+                                                    (table/belief world [[1.0 from]]) signals (assoc valued :ending {})))) "what is good for ever if it goes on"))))))
+
+(deftest where-the-end-is-only-likely-it-counts-as-much
+  ;; One time in ten it ends badly, else nothing comes of it and it goes on, whatever is done. What is still to come is
+  ;;   V = 0.9 * 1.4076059644 + 0.1 * 2.4076059644 + 0.95 * (0.9 V + 0.1 * 48.1521192880) = 6.0820572968 / 0.145 = 41.9452227366
+  ;; It is the same if that is one end of two or if one thing tells both what comes and that it is over. But if it is told
+  ;; for both by itself, the end is as likely to have brought nothing, and each step costs as much as the others on
+  ;; average, 1.5076059644 / 0.05 = 30.1521192880
+  (doseq [[name here pit stay] [["rooms" :ledge :pit :wait] ["numbers" 0 :undefined :divide]]
+          [what expected version ending]
+          [["another place" 41.9452227366 {:leads {here {stay [[0.9 here] [0.1 pit]]}} :outcomes {here {:outcome {0 1.0}} pit {:outcome {2 1.0} :over {true 1.0}}}} {:over #{true}}]
+           ["what is known of it is that it is over" 41.9452227366 {:leads {here {stay [[0.9 here] [0.1 nil]]}} :outcomes {here {:outcome {0 1.0}} nil {:outcome {2 1.0} :over {true 1.0}}}} {:over #{true}}]
+           ["the outcome says so" 41.9452227366 {:leads {here {stay here}} :outcomes {here {:outcome {0 0.9 2 0.1}}}} {:outcome #{2}}]
+           ["one or the other says so" 41.9452227366 {:leads {here {stay [[0.9 here] [0.1 pit]]}} :outcomes {here {:outcome {0 1.0}} pit {:outcome {2 1.0} :over {true 0.5}}}} {:over #{true} :outcome #{2}}]
+           ["each by itself" 30.1521192880 {:leads {here {stay here}} :outcomes {here {:outcome {0 0.9 2 0.1} :over {true 0.1 false 0.9}}}} {:over #{true}}]]
+          by [nil :sweep :search]]
+    (testing [name what (or by "as needed")]
+      (let [world {nil (assoc version :shows {here {:look 0} pit {:look 1}})}
+            {:keys [efes complete? left-out]} (rollout world (table/belief world [[1.0 here]]) [stay] (merge valued {:ending ending} (when by {:by by})))]
+        (is (close? expected (efes stay)) efes)
+        (is (= [true 0.0] [complete? left-out]))))))
+
+(deftest what-ends-it-teaches-only-once
+  ;; What comes of the last step is still to be learned, 0.4 nats. After it nothing is, though the step
+  ;; would tell so, and each step of two after it costs what the last one brought, 2.4076059644 * (1 + 0.95 + 0.9025) - 0.4
+  (doseq [[name {:keys [signals from pit] :as kind}] to-the-end by [nil :sweep :search]]
+    (testing [name (or by "as needed")]
+      (let [[_ last-one] signals world {nil (ending-world kind {:leads {pit (zipmap signals (repeat pit))} :teaches {from {last-one {:over [0.3 0.3] :outcome [0.1 0.1]}} pit (zipmap signals (repeat {:outcome [5.0 5.0]}))}})}
+            {:keys [efes complete?]} (rollout world (table/belief world [[1.0 from]]) signals (merge valued {:parameter-novelty-weight 1.0 :budget {:steps 3}} (when by {:by by})))]
+        (is (true? complete?))
+        (is (close? (- 6.8676960135 0.4) (efes last-one)) efes)))))
+
+(deftest a-last-look-tells-where-it-was
+  ;; It may be at one of two places that look the same, and from each the signal ends it, with looks that differ. That it knows
+  ;; then where it was is worth log 2 for who learns, and makes no other difference
+  (doseq [[name a b end-a end-b signal] [["rooms" :left-room :right-room :moat :cellar :jump] ["numbers" 2 5 0 :undefined :divide]] by [nil :sweep :search]]
+    (testing [name (or by "as needed")]
+      (let [world (fn [looks] {nil {:shows {a {:look 0} b {:look 0} end-a {:look (first looks)} end-b {:look (second looks)}} :leads {a {signal end-a} b {signal end-b}}
+                                    :outcomes {end-a {:outcome {2 1.0} :over {true 1.0}} end-b {:outcome {2 1.0} :over {true 1.0}}}}})
+            told (fn [looks opts] (rollout (world looks) (table/belief (world looks) [[0.5 a] [0.5 b]]) [signal] (merge valued opts (when by {:by by}))))]
+        (doseq [[looks nats] [[[1 2] 0.6931471806] [[1 1] 0.0]] [learns worth] [[0.0 0.0] [1.0 nats]]
+                :let [{:keys [efes complete? beliefs]} (told looks {:parameter-novelty-weight learns})]]
+          (is (close? (- ends-badly worth) (efes signal)) [looks learns efes])
+          (is (= [true 0] [complete? beliefs]) "there is nothing to be decided any more"))))))
 
 ;; ---- against going through all that may come ----
 
 (defn- all-that-comes
   "What may come of a signal, one by one: `:from` where, how likely it is, `:p`, what is `:sensed`
-  then, where it leads `:to`, and what that `:costs` and `:teaches`."
-  [{:keys [world step log-p]} belief signal]
+  then, where it leads `:to`, and what that `:costs` and `:teaches`, and whether it is all `:over?` then. Who learns
+  keeps for each of the places where it may be what was tried on the way there, and the more often it did the less that teaches."
+  [{:keys [world step log-p ending learns transitions]} belief signal]
   (let [evenly (update-vals log-p (fn [lps] (zipmap (range) (map (constantly (/ 1.0 (count lps))) lps))))]
-    (for [[from w] belief
-          {:keys [place reading overlay weight features outcome-dist parameter-novelty]}
-          (:hypotheses (step world [(assoc from :weight 1.0)] signal {}))
+    (for [[{:keys [tried] :as from} w] belief
+          :let [a-try [(:place from) (:features from) (get-in from [:overlay :agent]) signal] before (get tried a-try 0) nats #(nth % before 0.0)
+                {:keys [hypotheses transition-novelty]} (step world [(assoc from :weight 1.0)] signal {:tries (inc before)})]
+          {:keys [place reading overlay weight features outcome-dist parameter-novelty]} hypotheses
           :when (pos? weight)
           [p shown] (table/every-way features)
           [q came] (table/every-way (merge evenly outcome-dist))]
       {:from from :p (* w weight p q)
        :sensed (if place [shown (:agent overlay) came] [came])
-       :to {:place place :reading reading :overlay overlay :features (update-vals shown #(hash-map % 1.0))}
-       :costs (- (reduce + (for [[modality value] came] (nth (log-p modality) value))))
-       :teaches (reduce + (vals parameter-novelty))})))
+       :to (cond-> {:place place :reading reading :overlay overlay :features (update-vals shown #(hash-map % 1.0))} learns (assoc :tried (assoc tried a-try (inc before))))
+       :over? (boolean (some (fn [[what value]] (contains? (get ending what) value)) came))
+       :costs (- (reduce + (for [[modality lps] log-p] (nth lps (came modality)))))
+       :teaches (if learns (+ (* learns (reduce + (map nats (vals parameter-novelty)))) (* transitions (nats transition-novelty))) 0.0)})))
 
 (defn- chances [k xs] (update-vals (group-by k xs) #(reduce + (map :p %))))
 
-(defn- exhaustive
+(defn- one-by-one
   "What each signal comes to in so many `steps`, by the definition: all that may be
-  sensed is gone through one by one, and all that could be done then. Nothing is
-  kept, merged or left out. A belief is [[hypothesis p] ..] here."
-  [{:keys [signals price discount learns?] :as given} belief steps]
+  sensed is gone through one by one, and what comes to the least then, as `later-on` tells for a
+  belief and the steps that are left. Nothing is kept, merged or left out. If it is over, what that step cost
+  counts for all that would have followed. A belief is [[hypothesis p] ..] here."
+  [{:keys [signals price discount gamma learns] :as given} belief steps later-on]
   (into {}
         (for [signal signals
               :let [all (all-that-comes given belief signal)
@@ -473,8 +702,21 @@
                                      (* p (Math/log (/ p (by-from from) (by-sensed sensed))))))
                     later (if (= 1 steps) 0.0
                               (reduce + (for [[sensed xs] (group-by :sensed all) :let [p (by-sensed sensed)]]
-                                          (* p (reduce min (vals (exhaustive given (update-vals (chances :to xs) #(/ % p)) (dec steps))))))))]]
-          [signal (+ (price signal) (mean :costs) (if learns? (- (+ told (mean :teaches))) 0.0) (* (discount signal) later))])))
+                                          (if (:over? (first xs))
+                                            (* (reduce + (map #(* (:p %) (:costs %)) xs)) (reduce + (take (dec steps) (iterate #(* gamma %) 1.0))))
+                                            (* p (reduce min (vals (later-on (update-vals (chances :to xs) #(/ % p)) (dec steps)))))))))]]
+          [signal (+ (price signal) (mean :costs) (if learns (- (+ told (mean :teaches))) 0.0) (* (discount signal) later))])))
+
+(defn- exhaustive "`one-by-one`, and all that could be done later as well." [given belief steps]
+  (one-by-one given belief steps (partial exhaustive given)))
+
+(defn- one-lesson-in-all
+  "As `exhaustive`, but a way may only bring one lesson: that counts and none does that comes after it, or nobody
+  noticed it, and one may later."
+  [given belief steps]
+  (let [untaught (update given :step teaching nothing-at-all)]
+    (merge-with min (one-by-one (update given :step teaching each-as-the-first) belief steps (partial exhaustive untaught))
+                (one-by-one untaught belief steps (partial one-lesson-in-all given)))))
 
 (defn- pick [r xs] (nth (vec xs) (rng/next-int! r (count xs))))
 (defn- by-chance? [r p] (< (rng/next-double! r) p))
@@ -516,7 +758,9 @@
                                   {:by s :at at :if (some-guard r places channel)
                                    :then {where {(if (= :agent where) channel :look) (pick r [0 1])}}}))
                  :outcomes (into {} (for [i places :let [p (pick r [0.9 0.5 0.2])]] [i {:outcome {0 p 1 (- 1.0 p)}}]))
-                 :teaches (into {} (for [i places] [i {:outcome (pick r [0.0 0.1])}]))}
+                 ;; there is something to learn of what comes of each signal, at some places more, and here and there of where it leads
+                 :teaches (into {} (for [i places :let [n (pick r [0.1 0.3])]] [i (into {} (for [[k signal] (map-indexed vector signals)] [signal {:outcome (mapv #(* n (inc k) %) [1.0 0.4 0.1])}]))]))
+                 :leaving (-> {} (assoc-in [at s] [0.06 0.02]) (assoc-in [at' s'] [0.1]))}
         [x y] (repeatedly #(pick r places))
         other (case (long (rng/next-int! r 3))
                 0 (assoc-in version [:needs guarded s''] (some-guard r places channel))
@@ -534,16 +778,21 @@
                     (assoc h :overlay (pick r [{:places {other {:look (if (= 0 (get-in shows [other :look])) 1 0)}}} {:agent {channel (- 1 (agent channel))}}]))))]
     (conj (vec (for [h belief [share h] [[0.5 h] [0.3 (changed h)]]] (update h :weight * share))) (unknown 0.2))))
 
-(defn- some-options [r signals]
+(defn- some-choices [r signals]
   {:gamma (pick r [0.5 0.9 1.0]) :preferences {:outcome [0.0 (pick r [1.5 -1.0])]}
    :costs {(pick r signals) 0.4} :intrinsic-bonus {(pick r signals) 0.2}
    :action-durations {(pick r signals) (pick r [1.0 2.0])}
-   :parameter-novelty-weight (pick r [0.0 1.0]) :transition-novelty-weight 0.0})
+   :parameter-novelty-weight (pick r [0.0 1.0])})
+
+(defn- who-learns-goes-by-both "The options of who learns, or does not, what comes of a signal, and then also where it leads." [{:keys [parameter-novelty-weight] :as opts}]
+  (assoc opts :transition-novelty-weight (* 0.5 parameter-novelty-weight)))
+
+(defn- some-options [r signals] (who-learns-goes-by-both (some-choices r signals)))
 
 (defn- by-definition
   "What `exhaustive` goes by for the options of a rollout."
-  [world signals {:keys [gamma preferences costs intrinsic-bonus action-durations parameter-novelty-weight step] :or {step table/step}}]
-  {:world world :step step :signals signals :learns? (pos? parameter-novelty-weight)
+  [world signals {:keys [gamma preferences costs intrinsic-bonus action-durations parameter-novelty-weight transition-novelty-weight ending step] :or {step table/step}}]
+  {:world world :step step :signals signals :gamma gamma :ending ending :learns (when (pos? parameter-novelty-weight) parameter-novelty-weight) :transitions transition-novelty-weight
    :price (fn [s] (- (* (get costs s 0.0) (get action-durations s 1.0)) (get intrinsic-bonus s 0.0)))
    :discount (fn [s] (Math/pow gamma (get action-durations s 1.0)))
    :log-p (update-vals preferences (fn [c] (let [all (Math/log (reduce + (map #(Math/exp %) c)))] (mapv #(- % all) c))))})
@@ -555,7 +804,7 @@
   [world belief signals opts steps]
   (exhaustive (by-definition world signals opts) (in-pairs belief) steps))
 
-(defn- nothing-cut [steps] {:certain 1.0 :budget (merge (all-of-it 100000) {:beam 1000 :steps steps})})
+(defn- nothing-cut [steps] {:certain 1.0 :budget (merge (all-of-it 100000) {:beam 1000 :steps steps :tries steps :histories 100000})})
 
 (defn- same-scores? [expected {:keys [efes]}]
   (and (= (set (keys expected)) (set (keys efes))) (every? (fn [[signal g]] (close? 1.0e-9 g (efes signal))) expected)))
@@ -582,6 +831,105 @@
       (is (< 5 (met #(< 1 (count (:begin %))))) "it is not known where the agent is, or in which world")
       (is (< 5 (met #(not (same-scores? (:expected %) (rollout (:world %) (:begin %) (:signals %) (merge (:opts %) (nothing-cut 3) {:by :sweep}))))))
           "a table for who always knows where it is tells something else"))))
+
+(def ^:private who-learns (delay (filterv #(pos? (get-in % [:opts :parameter-novelty-weight])) @cases)))
+
+(deftest what-was-tried-on-the-way-makes-a-difference-there
+  ;; If each try taught as much as the first one, the same worlds would come to something else
+  (is (< 8 (count (filter (fn [{:keys [world begin signals opts expected]}]
+                            (not (same-scores? expected (rollout world begin signals (merge opts (nothing-cut 3) {:step (teaching table/step each-as-the-first)})))))
+                          @who-learns)))))
+
+(deftest what-does-not-count-is-told
+  ;; If not all can be told apart that was tried on the way, scores are not better than they should be, and worse by no
+  ;; more than is told. However few that are, they are no worse than if a way could only bring one lesson
+  (let [each (doall (for [{:keys [name world begin signals opts expected]} @who-learns histories [1 2 5 12] by [nil :search]
+                          :let [one (one-lesson-in-all (by-definition world signals opts) (in-pairs begin) 3)
+                                {:keys [efes complete? left-out uncounted candidate-scores]} (rollout world begin signals (merge (assoc-in (merge opts (nothing-cut 3)) [:budget :histories] histories) (when by {:by by})))
+                                nothing (:efes (rollout world begin signals (merge opts (nothing-cut 3) efe-math/no-parameter-learning)))]]
+                      (testing [name histories (or by "as needed")]
+                        (is (= [(zero? uncounted) 0.0] [complete? left-out]))
+                        (is (close? uncounted (reduce max (map :uncounted (vals candidate-scores)))))
+                        (doseq [signal signals :let [off (- (efes signal) (expected signal))]]
+                          (is (<= -1.0e-9 off (+ 1.0e-9 (get-in candidate-scores [signal :uncounted]))) [signal off uncounted])
+                          (is (<= off (+ 1.0e-9 (- (one signal) (expected signal)))) [signal off (one signal) (expected signal)]))
+                        {:histories histories :uncounted uncounted :off (reduce max (map #(- (efes %) (expected %)) signals)) :learned (reduce max (map #(- (nothing %) (expected %)) signals))})))
+        of (fn [histories k] (map k (filter #(= histories (:histories %)) each)))]
+    (is (< 10 (count (filter #(< 1.0e-3 %) (of 1 :off)))) "it does make a difference")
+    (is (apply >= (map #(reduce + (of % :off)) [1 2 5 12])) "less if more is told apart")))
+
+(deftest an-end-is-the-same-as-going-through-all-that-may-come
+  ;; In the same worlds two places end it all, one for sure and one of them in one of ten cases, or that says one of the outcomes
+  (let [each (doall (for [{:keys [name world begin signals opts]} @cases
+                          :let [r (rng/make-rng (+ 1000 (peek name))) places (vec (keys (get-in world [:a :shows]))) [sure likely] [(pick r places) (pick r places)]
+                                ending (fn [more] (update-vals world (fn [version] (update version :outcomes #(reduce (fn [m [place outcomes]] (update m place merge outcomes)) % more)))))]
+                          ;; everywhere else it is told that it is not over
+                          [what world ending] [["it is told by itself" (ending (concat (for [place places] [place {:over {false 1.0}}]) [[likely {:over {true 0.1 false 0.9}}] [sure {:over {true 1.0}}]])) {:over #{true}}]
+                                               ["the outcome tells it" world {:outcome #{1}}]]
+                          :let [opts (assoc opts :ending ending) expected (as-defined world begin signals opts 3)] by [nil :search]]
+                      (testing [name what (or by "as needed")]
+                        (let [{:keys [efes complete? left-out] :as result} (rollout world begin signals (merge opts (nothing-cut 3) (when by {:by by})))]
+                          (is (same-scores? expected result) [expected efes])
+                          (is (= [true 0.0] [complete? left-out]))
+                          (not (same-scores? expected (rollout world begin signals (merge opts (nothing-cut 3) {:ending {}}))))))))]
+    (is (< 60 (count (filter true? each))) "it often makes a difference")))
+
+(deftest what-is-preferred-ends-it-as-likely-as-it-may-come
+  ;; Nothing is told of what comes, so one of three outcomes is as likely as each other. If one of these ends it
+  ;; all it costs 1.4076059644 on average, as a step does, and 1/3 of what it brings itself counts for ever:
+  ;;   V = 1.4076059644 + 0.95 * (2/3 V + 1/3 * 48.1521192880) = 16.6557770722 / (1.1/3) = 45.4248465605
+  (doseq [[name here stay] [["rooms" :hall :wait] ["numbers" 0 :divide]] by [nil :sweep :search]
+          [what known? step] [["where that is is known" true table/step] ["nothing is known of where that is" false table/step]
+                              ["and nothing is told of that" false (fn [& _] {:hypotheses []})]]]
+    (testing [name what (or by "as needed")]
+      (let [world {nil {:shows {here {:look 0}} :leads {here {stay here}}}}
+            told (fn [opts] (rollout world (if known? (table/belief world [[1.0 here]]) [(unknown 1.0)]) [stay] (merge valued {:step step} (when by {:by by}) opts)))]
+        (is (close? 45.4248465605 (get-in (told {:ending {:outcome #{2}}}) [:efes stay])) (:efes (told {:ending {:outcome #{2}}})))
+        (is (close? 28.1521192880 (get-in (told {:ending {:over #{true}}}) [:efes stay])) "nobody said that it is over")))))
+
+(deftest both-ways-to-plan-take-prices-and-time-alike
+  ;; It is always known where it is, so whoever goes by what is believed comes to the same as who goes by places. The signal on
+  ;; costs 0.4 for each of two that it takes, so 0.8, and what follows it counts 0.9^2 = 0.81. The other one gets 0.2. By
+  ;; 0.2231435513 for what is wanted and 1.6094379124 for all else it is best to go on and then to stay, for ever
+  ;; (0.2231435513 - 0.2) / 0.1 = 0.2314355130. That comes to
+  ;;   0.2231435513 + 0.8 + 0.81 * 0.2314355130 = 1.2106063168
+  ;; and to stay first to 1.4094379124 + 0.9 * 1.2106063168 = 2.4989835975. If nothing counts that follows it is
+  ;; what the step costs, 1.0231435513 and 1.4094379124. If the way on costs 0.5 more now and takes 3, it is
+  ;;   0.2231435513 + 3 * (0.4 + 0.5) + 0.9^3 * 0.2314355130 = 3.0918600403
+  (doseq [[name here goal on stay] [["rooms" :hall :kitchen :through :wait] ["numbers" 3 0 :next :square]]]
+    (testing name
+      (let [world {nil {:shows {here {:look 0} goal {:look 1}} :leads {here {on goal stay here} goal {on here stay goal}} :outcomes {here {:outcome {0 1.0}} goal {:outcome {1 1.0}}}}}
+            opts (merge wanted {:preferences {:outcome [(Math/log 0.2) (Math/log 0.8)]} :costs {on 0.4} :intrinsic-bonus {stay 0.2} :action-durations {on 2.0}})
+            told (fn [more by] (let [{:keys [efes candidate-scores]} (rollout world (table/belief world [[1.0 here]]) [on stay] (merge opts more (when by {:by by})))] [(map efes [on stay]) (map #(get-in candidate-scores [% :terms :total-efe]) [on stay])]))]
+        (doseq [[what more expected] [["as it is" {} [1.2106063168 2.4989835975]]
+                                      ["nothing counts that follows" {:gamma 0.0} [1.0231435513 1.4094379124]]
+                                      ["it is dearer and takes longer now" {:root-costs {on 0.5} :root-action-durations {on 3.0}} [3.0918600403 2.4989835975]]]
+                by [nil :sweep :search]]
+          (testing [what (or by "as needed")]
+            (let [[efes now] (told more by)]
+              (is (every? true? (map close? expected efes)) efes)
+              (when (= 0.0 (:gamma more)) (is (= efes now) "nothing but the step itself")))))
+        (testing "as it is by the definition"
+          (doseq [gamma [0.0 0.9] by [nil :sweep :search]]
+            (is (same-scores? (as-defined world (table/belief world [[1.0 here]]) [on stay] (assoc opts :gamma gamma) 4)
+                              (rollout world (table/belief world [[1.0 here]]) [on stay] (merge opts (nothing-cut 4) {:gamma gamma} (when by {:by by})))))))))))
+
+(deftest what-the-unknown-teaches-does-not-count
+  ;; One signal leads to where nothing is known of, and all that is done there teaches 0.1 nats, how often ever. Nobody knows
+  ;; whether that is new each time, so it does not count: 0.6931471806 / 0.1 less the 0.3 of the first step. But it is told how
+  ;; much it would be if it were, 0.9 * 0.1 / 0.1 = 0.9. Who never comes there has nothing to be told
+  (doseq [[name here stay away] [["rooms" :hall :wait :out] ["numbers" 5 :keep :divide]] by [nil :sweep :search]]
+    (testing [name (or by "as needed")]
+      (let [step (fn [world [{:keys [place]} :as belief] signal {:keys [tries] :or {tries 1} :as budget}]
+                   (cond-> (table/step world belief signal budget) (nil? place) (update :hypotheses (partial mapv #(assoc % :parameter-novelty {:outcome (repeat tries 0.1)})))))
+            told (fn [ways] (let [world {nil {:shows {here {:look 0}} :leads {here ways} :outcomes (wanted-at nil [here]) :teaches {here {away {:outcome [0.3]}}}}}]
+                              (rollout world (table/belief world [[1.0 here]]) (keys ways) (merge wanted {:preferences [0.0 0.0] :parameter-novelty-weight 1.0 :step step} (when by {:by by})))))
+            {:keys [efes complete? uncounted left-out candidate-scores]} (told {stay here away [[1.0 nil]]})]
+        (is (close? (- 6.9314718056 0.3) (efes away)) efes)
+        (is (close? 0.9 (get-in candidate-scores [away :uncounted])) candidate-scores)
+        (is (close? 0.9 uncounted) uncounted)
+        (is (= [false 0.0] [complete? left-out]))
+        (is (= [true 0.0] ((juxt :complete? :uncounted) (told {stay here away here}))))))))
 
 (deftest it-is-the-same-if-something-was-changed-before
   (doseq [{:keys [name world changed signals opts]} @cases :let [expected (as-defined world changed signals opts 3)] by [nil :search]
@@ -847,7 +1195,7 @@
           (is (= [false 0.0] [(:complete? result) left-along])))
         (testing "what was asked for once is not asked for again, and the step knows how much there may be"
           (is (= [evaluated-steps evaluated-steps] ((juxt count (comp count set)) @asked)))
-          (is (= #{{:nodes 128 :least 8 :beam 8 :hypotheses 5}} @budgets)))
+          (is (= #{{:nodes 128 :least 8 :beam 8 :hypotheses 5 :tries 0 :histories 512}} @budgets) "and that nobody asks what there is to learn"))
         (is (= result (told (all-of-it situations))) "and it is the same as if so many had been asked for at once")
         (testing "what no looking makes less is no reason to look at more"
           (let [{:keys [chosen stopped left-out left-along] :as result} (rollout world (conj (table/belief world [[0.8 from]]) (unknown 0.2)) signals wanted)]
@@ -858,6 +1206,16 @@
             (is (= [signal :settled] [chosen stopped]))
             (is (close? (* 0.9 0.2) left-along) left-along)))
         (is (= [(if (= 8 situations) :settled :budget) (min 8 situations)] ((juxt :stopped :situations) (told {:nodes 8}))) "but not more than the budget allows")))))
+
+(deftest to-tell-few-ways-apart-is-no-reason-to-look-further
+  ;; Where there is nothing to learn it makes no difference what was tried on the way. So who learns looks at as much
+  ;; as who does not, however few of the ways are told apart by that
+  (doseq [[name goals] at-some-steps [goal [n signal situations]] goals histories [512 1]
+          :let [{:keys [signals from] :as kind} (wide name) world (wide-world kind 101 (wanted-at goal (range 101)))
+                {:keys [efes chosen stopped uncounted] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :parameter-novelty-weight 1.0 :budget {:histories histories}))]]
+    (testing [name goal histories]
+      (is (= [signal :settled situations 0.0] [chosen stopped (:situations result) uncounted]))
+      (is (close? (in-steps n) (efes chosen)) efes))))
 
 (deftest nothing-seen-yet-is-no-reason-to-stop
   ;; Something is feared that comes of none of these places. So what nothing is known of is worth less
@@ -879,19 +1237,42 @@
           (is (= [:all-seen 101] (there nil {})))
           (is (= [:budget 64] (there nil {:nodes 64}))))))))
 
+(defn- told-of-the-unknown "`table/step`, but it tells that the unknown `teaches` so much, if that is not nil." [teaches]
+  (fn [& given] (update (apply table/step given) :hypotheses (partial mapv #(cond-> % (and teaches (nil? (:place %))) (assoc :parameter-novelty {:outcome [teaches]}))))))
+
 (deftest who-learns-looks-for-what-teaches-the-most
-  ;; All that may come is as good, and there is something to learn everywhere, but much more at one place.
-  ;; How much there may be nobody tells, so all has to be looked at. If what is unknown teaches as
-  ;; much as that place, nothing can teach more, and it stops as soon as that is nearer than what it has
-  ;; not looked at. If it teaches less than what was met, it does not tell the most. Each step costs log 2
-  (doseq [[name goals] at-some-steps [goal [n signal situations]] goals :let [{:keys [signals from] :as kind} (wide name)
-                                                                              world (update (wide-world kind 101 (wanted-at nil (range 101))) nil assoc :teaches (into {} (for [i (range 101)] [i {:outcome (if (= goal i) 0.5 0.01)}])))]
-          [teaches expected] [[nil [:all-seen 101]] [0.1 [:all-seen 101]] [0.5 [:settled situations]]]]
+  ;; All that may come is as good, and each signal still teaches a little everywhere, 0.01 nats, but 0.5 one that is given at
+  ;; one place, and nothing is left of that once it was given. Each step costs log 2, so 6.9314718056 for ever. If all is told
+  ;; apart that was tried on the way it goes to what teaches most, by signals that all teach a little, and there is always one
+  ;; left that does, 0.1 + 0.49 * 0.9^n in all. If not, it knows of what teaches most at least, 0.5 * 0.9^n.
+  ;; It looks at everything, however much the unknown teaches. For what it knows of only teaches once, and what it did not look
+  ;; at may teach something new each time
+  (doseq [[name goals] at-some-steps [goal [n signal]] goals :let [{:keys [signals from] :as kind} (wide name) goes (peek signals)
+                                                                  world (update (wide-world kind 101 (wanted-at nil (range 101))) nil assoc :teaches (into {} (for [i (range 101)] [i (into {} (for [signal signals] [signal {:outcome [(if (= [goal goes] [i signal]) 0.5 0.01)]}]))])))]
+          teaches [nil 0.1 0.5]]
     (testing [name goal teaches]
-      (let [step (fn [& given] (update (apply table/step given) :hypotheses (partial mapv #(cond-> % (and teaches (nil? (:place %))) (assoc :parameter-novelty {:outcome teaches})))))
-            {:keys [efes chosen stopped] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :preferences [0.0 0.0] :parameter-novelty-weight 1.0 :step step))]
+      (let [asked (atom #{}) step (fn [world belief signal budget] (swap! asked conj (:tries budget)) ((told-of-the-unknown teaches) world belief signal budget))
+            {:keys [efes chosen stopped situations complete? histories candidate-scores]} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :preferences [0.0 0.0] :parameter-novelty-weight 1.0 :step step))
+            efe (efes chosen) far (Math/pow 0.9 n)]
+        (is (= [signal :all-seen 101] [chosen stopped situations]) efes)
+        (is (= [#{3} false] [@asked complete?]))
+        (is (<= 512 histories (+ 512 101)) "as many as are told apart, besides those where nothing was tried yet")
+        (is (<= (- 6.9314718056 (+ 0.1 (* 0.49 far)) 1.0e-6) efe (- 6.9314718056 (* 0.5 far))) efe)
+        (is (<= (- efe (get-in candidate-scores [chosen :uncounted])) (- 6.9314718056 (+ 0.1 (* 0.49 far)) -1.0e-6)) "and it is told how much more there may be")))))
+
+(deftest who-learns-stops-where-there-is-little-more-to-learn
+  ;; Each signal teaches 0.01 nats the first time, and to get to what is wanted is worth far more. If the unknown teaches no
+  ;; less than that nothing teaches more, and it looks at as much as who learns nothing. If it is not told how much the unknown
+  ;; teaches, or if that is less than what was met, nobody knows how much there may be, and it looks at everything.
+  ;; Two lessons on the way count at least, 0.01 + 0.9 * 0.01, and there can not be more than one on each step, 0.01 / 0.1
+  (doseq [[name goals] at-some-steps [goal [n signal situations]] goals
+          :let [{:keys [signals from] :as kind} (wide name)
+                world (update (wide-world kind 101 (wanted-at goal (range 101))) nil assoc :teaches (zipmap (range 101) (repeat (zipmap signals (repeat {:outcome [0.01]})))))]
+          [teaches expected] [[nil [:all-seen 101]] [0.005 [:all-seen 101]] [0.01 [:settled situations]] [0.1 [:settled situations]]]]
+    (testing [name goal teaches]
+      (let [{:keys [efes chosen stopped] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :parameter-novelty-weight 1.0 :step (told-of-the-unknown teaches)))]
         (is (= [signal expected] [chosen [stopped (:situations result)]]) efes)
-        (is (close? (/ (- (Math/log 2.0) (+ (* 0.01 (- 1.0 (Math/pow 0.9 (dec n)))) (* 0.5 (Math/pow 0.9 (dec n))))) 0.1) (efes chosen)) efes)))))
+        (is (<= 0.019 (+ (- (in-steps n) (efes chosen)) 1.0e-6) 0.1) efes)))))
 
 (deftest what-counts-only-now-counts-for-how-far-it-looks
   ;; One way leads to what is wanted at once, but not later, and is dear now. The other one takes 12
@@ -1179,16 +1560,21 @@
         (is (= [[[from on] [at signal]] :goal 4 outcome] [(mapv (juxt :place :signal) way) ended (:place end) (:outcome end)]))))))
 
 (deftest what-it-goes-to-learn-is-what-it-is-for
-  ;; All that may come is as good, and most is left to learn at 3
+  ;; All that may come is as good, and the most is left to learn of the signal that leads from 2 to 3. After that nothing is
+  ;; better than anything else
   (doseq [[name {:keys [signals leads]}] in-a-line]
     (testing name
-      (let [world (line leads nil {:teaches {3 {:outcome 0.4} 1 {:outcome 0.1}}})
+      (let [there (first (filter #(= 3 ((leads 2) %)) signals)) world (line leads nil {:teaches {2 {there {:outcome [0.4]}} 1 {(first signals) {:outcome [0.1]}} 4 (zipmap signals (repeat {:outcome [0.05]}))}})
             {:keys [way ended] end :for} (:focus (rollout world (table/belief world [[1.0 1]]) signals (merge wanted (by-names world) {:preferences [0.0 0.0] :parameter-novelty-weight 1.0})))]
-        (is (= [[1 2 3] :nothing-better {:place 3 :shows {:look 3} :outcome [1.0 0.0] :teaches 0.4}] [(map :place way) ended end]))))))
+        (is (= [[1 2] :nothing-better {:place 3 :shows {:look 3} :outcome [1.0 0.0] :teaches 0.4}] [(map :place way) ended end]))
+        (testing "unless something better comes on the way on"
+          (let [world (assoc-in world [nil :outcomes 4] {:outcome {0 0.6 1 0.4}})
+                {:keys [way ended] end :for} (:focus (rollout world (table/belief world [[1.0 1]]) signals (merge wanted (by-names world) {:preferences [0.0 0.2] :parameter-novelty-weight 1.0})))]
+            (is (= 4 (:place end)) [(map :place way) ended end])))))))
 
 (deftest a-way-ends-where-something-else-comes-than-was-told
   (doseq [[name by before world] both-kinds
-          :let [{:keys [steps places shows]} (ways-there name by before) opened (peek (peek steps)) sense (if (= :there by) :look ({"rooms" :held "numbers" :register} name))
+          :let [{:keys [steps shows]} (ways-there name by before) opened (peek (peek steps)) sense (if (= :there by) :look ({"rooms" :held "numbers" :register} name))
                 {:keys [focus]} (rollout world (table/belief world [[1.0 2]]) (signals name) (merge wanted (by-names world)))
                 go (fn [belief focus] (plan/follow world belief focus (by-names world)))
                 as-told (rest (reductions (fn [belief [_ signal]] [(first (:hypotheses (table/step world belief signal {})))]) (table/belief world [[1.0 2]]) steps))]
@@ -1309,11 +1695,13 @@
       (is (close? 0.5623351446 (:ambiguity terms)) "0.25 log 4 + 0.75 log 4/3")))
   (testing "and says what is wrong with what it is given"
     (let [world {nil {:shows {0 {:look 0}} :leads {0 {:a 0}}}} go (fn [opts] (rollout world (table/belief world [[1.0 0]]) [:a] (merge wanted opts)))]
-      (doseq [wrong [{:gamma 1.5} {:planning-temperature 0.0} {:budget {:nodes 0}} {:budget {:least 0}} {:budget {:beam 0}} {:certain 2.0} {:by :magic}
+      (doseq [wrong [{:gamma 1.5} {:planning-temperature 0.0} {:budget {:nodes 0}} {:budget {:least 0}} {:budget {:beam 0}} {:budget {:tries 0}} {:budget {:histories 0}} {:certain 2.0} {:by :magic} {:ending [:over]} {:ending {:over true}}
                      {:preferences {:sound [0.0 0.0]} :modality-weights {:taste 1.0}}
                      {:preferences-fn [0.0 0.0]} {:preferences-fn (constantly nil)} {:preferences-fn (constantly [0.0 :much])}
                      {:modality-preferences-fns {:taste (constantly [0.0 0.0])}} {:preferences {:sound [0.0 0.0]} :modality-preferences-fns {:taste (constantly [0.0 0.0])}}]]
         (is (= :invalid-efe-input (try (go wrong) nil (catch Exception e (:error (ex-data e))))) wrong))
+      (testing "a vector of preferences does not tell whether they are for what ends it all"
+        (is (= :invalid-efe-input (try (rollout (assoc-in world [nil :outcomes] {0 {:outcome {1 1.0}}}) (table/belief world [[1.0 0]]) [:a] (assoc wanted :ending {:outcome #{1}})) nil (catch Exception e (:error (ex-data e)))))))
       (testing "an outcome that there is no preference for"
         (let [world (assoc-in world [nil :outcomes] {0 {:outcome {2 1.0}}})]
           (is (= {:error :invalid-efe-input :outcome 2 :preferences 2} (try (rollout world (table/belief world [[1.0 0]]) [:a] wanted) nil (catch Exception e (ex-data e)))))))
@@ -1556,12 +1944,13 @@
 (deftest the-table-is-swept-as-it-is-defined
   (doseq [[name asked] @asked-for-plans steps [nil 4]]
     (testing [name (or steps "for ever")]
-      (let [times (atom []) told (fn [] (select-keys (asked (assoc (all-of-it 24) :steps steps)) [:chosen :efes :left-out :left-along :stopped :horizon]))
-            defined (with-redefs [plan/sweep (fn [& given] (swap! times conj :sweep) (apply by-the-book given))
-                                  plan/sweep-along (fn [& given] (swap! times conj :along) (apply along-by-the-book given))] (told))]
+      (let [times (atom []) once (fn [of {:keys [cost at-least]}] (swap! times conj (if (and at-least (identical? cost at-least)) :all-may-teach of))) told (fn [] (select-keys (asked (assoc (all-of-it 24) :steps steps)) [:chosen :efes :left-out :left-along :uncounted :stopped :horizon]))
+            defined (with-redefs [plan/sweep (fn [& given] (once :sweep (first given)) (apply by-the-book given))
+                                  plan/sweep-along (fn [& given] (once :along {}) (apply along-by-the-book given))] (told))]
         (is (= defined (told)))
-        (is (= {:sweep :along} (apply hash-map (take-last 2 @times))) (vec @times))
-        (is (contains? #{2 4} (count @times)) "once as it is, and once as good as it could be if that was asked for")))))
+        (is (= [:sweep :along] (take-last 2 (remove #{:all-may-teach} @times))) (vec @times))
+        (is (contains? #{2 4} (count (remove #{:all-may-teach} @times))) "once as it is, and once as good as it could be if that was asked for")
+        (is (contains? (if (pos? (:uncounted defined)) #{1} #{0 1}) (count (filter #{:all-may-teach} @times))) "and once for what does not count")))))
 
 (deftest to-look-at-more-and-more-is-the-same-as-to-look-at-all-of-that-at-once
   ;; If it did not see all, it stopped with as many situations or beliefs as were allowed

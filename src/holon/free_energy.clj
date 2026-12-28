@@ -111,12 +111,37 @@
   "What one more draw is expected to teach of the rates, to who had seen so many of each, prior
   included, and all of them more than none: `groups` of values with the same count, [[count how-many]
   ..]. That is how uncertain the draw is, less how uncertain it would be to who knew the rates. So
-  what is left to chance teaches less and less."
-  ^double [groups]
-  (let [total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
-        psi-total (digamma (+ total 1.0))]
-    (max 0.0 (double (reduce (fn [acc [a n]]
-                               (let [a (double a) q (/ a total)]
-                                 (+ (double acc)
-                                    (* (double n) q (- (digamma (+ a 1.0)) psi-total (Math/log q))))))
-                             0.0 groups)))))
+  what is left to chance teaches less and less.
+
+  With `before` that is what the one after so many more draws teaches, on average over all that these may
+  show. They tell of it as well, and by that much less is left to learn from it."
+  (^double [groups]
+   (let [total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
+         psi-total (digamma (+ total 1.0))]
+     (max 0.0 (double (reduce (fn [acc [a n]]
+                                (let [a (double a) q (/ a total)]
+                                  (+ (double acc)
+                                     (* (double n) q (- (digamma (+ a 1.0)) psi-total (Math/log q))))))
+                              0.0 groups)))))
+  (^double [groups before]
+   (let [before (long before)
+         total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
+         surprise (fn ^double [^double p] (if (pos? p) (- (* p (Math/log p))) 0.0))
+         open (fn ^double [^double a]
+                (let [others (- total a)]
+                  (if (pos? others)
+                    ;; how likely it `came` so often by then, each time by the one before
+                    (loop [came 0
+                           likely (double (loop [i 0 p 1.0] (if (< i before) (recur (inc i) (* p (/ (+ others i) (+ total i)))) p)))
+                           acc 0.0]
+                      (let [acc (+ acc (* likely (double (surprise (/ (+ a came) (+ total before))))))]
+                        (if (= came before)
+                          acc
+                          (recur (inc came)
+                                 (* likely (/ (* (- before came) (+ a came)) (* (inc came) (+ others (- before came 1.0)))))
+                                 acc))))
+                    0.0)))]
+     (max 0.0 (- (to-learn groups)
+                 (double (reduce (fn [acc [a n]]
+                                   (+ (double acc) (* (double n) (- (double (surprise (/ (double a) total))) (double (open a))))))
+                                 0.0 groups)))))))
