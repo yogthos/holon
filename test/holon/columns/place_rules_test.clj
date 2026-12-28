@@ -207,7 +207,10 @@
        (walks/wandered {:from [[0 0] false] :signals (vec (sort (conj (keys moves) by)))
                         :leads (fn [[place changed?] signal] (if (= signal by) [place (if (= place at) (not changed?) changed?)] (let [to (mapv + place (moves signal))] [(if (places to) to place) changed?])))} seed steps)))
 
-(defn- tried-both-ways? [{:keys [by at]} walk] (= #{[at true] [at false]} (set (keep (fn [[[_ from] [signal]]] (when (and (= signal by) (= at (first from))) from)) (partition 2 1 walk)))))
+(defn- tried-both-ways?
+  "Whether the agent changed it and changed it back, each more than once: what it saw only once may not have been so."
+  [{:keys [by at]} walk]
+  (let [tried (frequencies (keep (fn [[[_ from] [signal]]] (when (and (= signal by) (= at (first from))) from)) (partition 2 1 walk)))] (every? #(< 1 (get tried [at %] 0)) [true false])))
 
 (deftest what-changes-at-a-place-is-no-way-in-the-frame
   (doseq [[name {:keys [places moves by at] :as world}] worlds seed (take 2 (filter #(tried-both-ways? world (wandered world % 200)) (range 1 50)))]

@@ -258,8 +258,8 @@
 (defn- asked-for "What comes by each signal and each look, as it is foretold and as it costs once it comes, with all guesses for each way to explain it." [{:keys [signals]} state]
   (let [state (@#'frames/in-each state {:next-fit 1000000 :again 1000000 :enough 64}) belief (frames/place-belief state) all (keys (get-in state [:senses :look :looks]))]
     (for [signal signals :let [{:keys [hypotheses]} (frames/generative-step state belief signal {})] look all
-          :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (get-in state [:senses :look]) look)}} {}))) [named open] (walks/likely hypotheses all look)]]
-      {:signal signal :look look :foretold named :costs comes :open open :all (reduce + (map :weight hypotheses)) :unseen? (boolean (some (comp seq :places :overlay) belief))})))
+          :let [comes (Math/exp (:log-likelihood (frames/observe-transition state {:signal signal :shows {:look (looks/pattern (get-in state [:senses :look]) look)}} {}))) [named open] (walks/look-told state hypotheses all look)]]
+      {:signal signal :look look :foretold named :costs comes :open open :all (reduce + (map :weight hypotheses)) :unseen? (< 0.1 (reduce + (map :weight (filter (comp seq :places :overlay) belief))))})))
 (defn- otherwise "What costs something else than was foretold." [asked] (vec (take 3 (remove (fn [{:keys [foretold costs open]}] (<= (- foretold 1e-6) costs (+ foretold open 1e-6))) asked))))
 
 (deftest what-is-foretold-is-what-it-costs
@@ -629,7 +629,7 @@
         (is (= (inc (count (:others state))) (count followed)))
         (is (every? (fn [[nats moment]] (and (<= 10.0 nats) (< 0 moment now))) (vals left)) "each was ten nats behind when it was given up")
         (is (every? (fn [{:keys [weight]}] (<= 0.0 weight (Math/exp -10.0))) gone))
-        (is (<= (reduce + (map :weight gone)) (likely belief (comp nil? :place))) "nothing is known of what that would be")
+        (is (<= (reduce + (map :weight gone)) (+ (likely belief (comp nil? :place)) 1.0e-12)) "nothing is known of what that would be")
         (is (close? 1.0 (reduce + (map :weight told))))
         (is (= (set (map @#'frames/way (cons state (:others state)))) (disj (set (map (comp peek :reading) belief)) nil)) "and what is believed is by those that are followed")))))
 

@@ -3,13 +3,17 @@
   came. So of all looks that may come next, and one never met, one comes: together
   they are as likely as that, and never more. Else what counts something twice
   would win by it."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [holon.columns.algebra-test :as algebra-test]
             [holon.columns.frames :as models]
             [holon.columns.links-test :as links-test]
             [holon.columns.place-rules :as place]
             [holon.columns.ruled :as ruled]
+            [holon.columns.walks :as walks]
             [holon.rng :as rng]))
+
+;; What is asked for here is what comes of what is so
+(use-fixtures :each walks/never-wrong)
 
 (defn- numbered "The walk with a number for each look." [walk] (let [looks (zipmap (distinct (map second walk)) (range))] (mapv (fn [[signal look]] [signal (looks look)]) walk)))
 
@@ -29,7 +33,7 @@
   {"stairs" (in-rooms (partial @#'links-test/inside :stairs) 16 steps) "doors" (in-rooms @#'links-test/doors 5 steps)
    "powers" (in-algebra @#'algebra-test/powers [[:times-x :over-x] [:times-y :over-y]] 1 steps) "rewriting" (in-algebra @#'algebra-test/rewriting [[:expand :collect]] 2 steps)})
 
-(def ^:private walks (of-length 24))
+(def ^:private in-brief (of-length 24))
 
 (defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'models/step (assoc state :looks (get-in state [:senses :look])) signal look nil nil nil))
 
@@ -43,18 +47,18 @@
 (defn- chances
   "How likely all looks are together at each step of the walk."
   [walk known]
-  (map (fn [state [signal _]] (reduce + (for [look (conj (keys (get-in state [:senses :look :looks])) :unmet)] (Math/exp (- (:surprise state) (:surprise (step state signal look)))))))
+  (map (fn [state [signal _]] (reduce + (for [look (range (inc (count (get-in state [:senses :look :looks]))))] (Math/exp (- (:surprise state) (:surprise (step state signal look)))))))
        (reductions on (before walk known) walk) walk))
 
 (deftest what-is-learned-of-a-signal-is-no-gain-for-what-it-did-before
   ;; more is known of a signal each time it comes, so what it did before is less
   ;; surprising by now. That says nothing of the look that comes
-  (doseq [[what [walk]] walks]
+  (doseq [[what [walk]] in-brief]
     (testing what
       (is (every? #(< % 1.000001) (chances walk ruled/links-only))))))
 
 (deftest one-of-all-looks-comes
-  (doseq [[what [walk true-rules]] walks [how known] [["by links alone" ruled/links-only] ["each signal its own way" (ruled/in-any-order (distinct (keep first walk)) [])] ["as they do" true-rules]]
+  (doseq [[what [walk true-rules]] in-brief [how known] [["by links alone" ruled/links-only] ["each signal its own way" (ruled/in-any-order (distinct (keep first walk)) [])] ["as they do" true-rules]]
           :let [[start & more] (chances walk known)]]
     (testing (str what ", " how)
       (is (< (abs (- 1.0 start)) 1e-9) "it may find itself anywhere")
@@ -116,7 +120,7 @@
 
 (deftest how-much-doubt-is-due-by-now-counts-for-all-that-came
   ;; it is asked again when twice as much is known, and the guesses are weighed again then
-  (doseq [[what [walk true-rules]] walks known [ruled/links-only true-rules] :let [{:keys [guesses] :as state} (reduce on (before walk known) (take 16 walk)) costs (map :cost (@#'models/weighed state guesses)) best (reduce min costs)]]
+  (doseq [[what [walk true-rules]] in-brief known [ruled/links-only true-rules] :let [{:keys [guesses] :as state} (reduce on (before walk known) (take 16 walk)) costs (map :cost (@#'models/weighed state guesses)) best (reduce min costs)]]
     (testing (str what (when (= known true-rules) ", as they do"))
       (is (= 32 (:again state)) "it was asked just now")
       (is (every? #(< (abs %) 1e-9) (map #(- %1 best (:cost %2)) costs guesses)) "so to weigh them once more changes nothing"))))

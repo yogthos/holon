@@ -140,6 +140,7 @@
 (defn- places-of "The places where the agent has been, by the best guess." [state] (set (mapcat val (:places (first (:guesses state))))))
 
 (deftest a-rule-that-is-taken-back-leaves-nothing-behind
+  (walks/never-wrong (fn []
   ;; with one more rule places become one, or are called otherwise. All comes from what was sensed, so without it all is as it was
   (doseq [[what name pairs [left right :as more]] [["places become one" "a ring" (undo :on :back) [(vec (repeat 5 :on)) []]]
                                                    ["and by words" "all orders of three letters" [[[:first-two :first-two] []] [[:round :round :round] []]] [[:first-two :round :first-two :round] []]]
@@ -159,7 +160,7 @@
           (is (every? true? (map near? (in-doubt before) (in-doubt on))))
           (is (near? (:surprise once-more) (:surprise on-once-more)))
           (is (apply = (map #(select-keys (first (:guesses %)) [:frame :at :pieces :rows :places]) [before on on-once-more])) "the agent is where it was")
-          (is (apply = (map (fn [state] (let [{[_ at] :here ways :ways} (frames/ways state)] [at (set (map (fn [[[_ at] signal [_ to]]] [at signal to]) ways))])) [before on on-once-more])) "and ways lead where they led"))))))
+          (is (apply = (map (fn [state] (let [{[_ at] :here ways :ways} (frames/ways state)] [at (set (map (fn [[[_ at] signal [_ to]]] [at signal to]) ways))])) [before on on-once-more])) "and ways lead where they led"))))))))
 
 (deftest rules-that-do-not-pay-are-dropped-as-if-they-had-never-been-there
   (doseq [[name more] {"a ring" [[:on :on :on] []] "statements that are rewritten" [[:expand :swap] [:swap :expand]]}]
