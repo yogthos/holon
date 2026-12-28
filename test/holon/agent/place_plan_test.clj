@@ -386,6 +386,29 @@
       (is (= (:chosen all) (:chosen found)))
       (is (close? (get-in all [:efes (:chosen all)]) (get-in found [:efes (:chosen all)]))))))
 
+;; A long way on which chance decides with each step on which of two sides it is, which look the same. At its end it is told each time
+;; which side it was, and then chance decides again. The other way there is what is preferred the most, and nothing to know
+(def ^:private two-sides
+  {"rooms" [[:down :up] :nook (fn [i side] [(if side :left :right) i])] "numbers" [[:halve :double] 0 (fn [i side] (* (if side 1 -1) (bit-shift-left 1 i)))]})
+
+(deftest what-chance-leaves-open-is-to-be-known-each-time
+  ;; P2-4.1. Each step costs 0.15 more than where nothing happens, so 3.0 in all, and to be told log 2 in every second step from the
+  ;; 12th on comes to 0.6931471806 * 0.95^12 / (1 - 0.95^2) = 3.84. To be told once is not worth to go on for that long
+  ;; It makes no difference whether chance has a say in what it sees first, or only from the 8th step on
+  (doseq [[name [[back on :as signals] near at]] two-sides learns? [false true] begins [1 8]]
+    (testing [name learns? begins]
+      (let [n 12 either (fn [i] (if (< i begins) (at i true) [[0.5 (at i true)] [0.5 (at i false)]])) way (for [i (range 1 (inc n)) side [true false]] [i side (at i side)]) ends {true (at 40 true) false (at 40 false)}
+            world {nil {:shows (into {near {:look :near} (ends true) {:look :this} (ends false) {:look :that}} (for [[i _ place] way] [place {:look i}]))
+                        :leads (into {near {back near on near}} (concat (for [[i side place] way] [place {back (if (= 1 i) near (either (dec i))) on (if (= n i) (ends side) (either (inc i)))}])
+                                                                        (for [side [true false]] [(ends side) {back (either n) on (either n)}])))
+                        :outcomes (assoc (into {(ends true) {:outcome {0 1.0}} (ends false) {:outcome {0 1.0}}} (for [[_ _ place] way] [place {:outcome {0 1.0}}])) near {:outcome {1 1.0}})}}
+            told (fn [budget] (rollout world (table/belief world [[1.0 (at 1 true)]]) signals (cond-> (merge wanted {:gamma 0.95 :preferences [0.0 0.15] :info-gain-weight 1.0 :budget budget}) learns? (assoc :parameter-novelty-weight 1.0 :step (told-of-the-unknown 0.0)))))
+            all (told {:nodes 1000 :least 1000}) found (told {:nodes 1000 :least 4})]
+        (is (= [on :all-seen] ((juxt :chosen :stopped) all)) (:efes all))
+        (is (= on (:chosen found)) [(:stopped found) (:situations found)])
+        (is (close? (get-in all [:efes on]) (get-in found [:efes on])))
+        (is (= back (:chosen (told {:nodes 1000 :steps 11}))) "it is not worth it if it never gets there")))))
+
 (deftest what-is-not-known-tells-nothing-of-where-it-was
   ;; P2-2. By one way to see it a signal leads somewhere, by the other nobody knows where. What shows there may be the same.
   ;; If it is left out as only so many are asked for it is no other way. But of the half that is known both tell something
@@ -1112,6 +1135,28 @@
                         [learns? (< 1 (count begin))])))]
     (is (< 40 (count (filter #{[false true]} each))) "often it is not known where it is")))
 
+(deftest what-is-settled-is-the-best-there-is
+  ;; P2-4.1. If it stops as nothing more would change anything, what it chose is no worse by what comes of looking at all, but for the
+  ;; little that is `:settled`. What is preferred hardly makes a difference here, so it is all about what there is to know
+  (let [each (doall (for [seed [133 144 159 172 190 191 219] [name kind] kinds gamma [0.5 0.9] preferred [-0.05 -0.5]
+                          :let [r (rng/make-rng seed) {:keys [signals] :as base} (kind r) [world places] (some-world r base) begin (table/belief world places)
+                                asked (fn [least] (rollout world begin signals (merge efe-math/no-parameter-learning {:gamma gamma :preferences {:outcome [0.0 preferred]} :costs {(first signals) 0.05} :budget {:nodes 400 :least least}})))
+                                {:keys [chosen stopped situations]} (asked 1)] :when (= :settled stopped)
+                          :let [{:keys [efes]} (asked 400) loss (- (efes chosen) (reduce min (vals efes)))]]
+                      (testing [name seed gamma preferred] (is (< loss 0.01) [chosen situations efes]) loss)))]
+    (is (< 20 (count each)) "it does stop")))
+
+(deftest a-way-that-could-be-better-is-looked-at
+  ;; P2-4.1. What is hoped for may be too good also where all was looked at, as nobody knows how much a belief tells. So it is not
+  ;; enough that the best of them leads nowhere else. By hand: [signal, the best it could come to, how much of that is not looked at]
+  (let [settled? (fn [hoped as-it-is] (with-redefs [plan/finest (constantly 0.0) plan/at-best (constantly hoped) plan/slots-of (fn [_ k] [k]) plan/from-now (fn [_ _ _ _ _ k] (as-it-is k))]
+                                        (boolean (@#'plan/settled? {} (delay {}) {:at-first [[0.0 0.9] [0.0 0.9]]}))))]
+    (is (false? (settled? [[0 1.0 0.0] [1 1.5 0.5]] [2.0 2.2])) "the other one could come to 1.5, and nothing known does")
+    (is (true? (settled? [[0 1.0 0.0] [1 2.1 0.5]] [2.0 2.2])))
+    (is (true? (settled? [[0 1.0 0.0] [1 1.5 0.0]] [2.0 2.2])) "there is nothing more to look at")
+    (is (true? (settled? [[0 1.95 0.05] [1 2.1 0.5]] [2.0 2.2])) "it hardly leads there, and gains less than there is between them")
+    (is (false? (settled? [[0 1.5 0.05] [1 2.1 0.5]] [2.0 2.2])))))
+
 (defn- a-step-makes
   "How much of a difference a step can make to a score at the most."
   [{:keys [preferences costs intrinsic-bonus action-durations]}]
@@ -1366,11 +1411,12 @@
         (is (= [(if (= 8 situations) :settled :budget) (min 8 situations)] ((juxt :stopped :situations) (told {:nodes 8}))) "but not more than the budget allows")))))
 
 (deftest to-tell-few-ways-apart-is-no-reason-to-look-further
+  ;; What it is told of where it is does not count here (`wanted`), as that alone would be worth to look at more
   ;; Where there is nothing to learn it makes no difference what was tried on the way. So who learns looks at as much
   ;; as who does not, however few of the ways are told apart by that
   (doseq [[name goals] at-some-steps [goal [n signal situations]] goals histories [512 1]
           :let [{:keys [signals from] :as kind} (wide name) world (wide-world kind 101 (wanted-at goal (range 101)))
-                {:keys [efes chosen stopped uncounted] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :parameter-novelty-weight 1.0 :info-gain-weight 1.0 :budget {:histories histories}))]]
+                {:keys [efes chosen stopped uncounted] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :parameter-novelty-weight 1.0 :budget {:histories histories}))]]
     (testing [name goal histories]
       (is (= [signal :settled situations 0.0] [chosen stopped (:situations result) uncounted]))
       (is (close? (in-steps n) (efes chosen)) efes))))
@@ -1416,6 +1462,7 @@
         (is (<= (- efe (get-in candidate-scores [chosen :uncounted])) (- 6.9314718056 (+ 0.1 (* 0.49 far)) -1.0e-6)) "and it is told how much more there may be")))))
 
 (deftest who-learns-stops-where-there-is-little-more-to-learn
+  ;; What it is told of where it is does not count here (`wanted`), as that alone would be worth to look at more
   ;; Each signal teaches 0.01 nats the first time, and to get to what is wanted is worth far more. If the unknown teaches no
   ;; less than that nothing teaches more, and it looks at as much as who learns nothing. If it is not told how much the unknown
   ;; teaches, or if that is less than what was met, nobody knows how much there may be, and it looks at everything.
@@ -1425,7 +1472,7 @@
                 world (update (wide-world kind 101 (wanted-at goal (range 101))) nil assoc :teaches (zipmap (range 101) (repeat (zipmap signals (repeat {:outcome [0.01]})))))]
           [teaches expected] [[nil [:all-seen 101]] [0.005 [:all-seen 101]] [0.01 [:settled situations]] [0.1 [:settled situations]]]]
     (testing [name goal teaches]
-      (let [{:keys [efes chosen stopped] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :parameter-novelty-weight 1.0 :info-gain-weight 1.0 :step (told-of-the-unknown teaches)))]
+      (let [{:keys [efes chosen stopped] :as result} (rollout world (table/belief world [[1.0 from]]) signals (assoc wanted :parameter-novelty-weight 1.0 :step (told-of-the-unknown teaches)))]
         (is (= [signal expected] [chosen [stopped (:situations result)]]) efes)
         (is (<= 0.019 (+ (- (in-steps n) (efes chosen)) 1.0e-6) 0.1) efes)))))
 

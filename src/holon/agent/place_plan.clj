@@ -49,9 +49,9 @@
   It looks at no more than it takes. It begins with a few rows, and goes on with twice
   as many until what is best would be the same if all the others were as good as
   anything can be, as LAO* does (Hansen and Zilberstein 2001), or the budget is used up.
-  To know where it is can not be worth more than what it does not know now, and what steps
-  leave open that lead to one of several situations. Where all that was met tells which it is, the
-  rest is taken to do so as well.
+  What was not looked at may also tell where the agent is, no more than it does not know when it comes
+  there, and by each step after that no more than a belief can be unsure of. So it is seldom settled before all
+  was looked at or the budget is used up, unless that does not count, or what is preferred matters more.
 
   Limits: in thought nothing is learned, but how much there still is. So a try that
   failed is as likely to work the next time, unless the step tells what is found out by
@@ -643,11 +643,11 @@
 (defn- finest
   "What a step can cost at the least, but for its price: what comes of it is what is preferred
   the most, and it teaches as much as what nothing is known of. There is the most to learn from that,
-  so if something that was met teaches more nobody knows how much there can be, and it is nil. If the agent does not know
-  where it is, or something that was met leaves open which situation it leads to, so may each step there is, and the next one may tell that."
-  [{:keys [bases modalities rw iw budget belief] {:keys [by]} :opts :as plan}]
-  (let [answers (remove nil? (mapcat val bases)) unsure? (or (next (filter (comp (partial goes-on? plan) first) belief)) (some (comp pos? double :doubt) answers))
-        to-tell (if (and (pos? (double iw)) (not= :sweep by) unsure?) (* (double iw) (Math/log (double (:beam budget)))) 0.0)
+  so if something that was met teaches more nobody knows how much there can be, and it is nil. Chance may
+  leave open which situation each step there leads to, and the next one may tell that, which is no more than a belief can be unsure of. What
+  the agent is unsure of before it comes there is not in this, as each belief has that by itself."
+  [{:keys [bases modalities rw iw budget] {:keys [by]} :opts}]
+  (let [to-tell (if (= :sweep by) 0.0 (* (double iw) (Math/log (double (:beam budget)))))
         most (fn [answers] (reduce max 0.0 (map #(nats (:lessons %) 0) answers))) met (most (remove nil? (mapcat val (dissoc bases nowhere)))) unknown (most (bases nowhere))]
     (when (<= (double met) (double unknown))
       (- (* (double rw) (sum (map (fn [{:keys [weight surprise]}] (* (double weight) (double (reduce min surprise)))) modalities))) (double unknown) to-tell))))
@@ -687,15 +687,15 @@
 
 (defn- settled?
   "Whether to look at more would change nothing. If all that was not looked at were as good as
-  anything can be, the best way would still not lead there. Or it would hardly, and gain
-  no more by that than the best signal is better than the worst, `as-it-is`. As long as all
+  anything can be, no way that leads there would be better than the best one is, `as-it-is`. Or the best way would hardly lead there, and gain
+  no more by that than the best signal is better than the worst. As long as all
   signals are as good as each other nothing is settled."
   [laid as-it-is {:keys [at-first] :as plan}]
   (when-let [finest (finest plan)]
     (let [given (at-best laid plan finest) [best share] (first (sort (map (comp vec rest) given)))
           comes-to (for [[k] given :let [[price discount] (nth at-first k)]] (+ (double price) (double (reduce min (map #(from-now plan laid (:values @as-it-is) discount false %) (slots-of plan k))))))
           least (reduce min comes-to)]
-      (or (and (zero? (double share)) (nil? (:at-least laid)))
+      (or (and (nil? (:at-least laid)) (every? (fn [[_ hoped share]] (or (zero? (double share)) (<= (double least) (double hoped)))) given))
           (and (<= (double share) (double (:settled defaults)))
                (<= (- (double least) (double best)) (- (double (reduce max comes-to)) (double least))))))))
 
