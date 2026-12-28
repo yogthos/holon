@@ -771,12 +771,14 @@
 
 (defn- foreseen
   "What a place shows that is new to its frame, as far as other frames that may
-  lie there tell, {look how likely}. They are told by what the places showed
-  first: what became of one since hides nothing."
+  lie there tell, {look how likely}. All that lie there tell it together (`composition`), by what the places
+  showed first: what became of one since hides nothing."
   [{:keys [memory lying] :as state} {:keys [rows]} known [id at]]
   (let [rules (rules-of state id) shown (reduce (fn [m q] (if-let [look (or (place/found (get rows [id q])) (place/found (get-in memory [:frames id :table q])))] (assoc m q look) m)) {} known)
-        here (for [[odds share other shift] (lying (within state id) memory id shown) :let [rows (get-in memory [:frames other :table (topology/on rules at shift)])] :when rows] [odds share rows]) all (double (reduce + 1.0 (map first here)))]
-    (reduce (fn [m [odds share rows]] (reduce (fn [m look] (update m look (fnil + 0.0) (* (/ (double odds) all) (double share) (place/first-look state memory rows look)))) m (keys (get rows [nil ::place/first])))) {} here)))
+        these (for [[_ _ other shift _ one] (lying (within state id) memory id shown)] [one (get-in memory [:frames other :table (topology/on rules at shift)])])]
+    (if (not-any? peek these) {}
+        (reduce (fn [m [so-much [_ rows]]] (reduce (fn [m look] (update m look (fnil + 0.0) (* (double so-much) (double (place/first-look state memory rows look))))) m (keys (get rows [nil ::place/first])))) {}
+                (map vector (composition/tells (for [[one rows] these] (cond-> one rows (assoc-in [:more at] 1.0))) at) these)))))
 
 (defn- arrival
   "What it takes that a place shows a look when the agent comes there, `:nats` as a

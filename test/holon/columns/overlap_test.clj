@@ -81,6 +81,19 @@
         (doseq [n [(count places) 20 7 1] :let [now (take-last n places)]]
           (is (near? (all-sets/saved these now) (saves state id (apply dissoc looks now) (select-keys looks now)) (if (= plain (:plain shows)) 0.02 0.01)) (str n " of " (count places) " places after the others")))))))
 
+(deftest what-comes-next-is-foretold-by-all-that-lie-there
+  ;; what is foretold of a place on the way is what the same frames save there once all is filed. If each of several took from the others it would be less
+  (doseq [[domain moves] domains [what [shows]] worlds]
+    (testing (str domain ", " what)
+      (let [{:keys [state ids] :as agent} (known moves shows) id (ids :whole) looks (shown agent :whole) {:keys [memory] :as asking} (@#'frames/within (@#'frames/asking state) id) rules (:rules asking)]
+        (doseq [at (take-last 8 (sort (keys looks))) :let [before (dissoc looks at) told (@#'frames/foreseen asking {} (set (keys before)) [id at])
+                                                           these (for [{:keys [frame shift] :as one} (may-lie state id before) :let [there (get-in memory [:frames frame :table (topology/on rules at shift)])]]
+                                                                   [there one])
+                                                           by-all (fn [look] (Math/exp (all-sets/saved (for [[there one] these] (cond-> one there (assoc-in [:more at] (/ (place/first-look state memory there look) (place/anywhere state [nil ::place/first] look))))) [at])))]]
+          (is (<= 0.0 (reduce + 0.0 (vals told)) 1.0))
+          (doseq [look (conj (keys told) (looks at))]
+            (is (near? (Math/log (by-all look)) (Math/log (+ (- 1.0 (reduce + 0.0 (vals told))) (/ (get told look 0.0) (place/anywhere state [nil ::place/first] look)))) 0.02) (str at look))))))))
+
 (deftest each-is-told-with-its-own-likelihood
   (doseq [[domain moves] domains [what [shows lie]] worlds]
     (testing (str domain ", " what)
