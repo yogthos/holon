@@ -92,5 +92,5 @@ Scripts are in `dev/phase1/`, as they were used: they have paths of the scratch 
 
 ## For the owner
 
-- Rule 6 for issue #166 (a domain is a frame with its own rules) still waits for a yes.
+- Rule 6 (a domain is a frame with its own rules) was added to issue #166 on 28 December, with the owner's yes.
 - Bug in Jolt, not in holon: a function with a local of its own name that is called calls the function itself. Not reported yet.
