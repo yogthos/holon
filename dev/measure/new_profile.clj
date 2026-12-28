@@ -1,6 +1,6 @@
 (require '[holon.columns.frame-topology :as topology] '[holon.columns.frames :as f] '[holon.rng :as rng] 'holon.columns.frames-test)
 (let [t #(deref (ns-resolve 'holon.columns.frames-test %)) walk (t 'walk) times (atom {}) calls (atom {})
-      wrap (fn [n] (let [v (ns-resolve 'holon.columns.frames n) g @v] (alter-var-root v (fn [_] (fn [& xs] (let [s (System/nanoTime) out (apply g xs)] (swap! times update n (fnil + 0) (- (System/nanoTime) s)) (swap! calls update n (fnil inc 0)) out))))))
+      wrap (fn [n] (let [v (or (ns-resolve 'holon.columns.frames n) (ns-resolve 'holon.columns.place-rules n)) g @v] (alter-var-root v (fn [_] (fn [& xs] (let [s (System/nanoTime) out (apply g xs)] (swap! times update n (fnil + 0) (- (System/nanoTime) s)) (swap! calls update n (fnil inc 0)) out))))))
       _ (doseq [n '[settled fits guess-cost run-cost weighed noted ended doubted likeliest retold step lived again begun asking standing-cost]] (wrap n))
       r (rng/make-rng 5) pool (vec (repeatedly 20 #(vec (sort (rng/sample-indices r 150 10))))) cells (for [x (range 3) y (range 3)] [x y])
       rooms (vec (repeatedly 5 (fn [] (zipmap cells (repeatedly #(pool (rng/next-int! r 20)))))))]

@@ -132,37 +132,6 @@
                    acc))
                {} V)))
 
-(defn- empirical-row [am ^long i ctx]
-  (let [{:keys [S A active]} ctx
-        S (long S) A (long A)
-        counts (:transition-counts am)]
-    (reduce
-     (fn [m a]
-       (let [base (* (+ (* (long a) S) i) S)]
-         (reduce (fn [m2 j]
-                   (let [v (double (get counts (+ base j) 0.0))]
-                     (if (and (pos? v)
-                              (or (nil? active) (contains? active j)))
-                       (assoc m2 j (+ (get m2 j 0.0) v))
-                       m2)))
-                 m (range S))))
-     {} (range A))))
-
-(defn- transition-rows [am states]
-  (let [S (long (or (:states am) states))
-        A (long (or (:actions am) 1))
-        n (long states)
-        active (when (contains? am :active-state-indices)
-                 (set (map long (:active-state-indices am))))
-        ctx {:S S :A A :active active}]
-    (into {}
-          (for [i (range n)]
-            (let [row (empirical-row am i ctx)
-                  total (reduce + 0.0 (vals row))]
-              [i (if (pos? total)
-                   (into {} (for [[j v] row] [j (/ (double v) total)]))
-                   {i 1.0})])))))
-
 (defn- transition-evidence
   ([am state-ids state action]
    (transition-evidence am state-ids state action (hmodel/index-map state-ids)))
