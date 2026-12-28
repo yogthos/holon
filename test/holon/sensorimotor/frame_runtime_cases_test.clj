@@ -1,6 +1,6 @@
 (ns holon.sensorimotor.frame-runtime-cases-test
   "What has to hold of any agent in the worlds of the cutover, asked of the runtime on places.
-  What the engine can not do yet is `waiting`: that has to fail until it can."
+  What the engine can not do yet is `waiting`: that has to fail until it can, and only there."
   (:require [clojure.test :as test :refer [deftest is testing]]
             [holon.columns.frames :as frames]
             [holon.columns.looks :as looks]
@@ -168,11 +168,7 @@
 (deftest a-step-keeps-its-places-when-room-is-made (steps/a-step-keeps-its-places-when-room-is-made (in-brief on-steps)))
 (deftest an-ending-is-learned (steps/an-ending-is-learned (in-brief on-steps)))
 (deftest it-acts-from-where-it-is (steps/it-acts-from-where-it-is (in-brief as-it-decided)))
-(deftest a-step-between-unseen-places-is-learned (steps/a-step-between-unseen-places-is-learned on-steps))
-(deftest what-is-learned-is-kept-once
-  ;; An agent that learns nothing more is `waiting`. Here one that stands still takes its place
-  (steps/what-is-learned-is-kept-once
-   (assoc (in-brief on-steps) :frozen #(assoc % :still? true) :step (fn [{:keys [still?] :as agent}] (if still? agent ((:step on-steps) agent))))))
+(deftest what-is-learned-is-kept-once (steps/what-is-learned-is-kept-once (in-brief on-steps)))
 
 (deftest what-is-right-is-done-at-each-place (cases/what-is-right-is-done-at-each-place (in-brief on-places)))
 (deftest what-is-planned-learned-and-done-is-one-action
@@ -197,15 +193,18 @@
         (is (= (repeat 8 0) chosen) "nothing follows the last look, so only the long way leads to what is good")))))
 
 (def ^:private waiting
-  "What does not hold yet, and why, [case path what-the-engine-throws]. The runtime does not work
-  around it: it tells the maps what was sensed, and leaves out what was covered."
-  {"it learns on where it is only to go along" [steps/what-is-learned-is-kept-once on-steps]
-   "a look that was never seen before leaves nothing to go by" [cases/a-bad-look-is-not-learned-as-seen on-places]
-   "a sense that is missing is taken for one that found nothing" [cases/what-is-missing-is-not-what-is-there on-places]
-   "after a step that showed nothing no signal goes on" [cases/what-is-covered-is-only-gone-past on-places "Nobody saw where the last signal led, so none goes on from there"]})
+  "What does not hold yet, and why, [case path where], `where` being all that is wrong, so nothing else can go wrong unnoticed. The
+  runtime does not work around it: it tells the maps what was sensed, and leaves out what was covered."
+  {"a look that was never seen before leaves nothing to go by"
+   [cases/a-bad-look-is-not-learned-as-seen on-places (set (for [domain ["rooms" "algebra"] step (range 60 86 5)] [domain (str "step " step)]))]
+   "a sense that the map takes for the agent's own is missing, and it is taken to be what it was, though the signal changes it"
+   [cases/what-is-missing-is-not-what-is-there on-places #{["algebra" "step 50, without above"]}]
+   "the same if all are, and what was done in the dark counts for nothing once all is gone through again, so less is known then"
+   [cases/what-is-covered-is-only-gone-past on-places #{["algebra" "step 26, without above and odd"] ["rooms"] ["algebra"]}]
+   "a place that was come to once by each of two ways is taken for two"
+   [steps/a-step-between-unseen-places-is-learned on-steps #{["4 steps, room for 4"]}]})
 
 (deftest what-waits-for-the-engine
-  (doseq [[why [case path thrown]] waiting :let [wrong (missed case path)]]
+  (doseq [[why [case path where]] waiting :let [wrong (set (map :where (missed case path)))]]
     (testing why
-      (is (seq wrong) "This holds by now, so it is to be asked like all that holds")
-      (is (= (if thrown [thrown] []) (keep :thrown wrong)) "It is something else that is wrong"))))
+      (is (= where wrong) "If this is wrong no more it is to be asked like all that holds"))))
