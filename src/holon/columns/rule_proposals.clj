@@ -366,7 +366,7 @@
         ;; what changes nothing leads to no other place, so nothing meets there
         again (when (= size 3) (for [signal (distinct (mapcat keys (mapcat (comp vals second) tables)))] [[signal signal] [signal]]))]
     (->> (concat (filter (partial apply says-more? tables) (keys (filter (comp enough? val) met))) again)
-         (mapcat (fn [[u v]] (let [one (assoc (compared tables u v) :u u :v v)] (cons one (when (and looks (not (as-told? one))) (some-> (where-shown tables one) list))))))
+         (mapcat (fn [[u v]] (let [one (assoc (compared tables u v) :u u :v v)] (cons one (when (and looks (pos? (long looks)) (not (as-told? one))) (some-> (where-shown tables one) list))))))
          (filter (fn [{:keys [same other where]}] (and (pos? (double same)) (enough? (/ (* (double same) (double same)) (+ (double same) (double other))) where))))
          (sort-by (fn [{:keys [u v same other]}] [other (- (double same)) (pr-str u v)])))))
 
@@ -550,7 +550,7 @@
                          (swap! worth assoc shape nats) nats)))))
         otherwise (memoize (partial said-otherwise #(gain (mapv (partial vector nil) %)) #(reduce read-on (begun (made %) true) steps) steps))
         by-look (fn [taken]
-                  (when looks
+                  (when (and looks (pos? (long looks)))
                     (let [named (fn [forms] (:names (made forms))) all (named (mapv peek taken))]
                       (for [signal (sort rules/by-name (distinct (keep first walk))) :let [beside (filterv #(not (says-of? (peek %) signal)) taken) forms (mapv peek beside)]
                             :when (and (seq beside) (= (disj all signal) (named forms))) :let [with (otherwise forms signal)] :when with]

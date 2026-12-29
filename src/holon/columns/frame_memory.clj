@@ -313,7 +313,7 @@
           told (double (reduce-kv (fn [sum at rows]
                                     (let [known (get table (topology/on rules at shift)) rows (as-there rows shift)]
                                       (+ (double sum)
-                                         (if other (double (place/place-cost state level to (partial other (:names (:rules state)) at) (some->> known (resolved level) (place/together state)) (resolved level rows)))
+                                         (if other (double (place/place-cost state level to (partial other (topology/naming (:rules state)) at) (some->> known (resolved level) (place/together state)) (resolved level rows)))
                                              (let [each (if-let [by-id (:standing-each level)] (by-id id) (place/by-place (map #(place/together state %) (at-each level id))))] (place/of-all #(place/as-stands state level %1 (get each %1) %2) (place/together state rows)))))))
                                   0.0 piece))
           new (when other (place/all-found (reduce-kv (fn [m at rows] (let [at (topology/on rules at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece)))]

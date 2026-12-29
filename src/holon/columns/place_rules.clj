@@ -177,19 +177,29 @@
 
 (defn as-usual
   "By what the usual outcomes of a signal are known. Those where the rules name it are
-  others than those where it is a link."
-  [rules signal] (if (or (contains? #{nil ::first} signal) (topology/names? rules signal)) signal [signal]))
+  others than those where it is a link. It may be both, if the rules tell of places that show some looks only."
+  [rules signal look] (if (or (contains? #{nil ::first} signal) (topology/names? rules signal look)) signal [signal]))
 
 (defn- by-others "What a sense may go by of what others tell now, [[::by sense other look] ..], if a row is of one." [[look _ had :as row]]
   (when (or (of-place? row) (of-agent? row))
     (for [[as told] had :when (and (vector? as) (= ::now (first as)))] [::by (nth look 1) (peek as) told])))
 
+(defn- row-look
+  "The place look of a row for `topology/names?` (reconstructed from `[::at sense]` in `had` for factored rows, nil if unavailable)."
+  [[look _ had]]
+  (cond (not (vector? look)) look
+        (= [:stay] look) (not-empty (into {} (keep (fn [[k v]] (when (and (vector? k) (= ::at (first k))) [(peek k) v]))) had))
+        (= ::at (first look)) (let [base (into {} (keep (fn [[k v]] (when (and (vector? k) (= ::at (first k))) [(peek k) v]))) had)]
+                                (not-empty (if (= 3 (count look)) (assoc base (nth look 1) (nth look 2)) base)))
+        :else look))
+
 (defn- usual-keys-of [rules [look signal :as row]]
-  (cond (= ::first signal) (cons [::any (nth look 1)] (by-others row))
-        (of-place? row) (into [[::any (nth look 1)] [(nth look 1) signal] (as-usual rules signal)] (by-others row))
-        (of-agent? row) (into [[(nth look 1) signal] [(nth look 1) (nth look 2) signal] [::any (nth look 1)]] (by-others row))
-        (brings? row) [[::brings (peek look)] [::brings (peek look) signal]]
-        :else [(as-usual rules signal)]))
+  (let [l (row-look row)]
+    (cond (= ::first signal) (cons [::any (nth look 1)] (by-others row))
+          (of-place? row) (into [[::any (nth look 1)] [(nth look 1) signal] (as-usual rules signal l)] (by-others row))
+          (of-agent? row) (into [[(nth look 1) signal] [(nth look 1) (nth look 2) signal] [::any (nth look 1)]] (by-others row))
+          (brings? row) [[::brings (peek look)] [::brings (peek look) signal]]
+          :else [(as-usual rules signal l)])))
 
 (defn usual-of-parts
   "What usually comes of some `parts` (from `in-parts`), by all that is `usual`."
@@ -198,8 +208,10 @@
 
 (defn usual-of
   "What usually comes of the signals of some rows, by all that is `usual`."
-  [state usual rules rows]
-  (select-keys usual (mapcat #(usual-keys-of rules %) (keys (parted state rows)))))
+  ([usual rules rows]
+   (select-keys usual (mapcat #(usual-keys-of rules %) (keys rows))))
+  ([state usual rules rows]
+   (select-keys usual (mapcat #(usual-keys-of rules %) (keys (parted state rows))))))
 
 (defn noted
   "What is `usual` once this came of a row. What the agent shows itself is known by what it
@@ -210,7 +222,7 @@
     (cond (of-agent? row) (let [usual (-> usual (more [of was signal] out) (more [of signal] (kind row out)) (more [::any of] out))]
                             (reduce (fn [u by] (more u by out)) usual (by-others row)))
           (brings? row) (-> usual (more [::brings of signal] out) (more [::brings of] out))
-          :else (more usual (as-usual rules signal) (kind row out)))))
+          :else (more usual (as-usual rules signal look) (kind row out)))))
 
 (defn noted-in-parts
   "The same for what several senses told of a place: what became of it as a whole, unless that is `known?`, and by each for itself
@@ -263,10 +275,10 @@
 (defn- of-place
   "How likely one of several senses tells something of a place after a signal, wherever that is: any look when it tells something for
   the first time. Then it is changed as often as the signal changes that sense, and if that is not known as often as it changes a place at all."
-  ^double [{:keys [usual rules] :as state} [[_ sense was] signal] out]
+  ^double [{:keys [usual rules] :as state} [[_ sense was] signal :as row] out]
   (let [looks (double (senses/how-many state sense))]
     (if (or (nil? was) (= ::first signal)) (/ 1.0 (inc looks))
-        (let [{:keys [same other] :or {same 0 other 0}} (get usual (as-usual rules signal)) open (if (or (nil? signal) (from? signal)) 0.5 (/ 1.0 3.0)) any (/ (+ (double other) open) (+ (double same) (double other) (* 2.0 open)))
+        (let [{:keys [same other] :or {same 0 other 0}} (get usual (as-usual rules signal (row-look row))) open (if (or (nil? signal) (from? signal)) 0.5 (/ 1.0 3.0)) any (/ (+ (double other) open) (+ (double same) (double other) (* 2.0 open)))
               kinds (get usual [sense signal] {}) changed (/ (+ (double (get kinds :other 0)) any) (+ (total kinds) 1.0))]
           (if (= was out) (- 1.0 changed) (/ changed (max 1.0 looks)))))))
 
@@ -289,7 +301,7 @@
       (brings? row) (of-signal state row out)
       (= signal ::first) (/ 1.0 (inc known)) ; as any look, or one never met
       :else
-      (let [came (get usual (as-usual rules signal) {}) kinds (if (or (nil? signal) (from? signal)) 2.0 3.0) k (kind row out)
+      (let [came (get usual (as-usual rules signal (row-look row)) {}) kinds (if (or (nil? signal) (from? signal)) 2.0 3.0) k (kind row out)
             stay? (= [:stay] look) n (cond (gone? out) (+ (long (get came :step 0)) (long (get came :link 0))) stay? (+ (long (get came :same 0)) (long (get came :other 0))) :else (long (get came k 0)))
             p (/ (+ (double n) (/ (if (and stay? (= :stay out)) 2.0 1.0) kinds)) (+ (total came) 1.0))]
         (if (= k :other) (/ p (max 1.0 known)) p))))) ; as any but the one it was, or one never met
@@ -297,16 +309,17 @@
 (defn- how
   "How likely it was a step by the rules, or a way to somewhere else, given that
   the agent was gone."
-  ^double [{:keys [usual rules]} signal out]
-  (let [link? (vector? out) {:keys [step link] :or {step 0 link 0}} (get usual signal)]
-    (cond (not (topology/names? rules signal)) (if link? 1.0 0.0)
+  ^double [{:keys [usual rules]} [look signal :as row] out]
+  (let [link? (vector? out) {:keys [step link] :or {step 0 link 0}} (get usual signal)
+        look (if (= [:stay] look) (row-look row) look)]
+    (cond (not (topology/names? rules signal look)) (if link? 1.0 0.0)
           :else (/ (+ (double (if link? link step)) 0.5) (+ (double step) (double link) 1.0)))))
 
 (defn- way
   "How likely it is that the agent went like that, once it is gone. `to` tells
   how likely a place is."
-  ^double [state to [_ signal :as row] out]
-  (if (vector? out) (* (how state signal out) (double (to row out))) (how state signal out)))
+  ^double [state to row out]
+  (if (vector? out) (* (how state row out) (double (to row out))) (how state row out)))
 
 (defn usually
   "How likely an outcome is at a place if nothing is known."
@@ -1024,7 +1037,7 @@
   "How much of what comes of a signal goes along with what stands at a place, wherever that stands. Where
   signals lead tells more of the place, so for those that the rules name that is learned apart. What they
   bring, or do to the agent, is as all else."
-  ^double [{:keys [rules]} {:keys [along]} [look signal]] (double (get along (and (not (vector? look)) (topology/names? rules signal)))))
+  ^double [{:keys [rules]} {:keys [along]} [look signal]] (double (get along (and (not (vector? look)) (topology/names? rules signal look)))))
 
 (defn- of-any "How surprising something is that may be so in some ways, by how surprising it is with each." ^double [nats] (if (next nats) (- (double (fe/log-sum-exp (map - nats)))) (double (first nats))))
 

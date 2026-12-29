@@ -30,10 +30,10 @@
 
 (defn may-stand
   "What may stand at a place that is known, by all that was known of it before the visit: [[nats rows id] ..] with
-  what each does at other places. `names` are the signals that the rules name there."
+  what each does at other places. `names` tells which signals the rules name there (`topology/naming`)."
   [{:keys [before] :as state} names place]
   (let [level (taken-out (:memory before) place)]
-    (mapv (fn [[nats id]] [nats (at-each level id) id]) (standing (assoc state :usual (:usual before) :rules {:names names}) level nil (place/plain (known-at state place))))))
+    (mapv (fn [[nats id]] [nats (at-each level id) id]) (standing (assoc state :usual (:usual before) :rules names) level nil (place/plain (known-at state place))))))
 
 (defn asking
   "The state for as long as nothing is learned. What is filed of a place is asked
@@ -47,14 +47,14 @@
             state (assoc state :priced (or priced (volatile! {})))
             before-mem (let [m (:memory before)]
                          (assoc m :standing-each (memoize (fn [id] (place/by-place (map #(place/together state %) (at-each m id)))))))
-            stand (memoize (fn [names usual rows] (standing (assoc state :usual usual :rules {:names names}) before-mem nil rows)))]
+            stand (memoize (fn [names usual rows] (standing (assoc state :usual usual :rules names) before-mem nil rows)))]
         (assoc (remembering state)
                :before-mem before-mem
                :stand stand
                :alike (let [may-stand (memoize (partial may-stand state))
                             place-stands (memoize (fn [place] (keys (alikes before-mem :stands {spot (place/plain (known-at state place))}))))]
                         (memoize (fn [names usual place rows]
-                                   (let [st (assoc state :usual usual :rules {:names names})
+                                   (let [st (assoc state :usual usual :rules names)
                                          kinds (into #{} (comp (map place/bare) (remove #(= ::place/first (second %)))) (keys (place/parted st rows)))]
                                      (when (and (seq kinds)
                                                 (some (fn [id]
@@ -66,7 +66,7 @@
                :known known
                :together (memoize #(place/together state (known-at state %)))
                :first-at (numbers (assoc state :known known))
-               :nats (memoize (fn [names usual rows] (standing-cost (assoc state :usual usual :rules {:names names}) before-mem nil rows))))))) ; of the rules only which signals they name counts there
+               :nats (memoize (fn [names usual rows] (standing-cost (assoc state :usual usual :rules names) before-mem nil rows))))))) ; of the rules only which signals they name counts there
 
 (defn led-to
   "How likely a way leads to a place, by what was `said` when it was taken. If a guess did not
@@ -79,7 +79,7 @@
   prove itself right. What another frame lying there foretold of a place that is
   new to its frame, `:foretold`, is taken off."
   ^double [{:keys [memory nats alike together] :as state} {:keys [said usual foretold]} [id :as place] rows]
-  (let [as-filed (together place) {:keys [names] :as rules} (rules-of state id) counts (place/usual-of state usual rules rows)]
+  (let [as-filed (together place) rules (rules-of state id) names (topology/naming rules) counts (place/usual-of state usual rules rows)]
     (- (place/place-cost (assoc state :usual usual :rules rules) memory (led-to state said place) #(nats names counts %) as-filed rows #(alike names counts place %)) (if as-filed 0.0 (double (get foretold place 0.0))))))
 
 (defn- so-far
@@ -113,7 +113,7 @@
         (if (map? out)
           (place/first-only-cost state before-mem out)
           (let [more {row {out 1}}]
-            (double (nats (:names rules) (place/usual-of state usual rules more) (place/plain more))))))
+            (double (nats (topology/naming rules) (place/usual-of state usual rules more) (place/plain more))))))
 
       (and (nil? table)
            (or (empty? (:frames before-mem))
@@ -137,7 +137,7 @@
             (double (plain-delta out)))))
 
       :else
-      (let [{:keys [names]} rules to (led-to state said place)
+      (let [names (topology/naming rules) to (led-to state said place)
             bmem (or (:before-mem state) before-mem)
             [as-known-base gone-base] (mapv memoize (place/row-costs state memory to table))
             base-by-row (place/together state rows)
@@ -151,7 +151,7 @@
             base-plain-by-row (delay (place/together state @base-plain))
             base-cands (delay (if-let [st-fn (:stand state)]
                                 (st-fn names base-usual @base-plain)
-                                (standing (assoc state :usual base-usual :rules {:names names}) bmem nil @base-plain)))
+                                (standing (assoc state :usual base-usual :rules names) bmem nil @base-plain)))
             base-standing-cost (delay (cond (empty? rows) 0.0
                                             (every? #(= ::place/first (second %)) (keys @base-plain))
                                             (double (nats names base-usual @base-plain))
@@ -163,7 +163,7 @@
                                      (if-not inc-standing?
                                        (let [more-plain (place/plain (update-in rows [row plain-out] (fnil inc 0)))]
                                          (double (nats names more-usual more-plain)))
-                                       (let [st-out (assoc state :usual more-usual :rules {:names names})
+                                       (let [st-out (assoc state :usual more-usual :rules names)
                                              bpr @base-plain-by-row
                                              by-id (:standing-each bmem)
                                              costs (mapv (fn [[base-c id]]
@@ -198,7 +198,7 @@
   other rows cost stays the same and is asked once."
   [{:keys [memory nats together] ask :alike :as state} {:keys [said usual] :as guess} [id :as place] row]
   (if (senses/several? state) (dearer-by-senses (assoc state :usual usual :rules (rules-of state id)) guess place row)
-   (let [{:keys [names] :as rules} (rules-of state id) state (assoc state :usual usual :rules rules) rows (get-in guess [:rows place] {}) outs (get rows row {}) others (dissoc rows row) table (together place) usual (place/usual-of state usual rules (assoc others row {}))
+   (let [rules (rules-of state id) names (topology/naming rules) state (assoc state :usual usual :rules rules) rows (get-in guess [:rows place] {}) outs (get rows row {}) others (dissoc rows row) table (together place) usual (place/usual-of state usual rules (assoc others row {}))
         ;; those that go together with the row are asked together
         by-row (place/together state rows) kind (place/bare row) alike (get by-row kind) all (if (place/alone? state) identity #(cond-> (or alike {}) (seq %) (assoc (nth row 2 nil) %)))
         by (fn [to] (place/row-costs state memory to table)) to (led-to state said place) [told led] (mapv #(place/of-all % (dissoc by-row kind)) (by to))
