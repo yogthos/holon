@@ -277,7 +277,7 @@
             thought (frames/in-thought known) alone (plan/rollout thought belief signals options)
             ;; what is summed up first hangs on the names, so for the last bit they have to say whose they are
             of-only (partial mapv (partial @#'rt/called (partial vector :only)))
-            tagged (plan/rollout thought (of-only belief) signals (assoc options :step (fn [_ [h] signal budget] (update (frames/generative-step thought [(@#'rt/called peek h)] signal budget) :hypotheses of-only))))
+            tagged (plan/rollout thought (of-only belief) signals (assoc options :step (fn [_ [h] signal budget] (update (frames/generative-step thought [(@#'rt/called peek h)] signal budget) :hypotheses of-only)) :links (fn [_ place] (@#'rt/links-from {:only thought} place))))
             close? (fn [one other] (every? (fn [signal] (every? (fn [path] (< (abs (- (get-in one path) (get-in other path))) 1.0e-9)) [[:efes signal] [:candidate-scores signal :terms :info-gain]])) signals))]
         (is (= (wholly tagged) (wholly (:plan (of [:only])))) "bit for bit")
         (doseq [names [[:one :other] [:one :other :third]] :let [{:keys [plan]} (of names)]]
@@ -453,7 +453,7 @@
             (is (= on (rt/begin runtime on)) "it begins once")))))))
 
 (defn- led-on "How often it is filed that a signal led on from somewhere, wherever that was." [known]
-  (reduce + 0 (for [{:keys [table size]} (vals (:frames (:memory known))) :when (:met size) rows (vals table) [[look signal] outs] rows :when (and (int? look) signal) n (vals outs)] n)))
+  (reduce + 0 (for [{:keys [table size]} (vals (:frames (:memory known))) :when (:met size) rows (vals table) [[look signal] outs] rows :when (and look (not (vector? look)) signal) n (vals outs)] n)))
 
 (deftest what-nobody-saw-leaves-only-what-the-last-signal-brought
   ;; as long as not all is gone through again. That may find something better at any time, whatever came last. What the signal

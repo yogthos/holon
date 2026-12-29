@@ -46,6 +46,12 @@
   Nor does it tell where the agent was that it came to something that nothing is known of, as
   that may show anything.
 
+  An agent may read what it sensed in many ways that agree on where it is and on what it will sense, and differ in how likely that is. It
+  can not choose by which of these is so, so that is one situation: the whole belief with all its readings, each of which goes on by itself in it. None is dropped
+  or put together with another one. What comes next makes each of them a little more or less likely, so hardly a belief is ever met twice. One that was not
+  looked at goes by that which it has the most in common with, and only what they do not have in common counts as not looked at. Whatever is done, the two
+  can not differ by more than what may come of that, and what it is worth to be told which part it was.
+
   It looks at no more than it takes. It begins with a few rows, and goes on with twice
   as many until what is best would be the same if all the others were as good as
   anything can be, as LAO* does (Hansen and Zilberstein 2001), or the budget is used up.
@@ -73,14 +79,18 @@
   {:nodes 128        ; how many situations are asked for at the most, and how many beliefs weighed
    :least 8          ; how many that are to begin with
    :settled 0.1      ; more is looked at as long as more than this of the best way there could be leads there
-   :beam 8           ; how many situations a belief tells apart
+   :beam 8           ; how many situations a belief tells apart, by each reading of what was sensed that the agent has
    :tries 3          ; how often to try the same on one way may teach something, for who learns
    :histories 512    ; how many of them are told apart at the most by what was tried on the way there, besides those where nothing was, for who learns
    :apart 512        ; how much of what may be sensed after a signal is told apart by what comes of it
    :certain 0.9      ; from here on the agent counts as knowing its situation, as in `efe-sweep`
    :sweeps 1000 :tolerance 1.0e-6})
 
-(defn- sum ^double [xs] (double (reduce + 0.0 xs)))
+(defn- sum ^double [xs]
+  (let [s (seq xs)]
+    (cond (nil? s) 0.0
+          (nil? (next s)) (double (first s))
+          :else (double (reduce + 0.0 (sort s))))))
 
 (defn- nats "What a try teaches if there were `before` as many of it, by what the next one and those after it do." ^double [lessons before]
   (double (nth lessons before 0.0)))
@@ -209,6 +219,7 @@
   (numbered plan [situation cost] situation [features (:agent overlay) over] [over cost]))
 
 (defn- itself "What a situation is if it makes no difference how it was come to, by number." [{:keys [histories]} n] (first (nth @histories n)))
+(defn- whatever "The number of what a situation is whichever reading of what was sensed it goes by, and what was tried on the way. That is one situation to go through, by each of its readings." [{:keys [alike]} n] (alike n))
 (defn- none? "Whether nothing is known of where that is." [plan n] (contains? #{nowhere unseen hidden} (itself plan n)))
 (defn- goes-on? "Whether it is known where that is, and that there is more to come." [plan n] (not (contains? #{nowhere unseen hidden over} (itself plan n))))
 
@@ -282,15 +293,24 @@
         (vswap! asked assoc n answers)
         answers)))
 
+(defn- but-for-rounding "A share as a number that is the same if it only differs by rounding." ^double [p] (/ (double (Math/round (* 1.0e12 (double p)))) 1.0e12))
+
 (defn- grown
-  "Opens what can be reached from `begin`, {node weight}, as far as `nodes` and
+  "Opens what can be reached from `begin`, {node weight} or [[node weight] ..], as far as `nodes` and
   `steps` allow, what is likely and soon first, as {node (open node)}. `onward`
-  tells where an opened one leads, [[weight node] ..]."
-  [begin open onward {:keys [nodes steps]}]
-  (let [steps (long (or steps Long/MAX_VALUE)) nodes (long nodes)]
-    (loop [waiting (into (sorted-set) (map-indexed (fn [i [node weight]] [(- (double weight)) i node])) begin)
-           reached (update-vals begin (fn [weight] [(double weight) 0]))
-           n (count begin)
+  tells where an opened one leads, [[weight node] ..]. How much of
+  a node is `new` to those that were opened may change that order, never what is opened if all fit."
+  [begin open onward {:keys [nodes steps new]}]
+  (let [steps (long (or steps Long/MAX_VALUE)) nodes (long nodes)
+        entries (if (map? begin) (seq begin) begin)
+        begin-map (if (map? begin) begin (into {} begin))
+        ;; if there is less new in it than it was put down for, others may come first
+        later (fn [[was i node] others weight]
+                (when (and new (seq others))
+                  (let [now (- (but-for-rounding (* (double weight) (double (new node)))))] (when (and (> now (double was)) (> now (double (ffirst others)))) [now i node]))))]
+    (loop [waiting (into (sorted-set) (map-indexed (fn [i [node weight]] [(- (double weight)) i node])) entries)
+           reached (update-vals begin-map (fn [weight] [(double weight) 0]))
+           n (count entries)
            opened {}]
       (if-let [[_ _ node :as next-one] (first waiting)]
         (let [waiting (disj waiting next-one)
@@ -298,18 +318,20 @@
               known (opened node)]
           (if (or (<= steps (long depth)) (and (nil? known) (<= nodes (count opened))))
             (recur waiting reached n opened)
-            (let [found (or known (open node))
-                  [waiting reached n]
-                  (reduce (fn [[waiting reached n :as so-far] [share to]]
-                            ;; what is rounded may add up to more than all, and would go round for ever
-                            (let [w (* (double weight) (min 1.0 (double share))) d (inc (long depth))
-                                  [w0 d0] (reached to)]
-                              (if (or (zero? w) (and w0 (<= w (double w0)) (<= (long d0) d)))
-                                so-far
-                                (let [w (max w (double (or w0 0.0))) d (min d (long (or d0 d)))]
-                                  [(conj waiting [(- w) n to]) (assoc reached to [w d]) (inc (long n))]))))
-                          [waiting reached n] (onward found))]
-              (recur waiting reached n (assoc opened node found)))))
+            (if-let [put-off (when-not known (later next-one waiting weight))]
+              (recur (conj waiting put-off) reached n opened)
+              (let [found (or known (open node))
+                    [waiting reached n]
+                    (reduce (fn [[waiting reached n :as so-far] [share to]]
+                              ;; what is rounded may add up to more than all, and would go round for ever
+                              (let [w (* (double weight) (min 1.0 (double share))) d (inc (long depth))
+                                    [w0 d0] (reached to)]
+                                (if (or (zero? w) (and w0 (<= w (double w0)) (<= (long d0) d)))
+                                  so-far
+                                  (let [w (max w (double (or w0 0.0))) d (min d (long (or d0 d)))]
+                                    [(conj waiting [(- w) n to]) (assoc reached to [w d]) (inc (long n))]))))
+                            [waiting reached n] (onward found))]
+                (recur waiting reached n (assoc opened node found))))))
         opened))))
 
 (defn- unsettled
@@ -447,7 +469,32 @@
   rounding is the same."
   [group]
   (let [all (sum (map first group))]
-    (vec (sort (for [[p to] group :let [p (/ (double (Math/round (* 1.0e12 (/ (double p) all)))) 1.0e12)] :when (pos? p)] [to p])))))
+    (vec (sort (for [[p to] group :let [p (but-for-rounding (/ (double p) all))] :when (pos? p)] [to p])))))
+
+(defn- told-too "Adds a `belief`, [[situation p] ..], to those of which `in-common` tells." [{:keys [beliefs] :as known} belief]
+  (let [i (count beliefs)]
+    (reduce (fn [known [n p]] (update-in known [:in n] (fnil conj []) [i p])) (assoc known :beliefs (conj (or beliefs []) belief)) belief)))
+
+(defn- in-common
+  "Which one of those that are `known` (`told-too`) a belief has the most in common with, [share belief], the first of them if there are several, nil if there is
+  none. The share is how much of both is the same, each situation by itself: as likely it makes no difference which of the two it is."
+  [{:keys [beliefs in]} belief]
+  (let [nb (count beliefs)]
+    (when (pos? nb)
+      (let [shares (double-array nb) any? (volatile! false)]
+        (doseq [[n p] belief :let [p (double p) entries (get in n)] :when entries]
+          (doseq [[i q] entries]
+            (let [idx (int i) d (min p (double q))]
+              (when (pos? d) (vreset! any? true) (aset shares idx (+ (aget shares idx) d))))))
+        (when @any?
+          (loop [i 0 best-i -1 best-s -1.0]
+            (if (= i nb)
+              (when (>= best-i 0) [(min 1.0 best-s) (nth beliefs best-i)])
+              (let [s (aget shares i)]
+                (if (pos? s)
+                  (let [rs (but-for-rounding s)]
+                    (if (> rs best-s) (recur (inc i) i rs) (recur (inc i) best-i best-s)))
+                  (recur (inc i) best-i best-s))))))))))
 
 (defn- weighed
   "What comes of a signal for an agent that may be in several situations, nil
@@ -475,7 +522,7 @@
          :leaving (sum (for [[p a n] answers :let [times (before plan n k)] :when times] (* (double p) (nats (:leaving a) times))))
          :cost (- (mean :cost) (* (double iw) (sum told)))
          :ways (for [group groups
-                     way (if (or sure? (nil? (next group)))
+                     way (if (or (nil? (next group)) (and sure? (settled? (second (first group)))))
                            (cons (alone (first group)) (map known (rest group)))
                            (let [[kept others] (split-at (:beam budget) group)]
                              (cons [(sum (map first kept)) (as-belief kept) false] (map known others))))]
@@ -484,18 +531,36 @@
 ;; ---- sweeping ----
 
 (defn- in-table
-  "An answer by where that `lands` in the table: its `:ways` are [p to seen known closed?], by which node
+  "An answer by where that `lands` in the table: its `:ways` are [p to seen known closed? unlike?], by which node
   that goes on, and by which one how much of it is not looked at, which is all if none is `known`. With `closed?` it leads to a belief
   that was not opened, by one of its parts. That is `:lost` at once if it
   is not known what arriving costs, or if it is `untold`. Nobody knows of which way that is a
-  part, so each of them may be `known` but for that, and no further than all that is told."
-  [lands {:keys [ways untold doubt]}]
-  (let [closed (sum (for [[p to] ways :when (and (vector? to) (:closed? (meta (lands [p to]))))] (* (double p) (doubt-of to))))
-        ways (vec (mapcat lands ways)) untold (double (or untold 0.0))
-        known (sum (map #(nth % 3) ways)) told (max 0.0 (- known untold))]
-    {:lost (+ (sum (keep (fn [[p _ _ known]] (when (zero? (double known)) p)) ways)) untold)
-     :doubt (or doubt 0.0) :closed closed
-     :ways (mapv (fn [way] (update way 3 #(min told (double %)))) ways)}))
+  part, so each of them may be `known` but for that, and no further than all that is told. With `unlike?` it leads to a belief
+  that was not opened and goes by another one, and this is what they do not have in common."
+  ([lands answer] (in-table lands answer true))
+  ([lands {:keys [ways untold doubt]} need-doubt?]
+   (let [landed (mapv lands ways)
+         closed (if need-doubt?
+                  (sum (for [[[_ to :as w] res] (map vector ways landed)
+                             :when (and (vector? to) (:closed? (meta res)))]
+                         (* (double (first w)) (doubt-of to))))
+                  0.0)
+         raw-ways (vec (mapcat identity landed))
+         ways (if (> (count raw-ways) 8)
+                (let [[order acc]
+                      (reduce (fn [[order m] [p to seen kn cl un]]
+                                (let [k [to seen (boolean cl) (boolean un)]]
+                                  (if-let [[p0 k0] (get m k)]
+                                    [order (assoc m k [(+ (double p0) (double p)) (+ (double k0) (double kn))])]
+                                    [(conj order k) (assoc m k [(double p) (double kn)])])))
+                              [[] {}] raw-ways)]
+                  (mapv (fn [k] (let [[to seen cl un] k [p kn] (get acc k)] [p to seen kn cl un])) order))
+                raw-ways)
+         untold (double (or untold 0.0))
+         known (sum (map #(nth % 3) ways)) told (max 0.0 (- known untold))]
+     {:lost (+ (sum (keep (fn [[p _ _ known]] (when (zero? (double known)) p)) ways)) untold)
+      :doubt (or doubt 0.0) :closed closed
+      :ways (if (< told known) (mapv (fn [way] (update way 3 #(min told (double %)))) ways) ways)})))
 
 (defn- better
   "How much less an answer may cost than it does if what is `:blind` in it comes to no more than the `finest`."
@@ -513,34 +578,89 @@
   more than what counts, `:at-least` is what signals cost if it does, and `:to-tell` what there may be to know at the most in beliefs
   that were not opened, `:closed` telling which ways lead to those. `:now` are the answers to what may
   be given now, by the same nodes, `:answers` are all as they were before, and `:at` tells which node a row or a belief is."
-  [{:keys [signals slots prices discounts rows beliefs now histories exact? iw] {:keys [gamma]} :opts :as plan}]
-  (let [nodes (vec (concat [nowhere unseen over] (sort (remove #{nowhere} (keys rows))) (keys beliefs)))
-        at (zipmap nodes (range)) signal (fn [slot] (mod (long slot) (count signals)))
+  [{:keys [signals slots prices discounts rows beliefs near now histories exact? iw] {:keys [gamma]} :opts :as plan}]
+  (let [near (when near (memoize near))
+        need-doubt? (pos? (double iw))
+        hists @histories
+        nodes (if near
+                (let [targets (fn [ans]
+                                (when ans
+                                  (mapcat (fn [[_ to]]
+                                            (cond (or (= hidden to) (= unseen to)) nil
+                                                  (vector? to) (if (contains? beliefs to) [to]
+                                                                   (if-let [[_ other] (near to)] [other]
+                                                                           (for [[n _] to :let [[a] (nth hists n)] :when (not= over a)] (stand-in plan n))))
+                                                  :else (let [[a] (nth hists to)] (when (not= over a) [(stand-in plan to)]))))
+                                          (:ways ans))))
+                      reach (loop [front (into #{nowhere unseen} (mapcat targets) now) seen #{over}]
+                              (let [fresh (remove seen front)]
+                                (if (empty? fresh) seen
+                                    (let [seen (into seen fresh)]
+                                      (recur (into #{} (mapcat (fn [node]
+                                                                 (mapcat targets (cond (vector? node) (beliefs node) (= unseen node) (rows nowhere) :else (rows node)))))
+                                                   fresh) seen)))))]
+                  (vec (concat [nowhere unseen over]
+                               (sort (filter #(and (not (vector? %)) (not (#{nowhere unseen over} %)) (contains? rows %)) reach))
+                               (filter #(contains? reach %) (keys beliefs)))))
+                (vec (concat [nowhere unseen over] (sort (remove #{nowhere} (keys rows))) (keys beliefs))))
+        at (zipmap nodes (range)) nsigs (count signals)
         lands (fn lands [[p to cut?]]
-                (cond (= hidden to) [[p nowhere unseen 0.0 false]]
-                      (= unseen to) [[p unseen unseen 0.0 false]]
-                      (vector? to) (if-let [i (at to)] [[p i i p false]] (with-meta (mapv #(assoc % 4 true) (mapcat (fn [[n q]] (lands [(* (double p) (double q)) n true])) to)) {:closed? true}))
-                      :else (let [[as-it-is cost] (nth @histories to)]
+                (cond (= hidden to) [[p nowhere unseen 0.0 false false]]
+                      (= unseen to) [[p unseen unseen 0.0 false false]]
+                      (vector? to) (if-let [i (at to)]
+                                     [[p i i p false false]]
+                                     (if-let [[share other] (when near (near to))]
+                                       (let [i (at other) share (double share) rest (- 1.0 share) p (double p)]
+                                         (cond-> [[(* p share) i i (* p share) false false]] (pos? rest) (conj [(* p rest) i unseen (* p rest) false true])))
+                                       (with-meta (mapv #(assoc % 4 true) (mapcat (fn [[n q]] (lands [(* (double p) (double q)) n true])) to)) {:closed? true})))
+                      :else (let [[as-it-is cost] (nth hists to)]
                               (if (= over as-it-is)
-                                [[(* (double p) (double cost)) over over p false]]
-                                (let [i (at (stand-in plan to))] [[p i (if cut? unseen i) p false]])))))
-        answers (vec (for [node nodes slot (range slots)
-                           :let [price (nth prices (signal slot)) answer (cond (= over node) nil (vector? node) (nth (beliefs node) slot) (= unseen node) (nth (rows nowhere) slot nil) :else (nth (rows node) slot nil))]]
-                       (cond (= over node) {:cost 1.0 :spare 0.0 :lost 0.0 :ways [[1.0 over over 1.0 false]]}
-                             answer (assoc (in-table lands answer) :blind (:blind answer) :cost (+ (double price) (double (:cost answer))) :spare (spare answer))
-                             :else {:cost Double/POSITIVE_INFINITY :spare 0.0 :lost 0.0 :ways []})))
-        counts (vec (for [node nodes slot (range slots)] (if (= over node) gamma (nth discounts (signal slot)))))
-        ;; what was not opened yet may tell all that is not known then, once it is there
-        to-tell (mapv (fn [{:keys [doubt closed]} counts] (* (double iw) (double counts) (+ (double (or doubt 0.0)) (double (or closed 0.0))))) answers counts)
-        ways (vec (mapcat :ways answers)) share (fn [k] (double-array (map #(nth % k) ways))) node (fn [k] (long-array (map #(nth % k) ways)))]
-    {:nodes (count nodes) :at at :signals slots
-     :counts (double-array counts)
-     :from (long-array (reductions + 0 (map (comp count :ways) answers)))
-     :cost (double-array (map :cost answers)) :p (share 0) :to (node 1)
-     :lost (double-array (map :lost answers)) :known (share 3) :seen (node 2)
-     :at-least (when-not (or exact? (and (every? (comp zero? :spare) answers) (every? (comp zero? spare) (remove nil? now)))) (double-array (map #(- (double (:cost %)) (double (:spare %))) answers)))
-     :to-tell (when (some pos? to-tell) (double-array to-tell)) :closed (boolean-array (map #(nth % 4) ways))
-     :answers answers :now (mapv #(when % (in-table lands %)) now)}))
+                                [[(* (double p) (double cost)) over over p false false]]
+                                (let [i (at (stand-in plan to))] [[p i (if cut? unseen i) p false false]])))))
+        nnodes (count nodes) nans (* nnodes (long slots))
+        answers-v (volatile! (transient [])) counts (double-array nans) cost-arr (double-array nans)
+        lost-arr (double-array nans) from-arr (long-array (inc nans))
+        to-tell-arr (when need-doubt? (double-array nans))
+        any-to-tell (volatile! false) any-spare (volatile! false) total-ways (volatile! 0)]
+    (loop [ni 0 idx 0]
+      (when (< ni nnodes)
+        (let [node (nth nodes ni) is-over? (= over node) is-bel? (vector? node)
+              node-row (cond is-over? nil is-bel? (beliefs node) (= unseen node) (rows nowhere) :else (rows node))]
+          (dotimes [slot slots]
+            (let [j (+ idx slot) sig (mod slot nsigs) cnt (double (if is-over? gamma (nth discounts sig)))
+                  ans (when-not is-over? (nth node-row slot nil))
+                  a (cond is-over? {:cost 1.0 :spare 0.0 :lost 0.0 :ways [[1.0 over over 1.0 false false]]}
+                          ans (let [t (in-table lands ans need-doubt?) sp (double (spare ans))]
+                                (when (pos? sp) (vreset! any-spare true))
+                                (assoc t :blind (:blind ans) :cost (+ (double (nth prices sig)) (double (:cost ans))) :spare sp))
+                          :else {:cost Double/POSITIVE_INFINITY :spare 0.0 :lost 0.0 :ways []})]
+              (vswap! answers-v conj! a) (aset counts j cnt) (aset cost-arr j (double (:cost a))) (aset lost-arr j (double (:lost a)))
+              (when need-doubt?
+                (let [tt (* (double iw) cnt (+ (double (or (:doubt a) 0.0)) (double (or (:closed a) 0.0))))]
+                  (when (pos? tt) (vreset! any-to-tell true)) (aset ^doubles to-tell-arr j tt)))
+              (let [nw (count (:ways a)) prev @total-ways] (aset from-arr j prev) (vreset! total-ways (+ prev nw)))))
+          (recur (inc ni) (+ idx (long slots))))))
+    (aset from-arr nans @total-ways)
+    (let [ans-vec (persistent! @answers-v)
+          nw (long @total-ways) p-arr (double-array nw) to-arr (long-array nw) known-arr (double-array nw)
+          seen-arr (long-array nw) closed-arr (boolean-array nw) unlike-arr (boolean-array nw)]
+      (loop [j 0 w 0]
+        (when (< j nans)
+          (let [ws (:ways (nth ans-vec j)) c (count ws)
+                w' (loop [k 0 w w]
+                     (if (= k c) w
+                         (let [way (nth ws k)]
+                           (aset p-arr w (double (nth way 0))) (aset to-arr w (long (nth way 1)))
+                           (aset seen-arr w (long (nth way 2))) (aset known-arr w (double (nth way 3)))
+                           (aset closed-arr w (boolean (nth way 4))) (aset unlike-arr w (boolean (nth way 5 false)))
+                           (recur (inc k) (inc w)))))]
+            (recur (inc j) w'))))
+      (let [at-least (when-not (or exact? (and (not @any-spare) (every? (comp zero? spare) (remove nil? now))))
+                       (let [al (double-array nans)] (dotimes [j nans] (aset al j (- (aget cost-arr j) (double (:spare (nth ans-vec j)))))) al))]
+        {:nodes nnodes :at at :signals slots :counts counts :from from-arr
+         :cost cost-arr :p p-arr :to to-arr :lost lost-arr :known known-arr :seen seen-arr
+         :at-least at-least :to-tell (when @any-to-tell to-tell-arr) :closed closed-arr
+         :answers ans-vec :now (mapv #(when % (in-table lands % need-doubt?)) now) :unlike unlike-arr}))))
 
 (defn- in-the-end
   "What it comes to to stay for ever where nothing was looked at, if it comes to anything."
@@ -662,6 +782,9 @@
     (when (<= (double met) (double unknown))
       (- (* (double rw) (sum (map (fn [{:keys [weight surprise]}] (* (double weight) (double (reduce min surprise)))) modalities))) (double unknown) to-tell))))
 
+(defn- by-others? "Whether some belief that was not opened goes by another one." [{:keys [unlike now]}]
+  (boolean (or (some true? unlike) (some #(nth % 5 nil) (mapcat :ways now)))))
+
 (defn- hopeful
   "`laid` as it is if all that was not looked at were as good as anything can be, for ever, and all taught and told as much as it may."
   [{:keys [signals ^longs from at-least to-tell answers] :as laid} {:keys [prices]} finest]
@@ -686,7 +809,8 @@
   "What each signal that can be given comes to at the least if all that was not looked at were as good as anything can be, by the
   `finest`, and how much of that would lead there, [[k comes-to share] ..]."
   [laid {:keys [signals at-first iw now] :as plan} finest]
-  (let [{:keys [nodes p to-tell] slots :signals :as hopeful} (hopeful laid plan finest) swept (swept hopeful plan)
+  ;; At best the agent will know at once where it is in a belief that was not opened, whichever other one that goes by
+  (let [laid (if (by-others? laid) (laid-out (assoc plan :near nil)) laid) {:keys [nodes p to-tell] slots :signals :as hopeful} (hopeful laid plan finest) swept (swept hopeful plan)
         ;; a belief that was not opened was not looked at either, if there is something to know in it
         tells? (pos? (double iw)) to (if (and tells? to-tell) (long-array (map (fn [to closed?] (if closed? unseen to)) (:to hopeful) (:closed laid))) (:to hopeful))
         there (along hopeful swept (double-array (* (long nodes) (long slots))) p to)
@@ -695,20 +819,35 @@
            (into [k] (first (sort (for [slot each :let [[closed ways] (still slot)]]
                                     [(- (+ (double price) (from-now plan laid (:values swept) discount true slot)) (* (double iw) (double discount) (double closed)) (better (nth now slot) finest)) (* (double discount) (led there ways 1 0))]))))))))
 
+(defn- strays?
+  "Whether more than the `:settled` share of the best way, by a signal that is given now by its `slot`, goes by what a belief that was not opened does not
+  have in common with another one. It is followed for as long as that may still be."
+  [{:keys [nodes signals now ^doubles counts ^longs from ^doubles p ^longs to unlike] :as laid} {:keys [^longs best rows]} {{:keys [steps]} :budget} discount slot]
+  (when (by-others? laid)
+    (let [nodes (long nodes) signals (long signals) most (double (:settled defaults))
+          onward (fn [node w left]
+                   (let [j (+ (* (long node) signals) (aget best (+ (long node) (* nodes (dec (min (long rows) (long (or left 1))))))))]
+                     (for [way (range (aget from j) (aget from (inc j)))] [(* (double w) (aget counts j) (aget p (long way))) (aget to (long way)) (aget ^booleans unlike (long way))])))]
+      (loop [ways (for [[p to _ _ _ unlike?] (:ways (nth now slot))] [(* (double discount) (double p)) to unlike?]) strayed 0.0 left (some-> steps long dec) n 0]
+        (let [{off true on false} (group-by (comp boolean peek) ways) strayed (+ strayed (sum (map first off))) there (added (map (fn [[w to]] [to w]) on))]
+          (cond (> strayed most) true
+                (or (<= (+ strayed (sum (vals there))) most) (= 0 left) (= n (:sweeps defaults))) false
+                :else (recur (mapcat (fn [[node w]] (onward node w left)) there) strayed (some-> left long dec) (inc n))))))))
+
 (defn- settled?
   "Whether to look at more would change nothing. If all that was not looked at were as good as
   anything can be, no way that leads there would be better than the best one is, `as-it-is`. Or the best way would hardly lead there, and gain
   no more by that than the best signal is better than the worst. As long as all
-  signals are as good as each other nothing is settled."
+  signals are as good as each other nothing is settled, nor as long as too much of the best way there is goes by beliefs that are not what others are."
   [laid as-it-is {:keys [at-first] :as plan}]
   (when-let [finest (finest plan)]
     (let [given (at-best laid plan finest) [best share] (first (sort (map (comp vec rest) given)))
-          comes-to (for [[k] given :let [[price discount] (nth at-first k)]] (+ (double price) (double (reduce min (map #(from-now plan laid (:values @as-it-is) discount false %) (slots-of plan k))))))
-          least (reduce min comes-to)]
-      (or (and (nil? (:at-least laid)) (every? (fn [[_ hoped share]] (or (zero? (double share)) (<= (double least) (double hoped)))) given))
-          (and (<= (double share) (double (:settled defaults)))
-               (<= (- (double least) (double best)) (- (double (reduce max comes-to)) (double least))))))))
-
+          comes-to (for [[k] given slot (slots-of plan k) :let [[price discount] (nth at-first k)]] [(+ (double price) (from-now plan laid (:values @as-it-is) discount false slot)) k slot discount])
+          each (map (fn [[_ all]] (reduce min (map first all))) (group-by second comes-to)) [least _ slot discount] (first (sort-by first comes-to))]
+      (and (not (strays? laid @as-it-is plan discount slot))
+           (or (and (nil? (:at-least laid)) (every? (fn [[_ hoped share]] (or (zero? (double share)) (<= (double least) (double hoped)))) given))
+               (and (<= (double share) (double (:settled defaults)))
+                    (<= (- (double least) (double best)) (- (double (reduce max each)) (double least)))))))))
 ;; ---- scoring ----
 
 (defn- mixture [weighted] (apply mapv + (for [[p row] weighted] (mapv #(* (double p) (double %)) row))))
@@ -785,10 +924,12 @@
 (defn- likeliest
   "What most likely comes of a signal in the situation `n`, by the answer to who believes what it does: `:to`
   which situation, how likely that is, `:p`, what `:came` of arriving and by which `:rules`. The agent believes
-  `:then`, and that is how `:sure` it is to be there."
-  [{:keys [ends ways]} n]
-  (let [mine (filter #(= n (first %)) ends) [[p to]] (grouped mine) [_ _ _ came rules] (first (filter #(= to (second %)) mine))
-        [_ sure then] (apply max-key first (for [[p there cut?] ways [m q] (if (vector? there) there [[there 1.0]]) :when (= m to)]
+  `:then`, and that is how `:sure` it is to be there. By which reading of what was sensed it is there makes no difference to that."
+  [plan {:keys [ends ways]} n]
+  (let [as (memoize (partial whatever plan)) alike? (fn [a b] (= (as a) (as b))) mine (filter #(alike? n (first %)) ends)
+        leads (group-by (comp as second) (grouped mine)) [p [[_ to]]] (apply max-key first (for [ways (vals leads)] [(sum (map first ways)) ways]))
+        [_ _ _ came rules] (first (filter #(= to (second %)) mine))
+        [_ sure then] (apply max-key first (for [[p there cut?] ways :let [q (if (vector? there) (sum (keep (fn [[m q]] (when (alike? m to) q)) there)) (if (= there to) 1.0 0.0))] :when (pos? (double q))]
                                              [(* (double p) (double q)) (if cut? 0.0 q) there]))]
     {:to to :p (/ (double p) (sum (map #(nth % 2) mine))) :came came :rules rules :then then :sure sure}))
 
@@ -845,14 +986,19 @@
 (defn- meant
   "The `:steps` of the way that the values lead from `belief` on once a signal is given, by its `slot`, and by what is the `likeliest`
   each time, `:at` which situation and `:by` which signal, why it `:ended`, and how likely it is as a whole, `:weight`."
-  [{:keys [now rows beliefs budget certain laid swept links situations signals] :as plan} belief slot]
+  [{:keys [now rows beliefs budget certain laid swept links situations signals near] :as plan} belief slot]
   (let [{:keys [nodes at]} laid {:keys [^longs best]} swept most (long (:rows swept))
-        [[begins n]] (grouped (map (fn [[n p]] [nil n p]) belief))
+        ;; the likeliest situation by all its readings, and the likeliest of these
+        alike (vals (group-by (comp (partial whatever plan) second) (grouped (map (fn [[n p]] [nil n p]) belief))))
+        [begins [[_ n]]] (first (sort-by (comp - first) (map (fn [readings] [(sum (map first readings)) readings]) alike)))
+        as-it-is (comp (partial whatever plan) (partial itself plan))
         ;; Most likely it stays there, but it may get on
-        wants (fn [n k {:keys [to p]}] (when (and (= (itself plan n) (itself plan to)) (< (double p) (double certain))) (held-back links (nth @situations n) (nth signals k))))]
+        wants (fn [n k {:keys [to p]}] (when (and (= (as-it-is n) (as-it-is to)) (< (double p) (double certain))) (held-back links (nth @situations n) (nth signals k))))
+        ;; a belief that was not opened goes on by what is best in the one that it goes by
+        opened (fn [then to] (if (beliefs then) then (let [other (when (vector? then) (second (near then)))] (if (some #(= to (first %)) other) other to))))]
     (loop [done [] n n answer (nth now slot) slot (long slot) left (:steps budget) met #{(if (next belief) belief n)}]
-      (let [k (mod slot (count signals)) {:keys [to then] :as step} (likeliest (assoc answer :ends (ends-of plan n answer)) n) step (assoc step :at n :by k :asks (wants n k step) :taught (or (:taught answer) 0.0)) done (conj done step)
-            left (when left (dec (long left))) to (if (goes-on? plan to) (stand-in plan to) to) node (if (beliefs then) then to) answers (or (beliefs node) (rows node)) again (if (and (vector? node) (next node)) node to)]
+      (let [k (mod slot (count signals)) {:keys [to then] :as step} (likeliest plan (assoc answer :ends (ends-of plan n answer)) n) step (assoc step :at n :by k :asks (wants n k step) :taught (or (:taught answer) 0.0)) done (conj done step)
+            left (when left (dec (long left))) by (if (goes-on? plan to) (stand-in plan to) to) to (if (= unseen by) to by) node (opened then to) answers (or (beliefs node) (rows node)) again (if (and (vector? node) (next node)) node to)]
         (if-let [ended (why-over plan step left (met again) answers)]
           (let [steps (if (#{:nothing-better :view} ended) (to-the-point done) done)]
             {:steps steps :ended (if (= steps done) ended :nothing-better) :weight (reduce * begins (map :p steps))})
@@ -948,7 +1094,9 @@
         many? (fn [x] (and (integer? x) (pos? (long x))))
         {:keys [iw]} (efe-math/term-weights opts)
         gamma (checked :gamma (or (:gamma opts) efe-math/default-gamma) share?)
-        counts [:nodes :least :beam :tries :histories :apart] budget (merge (select-keys defaults counts) (:budget opts))]
+        counts [:nodes :least :beam :tries :histories :apart] readings (max 1 (count (distinct (map :reading (filter :place place-belief)))))
+        ;; so many situations, each by all the readings that it may go by
+        budget (merge (update (select-keys defaults counts) :beam * readings) (:budget opts))]
     (doseq [k counts] (checked k (k budget) many?))
     (checked :steps (:steps budget) #(or (nil? %) (many? %)))
     (-> (select-keys opts [:beta :risk-weight :parameter-novelty-weight :transition-novelty-weight :modality-weights
@@ -980,7 +1128,9 @@
               :prices (mapv first priced) :discounts (mapv second priced) :at-first (mapv #(each (efe-math/root-options opts %) %) signals)
               :numbers (volatile! {unknown nowhere}) :situations (volatile! [unknown unknown unknown unknown]) :sensed (volatile! [nowhere nowhere nowhere nowhere])
               :histories (volatile! [[nowhere] [unseen] [over 1.0] [hidden]]) :spots (volatile! {}) :asked (volatile! {})}]
-    (assoc plan :arrive (memoize (partial arrival plan)))))
+    (assoc plan :arrive (memoize (partial arrival plan))
+           :alike (let [{:keys [situations histories]} plan numbers (volatile! {})]
+                    (memoize (fn [n] (let [as [(dissoc (nth @situations n) :reading) (if (goes-on? plan n) (second (nth @histories n)) (nth @histories n))]] (or (@numbers as) (let [i (count @numbers)] (vswap! numbers assoc as i) i)))))))))
 
 (defn- as-now
   "Where the agent may be, as a belief. What it takes to be somewhere, but does not
@@ -1013,6 +1163,11 @@
                        :search (complement (partial goes-on? plan))
                        (complement (comp (unsettled bases) (partial itself plan)))))))
 
+(defn- counted-each
+  "What comes of each signal in the situation `n` for who learns, for as many `slots` as there are."
+  [{:keys [signals] :as plan} n slots]
+  (mapv (fn [slot] (counted plan n (<= (count signals) (long slot)) (mod slot (count signals)))) (range slots)))
+
 (defn- with-histories
   "Adds the `:rows` of those situations once more for each way there that is told apart by what was tried on it, for
   who learns. If there are more than `:histories` allows, those come first that are likely and soon and
@@ -1025,26 +1180,72 @@
     plan
     (let [known? (fn [n] (contains? bases (itself plan n))) known (fn [{:keys [ways]}] (filter (fn [[_ to]] (and (goes-on? plan to) (known? to))) ways))
           begin (into {} (filter (fn [[n]] (and (goes-on? plan n) (known? n)))) belief) most (long (:histories budget))
-          open (fn [slots] (fn [n] (vec (for [slot (range slots)] (counted plan n (<= (count signals) (long slot)) (mod slot (count signals)))))))
+          open (fn [slots] #(counted-each plan % slots))
           all (fn [open besides] (let [opened (grown begin open #(onward plan known %) (assoc budget :nodes most))] (into opened (for [n (distinct (concat (keys begin) besides)) :when (not (opened n))] [n (open n)]))))
           each (all (open (count signals)) nil)]
       (if (< (count each) most)
         (assoc plan :rows (merge bases each) :exact? (every? (fn [answers] (every? (comp zero? spare) (remove nil? answers))) (cons (bases nowhere) (vals each))))
         (let [slots (* 2 (count signals)) at-first (for [n (keys bases) :when (goes-on? plan n)] (once-more plan n {}))] (assoc plan :rows (merge bases (all (open slots) at-first)) :slots slots :exact? false))))))
 
+(defn- onward-by-cost
+  "Like `onward`, weighting signals by how close their immediate cost is to the best signal there,
+  so beliefs along better ways are opened first when the budget is tight."
+  [{:keys [discounts]} ways answers]
+  (let [valid (remove nil? answers)
+        least (if (seq valid) (double (reduce min (map :cost valid))) 0.0)]
+    (for [[{:keys [taught cost] :as answer} discount] (map vector answers (cycle discounts))
+          :when answer
+          :let [diff (double (but-for-rounding (- (double cost) least)))
+                worth (if (<= diff 1.0e-9) 1.0 (but-for-rounding (Math/exp (* -2.0 diff))))]
+          [p to] (ways answer)]
+      [(* worth (double p) (double discount) (if (and taught (pos? (double taught))) (min 1.0 (double taught)) 1.0)) to])))
+
+(defn- ordered-added
+  "Like `added`, returning [[k p] ..] in first-seen order so tie-breaking does not depend on hash order."
+  [pairs]
+  (let [[order m] (reduce (fn [[ord m] [k v]]
+                            (if (contains? m k)
+                              [ord (assoc m k (+ (double (m k)) (double v)))]
+                              [(conj ord k) (assoc m k (double v))]))
+                          [[] {}] pairs)]
+    (mapv (fn [k] [k (m k)]) order)))
+
 (defn- with-beliefs
   "Adds what comes of every signal `:now`, and of those given later by what the agent
-  will believe then, for as many beliefs as `nodes` allows."
-  [{:keys [slots budget iw exact?] :as plan} belief nodes]
-  (let [{:keys [steps]} budget
-        weigh (fn [belief tells?] (mapv #(weighed plan belief % tells?) (range slots)))
+  will believe then, for as many beliefs as `nodes` allows. A belief is one of these with all the readings that may be so in it. If the `:rows` tell of one of them
+  the same situation is asked for by all others as well, as nobody can choose by which it is."
+  [{:keys [slots budget iw exact? learns? situations] :as plan} belief nodes]
+  (let [{:keys [steps]} budget rows (volatile! (:rows plan)) met (into #{} (map (partial whatever plan)) (keys (:rows plan)))
+        ;; as for all others there is a row for who learned nothing yet
+        lacking? (fn [n other-rdg?]
+                   (and (not (contains? @rows n))
+                        (or other-rdg? (met (whatever plan n))
+                            (and (= {} (second (nth @(:histories plan) n))) (contains? @rows (itself plan n))))))
+        with-all (fn [belief]
+                   (let [sits @situations
+                         met-rdgs (into #{} (keep (fn [[n]]
+                                                    (when (and (goes-on? plan n) (met (whatever plan (itself plan n))))
+                                                      (:reading (nth sits n)))))
+                                        belief)
+                         has-met? (boolean (seq met-rdgs))]
+                     (doseq [[n] belief :when (goes-on? plan n)
+                             :let [as-it-is (itself plan n)
+                                   other-rdg? (and has-met? (not (contains? met-rdgs (:reading (nth sits n)))))]]
+                       (when (lacking? as-it-is other-rdg?) (vswap! rows assoc as-it-is (row plan as-it-is)))
+                       (when (lacking? n (and other-rdg? (or (not learns?) (= {} (second (nth @(:histories plan) n))))))
+                         (vswap! rows assoc n (counted-each (assoc plan :bases {as-it-is (row plan as-it-is)}) n slots)))))
+                   (assoc plan :rows @rows))
+        weigh (fn [belief tells?] (let [plan (with-all belief)] (mapv #(weighed plan belief % tells?) (range slots))))
         beliefs (fn [{:keys [ways]}] (filter (comp vector? second) ways))
         now (weigh belief true)
-        begin (added (for [[weight to] (onward plan beliefs now) :when (pos? (double weight))] [to weight]))]
-    (let [opened (grown begin #(weigh % (pos? (double iw))) #(onward plan beliefs %)
-                        {:nodes nodes :steps (some-> steps long dec)})]
-      (assoc plan :now now :beliefs opened
-             :exact? (and exact? (not-any? #(pos? (double (:blurred % 0.0))) (remove nil? (apply concat now (vals opened)))))))))
+        begin (ordered-added (for [[weight to] (onward-by-cost plan beliefs now) :when (pos? (double weight))] [to weight]))
+        known (volatile! {})
+        open (fn [belief] (vswap! known told-too belief) (weigh belief (pos? (double iw))))
+        new (fn [belief] (if-let [[share] (in-common @known belief)] (- 1.0 (double share)) 1.0))
+        opened (grown begin open #(onward-by-cost plan beliefs %)
+                      {:nodes nodes :steps (some-> steps long dec) :new new})]
+    (assoc plan :now now :beliefs opened :near (partial in-common @known) :rows @rows
+           :exact? (and exact? (or (not learns?) (= (count @rows) (count (:rows plan)))) (not-any? #(pos? (double (:blurred % 0.0))) (remove nil? (apply concat now (vals opened))))))))
 
 (defn- looked
   "Adds what may come, a little of it first and then twice as much each time, until to
@@ -1074,7 +1275,8 @@
                  best (fn [values hoped?] (first (sort (for [slot (slots-of plan k)] [(from-now plan laid values discount hoped? slot) slot]))))
                  [comes-to slot] (best values false) {:keys [lost ways]} (nth (:now laid) slot) {:keys [cost] :as answer} (nth now slot)
                  step (first-step plan signal k (< (long slot) (count signals)) belief answer)
-                 out (fn [there] (min 1.0 (+ (double lost) (* discount (led there ways 2 3)))))
+                 ;; situations are numbered as they are asked for, and what is added up in another order differs by rounding. As little as that is not nothing
+                 out (fn [there] (let [much (min 1.0 (+ (double lost) (* discount (led there ways 2 3)))) told (but-for-rounding much)] (if (zero? told) much told)))
                  more (if hoped (- (double comes-to) (double (first (best (:values hoped) true)))) 0.0)]
              [signal
               (candidate plan signal step {:later (- (double comes-to) (double cost)) :left-out (out left) :left-along (out along)
@@ -1101,7 +1303,7 @@
   often than the step tells what it teaches, or if it may come to where nothing is known of. No
   score is better than it should be for that.
 
-  How many `:situations` were asked for is told, and why it `:stopped`: `:all-seen`, there
+  How many `:situations` were asked for is told, how often the step was `:asked` for that, as each reading of what was sensed is asked for by itself, and why it `:stopped`: `:all-seen`, there
   were no more, `:settled`, to look at more would change nothing, or `:budget`, that is
   used up. Who learns wants to go where there is something new to learn, and what was not looked
   at may teach as much as the unknown does, each time. So it mostly uses up the budget, unless
@@ -1137,7 +1339,7 @@
 
     :budget   {:nodes :least :beam :steps :tries :histories}, how many situations are asked for and
               how many beliefs are weighed at the most, and how many to begin with, how many
-              situations a belief tells apart, and how many steps it looks ahead, for ever if that
+              situations a belief tells apart, each reading for itself, and if that is not given 8 by all readings, and how many steps it looks ahead, for ever if that
               is not given. If `:nodes` and `:least` are the same it asks for so many at once,
               if there are. For who learns there is also how often it may teach anything to
               try the same on one way, and how many situations are told apart at the most by what
@@ -1178,7 +1380,7 @@
     (merge {:method :place-plan :fallback? (boolean (some :fallback? (vals by-signal)))
             :step-methods (vec (sort (distinct (map :method (vals by-signal)))))
             :horizon (inc (long (:done swept))) :beam-width (:beam budget) :evaluated-steps (* (count signals) (count bases))
-            :situations (dec (count bases)) :histories (- (count rows) (count bases)) :beliefs (count beliefs) :stopped stopped
+            :situations (dec (count bases)) :asked (* (count signals) (count (into #{} (map (partial itself plan)) (keys rows)))) :histories (- (count rows) (count bases)) :beliefs (count beliefs) :stopped stopped
             :gamma gamma :preferences (:preferences opts) :state-belief place-belief
             :complete? (and (zero? left-out) (zero? uncounted)) :left-out left-out :left-along (:left-along (by-signal chosen)) :uncounted uncounted
             :focus (focus plan belief (some (fn [[signal _ slot]] (when (= chosen signal) slot)) candidates))
