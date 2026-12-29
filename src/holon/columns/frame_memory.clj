@@ -21,8 +21,8 @@
 (def news "How often something new may come, against one that came once." [0.1 1.0 10.0 100.0])
 (defn- so-often "How likely each of the `news` is if this is `told` of them, how likely each makes what came as a logarithm. The fewer frames the better, until that tells otherwise."
   [told] (fe/belief (map (fn [sum new] (- (double sum) (Math/log (double new)))) told news)))
-(defn none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :along (update-vals along #(on-average % (repeat 0.0))) :doubts place/unsure :by-chance {} :goes-by {} :by-sharp {} :guarded 0.1 :news (let [rarely (so-often (repeat 0.0))] {:met rarely :stands rarely})})
-(defn odds "What is known of how much is alike, new, in doubt and depends on what the agent shows." [memory] (select-keys memory [:alike :along :doubts :by-chance :guarded :news]))
+(defn none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :along (update-vals along #(on-average % (repeat 0.0))) :doubts place/unsure :by-chance {} :goes-by {} :by-sharp {} :sense-order [] :guarded 0.1 :news (let [rarely (so-often (repeat 0.0))] {:met rarely :stands rarely})})
+(defn odds "What is known of how much is alike, new, in doubt and depends on what the agent shows." [memory] (select-keys memory [:alike :along :doubts :by-chance :guarded :news :sense-order]))
 
 (def links-only "The rules of a frame of which no rules are known. It has one place, and all that leads on is a link." (topology/by-rules nil))
 
@@ -417,7 +417,7 @@
   it lies there, pieces in frames it might have been, those in its own]. If a way
   was known to lead there, nothing was left to say."
   [{:keys [entry mine?]} {:keys [where frames] :as level}]
-  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where)) level (assoc (merge (none) (odds level) (select-keys level [:goes-by :by-sharp])) :whole level) out []]
+  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where)) level (assoc (merge (none) (odds level) (select-keys level [:goes-by :by-sharp :sense-order])) :whole level) out []]
     (if (nil? key) out
         (let [size (get-in level [:frames id :size (role key)]) rules (get-in frames [id :rules]) [_ _ _ to :as from] (get entry key)
               n (cond (nil? from) (reduce + 0 (vals (cond-> (alikes level (role key) piece) size (assoc id size))))

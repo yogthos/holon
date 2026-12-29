@@ -126,8 +126,13 @@
                                           :outcomes ; what signals brought
                                           :cells ; what places are called
                                           :kept ; all this as it was before, if this visit is only followed
-                                          :senses :looks :log :moments :trail :parts :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
+                                          :senses :looks :soft :log :moments :trail :parts :visit :again :next-fit :surprise :hindsight :most} key))] ; what was sensed and where, and clocks
        ["not told of the memory" key])
+     (for [[moment by-s] (:soft state) [sense cands] by-s
+           :when (not (and (nat-int? moment) (< moment (count log)) (contains? (:senses state) sense)
+                           (map? cands) (next cands) (every? int? (keys cands))
+                           (< (abs (- 1.0 (reduce + 0.0 (vals cands)))) 1.0e-6)))]
+       ["not soft looks" moment sense cands])
      ;; what only some senses told, of a moment of this visit of which the trail tells no look
      (for [[moment part :as it] (:parts state) :when (not (and (< -1 moment (count trail)) (nil? (second (nth trail moment))) (seq part) (every? (fn [[sense look]] (and ((:senses state) sense) (not (its-own sense)) (int? look))) part)))] ["no part" it])
      (for [known (concat rulesets held) :when (not (rules? known nil))] ["no rules" known])
@@ -151,7 +156,10 @@
                          "not known what for" (every? (fn [[[own ties :as way] [nats moment]]] (and (= 2 (count way)) (set? own) (vector? ties) (<= 0.0 nats) (< -1 moment (count log)))) given-up)} :when (not so?)] [what ways given-up]))
      (for [{:keys [frames with where size] :as memory} [memory before]
            :let [places (by-now frames) leads? (leads? memory) place? (fn [id at] (place? (get-in frames [id :rules]) at))]
-           it (concat (for [key (keys memory) :when (not (#{:frames :with :where :next :size :alike :along :doubts :by-chance :goes-by :by-sharp :guarded :news} key))] ["not a part of a memory" key])
+           it (concat (for [key (keys memory) :when (not (#{:frames :with :where :next :size :alike :along :doubts :by-chance :goes-by :by-sharp :sense-order :guarded :news} key))] ["not a part of a memory" key])
+                      (when-let [ord (:sense-order memory)]
+                        (when-not (and (vector? ord) (every? #(contains? (:senses state) %) ord) (or (empty? ord) (apply distinct? ord)))
+                          [["not a sense order" ord]]))
                       (for [[what doubts] (:by-chance memory) :when (not (and (contains? outcomes what) (< (abs (- 1.0 (reduce + doubts))) 1.0e-9)))] ["is by chance, and never came" what doubts])
                       (for [[sense ways] (:goes-by memory) :when (not (and (contains? (:senses state) sense) (every? #(or (nil? %) (= :any %) (contains? (:senses state) %)) (keys ways)) (< (abs (- 1.0 (reduce + (vals ways)))) 1.0e-6)))] ["goes by no sense" sense ways])
                       (for [[pair ws] (:by-sharp memory) :when (not (and (= 2 (count pair)) (every? #(contains? (:senses state) %) pair) (< (abs (- 1.0 (reduce + ws))) 1.0e-6)))] ["sharp of no senses" pair ws])
@@ -170,7 +178,8 @@
                       (let [shown (reduce (fn [m [id {:keys [looks]}]] (reduce (fn [m k] (update m k (fnil conj #{}) id)) m (mapcat senses/keys-of (mapcat val looks)))) {} frames)] (when-not (= shown with) [["found by a look that it does not show" (remove (set shown) with)]])))]
        it)
      ;; a guess is a way through frames, what it told, and what it is worth
-     (for [guess guesses key (keys guess) :when (not (#{:frame :at :own :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold :supposed :mine} key))] ["not told of a way" key])
+     (for [guess guesses key (keys guess) :when (not (#{:frame :at :own :pieces :rows :last :places :sizes :way :said :open :usual :cost :prior :foretold :supposed :mine :as} key))] ["not told of a way" key])
+     (for [guess guesses [[m s] v] (:as guess) :when (not (and (nat-int? m) (contains? (:senses state) s) (int? v)))] ["not as a look" [m s] v])
      ;; what several signals did together is not what is usual for any of them
      (for [by (mapcat (comp keys :usual) (list* state before guesses)) :when (and (vector? by) (place/several? [nil (first by)]))] ["is usual for none" by])
      ;; what its places showed when they were seen last, with what was done since, and what some of them are taken to show by now

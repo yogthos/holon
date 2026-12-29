@@ -133,10 +133,10 @@
                               (place/guarded-cost state (place/as-sure before-mem k) nil by-had #(place/anywhere state k %))))
             gone-base (delay (memoize (second (place/row-costs state memory to nil))))
             plain-delta (memoize (fn [plain-out]
-                                   (delta-parts plain-by-row as-new (place/in-parts row plain-out))))]
+                                   (delta-parts plain-by-row as-new (place/in-parts state row plain-out))))]
         (fn [out p]
           (if (place/gone? out)
-            (let [parts (place/in-parts row out)
+            (let [parts (place/in-parts state row out)
                   state-to (if p (fn [r to-out] (if (= out to-out) (get said [place r to-out] p) (to r to-out))) to)
                   gone (if p (second (place/row-costs state memory state-to nil)) @gone-base)]
               (+ (double (plain-delta :out)) (delta-parts raw-by-row gone parts)))
@@ -183,12 +183,12 @@
                                    base-untried? (place/either (:alike memory) ((place/as-it-is state memory to #(ask names base-usual place %) table) rows) else)
                                    :else (place/either (:alike memory) (double base-known-total) else))))]
         (fn [out p]
-          (let [parts (place/in-parts row out)
+          (let [parts (place/in-parts state row out)
                 gone? (place/gone? out)
                 state-to (if p (fn [r to-out] (if (= out to-out) (get said [place r to-out] p) (to r to-out))) to)
                 [as-known gone] (if p (place/row-costs state memory state-to table) [as-known-base gone-base])
                 gone-total (if (not gone?) base-gone-total (+ (double base-gone-total) (delta-parts base-by-row (if p gone gone-base) parts)))
-                else (+ (double (standing-of (if gone? :out out) (if gone? (place/in-parts row :out) parts))) (double gone-total))
+                else (+ (double (standing-of (if gone? :out out) (if gone? (place/in-parts state row :out) parts))) (double gone-total))
                 untried? (and table (or base-untried? (some (fn [[prow]] (not (contains? table (place/bare prow)))) parts)))
                 with (cond (nil? table) else
                            untried? (let [more (update-in rows [row out] (fnil inc 0))
@@ -280,7 +280,7 @@
   [{:keys [known] :as state} guess [id :as place] [look signal :as row] out]
   (if (and (senses/several? state) (or look (= ::place/first signal)) (not (place/several? row)))
     (let [of-it (memoize (fn [_] (map (partial place/parted state) [(get-in guess [:rows place]) (known place)]))) all (delay [(get-in guess [:rows place]) (known place)]) known? (fn [[was signal :as row] out] (and (some? signal) (not= ::place/first signal) (some #(get (place/came % row) out) (if (vector? was) (of-it nil) @all))))]
-      (-> guess (update-in [:rows place row out] (fnil inc 0)) (update :usual place/noted-in-parts (rules-of state id) row out known?)))
+      (-> guess (update-in [:rows place row out] (fnil inc 0)) (update :usual #(place/noted-in-parts state % (rules-of state id) row out known?))))
    (let [new? (or (nil? signal) (not (or (get (place/came (get-in guess [:rows place]) row) out) (get (place/came (known place) row) out))))]
     (-> guess (update-in [:rows place row out] (fnil inc 0)) (cond-> (and new? look (not (place/several? row))) (update :usual place/noted (rules-of state id) row out))))))
 
@@ -421,20 +421,37 @@
                                      guesses)))
 
 (defn- last-senses-at
-  "For `missing` senses not in the last look at `place`, finds what each last showed at `place` earlier in this visit."
-  [{:keys [trail] :as state} {:keys [way] :as guess} place missing]
+  "For `missing` senses not in the last look at `place`, finds what each last showed at `place` earlier
+  in this visit, skipping the most recent visit (whose accepted senses are already in `:last`) and
+  ignoring any value not accepted into `guess`'s rows at `place` (such as a rejected bad look)."
+  [{:keys [trail moments] :as state} {:keys [way rows] as-map :as :as guess} place missing]
   (when (and state (seq trail) (seq way))
-    (let [n (min (count trail) (count way))]
-      (loop [i (dec n) left (set missing) found {}]
-        (if (or (neg? i) (empty? left))
-          found
-          (if (= place (was-at state guess i))
-            (let [shown-i (second (nth trail i))]
-              (if (map? shown-i)
-                (let [hit (select-keys shown-i left)]
-                  (recur (dec i) (reduce disj left (keys hit)) (merge found hit)))
-                (recur (dec i) left found)))
-            (recur (dec i) left found)))))))
+    (let [n (min (count trail) (count way))
+          base-m (count moments)
+          accepted (place/shown (get rows place))]
+      (when (seq accepted)
+        (let [accepted-by (reduce (fn [m l]
+                                    (if (map? l)
+                                      (reduce-kv (fn [m s v] (update m s (fnil conj #{}) v)) m l)
+                                      m))
+                                  {} accepted)]
+          (loop [i (dec n) skipped-last? false left (set missing) found {}]
+            (if (or (neg? i) (empty? left))
+              found
+              (if (= place (was-at state guess i))
+                (if-not skipped-last?
+                  (recur (dec i) true left found)
+                  (let [shown-i (second (nth trail i))]
+                    (if (map? shown-i)
+                      (let [hit (reduce (fn [m s]
+                                          (let [v (or (when as-map (get as-map [(+ base-m i) s])) (get shown-i s))]
+                                            (if (and (some? v) (contains? (get accepted-by s) v))
+                                              (assoc m s v)
+                                              m)))
+                                        {} left)]
+                        (recur (dec i) true (reduce disj left (keys hit)) (merge found hit)))
+                      (recur (dec i) true left found))))
+                (recur (dec i) skipped-last? left found)))))))))
 
 (defn coming
   "The row of a place that tells what is shown when the agent comes there. When `state` and `senses`
@@ -1002,8 +1019,10 @@
   ^double [a b]
   (let [a (double a) b (double b) best (min a b)] (- best (Math/log (+ (Math/exp (- best a)) (Math/exp (- best b)))))))
 
-(defn what-counts "All of a guess that later prices are made of. Most have nothing `:supposed`." [{:keys [supposed] :as guess}]
-  (cond-> ((juxt :rows :pieces :sizes :places :last :frame :at :own :said :open :foretold) guess) (seq supposed) (conj supposed)))
+(defn what-counts "All of a guess that later prices are made of. Most have nothing `:supposed` or `:as`." [{:keys [supposed] as-map :as :as guess}]
+  (cond-> ((juxt :rows :pieces :sizes :places :last :frame :at :own :said :open :foretold) guess)
+    (seq supposed) (conj supposed)
+    (seq as-map) (conj as-map)))
 
 (defn- merged
   "The guesses with those as one that are the same in all that later prices are

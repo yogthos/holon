@@ -350,10 +350,17 @@
             known (goes {:column (made world) :state (ruled/known-to before) :moments []} first-part)
             ;; with the next look all is gone through once more by the other rules
             {:keys [moments] :as now} (goes (update known :state #(assoc % :held [after] :next-fit (count (:log %)))) second-part)
-            pairs (map (juxt :told :signal) moments) [learned later] (split-at 41 (map (fn [moment pair n] (assoc moment :pair pair :met? (and (:signal moment) (pos? n)))) moments pairs (times pairs)))
+            ;; the column knows a place by its frame-invariant cell number (`topology/cell->sdr`), not by its frame id
+            cell-of (comp second :told)
+            pairs (map (juxt cell-of :signal) moments)
+            sure-so-far (second (reduce (fn [[acc out] [pair {:keys [sure]}]]
+                                          [(update acc pair (fnil + 0.0) (double (or sure 0.0)))
+                                           (conj out (double (get acc pair 0.0)))])
+                                        [{} []] (map vector pairs moments)))
+            [learned later] (split-at 41 (map (fn [moment pair w] (assoc moment :pair pair :met? (and (:signal moment) (<= 0.5 (double w))))) moments pairs sure-so-far))
             ;; a name may have stood for several places as long as the rules were wrong
-            stood-for (update-vals (group-by first (map vector (rest (map :told learned)) (map :at learned))) #(count (distinct (map second %))))
-            {mixed true clear false} (group-by #(< 1 (stood-for (:told %) 1)) later) other? (fn [{:keys [now]}] (some seq (vals (:surprised now))))]
+            stood-for (update-vals (group-by first (map vector (rest (map cell-of learned)) (map :at learned))) #(count (distinct (map second %))))
+            {mixed true clear false} (group-by #(< 1 (stood-for (cell-of %) 1)) later) other? (fn [{:keys [now]}] (some seq (vals (:surprised now))))]
         (println " " what (names known) "places, then" (names now) "|" (count (filter (comp (set (map :pair learned)) :pair) later)) "of" (count later) "by a name and a signal from before |"
                  (count (filter other? later)) "surprises, of" (count mixed) "by a name that stood for more")
         (is (as-many? (names known) (names now)))

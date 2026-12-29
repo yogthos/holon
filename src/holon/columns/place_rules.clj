@@ -80,33 +80,35 @@
 (defn in-parts
   "What came once of a row of a place that several senses tell of, for each of these, and whether the agent stayed: [[row out] ..].
   What a sense tells that told nothing before is as what it tells first. Of one that tells nothing now nothing is told."
-  [[look signal had] out]
-  (if (vector? look) [[(row (into [nil] (rest look)) signal (as-had ::at (when (map? (first look)) (first look)) had)) out]] ; of the agent, or what a signal brought
-      (let [stays? (map? out) of-first? (nil? look)]
-        (into (if (or (nil? signal) (= ::first signal) (from? signal)) [] [[(row [:stay] signal (as-had ::at look had)) (if stays? :stay out)]])
-              (when stays?
-                (loop [[sense & more] (sort-by str (keys out)) now {} parts []]
-                  (if (nil? sense) parts
-                      (let [v (out sense)]
-                        (recur more (assoc now sense (senses/real-look v))
-                               (conj parts [(row [::at sense (get look sense)] (if (or of-first? (contains? look sense)) signal ::first) (as-had ::now now (as-had ::at (dissoc look sense) had))) v]))))))))))
+  ([row out] (in-parts nil row out))
+  ([state [look signal had] out]
+   (if (vector? look) [[(row (into [nil] (rest look)) signal (as-had ::at (when (map? (first look)) (first look)) had)) out]] ; of the agent, or what a signal brought
+       (let [stays? (map? out) of-first? (nil? look)]
+         (into (if (or (nil? signal) (= ::first signal) (from? signal)) [] [[(row [:stay] signal (as-had ::at look had)) (if stays? :stay out)]])
+               (when stays?
+                 (loop [[sense & more] (senses/place-order state (keys out)) now {} parts []]
+                   (if (nil? sense) parts
+                       (let [v (out sense)]
+                         (recur more (assoc now sense (senses/real-look v))
+                                (conj parts [(row [::at sense (get look sense)] (if (or of-first? (contains? look sense)) signal ::first) (as-had ::now now (as-had ::at (dissoc look sense) had))) v])))))))))))
 
 (defn parted "The rows of a place in parts, if several senses tell of it (`in-parts`)." [{:keys [priced] :as state} rows]
   (if-not (and rows (senses/several? state)) rows
-          (let [work (fn []
+          (let [ord (get-in state [:memory :sense-order])
+                work (fn []
                        (reduce-kv (fn [m [look signal :as row] outs]
                                     (cond (= ::left signal) m
                                           (and (vector? look) (not (map? (first look)))) (assoc m row outs) ; they are already
                                           (not (or (map? look) (and (nil? look) (some map? (keys outs))) (and (vector? look) (map? (first look))))) (assoc m row outs)
-                                          :else (reduce-kv (fn [m out n] (reduce (fn [m [row out]] (update-in m [row out] (fnil + 0) n)) m (in-parts row out))) m outs)))
+                                          :else (reduce-kv (fn [m out n] (reduce (fn [m [row out]] (update-in m [row out] (fnil + 0) n)) m (in-parts state row out))) m outs)))
                                   {} rows))]
             (if-not priced (work)
-                    (let [asked [::parted rows]] (or (get @priced asked) (let [res (work)] (vswap! priced assoc asked res) res)))))))
+                    (let [asked [::parted ord rows]] (or (get @priced asked) (let [res (work)] (vswap! priced assoc asked res) res)))))))
 (defn together "The rows of a place as their costs are asked for: those that go together as one, if something is told besides what the place shows." [{:keys [ties priced] :as state} rows]
   (let [as-asked (fn [] (let [rows (if (empty? ties) rows (one-by-one rows))] (if (and rows (not (alone? state))) (by-had (parted state rows)) rows)))]
     ;; to take rows apart is asked for the same ones again and again
     (if-not (and priced rows (senses/several? state)) (as-asked)
-            (let [asked [::together rows]] (or (get @priced asked) (let [rows (as-asked)] (vswap! priced assoc asked rows) rows))))))
+            (let [asked [::together (get-in state [:memory :sense-order]) rows]] (or (get @priced asked) (let [rows (as-asked)] (vswap! priced assoc asked rows) rows))))))
 (defn came
   "All that came of a signal while a place showed the look, whatever the agent showed."
   [rows row]
@@ -226,14 +228,21 @@
 
 (defn noted-in-parts
   "The same for what several senses told of a place: what became of it as a whole, unless that is `known?`, and by each for itself
-  whether a signal changes it, but for those parts of it that are. What a sense told is noted anywhere and by what others told then as well."
-  [usual rules [look :as row] out known?]
-  (reduce (fn [usual [[[_ of was] signal :as row] out]]
-            (if (or (not (of-place? row)) (known? row out)) usual
-                (let [usual (update-in usual [[::any of] out] (fnil inc 0))
-                      usual (if (= ::first signal) usual (update-in usual [[of signal] (if (= was out) :same :other)] (fnil inc 0)))]
-                  (reduce (fn [usual by] (update-in usual [by out] (fnil inc 0))) usual (by-others row)))))
-          (if (or (nil? look) (known? row out)) usual (noted usual rules row out)) (in-parts row out)))
+  whether a signal changes it, but for those parts of it that are. What a sense told is noted anywhere and by every other sense
+  shown at the same moment so any sense ordering has complete conditional counts."
+  ([usual rules row out known?] (noted-in-parts nil usual rules row out known?))
+  ([state usual rules [look :as row] out known?]
+   (reduce (fn [usual [[[_ of was] signal :as prow] pv]]
+             (if (or (not (of-place? prow)) (known? prow pv)) usual
+                 (let [usual (update-in usual [[::any of] pv] (fnil inc 0))
+                       usual (if (= ::first signal) usual (update-in usual [[of signal] (if (= was pv) :same :other)] (fnil inc 0)))]
+                   (if (map? out)
+                     (reduce-kv (fn [u other ov]
+                                  (if (= other of) u
+                                      (update-in u [[::by of other (senses/real-look ov)] pv] (fnil inc 0))))
+                                usual out)
+                     (reduce (fn [usual by] (update-in usual [by pv] (fnil inc 0))) usual (by-others prow))))))
+           (if (or (nil? look) (known? row out)) usual (noted usual rules row out)) (in-parts state row out))))
 
 (declare place-share indep-prob)
 
@@ -295,7 +304,7 @@
   ^double [{:keys [usual rules] :as state} [look signal :as row] out]
   (let [known (double (senses/how-many state))]
     (cond
-      (map? out) (reduce (fn [p [row out]] (* (double p) (anywhere state row out))) 1.0 (in-parts row out))
+      (map? out) (reduce (fn [p [row out]] (* (double p) (anywhere state row out))) 1.0 (in-parts state row out))
       (of-agent? row) (of-agent state row out)
       (of-place? row) (of-place state row out)
       (brings? row) (of-signal state row out)
@@ -335,7 +344,8 @@
 
 (defn as-sure
   "The level with how much doubt is due where such a row is asked. What signals bring may be by
-  chance, and that is no reason to doubt all else."
+  chance, and that is no reason to doubt all else. Marks `[[:stay] signal]` rows so `plain-guarded-cost`
+  only lifts the external-guard prior when two distinct non-nil looks of the same place are present."
   [{:keys [by-chance goes-by by-sharp] :as level} [look :as row]]
   (cond (brings? row) (assoc level :doubts (get by-chance (peek look) rather-sure))
         (of-place? row) (let [sense (nth look 1)]
@@ -343,6 +353,7 @@
         (and (of-agent? row) (contains? goes-by (nth look 1)))
         (let [sense (nth look 1)]
           (assoc level :of-sense [sense (get goes-by sense) by-sharp]))
+        (= [:stay] look) (assoc level :stay-row? true)
         :else level))
 
 (defn rising
@@ -695,10 +706,17 @@
 
 (defn- plain-guarded-cost
   "How surprising `outs` are after `known` for a row without sense-level `of-sense` mixture."
-  ^double [{:keys [priced] :as state} {:keys [guarded doubts] :as level} known outs base]
+  ^double [{:keys [priced] :as state} {:keys [guarded doubts stay-row?] :as level} known outs base]
   (let [hads (distinct (concat (keys known) (keys outs)))]
     (if (nil? (next hads)) (run-cost level (get known (first hads)) (get outs (first hads)) base)
         (let [by (asked-by state hads)
+              guarded (if (and stay-row?
+                               (some (fn [s] (and (vector? s) (= ::at (first s))
+                                                  (next (into #{} (keep #(get % s)) hads))))
+                                     by))
+                        (max 0.5 (double guarded))
+                        guarded)
+              level (assoc level :guarded guarded)
               gmax (guards-at-most state (count by))
               lk (into {} (map (juxt identity (partial looks-known state))) by)
               open-known (when (seq known) (into {} (map (juxt identity base)) (into #{} (mapcat keys) (vals known))))
@@ -751,11 +769,61 @@
 (defn- minus-counts [table sub]
   (reduce-kv (fn [t k n] (let [left (- (long (get t k 0)) (long n))] (if (pos? left) (assoc t k left) (dissoc t k)))) table sub))
 
+(defn- sense-mi
+  "Normalized smoothed mutual information I_0.5(sense; place/row) / H_0.5(sense) across `groups`
+  for a place sense `s`. Clean deterministic senses (even coarse binary ones) score near 1.0;
+  noisy or chance senses score near 0.0."
+  ^double [groups s]
+  (let [[tot marg by-ctx]
+        (loop [idx 0 gs groups tot 0 marg {} by-ctx {}]
+          (if (empty? gs)
+            [tot marg by-ctx]
+            (let [[_ _ rows] (first gs)
+                  [tot marg by-ctx]
+                  (reduce-kv
+                    (fn [acc [look signal] outs]
+                      (if (= ::left signal)
+                        acc
+                        (reduce-kv
+                          (fn [[tot marg by-ctx :as a] out n]
+                            (if (and (map? out) (contains? out s))
+                              (let [v (senses/real-look (get out s))
+                                    n (long n)
+                                    ctx [idx (if (or (nil? signal) (= ::first signal)) :at [(when (map? look) (get look s)) signal])]]
+                                [(+ (long tot) n)
+                                 (update marg v (fnil + 0) n)
+                                 (update-in by-ctx [ctx v] (fnil + 0) n)])
+                              a))
+                          acc outs)))
+                    [tot marg by-ctx] rows)]
+              (recur (inc idx) (rest gs) tot marg by-ctx))))]
+    (if (<= (long tot) 1)
+      0.0
+      (let [tot (double tot)
+            k (double (max 1 (count marg)))
+            alpha 0.5
+            ak (* alpha k)
+            ll-marg (reduce-kv (fn [^double sum _ c]
+                                 (let [cd (double c)]
+                                   (+ sum (* cd (Math/log (/ (+ cd alpha) (+ tot ak)))))))
+                               0.0 marg)
+            ll-cond (reduce-kv (fn [^double sum _ vc]
+                                 (let [ctot (double (reduce + 0 (vals vc)))]
+                                   (reduce-kv (fn [^double s2 _ c]
+                                                (let [cd (double c)]
+                                                  (+ s2 (* cd (Math/log (/ (+ cd alpha) (+ ctot ak)))))))
+                                              sum vc)))
+                               0.0 by-ctx)
+            h-marg (max 0.0 (/ (- ll-marg) tot))
+            mi (max 0.0 (/ (- ll-cond ll-marg) tot))]
+        (if (> h-marg 1.0e-6) (/ mi h-marg) 0.0)))))
+
 (defn- learn-sharpness
-  "Posterior over `doubts` sharpness for each [sense other] conditional table in `usual`."
+  "Posterior over `doubts` sharpness for each active `[sense other]` conditional table in `usual`."
   [state usual]
   (let [by-pair (reduce-kv (fn [m k came]
-                             (if (and (vector? k) (= ::by (first k)))
+                             (if (and (vector? k) (= ::by (first k))
+                                      (some #{(nth k 2)} (preds-of state (nth k 1))))
                                (update m [(nth k 1) (nth k 2)] (fnil conj []) came)
                                m))
                            {} usual)]
@@ -765,13 +833,81 @@
                          evs (reduce (fn [acc came] (mapv + acc (runs-of doubts nil came base))) (vec (repeat (count doubts) 0.0)) tables)]]
                [[sense other] (fe/belief evs)]))))
 
+(defn- order-place-senses
+  "Canonical order of place senses: starts alphabetical and promotes `a` before `b` only when
+  `a` is place-informative while `b` is noisy (by normalized `sense-mi`), or `a` strictly and
+  deterministically refines `b` with zero collisions and sufficient repeated evidence."
+  [state groups]
+  (let [senses (vec (sort-by str (remove (or (:its-own state) #{}) (keys (:senses state)))))]
+    (if (<= (count senses) 1)
+      []
+      (let [[vals-of pair-map pair-cnt]
+            (reduce (fn [acc [_ _ rows]]
+                      (reduce-kv
+                        (fn [acc [_ signal] outs]
+                          (if (= ::left signal)
+                            acc
+                            (reduce-kv
+                              (fn [[vo pm pc :as a] out n]
+                                (if-not (map? out)
+                                  a
+                                  (let [present (filterv #(contains? out %) senses)
+                                        n (long n)
+                                        vo (reduce (fn [m s] (update m s (fnil conj #{}) (senses/real-look (get out s)))) vo present)
+                                        pm (reduce (fn [m s1]
+                                                     (let [v1 (senses/real-look (get out s1))]
+                                                       (reduce (fn [m s2]
+                                                                 (if (= s1 s2)
+                                                                   m
+                                                                   (update-in m [s1 s2 v1 (senses/real-look (get out s2))] (fnil + 0) n)))
+                                                               m present)))
+                                                   pm present)
+                                        pc (reduce (fn [m s1]
+                                                     (reduce (fn [m s2]
+                                                               (if (= s1 s2) m (update-in m [s1 s2] (fnil + 0) n)))
+                                                             m present))
+                                                   pc present)]
+                                    [vo pm pc])))
+                              acc outs)))
+                        acc rows))
+                    [{} {} {}] groups)
+            mi (into {} (map (fn [s] [s (sense-mi groups s)])) senses)
+            max-mi (double (reduce max 0.0 (vals mi)))
+            refines? (fn [a b]
+                       (let [ca (count (get vals-of a))
+                             cb (count (get vals-of b))
+                             mab (get-in pair-map [a b])
+                             cnt (long (get-in pair-cnt [a b] 0))]
+                         (and (> ca cb) (seq mab)
+                              (every? #(= 1 (count %)) (vals mab))
+                              (or (>= ca 6)
+                                  (and (>= ca 4)
+                                       (>= cnt (* 7 ca))
+                                       (every? #(>= (long (val (first %))) 5) (vals mab)))))))
+            cleaner? (fn [a b]
+                       (and (> max-mi 0.35)
+                            (>= (double (mi a)) (* 0.5 max-mi))
+                            (< (double (mi b)) (* 0.5 max-mi))))
+            before? (fn [a b]
+                      (or (cleaner? a b)
+                          (and (not (cleaner? b a)) (refines? a b) (not (refines? b a)))))]
+        (loop [rem senses out []]
+          (if (empty? rem)
+            out
+            (let [ready (first (filter (fn [b] (not-any? #(before? % b) rem)) rem))
+                  pick (or ready (first rem))]
+              (recur (filterv #(not= % pick) rem) (conj out pick)))))))))
+
 (defn going-by
   "The memory with how much each sense of a place goes by the place (`nil`), by chance (`:any`),
-  or by earlier senses (`other`), `:goes-by` {sense {way p}}, and `:by-sharp` {[sense other] ws}.
+  or by earlier senses (`other`), `:goes-by` {sense {way p}}, `:by-sharp` {[sense other] ws},
+  and `:sense-order` ordering refining or cleaner place senses before coarser or noisier ones.
   Uses true leave-one-place-out counts so unique looks never overfit."
   [{:keys [usual] :as state} level groups]
-  (let [by-sharp (learn-sharpness state usual)
-        level (assoc level :by-sharp by-sharp)
+  (let [place-ord (if (senses/several? state) (order-place-senses state groups) [])
+        state (assoc-in state [:memory :sense-order] place-ord)
+        by-sharp (learn-sharpness state usual)
+        level (assoc level :sense-order place-ord :by-sharp by-sharp)
         rows (for [[rules to rows] groups
                    :let [st (assoc state :rules rules)
                          by-sense (group-by #(nth (ffirst %) 1)
@@ -781,7 +917,8 @@
                    :let [preds (preds-of state sense)
                          n (inc (double (senses/how-many state sense)))
                          usual-loo (reduce (fn [u [row came]]
-                                             (let [all? (let [s (second row)] (or (nil? s) (= ::first s)))
+                                             (let [s (second row)
+                                                   all? (or (nil? s) (= ::first s))
                                                    sub-of (fn [outs] (if all? outs (update-vals outs (constantly 1))))
                                                    all-outs (sub-of (in-one came (keys came)))
                                                    by-sub (reduce-kv (fn [m had outs]
@@ -790,10 +927,17 @@
                                                                                       (update m [::by sense (peek as) told] #(merge-with + (or % {}) outs))
                                                                                       m))
                                                                                   m had))
-                                                                     {} came)]
-                                               (reduce-kv (fn [u k outs] (update u k #(minus-counts (or % {}) (sub-of outs))))
-                                                          (update u [::any sense] #(minus-counts (or % {}) all-outs))
-                                                          by-sub)))
+                                                                     {} came)
+                                                   u (reduce-kv (fn [u k outs] (update u k #(minus-counts (or % {}) (sub-of outs))))
+                                                                (update u [::any sense] #(minus-counts (or % {}) all-outs))
+                                                                by-sub)]
+                                               (if (of-agent? row)
+                                                 (let [was (nth (first row) 2)
+                                                       ks (reduce-kv (fn [m out n] (update m (if (= was out) :same :other) (fnil + 0) n)) {} all-outs)]
+                                                   (-> u
+                                                       (update [sense was s] #(minus-counts (or % {}) all-outs))
+                                                       (update [sense s] #(minus-counts (or % {}) ks))))
+                                                 u)))
                                            usual place-rows)
                          ordered (sort-by (fn [[row]] (cond (= ::first (second row)) 0 (nil? (second row)) 1 :else 2)) place-rows)
                          [c-place obs]
@@ -801,8 +945,10 @@
                                (reduce
                                  (fn [[cp obs u-place] [row came]]
                                    (let [level-k (dissoc (as-sure level row) :of-sense)
-                                         c-row (plain-guarded-cost st level-k nil (before-now came) #(usually st to row %))
-                                         all? (let [s (second row)] (or (nil? s) (= ::first s)))
+                                         st-p (if (of-agent? row) (assoc st :usual u-place) st)
+                                         c-row (plain-guarded-cost st-p level-k nil (before-now came) #(usually st-p to row %))
+                                         s (second row)
+                                         all? (or (nil? s) (= ::first s))
                                          [row-obs _]
                                          (reduce-kv
                                            (fn [acc had outs]
@@ -825,10 +971,16 @@
                                                     (let [avail (into [] (comp (filter now?) (map peek)) (keys had))]
                                                       (reduce-kv
                                                         (fn [u out times]
-                                                          (let [add (if all? (long times) 1)]
-                                                            (reduce (fn [u other] (update-in u [[::by sense other (get had [::now other])] out] (fnil + 0) add))
-                                                                    (update-in u [[::any sense] out] (fnil + 0) add)
-                                                                    avail)))
+                                                          (let [add (if all? (long times) 1)
+                                                                u (reduce (fn [u other] (update-in u [[::by sense other (get had [::now other])] out] (fnil + 0) add))
+                                                                          (update-in u [[::any sense] out] (fnil + 0) add)
+                                                                          avail)]
+                                                            (if (of-agent? row)
+                                                              (let [was (nth (first row) 2)]
+                                                                (-> u
+                                                                    (update-in [[sense was s] out] (fnil + 0) add)
+                                                                    (update-in [[sense s] (if (= was out) :same :other)] (fnil + 0) add)))
+                                                              u)))
                                                         u outs)))
                                                   u-place came)]
                                      [(+ (double cp) (double c-row)) row-obs u-next]))
@@ -968,7 +1120,7 @@
   [state level known outs row]
   (if (alone? state) [[1.0 (+ (total (get known row)) (total (get outs row)))]]
       (let [parted? (and (senses/several? state) (or (map? (first row)) (and (vector? (first row)) (map? (ffirst row)))))
-            row (if parted? (ffirst (in-parts row nil)) row)
+            row (if parted? (ffirst (in-parts state row nil)) row)
             of-row (fn [rows] (get (by-had (parted state rows)) (bare row)))
             had (nth row 2 nil)
             holds? (partial every? (fn [[sense looks]] (contains? looks (get had sense))))]
@@ -999,7 +1151,7 @@
                  (if of-sense
                    (once-told state of-sense (nth row 2 nil) out #(anywhere state (bare row) %))
                    (guarded-cost state level' nil {(nth row 2 nil) {out 1}} #(anywhere state (bare row) %))))))
-          0.0 (in-parts [nil ::first] look)))
+          0.0 (in-parts state [nil ::first] look)))
 
 (defn first-look "How likely a place of a frame shows the look when the agent comes for the first time." ^double [state level rows look]
   (if (senses/several? state)
@@ -1207,7 +1359,7 @@
   [state {:keys [goes-by by-sharp]} [look signal :as row] tell]
   (let [asked (fn [ways] (collapse-ways (keep (fn [[of guard out p]] (when-let [guard (if-it-shows look guard)] [of guard out p])) ways)))
         one (fn [a b] (when (= a b) a))]
-    (if (vector? look) (let [look (first look)] (collapse-ways (keep (fn [[of guard out p]] (when-let [guard (if-it-shows look guard)] [of guard out p])) (tell (ffirst (in-parts row nil))))))
+    (if (vector? look) (let [look (first look)] (collapse-ways (keep (fn [[of guard out p]] (when-let [guard (if-it-shows look guard)] [of guard out p])) (tell (ffirst (in-parts state row nil))))))
         (let [stays (asked (tell [[:stay] signal]))]
           (concat (filter (fn [[_ _ out]] (gone? out)) stays)
                   (reduce (fn [ways [sense was]]
@@ -1220,7 +1372,7 @@
                                       [of' guard' out q] (concat placed (map (partial cons of) (as-by-others state of-sense now)))
                                       :let [guard (both guard guard')] :when guard]
                                   [(one of of') guard (assoc now sense out) (delay (* (double @p) (double @q)))]))))
-                          (for [[of guard out p] stays :when (= :stay out)] [of guard {} p]) (sort-by (comp str key) look)))))))
+                          (for [[of guard out p] stays :when (= :stay out)] [of guard {} p]) (map (fn [s] [s (get look s)]) (senses/place-order state (keys look)))))))))
 
 (defn place-rules
   "What the rows of a place foretell of each signal that is `asked?` for, read as rules, [{:signal

@@ -148,3 +148,50 @@
           (let [from-there (update-in state [:cells :ids] (partial into [] (remove #{0}))) dark (go from-there [by-look])]
             (is (seq (led dark)))
             (is (not-any? #{by-look} (mapcat peek (led dark))) "where that leads is another place once it shows something else there")))))))
+
+(deftest replay-with-sensation-reversal-preserves-cell-identities
+  ;; Bus #248/#249/#250: an agent enters a world with overlapping/ambiguous looks where an earlier
+  ;; sensation is reversed/disambiguated on a later step (and after `again`/reconsideration and EDN round-trip).
+  ;; Place identities remain stable, consistent with `place-ref`, with zero duplicate IDs.
+  (doseq [[name {:keys [rules from leads signals]}]
+          {"rooms" {:rules (ruled/by-moves {:on [1] :back [-1]})
+                    :from 0 :signals [:on :back]
+                    :leads (fn [at sig] (mod (+ at (if (= :on sig) 1 3)) 4))}
+           "algebra" {:rules (ruled/by-moves {:next [1] :prev [-1]})
+                      :from 0 :signals [:next :prev]
+                      :leads (fn [at sig] (mod (+ at (if (= :next sig) 1 3)) 4))}}]
+    (testing name
+      (let [[on back] signals
+            pats {0 (vec (range 0 10))
+                  1 (vec (range 5 15))
+                  2 (vec (range 20 30))
+                  3 (vec (range 40 50))}
+            step-fn (fn [st sig pat]
+                      (:state (frames/observe-transition st {:signal sig :shows {:look pat}} {})))
+            ;; Learn all 4 places cleanly
+            st0 (reduce (fn [st [sig at]] (step-fn st sig (pats at)))
+                        (assoc (ruled/known-to rules) :next-fit 1000)
+                        (cons [nil from] (map vector (cycle [on on on on back]) (rest (reductions leads from (take 28 (cycle [on on on on back])))))))
+            ref0 (frames/place-ref st0 0)
+            ref1 (frames/place-ref st0 1)
+            ref2 (frames/place-ref st0 2)
+            ;; New visit starting at place 0 with an ambiguous sensation biased toward place 1 (reversal!)
+            ambig [3 4 5 6 7 8 9 10 11 12]
+            st1 (step-fn st0 nil ambig)
+            ;; Step forward cleanly: place 1 then place 2 reverses the initial bias back to the true trajectory
+            st2 (step-fn (step-fn st1 on (pats 1)) on (pats 2))
+            ;; EDN round-trip + continue replay
+            rt1 (edn/read-string (pr-str st1))
+            rt2 (step-fn (step-fn rt1 on (pats 1)) on (pats 2))
+            ;; Also trigger `again` (full reconsideration + replay + with-cells) via observe-transition
+            replayed (step-fn (assoc st2 :next-fit (inc (count (:log st2)))) on (pats 3))
+            {:keys [cell->key key->cell merged]} (frames/cells st2)
+            all-ids (topology/all-ids (:cells st2))]
+        (is (= st2 rt2) "EDN snapshot/restore replays sensation reversal identically")
+        (is (or (empty? all-ids) (apply distinct? all-ids)) "no duplicate cell IDs")
+        (is (= key->cell (into {} (for [[id k] cell->key :when (not (merged id))] [k id]))) "bijective active cell map")
+        (is (= (frames/place-ref st2 ref2) (here st2)) "recovered true place 2 after reversal")
+        (is (every? int? (frames/place-ref replayed ref0)) "ref0 has integer cell ID after replay")
+        (is (= (frames/place-ref replayed ref0) (frames/place-ref replayed 0)) "ref0 survives full replay")
+        (is (= (frames/place-ref replayed ref1) (frames/place-ref replayed 1)) "ref1 survives full replay")
+        (is (= (frames/place-ref replayed ref2) (frames/place-ref replayed 2)) "ref2 survives full replay")))))

@@ -157,6 +157,48 @@
    (let [[id known] (if (= :new id) [(:next known) (update known :next inc)] [id known])]
      [(update (note known id sensed) :new (fnil + 0.0) new) id])))
 
+(defn- soft-from
+  "Soft emission candidates `{look weight}` (summing to 1) from `surprises` `costs`, chosen `id` and
+  `rec` (`:new` or a known look), within `margin`. nil when unambiguous."
+  [known costs id rec margin]
+  (let [raw-doubts (doubts costs rec margin)
+        near-doubts (if (= :new rec)
+                      (not-empty (into {} (filter (fn [[k _]] (< 1 (long (get-in known [:looks k :n] 0))))) raw-doubts))
+                      raw-doubts)]
+    (when near-doubts
+      (let [ll-of (fn [k]
+                    (if (and (= :new rec) (= k id))
+                      0.0
+                      (- (- (double (get costs k)))
+                         (Math/log (double (get-in known [:looks k :n] 1))))))
+            cands (conj (vec (keys near-doubts)) id)
+            lls (mapv ll-of cands)
+            best-ll (double (reduce max lls))
+            kept (filterv (fn [[k ll]]
+                            (and (< (- best-ll (double ll)) (if (= :new rec) (min 5.0 (double margin)) (double margin)))
+                                 (or (= k id) (= :new rec) (pos? (double ll)))))
+                          (map vector cands lls))]
+        (when (next kept)
+          (zipmap (map first kept) (fe/belief (mapv second kept))))))))
+
+(defn learn-soft
+  "As `learn`, and also returns soft emission candidates `{look weight}` when another look comes
+  within `margin` in `surprises`, nil when unambiguous: [known id soft]."
+  [known sensed margin]
+  (let [costs (surprises known sensed)
+        rec (recognize costs)
+        new-p (as-new costs)
+        [known' id] (learn known sensed rec new-p)]
+    [known' id (soft-from known costs id rec margin)]))
+
+(defn candidates
+  "Soft emission candidates `{look weight}` for `sensed` against `known` when `id` is the chosen
+  look and another look comes within `margin`, nil when unambiguous."
+  [known sensed id margin]
+  (let [costs (surprises known sensed)
+        known? (contains? (:looks known) id)]
+    (soft-from known costs id (if known? id :new) margin)))
+
 (defn- at-place
   "The look that explains best what was sensed at a place that has shown the
   looks `shown`, {look count}. `places` says at how many places each look is.
