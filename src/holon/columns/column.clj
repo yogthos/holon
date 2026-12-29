@@ -202,3 +202,164 @@
   [{:keys [options memories] :as data}]
   (merge (laid-out options) (select-keys data [:lit? :expects])
          {:memories (update-vals memories (fn [{:keys [meta data]}] (checkpoint/decode-tm meta (.decode (java.util.Base64/getDecoder) data))))}))
+
+;; --------------------------------------------- calibrated localized signal contract (#179)
+
+(defn make-calibrator
+  "Pure, EDN-safe per-sense rolling-tail prequential anomaly calibrator.
+  Each sense tracks its own realized `:surprised` burst-rate window (`:recent`),
+  `:history` count, and `:realized` step count without broadcasting across senses."
+  ([] (make-calibrator {}))
+  ([{:keys [min-samples window] :or {min-samples 20 window 200} :as options}]
+   (when-not (and (pos-int? min-samples) (pos-int? window))
+     (fail! "Calibrator needs positive :min-samples and :window" options))
+   {:min-samples (long min-samples) :window (long window) :senses {}}))
+
+(defn calibrate-sense
+  "Prequential calibration step for one `sense` given a realized `:surprised` `burst-rate`
+  in [0.0, 1.0]: `[calibrator' readout]`. Predicts strictly before updating, using only past
+  realized observations of that sense. Abstains during warm-up (`history < min-samples`).
+  When `:learn?` is false, returns the readout without mutating `calibrator`."
+  ([calibrator sense burst-rate] (calibrate-sense calibrator sense burst-rate {:learn? true}))
+  ([{:keys [min-samples window] :as calibrator} sense burst-rate {:keys [learn?] :or {learn? true}}]
+   (let [r (max 0.0 (min 1.0 (double burst-rate)))
+         {:keys [recent history realized] :or {recent [] history 0 realized 0}} (get-in calibrator [:senses sense])
+         h (long history)
+         n (count recent)
+         ready? (and (>= h (long min-samples)) (pos? n))
+         readout (if-not ready?
+                   {:calibrated? false :abstain? true :anomaly-p nil :anomaly-score nil :precision 0.0 :n-history h}
+                   (let [cnt (reduce (fn [^long acc ^double x] (if (>= x r) (inc acc) acc)) 0 recent)
+                         p (/ (+ (double cnt) 1.0) (+ (double n) 2.0))
+                         mean-r (/ (double (reduce + 0.0 recent)) (double n))
+                         prec (max 0.0 (min 1.0 (- 1.0 mean-r)))]
+                     {:calibrated? true :abstain? false :anomaly-p p :anomaly-score (- (Math/log p)) :precision prec :n-history h}))
+         cal' (if-not learn?
+                calibrator
+                (let [rec' (let [v (conj recent r)] (if (> (count v) (long window)) (subvec v 1) v))]
+                  (assoc-in calibrator [:senses sense] {:recent rec' :history (inc h) :realized (inc (long realized))})))]
+     [cal' readout])))
+
+(defn localized-candidates
+  "Produces bounded, calibrated localized candidates from `told` (output of `encode`) without
+  broadcasting burst or prediction error across senses: `[calibrator' report]`.
+
+  Preserves strict semantics:
+  - `:surprised` means an issued prediction existed (`:prediction-issued? true`); quiet
+    realized steps (`burst-rate = 0.0`) still update that sense's prequential calibrator so
+    learned predictability raises reliability (`:precision`), and emit no candidate unless
+    `:include-quiet?` is true.
+  - `:new` means no prediction existed (`:prediction-issued? false`, `:open-uncertainty? true`);
+    it never feeds `1.0` into the `:surprised` error history and is never reported as a
+    contradicted prediction.
+  - Missing/occluded senses (absent from `told`) emit no candidate and mutate no calibrator.
+  - Episode resets or missing expectations (no `:surprised` and no `:new`) abstain with
+    `:reason :no-expectation` and mutate no calibrator.
+  - Non-realized provenance (`:provenance` other than `:realized`) emits no candidates and
+    mutates no calibrator (`:reason :non-realized`).
+  - Truncation by `:max-candidates` uses deterministic tie-breaking and reports `:dropped`,
+    `:incomplete?`, and `:total-candidates` explicitly."
+  ([calibrator told] (localized-candidates calibrator told {}))
+  ([{:keys [min-samples] :as calibrator} {:keys [shows surprised new from proposes cut]}
+    {:keys [column-id frame-ref place-ref signal log-surprise time-interval model-version
+            max-candidates learn? provenance include-quiet?]
+     :or {max-candidates 8 learn? true provenance :realized include-quiet? false}}]
+   (when-not (pos-int? max-candidates)
+     (fail! "Candidate bound :max-candidates must be a positive integer" {:max-candidates max-candidates}))
+   (cond
+     (not= :realized provenance)
+     [calibrator {:candidates [] :dropped 0 :incomplete? false :total-candidates 0 :abstain? true :reason :non-realized}]
+
+     (and (empty? surprised) (empty? new))
+     [calibrator {:candidates [] :dropped 0 :incomplete? false :total-candidates 0 :abstain? true :reason :no-expectation}]
+
+     :else
+     (let [sig (if (some? signal) signal (:signal proposes))
+           frame-r (or frame-ref (when (vector? place-ref) (first place-ref)))
+           loc-weight (:weight from)
+           reading (:reading from)
+           sense-ls (fn [sense] (if (map? log-surprise) (get log-surprise sense) log-surprise))
+           active-len (fn [sense u-cnt] (let [c (count (get shows sense))] (if (pos? c) c (max 1 (long u-cnt)))))
+           [cal1 surp-cands]
+           (reduce (fn [[cal acc] sense]
+                     (let [unexpected (get surprised sense)
+                           u-cnt (count unexpected)
+                           a-cnt (active-len sense u-cnt)
+                           br (if (zero? u-cnt) 0.0 (min 1.0 (/ (double u-cnt) (double a-cnt))))
+                           [cal' cal-out] (calibrate-sense cal sense br {:learn? learn?})
+                           emit? (or (pos? u-cnt) include-quiet?)]
+                       [cal' (if-not emit?
+                               acc
+                               (conj acc (merge {:candidate-id [column-id sense :surprised time-interval]
+                                                 :column-id column-id
+                                                 :frame-ref frame-r
+                                                 :place-ref place-ref
+                                                 :reading reading
+                                                 :sense sense
+                                                 :signal sig
+                                                 :time-interval time-interval
+                                                 :kind :surprised
+                                                 :prediction-issued? true
+                                                 :open-uncertainty? false
+                                                 :unexpected-count u-cnt
+                                                 :active-count a-cnt
+                                                 :burst-rate br
+                                                 :log-surprise (sense-ls sense)
+                                                 :localization-weight loc-weight
+                                                 :model-version model-version
+                                                 :provenance :realized}
+                                                (when-let [c (get cut sense)] {:cut c})
+                                                cal-out)))]))
+                   [calibrator []] (sort-by canonical/canonical-edn (keys surprised)))
+           [cal2 all-cands]
+           (reduce (fn [[cal acc] sense]
+                     (let [u-cnt (count (get new sense))
+                           a-cnt (active-len sense u-cnt)
+                           {:keys [recent history realized] :or {recent [] history 0 realized 0}} (get-in cal [:senses sense])
+                           r-cnt (long realized)
+                           ready? (>= r-cnt (long min-samples))
+                           cal' (if-not learn?
+                                  cal
+                                  (assoc-in cal [:senses sense] {:recent recent :history (long history) :realized (inc r-cnt)}))]
+                       [cal' (conj acc (merge {:candidate-id [column-id sense :new time-interval]
+                                               :column-id column-id
+                                               :frame-ref frame-r
+                                               :place-ref place-ref
+                                               :reading reading
+                                               :sense sense
+                                               :signal sig
+                                               :time-interval time-interval
+                                               :kind :new
+                                               :prediction-issued? false
+                                               :open-uncertainty? true
+                                               :unexpected-count u-cnt
+                                               :active-count a-cnt
+                                               :burst-rate nil
+                                               :anomaly-p nil
+                                               :anomaly-score nil
+                                               :precision 0.0
+                                               :calibrated? ready?
+                                               :abstain? (not ready?)
+                                               :n-history (long history)
+                                               :log-surprise (sense-ls sense)
+                                               :localization-weight loc-weight
+                                               :model-version model-version
+                                               :provenance :realized}
+                                              (when-let [c (get cut sense)] {:cut c})))]))
+                   [cal1 surp-cands] (sort-by canonical/canonical-edn (keys new)))
+           ranked (vec (sort-by (fn [{:keys [calibrated? kind anomaly-score burst-rate localization-weight sense]}]
+                                  [(if calibrated? 0 1)
+                                   (if (= :surprised kind) 0 1)
+                                   (- (double (or anomaly-score 0.0)))
+                                   (- (double (or burst-rate 0.0)))
+                                   (- (double (or localization-weight 0.0)))
+                                   (canonical/canonical-edn sense)])
+                                all-cands))
+           total (count ranked)
+           kept (if (> total (long max-candidates)) (subvec ranked 0 (long max-candidates)) ranked)
+           dropped (- total (count kept))]
+       [cal2 {:candidates kept
+              :dropped dropped
+              :incomplete? (pos? dropped)
+              :total-candidates total
+              :abstain? (or (empty? kept) (every? :abstain? kept))}]))))
