@@ -220,7 +220,14 @@
                                                                           (when (and (= view (like now)) (nil? limit)) (reset! once-more? true))
                                                                           (cond-> now (and (= view (like now)) (= reading (get-in now [:shares visit 0])) (or at-once? @once-more?)) (assoc :dear 1000.0))))]
                                         :when (or at-once? @once-more?)]
-                                    (do (is (= (into {} (map (fn [other] [other #{(= view other)}])) (keys (by-view now))) (update-vals (by-view now) (fn [ways] (set (map #(contains? (get-in % [:gone visit]) reading) ways))))) (pr-str view at-once?))
+                                    (do (is (= (into {} (map (fn [other] [other (if (= view other) #{true} #{false})])) (keys (by-view now)))
+                                               (into {} (map (fn [[other ways]]
+                                                               [other (set (map #(contains? (get-in % [:gone visit]) reading)
+                                                                                (if (= view other)
+                                                                                  (filter #(every? (fn [v] (= (get-in % [:shares v 0]) (get-in held [:shares v 0]))) (range visit)) ways)
+                                                                                  ways)))]))
+                                                     (by-view now)))
+                                            (pr-str view at-once?))
                                         (or at-once? (= view (like state))))))))))))
 
 (deftest what-the-other-view-found-is-not-lost-with-more-guesses

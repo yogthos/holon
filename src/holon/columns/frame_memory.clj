@@ -21,7 +21,7 @@
 (def news "How often something new may come, against one that came once." [0.1 1.0 10.0 100.0])
 (defn- so-often "How likely each of the `news` is if this is `told` of them, how likely each makes what came as a logarithm. The fewer frames the better, until that tells otherwise."
   [told] (fe/belief (map (fn [sum new] (- (double sum) (Math/log (double new)))) told news)))
-(defn none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :along (update-vals along #(on-average % (repeat 0.0))) :doubts place/unsure :by-chance {} :guarded 0.1 :news (let [rarely (so-often (repeat 0.0))] {:met rarely :stands rarely})})
+(defn none [] {:frames {} :with {} :where {} :next 0 :size {} :alike 0.85 :along (update-vals along #(on-average % (repeat 0.0))) :doubts place/unsure :by-chance {} :goes-by {} :by-sharp {} :guarded 0.1 :news (let [rarely (so-often (repeat 0.0))] {:met rarely :stands rarely})})
 (defn odds "What is known of how much is alike, new, in doubt and depends on what the agent shows." [memory] (select-keys memory [:alike :along :doubts :by-chance :guarded :news]))
 
 (def links-only "The rules of a frame of which no rules are known. It has one place, and all that leads on is a link." (topology/by-rules nil))
@@ -126,18 +126,62 @@
   ^double [level id]
   (let [{:keys [table size rules]} (get-in level [:frames id])] (dest rules level (inc (long (get-in level [:size :met] 0))) (:met size) (count table))))
 
+(defn- active-look
+  "Projects a map look to senses that go by the place (`goes-by[s][nil] >= 0.5`)."
+  [goes-by look]
+  (if (and (map? look) (seq goes-by))
+    (let [active (into {} (filter (fn [[s]] (<= 0.5 (double (get-in goes-by [s nil] 1.0))))) look)]
+      (if (seq active) active look))
+    look))
+
+(defn- maximal-looks
+  "Projects looks to active place senses and drops partial looks strictly subsumed by fuller looks."
+  [goes-by looks]
+  (let [proj (distinct (map (partial active-look goes-by) looks))]
+    (if-not (and (next proj) (some map? proj))
+      (vec proj)
+      (filterv (fn [a]
+                 (not (and (map? a)
+                           (some (fn [b]
+                                   (and (map? b) (< (count a) (count b))
+                                        (every? (fn [[k v]] (= v (get b k))) a)))
+                                 proj))))
+               proj))))
+
+(defn- place-keys-of
+  "Keys of a look for frame matching, ignoring senses learned not to go by the place (`goes-by[s][nil] < 0.5`)."
+  [goes-by look]
+  (senses/keys-of (active-look goes-by look)))
+
 (defn- agreeing
   "At how many places something that shows `looks`, {place looks}, is like a frame
   with the same `rules` for each way to lay it there, {shift places}."
-  [rules looks-of looks]
-  (let [at-look (reduce-kv (fn [m at looks] (reduce (fn [m look] (update m look (fnil conj []) at)) m looks)) {} looks-of)]
-    (frequencies (for [[at some-looks] looks look some-looks to (senses/found-by at-look look) shift (topology/origins rules at to (keys looks-of))] shift))))
+  ([rules looks-of looks] (agreeing rules looks-of looks nil))
+  ([rules looks-of looks goes-by]
+   (if-not (or (some map? (mapcat val looks-of)) (some map? (mapcat val looks)))
+     (let [at-look (reduce-kv (fn [m at some-looks] (reduce (fn [m look] (update m look (fnil conj #{}) at)) m some-looks)) {} looks-of)]
+       (frequencies (for [[at some-looks] looks look some-looks to (get at-look look) shift (topology/origins rules at to (keys looks-of))] shift)))
+     (let [max-fn (partial maximal-looks goes-by)
+           proj-of (update-vals looks-of max-fn)
+           at-look (reduce-kv (fn [m at some-looks]
+                                (reduce (fn [m k] (update m k (fnil conj #{}) at))
+                                        m (mapcat senses/keys-of some-looks)))
+                              {} proj-of)]
+       (frequencies (for [[at some-looks] looks
+                          :let [here (max-fn some-looks)
+                                cands (into #{} (comp (mapcat senses/keys-of) (mapcat #(get at-look %))) here)]
+                          to cands
+                          :let [there (get proj-of to)]
+                          :when (some (fn [a] (some #(senses/agree? a %) there)) here)
+                          shift (topology/origins rules at to (keys looks-of))]
+                      shift))))))
 
 (defn lays
   "The ways to lay a piece on a frame, those that agree in most places first. A
   frame holds together, so they have to have a place in common."
-  [rules looks-of piece]
-  (->> (agreeing rules looks-of (update-vals piece place/shown)) (sort-by (comp - val)) (take 4) (mapv key)))
+  ([rules looks-of piece] (lays rules looks-of piece nil))
+  ([rules looks-of piece goes-by]
+   (->> (agreeing rules looks-of (update-vals piece place/shown) goes-by) (sort-by (comp - val)) (take 4) (mapv key))))
 
 (defn lying
   "Which other frames may lie in one that shows `looks` at its places, {place
@@ -151,16 +195,17 @@
   The `places` that correspond are {place place-there}, and of `one` the `composition`
   tells what it makes of it with others. Both have the same `:rules`. `:but` is a frame
   of the level that is left out."
-  [{:keys [rules] :as state} {:keys [frames size but with] :as level} id looks]
-  (let [alike (into #{} (mapcat (partial senses/found-by with)) (vals looks))
+  [{:keys [rules] :as state} {:keys [frames size but with goes-by] :as level} id looks]
+  (let [alike (into #{} (mapcat (fn [look] (mapcat #(get with %) (place-keys-of goes-by look)))) (vals looks))
         others (filterv (fn [[other frame]] (and (next (:looks frame)) (topology/same? rules (:rules frame)) (not= other id) (not= other but))) frames) all (reduce + 0 (map (comp :met :size val) others))
         begins (- (Math/log (/ (+ (double (count others)) 0.5) (+ (double (get size :stands 0)) 1.0)))) looks' (update-vals looks vector)]
     (sort-by (comp - first)
              (for [[other {:keys [table size] :as frame}] others :when (alike other) :let [prior (/ (Math/exp (- (+ begins (naming level :met all (:met size))))) (count table))]
-                   shift (keys (agreeing rules (:looks frame) looks'))
+                   shift (keys (agreeing rules (:looks frame) looks' goes-by))
                    :let [places (into {} (keep (fn [at] (let [there (topology/on rules at shift)] (when (contains? table there) [at there])))) (keys looks))
-                         more (into {} (map (fn [[at there]] [at (/ (place/first-look state level (table there) (looks at)) (place/anywhere state [nil ::place/first] (looks at)))])) places)
-                         one {:prior prior :more more} [odds share] (composition/alone one)]]
+                         more (into {} (map (fn [[at there]] [at (/ (place/first-look state level (table there) (looks at)) (place/first-look state level nil (looks at)))])) places)]
+                   :when (some #(> (double %) 1.0) (vals more))
+                   :let [one {:prior prior :more more} [odds share] (composition/alone one)]]
                [odds share other shift places one]))))
 
 (defn remembering
@@ -168,7 +213,7 @@
   frame of a level, and `:saved` as one that asks only once what that saves."
   [state]
   (let [ask (memoize (fn [rules level id looks] (lying (assoc state :rules rules) level id looks)))]
-    (assoc state :saved (memoize composition/saved) :lying (fn [{:keys [rules]} level id looks] (ask rules (select-keys level [:frames :with :size :doubts :news :but]) id looks)))))
+    (assoc state :saved (memoize composition/saved) :tells (memoize composition/tells) :lying (fn [{:keys [rules]} level id looks] (ask rules (select-keys level [:frames :with :size :doubts :by-chance :goes-by :by-sharp :news :but]) id looks)))))
 
 (defn- arranged
   "How much less surprising the places are that a frame shows for the first time,
@@ -177,12 +222,40 @@
   ^double [{:keys [lying saved] :as state} level id before now]
   (if (empty? now) 0.0 (double (first (saved (map peek (lying state level id (merge before now))) (set (keys now)))))))
 
+(defn- first-looks-of
+  "Active looks a place showed first (enriched by any missing sense present in row input looks, never row outcomes)."
+  [goes-by rows]
+  (let [firsts (keys (get rows [nil ::place/first]))]
+    (if-not (some map? firsts)
+      firsts
+      (let [seen (into #{} (mapcat keys) firsts)
+            extra (into {}
+                        (for [[row] rows
+                              :when (not= ::place/first (second row))
+                              :let [l (first row)]
+                              :when (map? l)
+                              [s v] l
+                              :when (and (not (contains? seen s))
+                                         (<= 0.5 (double (get-in goes-by [s nil] 1.0))))]
+                          [s v]))]
+        (maximal-looks goes-by (if (seq extra) (map #(if (map? %) (merge extra %) %) firsts) firsts))))))
+
 (defn alikes
   "The frames that a piece may belong to by what its places showed first, {id how
   many pieces of it are where this one is}. What came of signals there tells how
   well it fits. Did it name more frames as well, it would count twice."
-  [{:keys [frames with]} role piece]
-  (into {} (comp (mapcat (fn [[_ rows]] (keys (get rows [nil ::place/first])))) (mapcat (partial senses/found-by with)) (distinct) (keep (fn [id] (when-let [size (get-in frames [id :size role])] [id size])))) piece))
+  [{:keys [frames with goes-by]} role piece]
+  (let [looks (into [] (mapcat (fn [[_ rows]] (first-looks-of goes-by rows))) piece)
+        maps? (some map? looks)
+        cands (into #{} (comp (mapcat senses/keys-of) (mapcat #(get with %))) looks)]
+    (into {}
+          (keep (fn [id]
+                  (when-let [size (get-in frames [id :size role])]
+                    (when (or (not maps?)
+                              (let [there (mapcat (partial maximal-looks goes-by) (vals (get-in frames [id :looks])))]
+                                (some (fn [a] (some #(senses/agree? a %) there)) looks)))
+                      [id size]))))
+          cands)))
 
 (defn- fits
   "The frames a piece may belong to, and how it lies there: [[nats id shift] ..],
@@ -193,7 +266,10 @@
   [{:keys [frames] :as level} rules cost role piece & [{:keys [said laid ruled lies]}]]
   (let [some-of (alikes level role piece) all (reduce + 0 (vals some-of)) laid (or laid (constantly piece))]
     (into [[(+ (double (cost level :new (laid :new nil) nil)) (double (if said (said :new nil) (naming level role all nil))) (double (or ruled 0.0))) :new nil]]
-          (for [[id size] some-of :let [{:keys [table looks] :as frame} (frames id)] shift (distinct (concat (when (= id (first lies)) [(second lies)]) (when (topology/same? rules (:rules frame)) (lays rules looks piece))))]
+          (for [[id size] some-of :let [{:keys [table looks] :as frame} (frames id)]
+                shift (if (= :stands role)
+                        [nil]
+                        (distinct (concat (when (= id (first lies)) [(second lies)]) (when (topology/same? rules (:rules frame)) (lays rules looks piece (:goes-by level))))))]
             [(+ (double (cost level id (laid id shift) shift)) (double (if said (said id shift) (+ (naming level role all size) (Math/log (count table)))))) id shift]))))
 
 (declare in-frame taken-out)
@@ -208,8 +284,16 @@
   (fits (taken-out level key) links-only (in-frame state nil) :stands {spot rows}))
 
 (defn standing-cost "How surprising that is, whichever it is." ^double [state level key rows]
-  (let [costs (map first (standing state level key rows)) best (double (reduce min costs))]
-    (- best (Math/log (double (reduce + 0.0 (map #(Math/exp (- best (double %))) costs)))))))
+  (cond (empty? rows) 0.0
+        (every? #(= ::place/first (second %)) (keys rows))
+        (let [outs (when (= 1 (count rows)) (get rows [nil ::place/first]))
+              [once times] (when (and outs (= 1 (count outs))) (first outs))]
+          (if (and (= 1 times) (map? once) (senses/several? state))
+            (place/first-only-cost state level once)
+            (double ((in-frame state nil) level :new {spot rows} nil))))
+        :else
+        (let [costs (map first (standing state level key rows)) best (double (reduce min costs))]
+          (- best (Math/log (double (reduce + 0.0 (map #(Math/exp (- best (double %))) costs))))))))
 
 (defn in-frame
   "How surprising a piece is in a frame. Each part of it is as the frame has it,
@@ -230,20 +314,23 @@
                                     (let [known (get table (topology/on rules at shift)) rows (as-there rows shift)]
                                       (+ (double sum)
                                          (if other (double (place/place-cost state level to (partial other (:names (:rules state)) at) (some->> known (resolved level) (place/together state)) (resolved level rows)))
-                                             (let [each (place/by-place (map #(place/together state %) (at-each level id)))] (place/of-all #(place/as-stands state level %1 (get each %1) %2) (place/together state rows)))))))
+                                             (let [each (if-let [by-id (:standing-each level)] (by-id id) (place/by-place (map #(place/together state %) (at-each level id))))] (place/of-all #(place/as-stands state level %1 (get each %1) %2) (place/together state rows)))))))
                                   0.0 piece))
           new (when other (place/all-found (reduce-kv (fn [m at rows] (let [at (topology/on rules at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece)))]
-      (if (or (empty? new) (and most (<= (double most) (- told (* (count new) (Math/log (inc (double (senses/how-many state))))))))) told
+      (if (or (empty? new) (and most (<= (double most) (- told (* (count new) (if (senses/several? state)
+                                                                                 (reduce + 0.0 (map #(Math/log (inc (double (senses/how-many state %)))) (senses/of-place state)))
+                                                                                 (Math/log (inc (double (senses/how-many state)))))))))) told
           (- told (arranged state level id (place/all-found table) new))))))
 
 (defn- indexed
-  "The memory with which frames have a look, `:with` {look #{id}}."
+  "The memory with which frames have a look, `:with` {key #{id}}."
   [level id was now]
   (update level :with (fn [with]
-                        (let [was (into #{} (mapcat val) was) now (into #{} (mapcat val) now)]
+                        (let [was (into #{} (comp (mapcat val) (mapcat senses/keys-of)) was)
+                              now (into #{} (comp (mapcat val) (mapcat senses/keys-of)) now)]
                           (as-> with w
-                            (reduce (fn [w look] (let [ids (disj (get w look) id)] (if (empty? ids) (dissoc w look) (assoc w look ids)))) w (remove now was))
-                            (reduce (fn [w look] (update w look (fnil conj #{}) id)) w (remove was now)))))))
+                            (reduce (fn [w k] (let [ids (disj (get w k) id)] (if (empty? ids) (dissoc w k) (assoc w k ids)))) w (remove now was))
+                            (reduce (fn [w k] (update w k (fnil conj #{}) id)) w (remove was now)))))))
 
 (defn- changed [level id piece sign]
   (let [{:keys [table looks size rules]} (get-in level [:frames id]) now (with (or table {}) piece sign)
@@ -270,7 +357,8 @@
 
 (defn taken-out [{:keys [where] :as level} key]
   (if-let [[id shift _ piece] (get where key)]
-    (let [less (fn [size] (if (= 1 (long (size (role key)))) (dissoc size (role key)) (update size (role key) dec))) level (-> level (update :where dissoc key) (update :size less)) left (less (get-in level [:frames id :size]))]
+    (let [level (dissoc level :standing-each)
+          less (fn [size] (if (= 1 (long (size (role key)))) (dissoc size (role key)) (update size (role key) dec))) level (-> level (update :where dissoc key) (update :size less)) left (less (get-in level [:frames id :size]))]
       (if (empty? left)
         (-> level (indexed id (get-in level [:frames id :looks]) {}) (update :frames dissoc id))
         (-> level (changed id (moved (get-in level [:frames id :rules]) piece shift) -1) (assoc-in [:frames id :size] left) (stands-at id key disj))))
@@ -329,11 +417,11 @@
   it lies there, pieces in frames it might have been, those in its own]. If a way
   was known to lead there, nothing was left to say."
   [{:keys [entry mine?]} {:keys [where frames] :as level}]
-  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where)) level (assoc (merge (none) (odds level)) :whole level) out []]
+  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where)) level (assoc (merge (none) (odds level) (select-keys level [:goes-by :by-sharp])) :whole level) out []]
     (if (nil? key) out
         (let [size (get-in level [:frames id :size (role key)]) rules (get-in frames [id :rules]) [_ _ _ to :as from] (get entry key)
               n (cond (nil? from) (reduce + 0 (vals (cond-> (alikes level (role key) piece) size (assoc id size))))
-                      (< 1 (long (get (let [[row rows] (way-in level from)] (place/came rows row)) [:to id (topology/on rules to shift)] 0))) 0
+                      (< 1 (long (get (let [[row rows] (way-in level from)] (if (map? (first row)) (reduce-kv (fn [m [l s] outs] (if (and (map? l) (= s (second row))) (merge-with + m outs) m)) {} rows) (place/came rows row))) [:to id (topology/on rules to shift)] 0))) 0
                       :else (get-in level [:size (role key)] 0))]
           (recur more (put-in level key id shift piece rules) (conj out [key level id (counted level key id shift piece) shift n size]))))))
 
@@ -364,7 +452,7 @@
   filed says how it left its places, and so what later ones found there."
   [{:keys [mine?]} {:keys [frames where] :as level}]
   (let [mine (in-order (filter (comp mine? key) where))]
-    (if (every? (fn [[key [_ _ piece now]]] (identical? piece now)) mine) level
+    (if (every? (fn [[_key [_ _ piece now]]] (identical? piece now)) mine) level
         (reduce (fn [level [key [id shift piece]]] (put-in level key id shift piece (get-in frames [id :rules]))) (reduce taken-out level (map first mine)) mine))))
 
 (defn- joined
@@ -373,7 +461,7 @@
   [{:keys [cost entry mine?] :as asks} level]
   (let [mine (filter (comp mine? key) (:where level)) one-of (into {} (map (fn [[key [id shift]]] [id [key shift]])) mine) frames (select-keys (:frames level) (keys one-of)) size (fn [frame] (long (reduce + 0 (vals (:size frame)))))
         came (frequencies (map (comp first val) (remove (comp entry key) mine))) came #(get came % 0)
-        ways (for [[j b] frames :let [[key own] (one-of j) cost (cost key own (:rules b)) alone (delay (cost (assoc level :but j) :new (:table b) nil))] [i a] frames :when (and (not= i j) (topology/same? (:rules a) (:rules b)) (<= (long (size b)) (long (size a)))) shift (lays (:rules a) (:looks a) (:table b))
+        ways (for [[j b] frames :let [[key own] (one-of j) cost (cost key own (:rules b)) alone (delay (cost (assoc level :but j) :new (:table b) nil))] [i a] frames :when (and (not= i j) (topology/same? (:rules a) (:rules b)) (<= (long (size b)) (long (size a)))) shift (lays (:rules a) (:looks a) (:table b) (:goes-by level))
                    :let [gain (together cost level (get-in level [:news (role key)]) came @alone [i a] [j b] shift)] :when (< 1.0e-9 (double gain))] [gain i j shift])
         all (delay (- (all-surprise asks level) 1.0e-9))
         now (first (for [[_ i j shift] (sort-by (comp - first) ways)

@@ -15,7 +15,7 @@
   (:require [holon.columns.looks :as looks]
             [holon.free-energy :as fe]))
 
-(defn- in-order [senses] (sort-by str senses))
+(defn in-order [senses] (sort-by str senses))
 
 (defn learn
   "Learns what is `sensed` by some of the `senses` as the look it is, [senses {sense look}]. One that
@@ -108,7 +108,9 @@
 ;; ----------------------------------------------------------- what places show then
 
 (defn of-place "The senses that tell what a place shows, in order." [{:keys [senses its-own]}] (in-order (remove (or its-own #{}) (keys senses))))
+(defn of-agent "The senses that tell what the agent shows, in order." [{:keys [its-own]}] (in-order its-own))
 (defn several? "Whether it takes several senses to tell what a place shows." [state] (some? (next (of-place state))))
+(defn several-own? "Whether it takes several senses to tell what the agent shows." [{:keys [its-own]}] (some? (next its-own)))
 
 (defn as-view
   "What came at a moment to who takes the senses of the state that are `:its-own` for the agent's:
@@ -197,10 +199,13 @@
 
 (defn unmet? "Whether this is no look that is known, but `:other`, one that was never met there. Of several senses that may be so for any." [look] (or (= :other look) (and (map? look) (some #{:other} (vals look)) true)))
 
+(defn keys-of "The keys by which a look is indexed: [sense look] for each sense if several tell it, else [look]." [look]
+  (if (map? look) (mapv vec look) [look]))
+
 (defn agree? "Whether two looks may be the same: no sense tells one thing in one of them and another in the other, and some sense tells of both." [a b]
   (if (and (map? a) (map? b)) (and (some #(contains? b %) (keys a)) (every? (fn [[sense look]] (= look (get b sense look))) a)) (= a b)))
-(defn found-by "All that is kept `by-look`, {look #{..}}, of looks that `agree?` with one." [by-look look]
-  (if (map? look) (into #{} (mapcat (fn [[other all]] (when (agree? look other) all))) by-look) (get by-look look)))
+(defn found-by "All that is kept `by-look`, {key #{..}}, for any sense of a look." [by-look look]
+  (if (map? look) (into #{} (mapcat #(get by-look %)) (keys-of look)) (get by-look look)))
 
 (defn one-of? "Whether one of some looks that are asked for is this one, as far as it asks." [looks look]
   (if (map? look) (boolean (some (fn [asked] (every? (fn [[sense is]] (= is (get look sense))) asked)) looks)) (contains? looks look)))
@@ -209,8 +214,8 @@
   "Which of the looks that some rules are said of a place may show, by all that it `shows`, #{look ..}. If too
   few senses told anything to say that is not known, nil."
   [asked shows]
-  (if-not (some map? shows) shows
-          (reduce (fn [all look] (let [is (filter (fn [of] (every? (fn [[sense is]] (= is (get look sense))) of)) asked)]
+  (if-not (and (some map? shows) (some map? asked)) shows
+          (reduce (fn [all look] (let [is (filter (fn [of] (and (map? of) (every? (fn [[sense is]] (= is (get look sense))) of))) asked)]
                                    (cond (seq is) (into all is) (some (partial agree? look) asked) (reduced nil) :else (conj all look)))) #{} shows)))
 
 (defn to-compare
@@ -221,16 +226,40 @@
           (let [told (filter some? looks) often (frequencies (mapcat keys told)) by (or (seq (for [[sense n] often :when (<= (count told) (* 2 (long n)))] sense)) (keys often))]
             (mapv (fn [look] (when (every? #(contains? look %) by) (select-keys look by))) looks))))
 
+(defn same-as "Marker that a sense stayed equal to its hidden `:other` look, which was `look`." [look] (list ::same look))
+(defn same? "Whether `look` is a `same-as` marker." [look] (and (seq? look) (= ::same (first look))))
+(defn real-look "The actual look value, unwrapping any `same-as` marker." [look] (if (same? look) (second look) look))
+
+(defn all-along-ways
+  "All ways a supposed `was` (with `:other` on some senses) may have been `look` all along on a subset
+  of those senses, [[along as-if p] ..] with probabilities summing to 1. nil if none."
+  [state was look met]
+  (if (map? was)
+    (let [by (fn [sense] (into #{} (keep #(get % sense)) met))
+          those (filterv (fn [sense]
+                           (let [now (get look sense)]
+                             (and (= :other (was sense)) now (not= :other now) (not (contains? (by sense) now)))))
+                         (keys was))]
+      (when (seq those)
+        (reduce (fn [ways sense]
+                  (let [p (/ 1.0 (max 1.0 (double (- (inc (long (how-many state sense))) (count (disj (by sense) :other))))))
+                        q (- 1.0 p)
+                        v (get look sense)]
+                    (into [] (mapcat (fn [[along as-if prob]]
+                                       (cond-> []
+                                         (pos? p) (conj [(assoc along sense v) (assoc as-if sense (same-as v)) (* (double prob) p)])
+                                         (pos? q) (conj [along as-if (* (double prob) q)]))))
+                          ways)))
+                [[was look 1.0]] those)))
+    (when (and (= :other was) (not (contains? met look)))
+      (let [p (/ 1.0 (double (- (inc (long (how-many state))) (count met)))) q (- 1.0 p)]
+        (cond-> [[look was p]] (pos? q) (conj [was look q]))))))
+
 (defn all-along
   "What a place may have shown all along, if by what is supposed it `was` one that was never `met` there, and now tells
   this look: [look as-if how-likely], `as-if` being that it still shows what was never met. nil if it tells nothing of that."
   [state was look met]
-  (if (map? was)
-    (let [by (fn [sense] (into #{} (keep #(get % sense)) met)) those (filterv (fn [sense] (let [now (get look sense)] (and (= :other (was sense)) now (not= :other now) (not (contains? (by sense) now))))) (keys was))]
-      (when (seq those)
-        [(merge was (select-keys look those)) (merge look (zipmap those (repeat :other)))
-         (reduce * 1.0 (map (fn [sense] (/ 1.0 (max 1.0 (double (- (inc (long (how-many state sense))) (count (disj (by sense) :other))))))) those))]))
-    (when (and (= :other was) (not (contains? met look))) [look was (/ 1.0 (double (- (inc (long (how-many state))) (count met))))])))
+  (first (all-along-ways state was look met)))
 
 (defn features "How likely each sense tells what of a place, {sense {look p}}, by how likely the place has each look, {look p}." [state likely]
   (reduce-kv (fn [all look p] (reduce-kv (fn [all sense look] (update-in all [sense look] (fnil + 0.0) p)) all (shown state look))) {} likely))

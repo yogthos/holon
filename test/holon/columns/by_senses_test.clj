@@ -46,13 +46,17 @@
 
 ;; ------------------------------------------------------- what a sense adds
 
+(defn- where-asked "How likely the agent is where it is, conditioned on views that were asked (excluding `never-asked` open view mass)." [walk state]
+  (let [open (reduce + 0.0 (map :weight (remove :own (frames/explanations state))))]
+    (/ (where walk state) (- 1.0 (double open)))))
+
 (deftest who-is-told-the-same-again-knows-no-more
   (doseq [[name world] worlds :let [walk (walks-of name world) [alone nats] (through world (beginner world) walk)] n [1 4]]
     (testing (str name ", " n " more")
       (let [more (copies world n) [state dearer] (through more (beginner world) walk)]
         (is (< (- dearer nats) (* n 25.0)) "to find out that it is the same is paid for once")
         (is (= (frames/outline alone) (frames/outline state)))
-        (is (close? (where walk alone) (where walk state) 0.02))))))
+        (is (close? (where walk alone) (where-asked walk state) 0.02))))))
 
 (deftest what-goes-by-chance-tells-nothing-of-the-place
   (doseq [[name world] worlds :let [walk (walks-of name world) [alone] (through world (beginner world) walk)] [what alike] {"by chance" 0.0 "the same half of the time" 0.5}]

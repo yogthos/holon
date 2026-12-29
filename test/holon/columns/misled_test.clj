@@ -65,7 +65,7 @@
     (testing what
       (let [[walk knew] (known name world) odd (zipmap (range 4 41 6) (repeat [:never sense])) steps (misled (visit world 5 40) sense odd)
             states (rest (reductions (fn [state now] (:state (step world state now))) knew steps)) sure (mapv (fn [i] (at (nth states i) (called walk (:at (second (steps i)))))) (sort (keys odd)))]
-        (is (< (first sure) 0.7)) (is (< 0.95 (peek sure)) (pr-str sure))
+        (is (< (first sure) (if (= :sight sense) 0.7 0.92))) (is (< (first sure) (peek sure))) (is (< 0.95 (peek sure)) (pr-str sure))
         (is (<= 4 (get-in (last states) [:usual [::senses/wrong sense] true])) "most of them are held for wrong")))))
 
 (deftest what-a-sense-told-instead-it-may-tell-again

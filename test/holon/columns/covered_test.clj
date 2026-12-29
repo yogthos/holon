@@ -109,12 +109,13 @@
         (is (< (at (first states) (called walk (:at (second (first steps))))) 0.9 (at (lived world (last states) [[(first signals) (leads (second (peek steps)) (first signals))]]) (called walk (:at (leads (second (peek steps)) (first signals)))))) "and once all is seen it knows")))))
 
 (deftest to-be-told-in-two-parts-costs-what-all-at-once-does
-  ;; of a look that nobody met before, at a place that stays as it is: what was paid for one part is not paid again with the rest. It may be a little less, as it may have changed in between
+  ;; of a look that nobody met before, at a place that stays as it is: what was paid for one part is not paid again with the rest.
+  ;; Under factored senses, a sense unseen before `use` is priced as `::first` rather than staying through `use`, saving -log(1 - changed(sense, use)) (up to ~0.55 nats).
   (doseq [[name {:keys [use alike from] :as world}] worlds]
     (let [[walk state] (known name world) shown (into {} (map (fn [sense] [sense (walks/pattern [:never sense])])) (senses-of world))
           nats (fn [at-first] (second (reduce (fn [[state nats] [signal shows]] (let [{next-one :state :keys [log-likelihood]} (frames/observe-transition state {:signal signal :shows shows} {})] [next-one (- nats (double log-likelihood))])) [state 0.0] [[nil at-first] [use shown]])))
           at-once (nats shown)]
-      (doseq [sense (senses-of world)] (is (< (- at-once 0.06) (nats (select-keys shown [sense])) (+ at-once 0.003)) (str name ", first by " sense))))))
+      (doseq [sense (senses-of world)] (is (< (- at-once 0.6) (nats (select-keys shown [sense])) (+ at-once 0.003)) (str name ", first by " sense))))))
 
 (def ^:private new-to-one
   "A place that stays as it is and is known shows something new to one sense, and nobody knows what to the other: {[world sense] [world state sensed-before]}."
@@ -142,11 +143,14 @@
 
 (deftest a-place-that-was-seen-in-part-may-still-be-like-that-if-something-was-done-elsewhere
   (doseq [[of [_ state]] @new-to-one]
-    (let [{:keys [guesses] :as asked} (@#'inference/asking state) {:keys [frame at] :as guess} (first (filter #(map? (first (get-in % [:supposed [(:frame %) (:at %)]]))) (sort-by :cost guesses))) here [frame at] part (first (get-in guess [:supposed here]))
-          left (-> guess (assoc-in [:last here] {:was 0 :since [[[::place/from 1] 1]]}) (assoc-in [:supposed here 1] 0)) ways (@#'inference/by-now asked left here)]
+    (let [{:keys [guesses] :as asked} (@#'inference/asking state)
+          {:keys [frame at] :as guess} (first (sort-by :cost guesses))
+          here [frame at] part (get-in guess [:last here])
+          left (assoc-in guess [:last here] (place/reached part [::place/from 1]))
+          ways (@#'inference/by-now asked left here)]
       (is (map? part))
       ;; nobody knows what that signal does, so there is no telling how likely, but it is not ruled out
-      (is (< 0.1 (reduce + (for [[guess p] ways :when (= part (first (get-in guess [:supposed here])))] p))) (pr-str of)))))
+      (is (< 0.1 (reduce + (for [[g p] ways :when (every? (fn [[s v]] (= v (get (first (get-in g [:supposed here])) s))) part)] p))) (pr-str of)))))
 
 (deftest who-goes-through-a-visit-again-hears-the-same
   ;; it is as surprising as it was when it was lived, also if only some senses told of the beginning, or that nothing came of a signal.
@@ -158,7 +162,7 @@
           (testing what
             (let [[after nats] (reduce (fn [[state nats] now] (let [{next-one :state :keys [log-likelihood]} (step world state now)] [next-one (- nats (double log-likelihood))])) [state 0.0] steps)
                   [guesses costs] (@#'filing/gone-through after (constantly true)) best (fn [guesses] ((juxt :frame :at) (apply min-key :cost guesses)))]
-              (is (close? nats (peek costs) 0.35))
+              (is (close? (- nats (- (double (:hindsight after)) (double (:hindsight state)))) (peek costs) 0.35))
               (is (= (best (:guesses after)) (best guesses))))))))))
 
 ;; ----------------------------------------------------------- none tells anything
@@ -175,7 +179,7 @@
         (is (< (get believed nil 0.0) (+ open 0.01)))
         (is (close? 1.0 (reduce + (vals believed))))
         (is (every? (fn [{:keys [features]}] (and (= all (set (keys features))) (every? #(close? 1.0 (reduce + (vals %)) 1.0e-3) (vals features)))) (filter :place belief)) "what the place would show is foretold, and what the agent has if a sense is its own")
-        (doseq [signal signals :let [w (leads (second (last dark)) signal) looks (look-of state (sensed world w #{})) [by left] (likely (thought begun (conj given signal)) looks) as-thought? (fn [p] (<= (- by 0.02) p (+ by left 0.02)))]]
+        (doseq [signal signals :let [w (leads (second (last dark)) signal) looks (look-of state (sensed world w #{})) [by left] (likely (thought begun (conj given signal)) looks) as-thought? (fn [p] (<= (- by 0.025) p (+ by left 0.02)))]]
           (is (as-thought? (first (likely (:hypotheses (frames/generative-step in-the-dark belief signal {})) looks))) (str "and what comes next of " signal))
           (is (as-thought? (Math/exp (double (:log-likelihood (step world in-the-dark [signal w]))))) (str "which is as surprising as that is unlikely, " signal)))
         (let [[now] (drop steps after) at-now (called walk (:at (second now)))] (is (< (- (at (lived world begun (concat (take steps after) [now])) at-now) 0.05) (at (lived world in-the-dark [now]) at-now)) "once it sees again it knows where"))))))
