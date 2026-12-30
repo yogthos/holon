@@ -594,38 +594,54 @@
                                                         sid)))
                                               base-where)
                       clean-all-fids (into clean-met-fids clean-stands-fids)
-                      clean-frames (select-keys base-frames clean-all-fids)
-                      clean-where (into {} (filter (fn [[_ [id]]] (contains? clean-all-fids id))) base-where)
-                      clean-with (into {} (keep (fn [[lk ids]]
-                                                  (let [ids' (into #{} (filter clean-all-fids) ids)]
-                                                    (when (seq ids') [lk ids']))))
-                                       (:with base-mem))
-                      clean-size (frequencies (map (comp role key) clean-where))
-                      clean-next (inc (long (reduce max -1 (keys clean-frames))))
-                      clean-mem (assoc (merge (none) (odds (:memory state)))
-                                       :frames clean-frames
-                                       :where clean-where
-                                       :with clean-with
-                                       :size clean-size
-                                       :next clean-next)
-                      clean-sigs (into #{} (mapcat :sigs) (filter #(contains? clean-vs (:v %)) v-info))
-                      clean-usual (reduce-kv
-                                    (fn [m k v]
-                                      (cond
-                                        (contains? clean-sigs k) (assoc m k v)
-                                        (and (vector? k)
-                                             (or (and (= 2 (count k)) (contains? clean-sigs (second k)))
-                                                 (and (= 3 (count k)) (contains? clean-sigs (nth k 2)))))
-                                        (assoc m k v)
-                                        :else m))
-                                    (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1}))
-                                    (:usual base))
+                      clean-next (inc (long (reduce max -1 clean-all-fids)))
+                      ;; Precompute per-clean-visit chronological splices so earlier dirty visits
+                      ;; never see future clean frames or piece counts in :memory/:size/:usual.
+                      [_ splices]
+                      (reduce
+                        (fn [[seen acc] v]
+                          (let [{:keys [fids sigs]} (nth v-info v)
+                                v-stands (into #{}
+                                               (keep (fn [[k [sid]]]
+                                                       (when (and (= :stands (role k)) (contains? fids (first k)))
+                                                         sid)))
+                                               base-where)
+                                new-fids (into #{} (remove seen) (into fids v-stands))
+                                v-frames (select-keys base-frames new-fids)
+                                v-where (into {}
+                                              (filter (fn [[k [id]]]
+                                                        (or (and (= :met (role k)) (= v (first k)) (contains? fids id))
+                                                            (and (= :stands (role k)) (contains? new-fids (first k))))))
+                                              base-where)
+                                v-with (into {}
+                                             (keep (fn [[lk ids]]
+                                                     (let [ids' (into #{} (filter new-fids) ids)]
+                                                       (when (seq ids') [lk ids']))))
+                                             (:with base-mem))
+                                v-size (frequencies (map (comp role key) v-where))
+                                v-usual (reduce-kv
+                                          (fn [m k val]
+                                            (cond
+                                              (contains? sigs k) (assoc m k val)
+                                              (and (vector? k)
+                                                   (or (and (= 2 (count k)) (contains? sigs (second k)))
+                                                       (and (= 3 (count k)) (contains? sigs (nth k 2)))))
+                                              (assoc m k val)
+                                              :else m))
+                                          {}
+                                          (:usual base))]
+                            [(into seen new-fids)
+                             (assoc acc v {:frames v-frames :where v-where :with v-with :size v-size :usual v-usual})]))
+                        [#{} {}]
+                        (sort clean-vs))
+                      init-mem (assoc (merge (none) (odds (:memory state))) :next clean-next)
+                      init-usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
                       init (merge nothing
                                   (select-keys state [:senses :looks :outcomes :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone :soft])
                                   {:rulesets rulesets
-                                   :usual clean-usual
-                                   :memory clean-mem
-                                   :before {:memory clean-mem :usual clean-usual :cost 0.0}
+                                   :usual init-usual
+                                   :memory init-mem
+                                   :before {:memory init-mem :usual init-usual :cost 0.0}
                                    :priced (volatile! {})})
                       res (loop [idx 0 cur init]
                             (if (= idx (count spans))
@@ -634,11 +650,22 @@
                                     closed? (< v closed-n)]
                                 (cond
                                   (and closed? (contains? clean-vs v))
-                                  (let [log-slice (subvec (:log base) start end)
+                                  (let [{:keys [frames where with size usual]} (get splices v)
+                                        cur-mem (:memory cur)
+                                        mem' (-> cur-mem
+                                                 (update :frames merge frames)
+                                                 (update :where merge where)
+                                                 (update :with (fn [wm]
+                                                                 (reduce-kv (fn [m lk ids] (update m lk (fnil into #{}) ids))
+                                                                            wm with)))
+                                                 (update :size (partial merge-with +) size))
+                                        usual' (merge (:usual cur) usual)
+                                        log-slice (subvec (:log base) start end)
                                         v-cost (double (reduce + 0.0 (map peek log-slice)))
                                         mom-slice (subvec (:moments base) start end)
                                         sh (nth (:shares base) v)
                                         cur' (-> cur
+                                                 (assoc :memory mem' :usual usual')
                                                  (update :log into log-slice)
                                                  (update :moments into mom-slice)
                                                  (assoc-in [:shares v] sh)
@@ -646,8 +673,8 @@
                                                         :here (:here base))
                                                  (update :surprise + v-cost)
                                                  (assoc-in [:before :cost] (+ (double (:cost (:before cur))) v-cost))
-                                                 (assoc-in [:before :memory] (:memory cur))
-                                                 (assoc-in [:before :usual] (:usual cur)))]
+                                                 (assoc-in [:before :memory] mem')
+                                                 (assoc-in [:before :usual] usual'))]
                                     (if (and most (< (double most) (double (:cost (:before cur')))))
                                       cur'
                                       (recur (inc idx) cur')))
