@@ -329,7 +329,7 @@
               at' (update at old count-in [place] -1)
               shown (into {} (keep (fn [[look at]] (when-let [n (get at place)] [look n]))) at')
               id (at-place (:looks without) weighed' s shown (update-vals at' count))]
-          (if (= id old)
+          (if (or (= id old) (and (= id :new) (not (contains? (:looks without) old))))
             (recur known rates weighed names at (inc i) changed passes)
             (let [[known id] (learn without s id)]
               (recur known rates (assoc weighed' id (weights rates (get-in known [:looks id]))) (assoc names i id) (update at' id count-in [place] 1) (inc i) (inc changed) passes))))
@@ -355,7 +355,12 @@
   ([known sensations names places]
    (let [anew (when (= (:n known) (count names))
                 (reduce (fn [[known names] s] (let [[known id] (learn known s)] [known (conj names id)])) [(assoc nothing :next (:next known)) []] sensations))
-         [known names] (apply max-key (fn [[known names]] (all-evidence known names places)) (for [[known names] [anew [known names]] :when known] (settled known sensations names places)))]
+         cur (settled known sensations names places)
+         alt (when anew (settled (first anew) sensations (second anew) places))
+         [known names] (if (and alt (> (all-evidence (first alt) (second alt) places)
+                                       (+ (all-evidence (first cur) (second cur) places) 1.0e-9)))
+                         alt
+                         cur)]
      [(assoc known :new (double (count (:looks known)))) names])))
 
 (defn pattern

@@ -469,19 +469,117 @@
                      now))]
     (if now (recur asks now) level)))
 
+(defn- affected-component
+  "Exact provenance-reachable connected component `[active-keys active-ids]` of `mine?` pieces
+  from `dirty` (`{:keys #{...} :ids #{...} :looks #{...}}`), closed under frame membership,
+  `:with` look overlap, and bidirectional `entry` link edges. Unrelated clean frames stay
+  untouched and bitwise `identical?` through `settled`."
+  [{:keys [where frames with]} entry mine? dirty]
+  (let [all-mine (into #{} (filter mine?) (keys where))
+        by-frame (reduce (fn [m k] (update m (first (get where k)) (fnil conj #{}) k)) {} all-mine)
+        out-links (reduce-kv (fn [m to-k [from-k]]
+                               (if (and (all-mine from-k) (all-mine to-k))
+                                 (update m from-k (fnil conj #{}) to-k)
+                                 m))
+                             {} entry)
+        seed-keys (into #{} (filter all-mine) (:keys dirty))
+        seed-ids (-> (into #{} (filter #(contains? by-frame %)) (:ids dirty))
+                     (into (map #(first (get where %))) seed-keys)
+                     (into (for [lk (:looks dirty) id (get with lk) :when (contains? by-frame id)] id)))]
+    (if (and (empty? seed-keys) (empty? seed-ids))
+      [#{} #{}]
+      (loop [ak seed-keys ai seed-ids seen-looks #{}]
+        (let [ak1 (reduce (fn [s id] (into s (get by-frame id))) ak ai)
+              ak2 (reduce (fn [s k]
+                            (let [s (if-let [[from-k] (get entry k)]
+                                      (if (all-mine from-k) (conj s from-k) s)
+                                      s)]
+                              (into s (get out-links k))))
+                          ak1 ak1)
+              ai1 (reduce (fn [s k] (conj s (first (get where k)))) ai ak2)
+              new-looks (into #{}
+                              (remove seen-looks)
+                              (concat
+                                (for [id ai1
+                                      looks-at (vals (get-in frames [id :looks]))
+                                      l looks-at
+                                      lk (senses/keys-of l)]
+                                  lk)
+                                (for [k ak2
+                                      :let [[_ _ piece] (get where k)]
+                                      rows (vals piece)
+                                      l (place/shown rows)
+                                      lk (senses/keys-of l)]
+                                  lk)))
+              ai2 (reduce (fn [s lk]
+                            (reduce (fn [s2 id] (if (contains? by-frame id) (conj s2 id) s2))
+                                    s (get with lk)))
+                          ai1 new-looks)]
+          (if (and (= (count ak2) (count ak)) (= (count ai2) (count ai)))
+            [ak2 ai2]
+            (recur ak2 ai2 (into seen-looks new-looks))))))))
+
 (defn settled
   "Asks for each of some pieces, those that are `:mine?`, where it belongs, as if
   it had not been filed, for their frames whether they are one, and how much what
   is alike is alike, which all others tell too. All is filed from nothing as well,
   and from each in a frame of its own: what was mixed up does not come apart one
   by one. What `stays?` is not asked where it belongs. It counts as all others do. If all of
-  that is dearer, all stays where it was. How much holds is told by where all is then, every time."
-  [{:keys [mine? stays? rules] :or {stays? #{}} :as asks} level]
-  (let [asks (update asks :cost memoize) others (telling (assoc asks :mine? (complement mine?)) level) learned (fn [level] (learned level [others (telling asks level)]))
-        pieces (map (fn [[key [_ _ piece]]] [key piece]) (in-order (filter (fn [[key]] (and (mine? key) (not (stays? key)))) (:where level))))
-        pass (fn [level] (joined asks (told-again asks (reduce (fn [level [key piece]] (filed asks level key piece)) level pieces))))
-        same (fn [level] (into #{} (map set) (vals (group-by #(first (get-in level [:where %])) (map first pieces)))))
-        from (fn [level] (loop [level level n 0] (let [now (learned (pass level))] (if (or (= n 5) (= (same now) (same level))) now (recur now (inc n))))))
-        as-it-is (learned level) empty (reduce taken-out level (map first pieces))
-        apart (joined asks (learned (reduce (fn [level [key piece]] (put-in level key :new nil piece (rules key))) empty pieces)))]
-    (second (reduce (fn [[best _ :as a] level] (let [cost (double (all-surprise asks level))] (if (< cost (- (double best) 1.0e-9)) [cost level] a))) [(all-surprise asks as-it-is) as-it-is] (map from [as-it-is (learned empty) (learned apart)])))))
+  that is dearer, all stays where it was. How much holds is told by where all is then, every time.
+  When `:dirty` is provided, restricts re-filing and merging strictly to the provenance-reachable
+  connected component so unrelated frames stay bitwise `identical?`."
+  [{:keys [mine? stays? rules entry dirty] :or {stays? #{}} :as asks} level]
+  (let [asks (update asks :cost memoize)
+        all-mine-cnt (if dirty (count (filter mine? (keys (:where level)))) 0)
+        [active-keys _active-ids] (when dirty (affected-component level entry mine? dirty))]
+    (cond
+      (and dirty (empty? active-keys))
+      (if (and (empty? (:ids dirty)) (empty? (:looks dirty)))
+        level
+        (let [others (telling (assoc asks :mine? (complement mine?)) level)]
+          (learned level [others (telling asks level)])))
+
+      (and dirty (< (count active-keys) all-mine-cnt))
+      (let [active-mine? (fn [k] (and (mine? k) (contains? active-keys k)))
+            clean-mine? (fn [k] (and (mine? k) (not (contains? active-keys k))))
+            active-asks (assoc asks :mine? active-mine?)
+            others (telling (assoc asks :mine? (complement mine?)) level)
+            clean-tells (telling (assoc asks :mine? clean-mine?) level)
+            learn-odds (fn [lvl] (learned lvl [others clean-tells (telling active-asks lvl)]))
+            pieces (map (fn [[key [_ _ piece]]] [key piece])
+                        (in-order (filter (fn [[key]] (and (active-mine? key) (not (stays? key)))) (:where level))))
+            as-it-is (learn-odds level)]
+        (if (empty? pieces)
+          as-it-is
+          (let [pass (fn [lvl] (joined active-asks (told-again active-asks (reduce (fn [lvl [key piece]] (filed active-asks lvl key piece)) lvl pieces))))
+                same (fn [lvl] (into #{} (map set) (vals (group-by #(first (get-in lvl [:where %])) (map first pieces)))))
+                from (fn [lvl] (loop [lvl lvl n 0] (let [now (learn-odds (pass lvl))] (if (or (= n 5) (= (same now) (same lvl))) now (recur now (inc n))))))
+                empty-lvl (reduce taken-out level (map first pieces))
+                apart (joined active-asks (learn-odds (reduce (fn [lvl [key piece]] (put-in lvl key :new nil piece (rules key))) empty-lvl pieces)))
+                cands (mapv from [as-it-is (learn-odds empty-lvl) (learn-odds apart)])
+                base-active (double (all-surprise active-asks as-it-is))
+                better-cands (filterv (fn [cand]
+                                        (and (not= (:where cand) (:where as-it-is))
+                                             (< (double (all-surprise active-asks cand)) (- base-active 1.0e-9))))
+                                      cands)]
+            (if (empty? better-cands)
+              as-it-is
+              (second (reduce (fn [[best _ :as a] cand]
+                                (let [cost (double (all-surprise asks cand))]
+                                  (if (< cost (- (double best) 1.0e-9)) [cost cand] a)))
+                              [(all-surprise asks as-it-is) as-it-is]
+                              better-cands))))))
+
+      :else
+      (let [others (telling (assoc asks :mine? (complement mine?)) level)
+            learn-odds (fn [lvl] (learned lvl [others (telling asks lvl)]))
+            pieces (map (fn [[key [_ _ piece]]] [key piece]) (in-order (filter (fn [[key]] (and (mine? key) (not (stays? key)))) (:where level))))
+            pass (fn [lvl] (joined asks (told-again asks (reduce (fn [lvl [key piece]] (filed asks lvl key piece)) lvl pieces))))
+            same (fn [lvl] (into #{} (map set) (vals (group-by #(first (get-in lvl [:where %])) (map first pieces)))))
+            from (fn [lvl] (loop [lvl lvl n 0] (let [now (learn-odds (pass lvl))] (if (or (= n 5) (= (same now) (same lvl))) now (recur now (inc n))))))
+            as-it-is (learn-odds level)
+            empty-lvl (reduce taken-out level (map first pieces))
+            apart (joined asks (learn-odds (reduce (fn [lvl [key piece]] (put-in lvl key :new nil piece (rules key))) empty-lvl pieces)))]
+        (second (reduce (fn [[best _ :as a] lvl] (let [cost (double (all-surprise asks lvl))] (if (< cost (- (double best) 1.0e-9)) [cost lvl] a)))
+                        [(all-surprise asks as-it-is) as-it-is]
+                        (map from [as-it-is (learn-odds empty-lvl) (learn-odds apart)])))))))
