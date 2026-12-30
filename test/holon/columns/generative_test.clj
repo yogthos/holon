@@ -160,6 +160,34 @@
           (is (= (frames/place-ref there moment) (frames/place-ref there (first names))) "once the agent is there it is that place")
           (is (= [0 moment] (frames/place-ref there moment)) "and is called by that moment"))))))
 
+(deftest unseen-steps-beyond-the-frontier-of-what-was-met-are-left-open
+  ;; Stepping one step off what was met gives a named frontier place, while stepping further into
+  ;; uncharted coordinates that do not touch any met place is left open (:place nil) so free-product
+  ;; rules do not generate an unbounded tree of unvisited places.
+  (let [free-rooms {:rules (topology/by-rules nil [{:left [:a :b] :right []} {:left [:b :a] :right []}
+                                                   {:left [:c :d] :right []} {:left [:d :c] :right []}] 1000)
+                    :from [] :signals [:a :b :c :d] :seen [:a :b] :frontier [:a :c] :beyond :a
+                    :leads (fn [at sig]
+                             (let [inv {:a :b :b :a :c :d :d :c}]
+                               (if (= (peek at) (inv sig)) (pop at) (conj at sig))))}
+        free-alg {:rules (topology/by-rules nil [{:left [:x :off] :right []} {:left [:y :off] :right []}] 1000)
+                  :from [] :signals [:x :y :off] :seen [:x :off] :frontier [:x :x] :beyond :y
+                  :leads (fn [at sig] (if (= :off sig) (if (seq at) (pop at) []) (conj at sig)))}]
+    (doseq [[name {:keys [rules from signals leads seen frontier beyond]}] [["free-rooms" free-rooms] ["free-algebra" free-alg]]]
+      (testing name
+        (let [walk (fn [[state at] sigs] (reduce (fn [[st a] sig] (let [to (leads a sig)] [(frames/observe st sig (walks/pattern to)) to])) [state at] sigs))
+              used-to (assoc (ruled/known-to rules) :usual (zipmap signals (repeat {:step 100 :same 1})))
+              [state _] (walk [(frames/observe used-to nil (walks/pattern from)) from] seen)
+              step-seq (fn [sigs] (reduce (fn [bel sig] (:hypotheses (frames/generative-step state bel sig {}))) (frames/place-belief state) sigs))
+              at-frontier (step-seq frontier)
+              frontier-h (apply max-key :weight (filter :place at-frontier))
+              past (:hypotheses (frames/generative-step state [(assoc frontier-h :weight 1.0)] beyond {}))]
+          (is (vector? (peek (:place frontier-h))) "one step beyond met is still named")
+          (is (close? 1.0 (reduce + (map :weight past))) "weights still sum to one")
+          (is (every? #(or (nil? (:place %)) (= (:place frontier-h) (:place %))) past)
+              "stepping deeper beyond the frontier does not invent a depth-2 unvisited place")
+          (is (< 0.5 (reduce + (map :weight (remove :place past)))) "onward mass falls into :place nil"))))))
+
 (deftest what-came-at-some-moments-is-told-as-it-is-known-now
   ;; whoever remembers when something came need not remember what the places were called then
   (doseq [[name world] worlds]

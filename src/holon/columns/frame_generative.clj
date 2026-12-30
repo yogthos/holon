@@ -318,6 +318,16 @@
     (concat (for [[place looks link? signal teaches] ways :let [by (+ left (if-let [p (known place)] (/ (double (get there place 0.0)) (double p)) 0.0))]] [place (update-vals looks #(* by (double %))) link? signal teaches])
             (for [[place p] there :when (not (known place))] [place (update-vals (shown place) #(* (double p) (double %))) true (peek (first ways))]))))
 
+(defn- touches-met?
+  "Whether `to` is a known place of `frame`, or one step by its rules from one."
+  [state guess frame met-set to]
+  (or (contains? met-set to)
+      (let [rules (rules-of state frame) shown (as-shown state guess frame)]
+        (boolean (some (fn [sig]
+                         (let [nxt (topology/leads shown to sig)]
+                           (and (vector? nxt) (contains? met-set nxt))))
+                       (:names rules))))))
+
 (defn- foretold
   "What may come of a signal by a guess: [[place looks afresh? signal teaches] ..], with how likely
   the agent is there while the place shows each look, whether it went there by a link, and what it
@@ -329,8 +339,10 @@
   (let [place [frame at] own-row (place/row (last place) signal had) [to] (step-to state guess signal) [_ signal :as row] (row-there own-row (lies guess)) nats (dearer state guess place row) n (senses/how-many state)
         by (fn [nats looks] (update-vals looks #(* (Math/exp (- (double nats))) (double %))))
         leading (fn [guess place nats link?] (let [shows (shows-there state guess place) row (if (senses/several? state) (coming state guess place (senses/of-place state)) (coming guess place))] [place (by nats shows) link? signal (to-learn state guess place row (in-groups n shows))]))
-        on (when (vector? to) (let [went (assoc (told state guess row :step [own-row :step] 0.0) :at to)]
-                      [(leading went [frame to] (+ (double (nats :step nil)) (if (contains? (met state guess frame) to) 0.0 (- (double (:cost (unmet state went))) (double (:cost went))))) false)]))
+        met-set (met state guess frame)
+        track-to? (and (vector? to) (or (contains? met-set to) (contains? met-set at) (touches-met? state guess frame met-set to)))
+        on (when track-to? (let [went (assoc (told state guess row :step [own-row :step] 0.0) :at to)]
+                             [(leading went [frame to] (+ (double (nats :step nil)) (if (contains? met-set to) 0.0 (- (double (:cost (unmet state went))) (double (:cost went))))) false)]))
         links (when (some vector? (concat (keys (place/came-of state ((:known state) place) row)) (keys (place/came-of state (get-in guess [:rows place]) row))))
                 (let [{:keys [each known none left]} (ways-on state guess row to)]
                   (for [[_ id at :as out] (filter vector? (keys known)) :let [[ats p] (each id) there [id at]] :when (and (contains? ats at) (not (none there)))]

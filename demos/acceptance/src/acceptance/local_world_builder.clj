@@ -2,13 +2,17 @@
   "Phase 1 acceptance demo — `local-world-builder` (Epic #170).
   Exercises a single canonical column (deterministic SP + local place+signal basal TM +
   `cell->sdr` + `#179` localized calibrator + soft factored looks + ordered topology +
-  sparse incremental revision) in paired spatial and relational-algebra worlds.
-  Stops at prediction/localization/query behavior without Phase 2 planning."
+  sparse incremental revision) in paired spatial and relational-algebra worlds, plus
+  regression gates for frontier-bounded unseen extrapolation and multi-reading plan
+  settling over learned single-column frames (stopping before Phase 2 multi-column consensus)."
   (:require [acceptance.harness :as h]
+            [holon.agent.efe-math :as efe-math]
+            [holon.agent.place-plan :as plan]
             [holon.columns.column :as column]
             [holon.columns.frame-api :as frames]
             [holon.columns.frame-filing :as filing]
             [holon.columns.frame-topology :as topology]
+            [holon.columns.looks :as looks]
             [holon.columns.ruled :as ruled]
             [holon.columns.walks :as walks]
             [holon.rng :as rng]))
@@ -316,6 +320,209 @@
      :ref-after ref-after
      :snapshot-exact? (= (:frames eng2) snap-frames)}))
 
+;; --------------------- frontier extrapolation & multi-reading plan settling
+
+(defn- frontier-extrapolation-check
+  "Verifies free-product / free-monoid rules name 1-step frontier coordinates adjacent to met
+  places while stepping deeper beyond the frontier leaves onward mass in `:place nil`,
+  conserving probability mass without generating an unbounded tree of unvisited places."
+  [dom-key seed]
+  (let [{:keys [rules from signals leads seen frontier beyond]}
+        (case dom-key
+          :spatial {:rules (topology/by-rules nil [{:left [:a :b] :right []} {:left [:b :a] :right []}
+                                                   {:left [:c :d] :right []} {:left [:d :c] :right []}] 1000)
+                    :from [] :signals [:a :b :c :d] :seen [:a :b] :frontier [:a :c] :beyond :a
+                    :leads (fn [at sig]
+                             (let [inv {:a :b :b :a :c :d :d :c}]
+                               (if (= (peek at) (inv sig)) (pop at) (conj at sig))))}
+          :abstract {:rules (topology/by-rules nil [{:left [:x :off] :right []} {:left [:y :off] :right []}] 1000)
+                     :from [] :signals [:x :y :off] :seen [:x :off] :frontier [:x :x] :beyond :y
+                     :leads (fn [at sig] (if (= :off sig) (if (seq at) (pop at) []) (conj at sig)))})
+        pat (fn [at] (walks/pattern [:frontier-bound dom-key seed at]))
+        walk (fn [[st at] sigs]
+               (reduce (fn [[s a] sig]
+                         (let [to (leads a sig)]
+                           [(frames/observe s sig (pat to)) to]))
+                       [st at] sigs))
+        used-to (assoc (ruled/known-to rules) :usual (zipmap signals (repeat {:step 100 :same 1})))
+        [state _] (walk [(frames/observe used-to nil (pat from)) from] seen)
+        step-seq (fn [sigs]
+                   (reduce (fn [bel sig] (:hypotheses (frames/generative-step state bel sig {})))
+                           (frames/place-belief state) sigs))
+        at-frontier (step-seq frontier)
+        frontier-h (apply max-key :weight (filter :place at-frontier))
+        past (:hypotheses (frames/generative-step state [(assoc frontier-h :weight 1.0)] beyond {}))
+        weight-sum (double (reduce + 0.0 (map :weight past)))
+        nil-mass (double (reduce + 0.0 (map :weight (remove :place past))))
+        frontier-named? (vector? (peek (:place frontier-h)))
+        weights-sum-to-one? (< (Math/abs (- 1.0 weight-sum)) 1.0e-6)
+        no-depth2-invented? (every? #(or (nil? (:place %)) (= (:place frontier-h) (:place %))) past)
+        onward-left-open? (< 0.5 nil-mass)]
+    {:ok? (and frontier-named? weights-sum-to-one? no-depth2-invented? onward-left-open?)
+     :frontier-named? frontier-named?
+     :weights-sum-to-one? weights-sum-to-one?
+     :no-depth2-invented? no-depth2-invented?
+     :onward-left-open? onward-left-open?
+     :weight-sum (h/round4 weight-sum)
+     :nil-mass (h/round4 nil-mass)}))
+
+(def ^:private plan-wanted
+  (merge {:gamma 0.9
+          :preferences [(Math/log 0.2) (Math/log 0.8)]
+          :info-gain-weight 0.0}
+         efe-math/no-parameter-learning))
+
+(defn- wanting-step
+  [state sensed]
+  (let [look (looks/recognize (get-in state [:senses :look]) sensed)]
+    (fn [st belief signal budget]
+      (update (frames/generative-step st belief signal budget) :hypotheses
+              (partial mapv (fn [{:keys [place features] :as h}]
+                              (let [p (get-in features [:look look] 0.0)]
+                                (cond-> h place (assoc :outcome-dist {:outcome {0 (- 1.0 p) 1 p}})))))))))
+
+(defn- shortest-path
+  [{:keys [signals leads]} from to]
+  (loop [ways {from []}]
+    (or (ways to)
+        (recur (into ways (for [[at way] ways
+                                sig signals
+                                :let [nxt (leads at sig)]
+                                :when (not (ways nxt))]
+                            [nxt (conj way sig)]))))))
+
+(def ^:private learned-hole-worlds
+  "Cached learned 3x3-with-hole worlds (spatial grid and 2^a*3^b arithmetic twin) where the goal
+  has untried signals on its frontier and beliefs span >10 readings."
+  (delay
+   (let [open (set (for [x (range 3) y (range 3) :when (not= [1 1] [x y])] [x y]))
+         moves [[0 1] [0 -1] [1 0] [-1 0]]
+         number (fn [[a b]] (long (* (Math/pow 2 a) (Math/pow 3 b))))
+         at-num (into {} (map (juxt number identity)) open)
+         go (fn [sigs here sig]
+              (let [by-sig (zipmap sigs moves)
+                    to (mapv + here (get by-sig sig))]
+                (if (open to) to here)))
+         specs {:spatial {:from [0 0] :signals [:a :b :c :d] :goal [2 2]
+                          :leads (partial go [:a :b :c :d])
+                          :starts-by-seed {1 [[0 0] [0 2]] 2 [[1 0] [0 1]] 3 [[2 0] [1 2]]}}
+                :abstract {:from 1 :signals [:triple :third :double :half] :goal 36
+                           :leads (fn [x sig] (number (go [:triple :third :double :half] (at-num x) sig)))
+                           :starts-by-seed {1 [1 9] 2 [2 3] 3 [4 18]}}}]
+     (into {}
+           (for [[k world] specs
+                 :let [walk (walks/wandered world 5 140)
+                       st (reduce (fn [s [sig at]] (frames/observe s sig (walks/pattern at)))
+                                  frames/nothing walk)]]
+             [k (assoc world :state (frames/in-thought st) :at (second (peek walk)))])))))
+
+(defn- synthetic-step
+  [world belief signal _budget]
+  (let [hyps (vec
+              (for [{:keys [place reading weight]} belief
+                    :when (some? place)
+                    :let [spec (get world reading)
+                          dests (get-in spec [:leads place signal])]
+                    :when (some? dests)
+                    [p to] (if (and (vector? dests) (vector? (first dests))) dests [[1.0 dests]])
+                    :let [w (* (double weight) (double p))]
+                    :when (pos? w)]
+                {:place to
+                 :reading reading
+                 :weight w
+                 :features {:look {(get-in spec [:shows to]) 1.0}}
+                 :overlay {}
+                 :outcome-dist {:outcome (if (= to (:goal spec)) {1 1.0} {0 1.0})}}))]
+    {:hypotheses (if (seq hyps)
+                   hyps
+                   [{:place nil :weight 1.0 :features {} :overlay {} :outcome-dist {}}])
+     :complete? true}))
+
+(defn- frontier-plan-settling-check
+  "Verifies that multi-reading plans with an unvisited goal frontier settle within `:nodes 40`,
+  that minority readings with distinct opaque place IDs are not starved, and that `strays?`
+  blocks premature settling when >10% of the best path enters an unopened belief."
+  [dom-key seed]
+  (let [{:keys [signals leads goal state at starts-by-seed] :as world} (get @learned-hole-worlds dom-key)
+        starts (get starts-by-seed seed (get starts-by-seed 1))
+        went (fn [[st cur] sig]
+               (let [to (leads cur sig)]
+                 [(frames/observe st sig (walks/pattern to)) to]))
+        asked (atom [])
+        reading-counts (atom [])
+        chosen (fn [st]
+                 (let [st (frames/in-thought st)
+                       bel (frames/place-belief st)
+                       res (plan/rollout st bel signals
+                                         (merge plan-wanted
+                                                {:step (wanting-step st (walks/pattern goal))
+                                                 :budget {:nodes 40}}))]
+                   (swap! reading-counts conj (count (distinct (keep :reading bel))))
+                   (swap! asked conj res)
+                   (:chosen res)))
+        [_ tours] (reduce (fn [[[_ cur :as now] tours] start]
+                            (let [now (reduce went now (shortest-path world cur start))
+                                  far (count (shortest-path world start goal))]
+                              (loop [[st cur :as now] now n 0]
+                                (if (or (= goal cur) (< (+ 3 far) n))
+                                  [now (conj tours [n far])]
+                                  (recur (went now (chosen st)) (inc n))))))
+                          [[state at] []] starts)
+        stopped-set (set (map :stopped @asked))
+        max-left-along (double (reduce max 0.0 (keep :left-along @asked)))
+        max-eval (long (reduce max 0 (map :evaluated-steps @asked)))
+        min-readings (long (if (seq @reading-counts) (reduce min @reading-counts) 0))
+        learned-ok? (and (< 10 min-readings)
+                         (= #{:settled} stopped-set)
+                         (every? (fn [[n far]] (= n far)) tours)
+                         (< 0.0 max-left-along 0.2)
+                         (<= max-eval (* (count signals) 41)))
+        ;; Synthetic sub-check A: 6-reading opaque place IDs settle at tight budget
+        [on back] (if (= dom-key :spatial) [:walk :return] [:double :half])
+        opaque-world (into {}
+                           (for [r (range 6)
+                                 :let [p0 [r 0] p1 [r 1] p2 [r 2] p3 [r 3]]]
+                             [r {:goal p3
+                                 :shows {p0 0 p1 1 p2 2 p3 3}
+                                 :leads {p0 {on [[0.92 p1] [0.08 p0]] back p0}
+                                         p1 {on [[0.92 p2] [0.08 p1]] back p0}
+                                         p2 {on [[0.92 p3] [0.08 p2]] back p1}
+                                         p3 {on [[0.92 p3] [0.08 p2]] back p2}}}]))
+        opaque-begin (mapv (fn [r share]
+                             {:place [r 0] :reading r :weight share
+                              :features {:look {0 1.0}} :overlay {}})
+                           (range 6) [0.7 0.06 0.06 0.06 0.06 0.06])
+        opaque-res (plan/rollout opaque-world opaque-begin [on back]
+                                 (merge plan-wanted {:step synthetic-step :budget {:nodes 8 :least 4}}))
+        opaque-ok? (and (= on (:chosen opaque-res))
+                        (= :settled (:stopped opaque-res))
+                        (< (double (:left-along opaque-res)) 0.1))
+        ;; Synthetic sub-check B: strays? prevents premature settling into unopened beliefs
+        [go bad] (if (= dom-key :spatial) [:go :bad] [:step :abort])
+        stray-world {:a {:goal 1 :shows {0 :s 1 :g} :leads {0 {go 1 bad 0} 1 {go [[0.7 1] [0.3 0]] bad 0}}}
+                     :b {:goal 1 :shows {0 :s 1 :g} :leads {0 {go 1 bad 0} 1 {go [[0.05 1] [0.95 0]] bad 0}}}}
+        stray-begin [{:place 0 :reading :a :weight 0.5 :features {:look {:s 1.0}} :overlay {}}
+                     {:place 0 :reading :b :weight 0.5 :features {:look {:s 1.0}} :overlay {}}]
+        stray-few (plan/rollout stray-world stray-begin [go bad]
+                                (merge plan-wanted {:step synthetic-step :budget {:nodes 4 :least 1}}))
+        stray-more (plan/rollout stray-world stray-begin [go bad]
+                                 (merge plan-wanted {:step synthetic-step :budget {:nodes 16 :least 1}}))
+        stray-ok? (and (= :budget (:stopped stray-few))
+                       (= :settled (:stopped stray-more))
+                       (< (double (:left-along stray-more)) 0.1))]
+    {:ok? (and learned-ok? opaque-ok? stray-ok?)
+     :learned-ok? learned-ok?
+     :tours tours
+     :stopped (vec (sort stopped-set))
+     :min-readings min-readings
+     :max-left-along (h/round4 max-left-along)
+     :max-evaluated-steps max-eval
+     :opaque-ok? opaque-ok?
+     :opaque-stopped (:stopped opaque-res)
+     :opaque-left-along (h/round4 (:left-along opaque-res))
+     :stray-ok? stray-ok?
+     :stray-stopped [(:stopped stray-few) (:stopped stray-more)]}))
+
 ;; ------------------------------------------------------------------ main runner
 
 (defn run
@@ -343,7 +550,9 @@
                              :retraction-invalidates-dependents
                              :incremental-parity-and-r-2r-4r-fixed-point
                              :unrelated-frames-bitwise-unchanged
-                             :metamorphic-rename-and-snapshot-determinism]}
+                             :metamorphic-rename-and-snapshot-determinism
+                             :frontier-bounded-unseen-extrapolation
+                             :multi-reading-frontier-plan-settling]}
         per-seed
         (vec
          (for [seed seeds]
@@ -443,7 +652,11 @@
                          ;; 11. Metamorphic sense renaming check (reuses st-plain!)
                          rename-senses (fn [tour] (mapv #(update % :shows (fn [m] (into {} (map (fn [[k v]] [(keyword (str "r-" (name k))) v])) m))) tour))
                          st-r1 (first (run-ll (rename-senses plain-tour)))
-                         meta-ok? (= out-plain (frames/outline st-r1))]
+                         meta-ok? (= out-plain (frames/outline st-r1))
+                         ;; 12. Frontier-bounded unseen extrapolation check (free-product / free-monoid)
+                         frontier-extrap (frontier-extrapolation-check dom-key seed)
+                         ;; 13. Multi-reading frontier plan settling + opaque reading & strays? regression check
+                         frontier-plan (frontier-plan-settling-check dom-key seed)]
                      {:domain dom-key
                       :treatment {:mean-ll (:mean-ll eval-tr) :hit-rate (:hit-rate eval-tr)
                                   :mean-top-weight (:mean-top-weight eval-tr)
@@ -473,6 +686,8 @@
                       :incremental incr
                       :snapshot-deterministic? snap-eq?
                       :metamorphic-rename? meta-ok?
+                      :frontier-extrapolation frontier-extrap
+                      :frontier-plan-settling frontier-plan
                       :events (:events eval-tr)
                       :final-frames (:frames eng-tr)
                       :snapshot snap-bundle}))]
@@ -532,7 +747,17 @@
                   (both #(and (:metamorphic-rename? %) (:snapshot-deterministic? %)))
                   (mapv (fn [s] {:seed (:seed s)
                                  :sp [(:metamorphic-rename? (:spatial s)) (:snapshot-deterministic? (:spatial s))]
-                                 :ab [(:metamorphic-rename? (:abstract s)) (:snapshot-deterministic? (:abstract s))]}) per-seed))]
+                                 :ab [(:metamorphic-rename? (:abstract s)) (:snapshot-deterministic? (:abstract s))]}) per-seed))
+         (h/check :frontier-bounded-unseen-extrapolation
+                  (both #(:ok? (:frontier-extrapolation %)))
+                  (mapv (fn [s] {:seed (:seed s)
+                                 :sp (:frontier-extrapolation (:spatial s))
+                                 :ab (:frontier-extrapolation (:abstract s))}) per-seed))
+         (h/check :multi-reading-frontier-plan-settling
+                  (both #(:ok? (:frontier-plan-settling %)))
+                  (mapv (fn [s] {:seed (:seed s)
+                                 :sp (:frontier-plan-settling (:spatial s))
+                                 :ab (:frontier-plan-settling (:abstract s))}) per-seed))]
         elapsed-ms (- (System/currentTimeMillis) t0)
         passed? (h/all-passed? checks)
         summary {:schema-version 1

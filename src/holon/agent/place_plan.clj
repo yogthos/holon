@@ -820,15 +820,18 @@
                                     [(- (+ (double price) (from-now plan laid (:values swept) discount true slot)) (* (double iw) (double discount) (double closed)) (better (nth now slot) finest)) (* (double discount) (led there ways 1 0))]))))))))
 
 (defn- strays?
-  "Whether more than the `:settled` share of the best way, by a signal that is given now by its `slot`, goes by what a belief that was not opened does not
-  have in common with another one. It is followed for as long as that may still be."
-  [{:keys [nodes signals now ^doubles counts ^longs from ^doubles p ^longs to unlike] :as laid} {:keys [^longs best rows]} {{:keys [steps]} :budget} discount slot]
-  (when (by-others? laid)
+  "Whether more than the `:settled` share of the best way, by a signal that is given now by its `slot`, goes by a belief that was not opened
+  or what it does not have in common with another one. It is followed for as long as that may still be."
+  [{:keys [nodes signals now ^doubles counts ^longs from ^doubles p ^longs to closed unlike] :as laid} {:keys [^longs best rows]} {{:keys [steps]} :budget} discount slot]
+  (when (or (by-others? laid) (some true? closed) (some #(nth % 4 nil) (mapcat :ways now)))
     (let [nodes (long nodes) signals (long signals) most (double (:settled defaults))
           onward (fn [node w left]
                    (let [j (+ (* (long node) signals) (aget best (+ (long node) (* nodes (dec (min (long rows) (long (or left 1))))))))]
-                     (for [way (range (aget from j) (aget from (inc j)))] [(* (double w) (aget counts j) (aget p (long way))) (aget to (long way)) (aget ^booleans unlike (long way))])))]
-      (loop [ways (for [[p to _ _ _ unlike?] (:ways (nth now slot))] [(* (double discount) (double p)) to unlike?]) strayed 0.0 left (some-> steps long dec) n 0]
+                     (for [way (range (aget from j) (aget from (inc j)))]
+                       [(* (double w) (aget counts j) (aget p (long way)))
+                        (aget to (long way))
+                        (or (aget ^booleans unlike (long way)) (aget ^booleans closed (long way)))])))]
+      (loop [ways (for [[p to _ _ closed? unlike?] (:ways (nth now slot))] [(* (double discount) (double p)) to (or unlike? closed?)]) strayed 0.0 left (some-> steps long dec) n 0]
         (let [{off true on false} (group-by (comp boolean peek) ways) strayed (+ strayed (sum (map first off))) there (added (map (fn [[w to]] [to w]) on))]
           (cond (> strayed most) true
                 (or (<= (+ strayed (sum (vals there))) most) (= 0 left) (= n (:sweeps defaults))) false
@@ -1152,16 +1155,28 @@
 
 (defn- with-table
   "Adds the `:bases`, the rows of the situations that may be met, as many as `nodes` allows, and
-  whether from one on all is told, `:settled?`. For who does not learn these are all `:rows`."
-  [{:keys [budget opts] :as plan} belief nodes]
+  whether from one on all is told, `:settled?`. For who does not learn, each reading of the belief
+  also grows up to `nodes` situations into `:rows` so minority readings are not starved."
+  [{:keys [budget opts learns? situations] :as plan} belief nodes]
   (let [places (fn [{:keys [ways]}] (filter (comp (partial goes-on? plan) second) ways))
         begin (into {} (keep (fn [[n p]] (when (goes-on? plan n) [(itself plan n) p]))) belief) unknown {nowhere (row plan nowhere)}
-        bases (merge unknown (grown begin #(row plan %) #(onward plan places %) (assoc budget :nodes nodes)))]
-    (assoc plan :bases bases :rows bases
+        bases (merge unknown (grown begin #(row plan %) #(onward plan places %) (assoc budget :nodes nodes)))
+        sits @situations
+        rdg-order (distinct (keep (fn [[n]] (when (goes-on? plan n) (:reading (nth sits (itself plan n))))) belief))
+        by-rdg (group-by (fn [[n _]] (:reading (nth sits n))) begin)
+        all-rows (if (or learns? (<= (count rdg-order) 1))
+                   bases
+                   (reduce (fn [rows rdg]
+                             (let [entries (get by-rdg rdg)
+                                   tot (double (reduce + 0.0 (map second entries)))
+                                   r-begin (into {} (map (fn [[n p]] [n (/ (double p) tot)])) entries)]
+                               (merge rows (grown r-begin #(row plan %) #(onward plan places %) (assoc budget :nodes nodes)))))
+                           bases rdg-order))]
+    (assoc plan :bases bases :rows all-rows
            :settled? (case (:by opts)
                        :sweep (constantly true)
                        :search (complement (partial goes-on? plan))
-                       (complement (comp (unsettled bases) (partial itself plan)))))))
+                       (complement (comp (unsettled all-rows) (partial itself plan)))))))
 
 (defn- counted-each
   "What comes of each signal in the situation `n` for who learns, for as many `slots` as there are."
@@ -1188,15 +1203,19 @@
         (let [slots (* 2 (count signals)) at-first (for [n (keys bases) :when (goes-on? plan n)] (once-more plan n {}))] (assoc plan :rows (merge bases (all (open slots) at-first)) :slots slots :exact? false))))))
 
 (defn- onward-by-cost
-  "Like `onward`, weighting signals by how close their immediate cost is to the best signal there,
-  so beliefs along better ways are opened first when the budget is tight."
-  [{:keys [discounts]} ways answers]
+  "Like `onward`, weighting signals in natural nats by both their gap to the best signal there and
+  their gap to the lowest possible step surprise, so beliefs along better ways are opened first and
+  high-cost branches do not starve them."
+  [{:keys [discounts modalities rw]} ways answers]
   (let [valid (remove nil? answers)
-        least (if (seq valid) (double (reduce min (map :cost valid))) 0.0)]
+        min-cost (* (double rw) (sum (map (fn [{:keys [weight surprise]}] (* (double weight) (double (reduce min surprise)))) modalities)))
+        least (if (seq valid) (double (reduce min (map :cost valid))) min-cost)]
     (for [[{:keys [taught cost] :as answer} discount] (map vector answers (cycle discounts))
           :when answer
-          :let [diff (double (but-for-rounding (- (double cost) least)))
-                worth (if (<= diff 1.0e-9) 1.0 (but-for-rounding (Math/exp (* -2.0 diff))))]
+          :let [d-rel (max 0.0 (double (but-for-rounding (- (double cost) least))))
+                d-abs (max 0.0 (double (but-for-rounding (- (double cost) min-cost))))
+                diff (+ d-rel d-abs)
+                worth (if (<= diff 1.0e-9) 1.0 (but-for-rounding (Math/exp (- diff))))]
           [p to] (ways answer)]
       [(* worth (double p) (double discount) (if (and taught (pos? (double taught))) (min 1.0 (double taught)) 1.0)) to])))
 

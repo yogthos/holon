@@ -2009,7 +2009,25 @@
           more (rollout world begin [:go :bad] (merge wanted {:gamma 0.9 :budget {:nodes 16 :least 1}}))]
       (is (= :budget (:stopped few)) "at nodes=4, >10% strays so it must not settle")
       (is (= :settled (:stopped more)) "once opened enough it settles")
-      (is (< (:left-along more) 0.1) (:left-along more)))))
+      (is (< (:left-along more) 0.1) (:left-along more))))
+  (testing "minority readings with distinct opaque place names are expanded and settle within a tight budget"
+    (doseq [[name [on back]] [["rooms" [:walk :return]] ["numbers" [:double :half]]]]
+      (testing name
+        (let [readings (range 6)
+              shares [0.7 0.06 0.06 0.06 0.06 0.06]
+              world (into {} (for [r readings
+                                   :let [p0 [r 0] p1 [r 1] p2 [r 2] p3 [r 3]]]
+                               [r {:shows {p0 {:look 0} p1 {:look 1} p2 {:look 2} p3 {:look 3}}
+                                   :leads {p0 {on [[0.92 p1] [0.08 p0]] back p0}
+                                           p1 {on [[0.92 p2] [0.08 p1]] back p0}
+                                           p2 {on [[0.92 p3] [0.08 p2]] back p1}
+                                           p3 {on [[0.92 p3] [0.08 p2]] back p2}}
+                                   :outcomes (wanted-at p3 [p0 p1 p2 p3])}]))
+              begin (table/belief world (map (fn [r s] [s [r 0] r]) readings shares))
+              res (rollout world begin [on back] (merge wanted {:budget {:nodes 8 :least 4}}))]
+          (is (= on (:chosen res)))
+          (is (= :settled (:stopped res)) (select-keys res [:stopped :situations :beliefs :left-along]))
+          (is (< (:left-along res) 0.1) (:left-along res)))))))
 
 ;; ---- on what was learned ----
 
