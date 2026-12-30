@@ -1,0 +1,14 @@
+{:paths ["src" "../../src" "../../bench/src" "../../test"]
+ :deps {io.github.jlt-commons/augur
+        {:git/url "https://github.com/jlt-commons/augur"
+         :git/tag "v0.30.0"
+         :git/sha "3a9eb99f6bd25b0c98b6e337fec43ffbd6eb0b64"}
+        io.github.jlt-commons/dodeca
+        {:git/url "https://github.com/jlt-commons/dodeca"
+         :git/tag "v0.1.4"
+         :git/sha "ef23763cd1f59437cbe26c2a628ebcba89842b14"}
+        jolt-lang/db
+        {:git/url "https://github.com/jlt-lang/db"
+         :git/tag "v0.5.2"
+         :git/sha "8fe8b15ae8f58af967671b20ce6b1a3444d4d4b4"}}
+ :aliases {:run {:main-opts ["-m" "acceptance.run"]}}}
