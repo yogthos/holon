@@ -2236,7 +2236,7 @@
 
 (defn- forward-flat-collection-packed
   [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation swa-sinks] :as model}
+           branch-norm qk-activation swa-sinks]}
    sequences ^doubles P poffs ^long ptotal]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
@@ -2245,13 +2245,8 @@
         bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
         qkmode (qk-mode qk-activation)
         toks (mapv #(as-tokens % V) sequences)]
-    (if (= :gpu (:backend model))
-      ((requiring-resolve 'holon.memory.gla.gpu/forward-flat-collection)
-       V di dk dv K dff W dswa bnorm qkmode toks P poffs ptotal)
-      (mapv (fn [token-array]
-              (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
-                                   token-array P poffs ptotal))
-            toks))))
+    ((requiring-resolve 'holon.memory.gla.gpu/forward-flat-collection)
+     V di dk dv K dff W dswa bnorm qkmode toks P poffs ptotal)))
 
 (defn evaluate
   "Mean loss and next-token accuracy over a collection of token sequences."
@@ -2259,8 +2254,12 @@
   (if (tied-model? model)
     (tied/evaluate model sequences)
     (let [[poffs ptotal P] (packed-params model)
-          res (mapv flat-metrics
-                    (forward-flat-collection-packed model sequences P poffs ptotal))
+          res (if (= :gpu (:backend model))
+                (mapv flat-metrics
+                      (forward-flat-collection-packed model sequences P poffs ptotal))
+                (mapv (fn [seq]
+                        (flat-metrics (forward-flat-packed model seq P poffs ptotal)))
+                      sequences))
           total-n (reduce + (map :n res))
           total-loss (reduce + (map (fn [r] (* (:loss r) (:n r))) res))
           total-correct (reduce + (map :correct res))]

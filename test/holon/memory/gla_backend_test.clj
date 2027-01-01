@@ -99,3 +99,28 @@
     (is (= :unsupported-architecture
            (get-in model [:backend-info :reason])))
     (is (false? (get-in model [:backend-info :architecture-supported?])))))
+
+
+(deftest native-evaluate-reduces-each-forward-before-the-next-sequence
+  (let [model (gla/init-model (assoc base-model :backend :native))
+        flats [{:id 0 :stats (long-array [1 3]) :loss 6.0}
+               {:id 1 :stats (long-array [2 4]) :loss 8.0}]
+        forward-var #'holon.memory.gla/forward-flat-packed
+        metrics-var #'holon.memory.gla/flat-metrics
+        original-metrics @metrics-var
+        calls (atom 0)
+        events (atom [])
+        result (with-redefs-fn
+                 {forward-var (fn [& _]
+                                (let [i @calls]
+                                  (swap! calls inc)
+                                  (swap! events conj [:forward i])
+                                  (nth flats i)))
+                  metrics-var (fn [flat]
+                                (swap! events conj [:metrics (:id flat)])
+                                (original-metrics flat))}
+                 #(gla/evaluate model [[1 2] [3 4]]))]
+    (is (= [[:forward 0] [:metrics 0] [:forward 1] [:metrics 1]] @events)
+        "native evaluation must release each flat result before starting the next sequence")
+    (is (= 2.0 (:loss result)))
+    (is (= (/ 3.0 7.0) (:accuracy result)))))
