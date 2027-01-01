@@ -186,3 +186,39 @@
                                      m))]]
         (is (> max-gradient 1e-3)
             (str "GPU gradient array " k " is effectively zero: " max-gradient))))))
+
+(deftest gpu-backward-closes-owning-buffers
+  (when (test-utils/require-gpu!)
+    (let [buffer-var (requiring-resolve 'jolt.gpu/buffer)
+          release-var (resolve 'jolt.gpu/release!)
+          gpu-buffer @buffer-var
+          original-release @release-var
+          gpu-reshape (requiring-resolve 'jolt.gpu/reshape)
+          closes (atom 0)
+          count-close (fn [& args]
+                        (when (nth args 2) (swap! closes inc))
+                        (apply original-release args))]
+      (testing "closing a reshaped view does not close its owning buffer"
+        (with-redefs-fn {release-var count-close}
+          (fn []
+            (let [owner (gpu-buffer :float 2)
+                  view (gpu-reshape owner 1 2)]
+              (.close ^java.io.Closeable view)
+              (is (zero? @closes))
+              (.close ^java.io.Closeable owner)
+              (is (= 1 @closes))))))
+      (testing "backward closes every owning allocation"
+        (let [[_ gpu-model] (trained-models)
+              fwd (gla/forward gpu-model tokens)
+              allocations (atom 0)]
+          (reset! closes 0)
+          (with-redefs-fn {buffer-var (fn [& args]
+                                        (swap! allocations inc)
+                                        (apply gpu-buffer args))
+                           release-var count-close}
+            #(without-native-backward
+              (fn []
+                (gla/backward gpu-model fwd)
+                (is (pos? @allocations))
+                (is (= @allocations @closes)
+                    "every owning GPU buffer must be closed directly; reshaped views are non-owning")))))))))

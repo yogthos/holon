@@ -142,11 +142,9 @@
                 dr-buf (gpu/buffer :float (* T dv))
                 d-e-buf (gpu/buffer :float (float-array (* T di)))
                 rinv-buf (gpu/buffer :float T)
-                dS0 (gpu/reshape
-                     (gpu/buffer :float (float-array (* dk dv))) dk dv)
-                dS1 (gpu/reshape
-                     (gpu/buffer :float (float-array (* dk dv))) dk dv)
-                dS (gpu/reshape (gpu/buffer :float (* dk dv)) dk dv)]
+                dS0-buf (gpu/buffer :float (float-array (* dk dv)))
+                dS1-buf (gpu/buffer :float (float-array (* dk dv)))
+                dS-buf (gpu/buffer :float (* dk dv))]
       (let [pview (fn [k shape] (view pbuf (long (get poffs k)) shape))
             bview (fn [k shape] (view bbuf (long (get boffs k)) shape))
             gview (fn [k shape] (view gbuf (long (get poffs k)) shape))
@@ -200,7 +198,10 @@
             d-z (gpu/reshape dz-buf T dk)
             d-r (gpu/reshape dr-buf T dv)
             d-e (gpu/reshape d-e-buf T di)
-            rinv (gpu/reshape rinv-buf T)]
+            rinv (gpu/reshape rinv-buf T)
+            dS0 (gpu/reshape dS0-buf dk dv)
+            dS1 (gpu/reshape dS1-buf dk dv)
+            dS (gpu/reshape dS-buf dk dv)]
         (when (pos? T)
           (gpu/batch
             (kernels/softmax-backward! probs target-buf dlogits inv-n)
