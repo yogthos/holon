@@ -741,7 +741,7 @@
 (defn- forward-flat-packed
   "Validate/coerce tokens and run the flat forward with packed params P."
   [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation swa-sinks]} tokens
+           branch-norm qk-activation swa-sinks] :as model} tokens
    ^doubles P poffs ^long ptotal]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
@@ -749,9 +749,12 @@
         dswa (long (or d-swa dv))
         bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
         qkmode (qk-mode qk-activation)
-        toks (as-tokens tokens V)]
-    (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
-                         toks P poffs ptotal)))
+        toks (as-tokens tokens V)
+        forward-fn (if (= :gpu (:backend model))
+                     (requiring-resolve 'holon.memory.gla.gpu/forward-flat-buffer)
+                     forward-flat-buffer)]
+    (forward-fn V di dk dv K dff W dswa bnorm qkmode
+                toks P poffs ptotal)))
 
 (defn- flat-metrics [flat]
   (let [^longs stats (:stats flat)
@@ -811,20 +814,15 @@
   "Forward pass over a token sequence. Returns {:cache :loss :n-pred
   :final-state} where :loss is the sum of next-token cross-entropies
   (t -> t+1) over the sequence."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation swa-sinks params] :as model} tokens]
+  [{:keys [vocab d-in d-k d-v swa-window d-swa] :as model} tokens]
   (if (tied-model? model)
     (pure-call :forward model tokens)
-    (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        dff (long (or d-ff 0))
+    (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v)
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
-        bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
-        qkmode (qk-mode qk-activation)
-        toks (as-tokens tokens V)
         [poffs ptotal P] (packed-params model)
-        flat (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
-                                  toks P poffs ptotal)
+        flat (forward-flat-packed model tokens P poffs ptotal)
+        ^longs toks (:toks flat)
         ^doubles B (:B flat)
         boffs (:boffs flat)
         T (long (:T flat))
