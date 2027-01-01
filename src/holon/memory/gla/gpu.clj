@@ -50,7 +50,8 @@
        [:swa-scores (* T (if (pos? W) (+ W 4) 1))]
        [:swa-raw (* T dv)]
        [:swa-norm (* T dv)]
-       [:swa-rms T]]
+       [:swa-rms T]
+       [:rinv T]]
       f)))
 
 (defn- run-ffn-forward!
@@ -149,7 +150,7 @@
           (kernels/gate! o-pre sil o-gated))
         (run-ffn-forward! dff Wup bup Wgate bgate Wdown bdown
                           o-gated ffn-up ffn-gate ffn-h ffn-o)
-        (kernels/rmsnorm! (if (pos? dff) ffn-o o-gated) rms-g rms o)
+        (kernels/rmsnorm-inv! (if (pos? dff) ffn-o o-gated) rms-g rms o (:rinv scratch))
         (matrix/mm! o (gpu/trans Wo) logits)
         (kernels/softmax-loss! logits bo probs target-buf loss-buf stats-buf)))))
 
@@ -371,35 +372,34 @@
             (kernels/rmsnorm! lin-raw norm-gla-g branch-rms d-o-pre)))
         (when (and (pos? W) (:recompute-scratch? scratch))
           (kernels/swa-backward-scores! q-swa k-swa b-lag sink-k swa-scores W ns))
-        (kernels/rms-reciprocal! rms rinv))
+        (when (:recompute-scratch? scratch)
+          (kernels/rms-reciprocal! rms rinv)))
       (backprop/rmsnorm-backward! (if (pos? dff) ffn-o o-gated)
                                   rms-gain d-o rinv d-o-gated gRms)
       (when (pos? dff)
         (gpu/batch
-          (kernels/bias-grad! d-o-gated gBdown)
           (backprop/matmul-grad-b! ffn-h d-o-gated (gpu/trans gWdown))
           (backprop/matmul-grad-a! d-o-gated (gpu/trans Wdown) d-ffn-h)
           (kernels/swiglu-backward! ffn-up ffn-gate d-ffn-h d-ffn-up d-ffn-gate)
           (backprop/matmul-grad-b! o-gated d-ffn-up (gpu/trans gWup))
           (backprop/matmul-grad-b! o-gated d-ffn-gate (gpu/trans gWgate))
-          (kernels/bias-grad! d-ffn-up gBup)
-          (kernels/bias-grad! d-ffn-gate gBgate)
+          (kernels/ffn-bias-backward! d-o-gated d-ffn-up d-ffn-gate gBdown gBup gBgate)
           (matrix/mm! 1.0 d-ffn-up Wup 1.0 d-o-gated)
           (matrix/mm! 1.0 d-ffn-gate Wgate 1.0 d-o-gated)))
-      (kernels/silu-backward! o-pre sil zg d-o-gated d-o-pre d-zg)
+      (if (and (pos? W) (not branch-norm?))
+        (kernels/silu-swa-backward! o-pre sil zg d-o-gated d-o-pre d-zg d-swa)
+        (kernels/silu-backward! o-pre sil zg d-o-gated d-o-pre d-zg))
       (when branch-norm?
         (gpu/batch
           (kernels/rms-reciprocal! branch-rms rinv))
         (backprop/rmsnorm-backward! lin-raw norm-gla-g d-o-pre rinv
                                     d-o-gated gNormGla))
+      (when (and (pos? W) branch-norm?)
+        (gpu/batch
+          (kernels/rms-reciprocal! swa-rms rinv))
+        (backprop/rmsnorm-backward! swa-raw norm-swa-g d-o-pre rinv
+                                    d-swa gNormSwa))
       (when (pos? W)
-        (if branch-norm?
-          (do
-            (gpu/batch
-              (kernels/rms-reciprocal! swa-rms rinv))
-            (backprop/rmsnorm-backward! swa-raw norm-swa-g d-o-pre rinv
-                                        d-swa gNormSwa))
-          (kernels/copy! d-o-pre d-swa))
         (gpu/batch
           (kernels/swa-softmax-backward! swa-scores v-swa sink-v d-swa
                                          d-swa-scores W ns))
@@ -410,10 +410,7 @@
           (kernels/swa-lag-grad! d-swa-scores gBLag)
           (when (pos? ns)
             (kernels/swa-sink-key-grad! q-swa d-swa-scores gSinkK W ns)
-            (kernels/swa-sink-value-grad! swa-scores d-swa gSinkV W ns)))
-        (gpu/batch
-          (kernels/swa-weight-backward! e dq-swa dk-swa dv-swa gWqa gWka gWva)
-          (kernels/swa-input-backward! Wqa Wka Wva dq-swa dk-swa dv-swa d-e)))
+            (kernels/swa-sink-value-grad! swa-scores d-swa gSinkV W ns))))
       (let [d-lin (if branch-norm? d-o-gated d-o-pre)]
         (kernels/recurrent-backward-partials!
           q S d-lin dS0 dq-partials dk-partials dz-partials dv-partials dr-partials
@@ -422,10 +419,19 @@
           dq-partials dk-partials dz-partials dv-partials dr-partials
           q k g rgate qkmode dq d-k d-z d-v d-r))
       (gpu/batch
-        (kernels/projection-weight-backward!
-          e dq d-k d-v d-z d-zg d-r gWq gWk gWv gWg gWz gWr)
-        (kernels/projection-input-backward!
-          Wq Wk Wv Wg Wz Wr dq d-k d-v d-z d-zg d-r d-e (if (pos? W) 1 0))
+        (if (pos? W)
+          (do
+            (kernels/swa-base-weight-backward!
+              e dq d-k d-v d-z d-zg d-r dq-swa dk-swa dv-swa
+              gWq gWk gWv gWg gWz gWr gWqa gWka gWva)
+            (kernels/swa-base-input-backward!
+              Wq Wk Wv Wg Wz Wr Wqa Wka Wva
+              dq d-k d-v d-z d-zg d-r dq-swa dk-swa dv-swa d-e))
+          (do
+            (kernels/projection-weight-backward!
+              e dq d-k d-v d-z d-zg d-r gWq gWk gWv gWg gWz gWr)
+            (kernels/projection-input-backward!
+              Wq Wk Wv Wg Wz Wr dq d-k d-v d-z d-zg d-r d-e 0)))
         (kernels/projection-bias-backward! d-z d-zg d-r gBg gBz gBr))
       (gpu/batch
         (kernels/causal-conv-backward! d-e token-buf E conv-k gConvK)

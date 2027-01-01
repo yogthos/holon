@@ -521,3 +521,30 @@ Correctness for these measurements: Metal and Vulkan each pass the complete
 benchmark schema/batching suite (5 tests, 610 assertions). The schema includes
 `gpu-batching-does-not-change-results`, which compares batched and immediate
 submission and verifies submission errors propagate without a native retry.
+
+
+### Follow-up dispatch-reduction experiment
+
+The next experiment targeted the 49 operations in the original profile. Four
+safe fusions reduced it to 45: final RMS reciprocal, SiLU/SWA copy, and three
+FFN bias reductions collapsed into one kernel. Combining base+SWA weight and
+input gradients then reduced it to 43. These preserved public operation order,
+CPU results, and packed owner/view discipline. Separate SWA-lag and
+convolution-bias fusions were rejected by Jolt's alias checks; a combined
+three-axis base+SWA projection kernel hit the native region's local-loop
+analysis limit and was discarded.
+
+The full original benchmark was run after each measured stage with
+`--warmup 4 --runs 15`. Metal/Vulkan train-step results at T=256:
+
+| Dispatches | Metal min / median | Vulkan min / median | Gate result |
+|---:|---:|---:|---|
+| 45 | 2.364x / 1.859x | 1.189x / 1.194x | Vulkan misses both |
+| 43 | 2.451x / 1.829x | 1.191x / 1.206x | Vulkan minimum still below 1.20x |
+
+The final 43-dispatch Vulkan profile was native 31451/32165 us and GPU
+26415/26678 us (minimum/median). Its instrumented submit+wait was 20750 us.
+Median exceeds 1.20x, but the release rule requires both minimum and median,
+so the gate remains open. No isolated passing run is used to claim success.
+The final native focused suite passed 50 tests / 3879 assertions and each GPU
+suite passed 19 tests / 142340 assertions.
