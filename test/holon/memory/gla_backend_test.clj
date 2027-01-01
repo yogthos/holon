@@ -1,0 +1,100 @@
+(ns holon.memory.gla-backend-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.memory.gla :as gla]
+            [holon.memory.gla.backend :as backend]))
+
+(def ^:private base-model
+  {:vocab 5
+   :d-in 4
+   :d-k 3
+   :d-v 2
+   :conv-kernel 3
+   :d-ff 0
+   :swa-window 0
+   :d-swa 2
+   :swa-sinks 0
+   :branch-norm false
+   :qk-activation :none
+   :gate-mode :independent
+   :tied-gate-activation :sigmoid})
+
+(defn- capability-fixture [overrides]
+  (merge {:available? false
+          :architecture-supported? true
+          :reason nil
+          :missing []
+          :device nil}
+         overrides))
+
+(deftest native-default-skips-gpu-capabilities
+  (let [calls (atom 0)
+        capabilities (fn [_]
+                       (swap! calls inc)
+                       (capability-fixture {:reason :unsupported-jolt}))]
+    (doseq [model [base-model (assoc base-model :backend :native)]]
+      (is (= {:requested-backend :native :backend :native :backend-info nil}
+             (select-keys (backend/resolve-backend model capabilities)
+                          [:requested-backend :backend :backend-info]))))
+    (is (zero? @calls)))
+  (let [spec (dissoc base-model :d-swa)
+        default-model (gla/init-model spec)
+        native-model (gla/init-model (assoc spec :backend :native))]
+    (is (= :native (:requested-backend default-model)))
+    (is (= :native (:backend default-model)))
+    (is (nil? (:backend-info default-model)))
+    (is (= (keys (:params default-model)) (keys (:params native-model))))
+    (doseq [k (keys (:params default-model))]
+      (is (= (vec ^doubles (get (:params default-model) k))
+             (vec ^doubles (get (:params native-model) k)))
+          (str "parameter array changed for " k)))))
+
+(deftest invalid-backend-is-rejected
+  (let [error (try
+                (backend/resolve-backend (assoc base-model :backend :auto)
+                                         (fn [_] (capability-fixture {})))
+                nil
+                (catch Exception e e))]
+    (is (some? error))
+    (is (= {:backend :auto :supported-backends [:native :gpu]}
+           (ex-data error))))
+  (is (thrown? Exception (gla/init-model (assoc base-model :backend :auto)))))
+
+(deftest gpu-fallback-reasons-are-reported
+  (doseq [capabilities [(capability-fixture
+                         {:reason :unsupported-jolt
+                          :missing ['jolt.gpu.matrix/mm!]})
+                        (capability-fixture {:reason :no-device})]]
+    (testing (str (:reason capabilities))
+      (let [model (backend/resolve-backend (assoc base-model :backend :gpu)
+                                           (fn [_] capabilities))]
+        (is (= :gpu (:requested-backend model)))
+        (is (= :native (:backend model)))
+        (is (= capabilities (:backend-info model)))))))
+
+(deftest gpu-selection-records-device
+  (let [capabilities (capability-fixture
+                      {:available? true
+                       :device {:backend :metal :name "Apple M1 Max"}})
+        model (backend/resolve-backend (assoc base-model :backend :gpu)
+                                       (fn [_] capabilities))]
+    (is (= :gpu (:requested-backend model)))
+    (is (= :gpu (:backend model)))
+    (is (= {:backend :metal :name "Apple M1 Max"}
+           (get-in model [:backend-info :device])))
+    (is (= capabilities (:backend-info model)))))
+
+(deftest unsupported-architecture-falls-back
+  (let [capabilities (capability-fixture
+                      {:architecture-supported? false
+                       :reason :unsupported-architecture
+                       :device {:backend :metal :name "Apple M1 Max"}})
+        model (backend/resolve-backend
+               (assoc base-model :backend :gpu :d-ff 4)
+               (fn [actual]
+                 (is (= 4 (:d-ff actual)))
+                 capabilities))]
+    (is (= :gpu (:requested-backend model)))
+    (is (= :native (:backend model)))
+    (is (= :unsupported-architecture
+           (get-in model [:backend-info :reason])))
+    (is (false? (get-in model [:backend-info :architecture-supported?])))))

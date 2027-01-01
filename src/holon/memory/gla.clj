@@ -28,6 +28,7 @@
   the sequence given); the state is constant-size, independent of length.
   This is the gradient glue of the proposal, not the main learner."
   (:require [holon.arrays :as arrays]
+            [holon.memory.gla.backend :as backend]
             [holon.memory.gla.layout :as layout]
             [holon.memory.gla.tied :as tied]
             [holon.rng :as rng]
@@ -106,12 +107,15 @@
   :gate-mode (:independent default; :tied uses k as write gate and 1-k as
   forget gate without Wg/bg/Wr/br), :tied-gate-activation (:sigmoid default
   or :relu for the tied k gate), :swa-sinks (0 default disables; 1-4 learnable
-  always-attendable SWA sink key/value slots, requires swa-window > 0)."
+  always-attendable SWA sink key/value slots, requires swa-window > 0), and
+  :backend (:native default or :gpu, with reported native fallback when GPU
+  capabilities are unavailable)."
   [{:keys [vocab d-in d-k d-v seed conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation gate-mode tied-gate-activation swa-sinks]
+           branch-norm qk-activation gate-mode tied-gate-activation swa-sinks
+           backend]
     :or {vocab 8 d-in 8 d-k 6 d-v 4 seed 42 conv-kernel 3 d-ff 0 swa-window 0
          qk-activation :none gate-mode :independent
-         tied-gate-activation :sigmoid swa-sinks 0}}]
+         tied-gate-activation :sigmoid swa-sinks 0 backend :native}}]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long d-ff)
         W (long swa-window)
@@ -178,14 +182,15 @@
                      (and bnorm? (pos? W)) (assoc :norm-swa-g (ones dv))
                      (pos? ns) (assoc :swa-sink-k (zeros (* ns dswa))
                                       :swa-sink-v (zeros (* ns dv))))]
-        {:vocab V :d-in di :d-k dk :d-v dv :conv-kernel K :d-ff dff
-         :swa-window W :d-swa dswa :swa-sinks ns :branch-norm bnorm?
-         :qk-activation qk-activation :gate-mode gate-mode
-         :tied-gate-activation tied-gate-activation :params params
-         :opt (into {} (for [k (keys params)]
-                         [k {:m (zeros (alength ^doubles (get params k)))
-                             :v (zeros (alength ^doubles (get params k)))}]))
-         :step 0}))))
+        (backend/resolve-backend
+         {:vocab V :d-in di :d-k dk :d-v dv :conv-kernel K :d-ff dff
+          :swa-window W :d-swa dswa :swa-sinks ns :branch-norm bnorm?
+          :qk-activation qk-activation :gate-mode gate-mode
+          :tied-gate-activation tied-gate-activation :params params
+          :opt (into {} (for [k (keys params)]
+                          [k {:m (zeros (alength ^doubles (get params k)))
+                              :v (zeros (alength ^doubles (get params k)))}]))
+          :step 0 :backend backend})))))
 
 (defn- sigmoid ^double [^double x]
   (if (>= x 0.0)
