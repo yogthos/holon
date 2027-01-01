@@ -117,3 +117,124 @@
           (aset losses t 0.0)
           (aset stats t 0 0)
           (aset stats t 1 0))))))
+
+(defn softmax-backward! [probs targets dlogits inv-n]
+  (gpu/kernel [^floats [probs T V] ^longs [targets T]
+               ^floats [dlogits T V] ^double inv-n] [t T c V]
+    (let [target (aget targets t)]
+      (aset dlogits t c
+            (if (>= target 0)
+              (* inv-n (if (= c target)
+                         (- (aget probs t c) 1.0)
+                         (aget probs t c)))
+              0.0)))))
+
+(defn rms-reciprocal! [rms rinv]
+  (gpu/kernel [^floats [rms T] ^floats [rinv T]] [t T]
+    (aset rinv t (/ 1.0 (aget rms t)))))
+
+(defn silu-backward! [o-pre sil zg d-o-gated d-o-pre d-zg]
+  (gpu/kernel [^floats [o-pre T dv] ^floats [sil T dv] ^floats [zg T dv]
+               ^floats [d-o-gated T dv] ^floats [d-o-pre T dv]
+               ^floats [d-zg T dv]] [t T l dv]
+    (let [dy (aget d-o-gated t l)
+          z (aget zg t l)
+          sg (/ 1.0 (+ 1.0 (Math/exp (- z))))]
+      (aset d-o-pre t l (* dy (aget sil t l)))
+      (aset d-zg t l (* dy (aget o-pre t l) sg
+                        (+ 1.0 (* z (- 1.0 sg))))))))
+
+(defn state-readout-backward! [q S d-o-pre carry dS dq]
+  (gpu/kernel [^floats [q dk] ^floats [S dk dv] ^floats [d-o-pre dv]
+               ^floats [carry dk dv] ^floats [dS dk dv]
+               ^floats [dq dk]] [j dk]
+    (let [qj (aget q j)]
+      (aset dq j
+            (loop [l 0 acc 0.0]
+              (if (< l dv)
+                (let [dp (aget d-o-pre l)]
+                  (aset dS j l (+ (aget carry j l) (* qj dp)))
+                  (recur (inc l) (+ acc (* dp (aget S j l)))))
+                acc))))))
+
+(defn key-forget-backward! [k v g rgate previous dS d-k d-z next-carry t]
+  (gpu/kernel [^floats [k dk] ^floats [v dv] ^floats [g dk] ^floats [rgate dv]
+               ^floats [previous dk dv] ^floats [dS dk dv]
+               ^floats [d-k dk] ^floats [d-z dk] ^floats [next-carry dk dv]
+               ^long t] [j dk]
+    (let [gj (aget g j)]
+      (aset d-k j
+            (loop [l 0 acc 0.0]
+              (if (< l dv)
+                (recur (inc l) (+ acc (* (aget dS j l) (aget v l))))
+                acc)))
+      (aset d-z j
+            (* gj (- 1.0 gj)
+               (loop [l 0 acc 0.0]
+                 (if (< l dv)
+                   (let [sp (if (> t 0) (aget previous j l) 0.0)]
+                     (recur (inc l)
+                            (+ acc (* (aget dS j l) (aget rgate l) sp))))
+                   acc))))
+      (loop [l 0]
+        (when (< l dv)
+          (aset next-carry j l (* gj (aget rgate l) (aget dS j l)))
+          (recur (inc l)))))))
+
+(defn value-read-gate-backward! [k g rgate previous dS d-v d-r t]
+  (gpu/kernel [^floats [k dk] ^floats [g dk] ^floats [rgate dv]
+               ^floats [previous dk dv] ^floats [dS dk dv]
+               ^floats [d-v dv] ^floats [d-r dv] ^long t] [l dv]
+    (aset d-v l
+          (loop [j 0 acc 0.0]
+            (if (< j dk)
+              (recur (inc j) (+ acc (* (aget dS j l) (aget k j))))
+              acc)))
+    (let [rl (aget rgate l)]
+      (aset d-r l
+            (* rl (- 1.0 rl)
+               (loop [j 0 acc 0.0]
+                 (if (< j dk)
+                   (let [sp (if (> t 0) (aget previous j l) 0.0)]
+                     (recur (inc j)
+                            (+ acc (* (aget dS j l) (aget g j) sp))))
+                   acc)))))))
+
+(defn bias-grad! [dvalues grad]
+  (gpu/kernel [^floats [dvalues T n] ^floats [grad n]] [i n]
+    (aset grad i
+          (loop [t (dec T) acc 0.0]
+            (if (>= t 0)
+              (recur (dec t) (+ acc (aget dvalues t i)))
+              acc)))))
+
+(defn causal-conv-backward! [d-e toks E conv-k grad-k]
+  (gpu/kernel [^floats [d-e T di] ^longs [toks T] ^floats [E V di]
+               ^floats [conv-k di K] ^floats [grad-k di K]] [i di l K]
+    (aset grad-k i l
+          (loop [t (dec T) acc 0.0]
+            (if (>= t 0)
+              (let [t2 (- t l)]
+                (recur (dec t)
+                       (if (>= t2 0)
+                         (+ acc (* (aget d-e t i)
+                                   (aget E (aget toks t2) i)))
+                         acc)))
+              acc)))))
+
+(defn embedding-backward! [d-e toks conv-k grad-E]
+  (gpu/kernel [^floats [d-e T di] ^longs [toks T] ^floats [conv-k di K]
+               ^floats [grad-E V di]] [v V i di]
+    (aset grad-E v i
+          (loop [t (dec T) acc 0.0]
+            (if (>= t 0)
+              (recur (dec t)
+                     (loop [l 0 acc acc]
+                       (if (< l K)
+                         (let [t2 (- t l)]
+                           (recur (inc l)
+                                  (if (and (>= t2 0) (= v (aget toks t2)))
+                                    (+ acc (* (aget d-e t i) (aget conv-k i l)))
+                                    acc)))
+                         acc)))
+              acc)))))

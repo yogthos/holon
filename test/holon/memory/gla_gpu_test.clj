@@ -94,3 +94,95 @@
                                        [:score-accuracy (:accuracy score) (:accuracy expected-score)]]]
         (test-utils/assert-close (name label) actual expected 1e-4 1e-4))
       (is (= #{:n :loss :correct :accuracy :bpb} (set (keys score)))))))
+
+(def ^:private training-sequences
+  [[0 1 2 3 4 0 1 2 3 4]
+   [1 3 0 2 4 1 3 0 2 4]
+   [4 2 1 0 3 4 2 1 0 3]])
+
+(defn- trained-models []
+  (let [[native gpu] (test-utils/native-gpu-models model-spec)
+        trained (reduce (fn [m _]
+                          (reduce (fn [m s]
+                                    (:model (gla/train-step! m s {:lr 0.05})))
+                                  m training-sequences))
+                        native (range 20))]
+    [trained (assoc gpu :params (:params trained))]))
+
+(defn- without-native-backward [f]
+  (with-redefs-fn
+    {#'holon.memory.gla/backward-into!
+     (fn [& _]
+       (throw (ex-info "unresolved GPU backward fell back to native" {})))}
+    f))
+
+(defn- mean-loss [model tokens]
+  (let [fwd (gla/forward model tokens)]
+    (/ (double (:loss fwd)) (double (max 1 (long (:n-pred fwd)))))))
+
+(defn- central-difference [model tokens ^doubles p ^long i ^double eps]
+  (let [orig (aget p i)
+        lp (try
+             (aset p i (+ orig eps))
+             (mean-loss model tokens)
+             (finally (aset p i orig)))
+        lm (try
+             (aset p i (- orig eps))
+             (mean-loss model tokens)
+             (finally (aset p i orig)))]
+    (/ (- lp lm) (* 2.0 eps))))
+
+(deftest gpu-base-gradients-match-native
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (trained-models)
+          native-fwd (gla/forward native-model tokens)
+          gpu-fwd (gla/forward gpu-model tokens)
+          expected (gla/backward native-model native-fwd)
+          [actual actual-again]
+          (without-native-backward
+            (fn []
+              (let [g (gla/backward gpu-model gpu-fwd)]
+                [g (gla/backward gpu-model gpu-fwd)])))]
+      (is (= (set (keys expected)) (set (keys actual))))
+      (doseq [k (sort (keys expected))
+              :let [^doubles expected-array (get expected k)
+                    ^doubles actual-array (get actual k)]]
+        (testing (str "fresh public double-array gradient " k)
+          (is (= double-array-class (class actual-array)))
+          (is (not (identical? actual-array (get actual-again k)))))
+        (is (= (alength expected-array) (alength actual-array)))
+        (dotimes [i (alength expected-array)]
+          (test-utils/assert-close (str (name k) "[" i "]")
+                                   (aget actual-array i)
+                                   (aget expected-array i)
+                                   1e-4 5e-3))))))
+
+(deftest gpu-base-gradients-match-finite-differences
+  (when (test-utils/require-gpu!)
+    (let [[_ gpu-model] (trained-models)
+          fwd (gla/forward gpu-model tokens)
+          grads (without-native-backward #(gla/backward gpu-model fwd))
+          eps 1e-2
+          mismatches
+          (vec
+           (for [k (sort (keys (:params gpu-model)))
+                 :let [^doubles p (get (:params gpu-model) k)
+                       ^doubles g (get grads k)]
+                 i (range (alength p))
+                 :let [numeric (central-difference gpu-model tokens p i eps)
+                       analytic (aget g i)
+                       tolerance (+ 1e-4 (* 5e-3 (Math/abs analytic)))]
+                 :when (> (Math/abs (- numeric analytic)) tolerance)]
+             [k i analytic numeric tolerance]))]
+      (is (empty? mismatches)
+          (str "GPU finite-difference mismatches (first 5): "
+               (pr-str (take 5 mismatches))))
+      (doseq [k (sort (keys grads))
+              :let [^doubles g (get grads k)
+                    max-gradient (loop [i 0 m 0.0]
+                                   (if (< i (alength g))
+                                     (recur (inc i)
+                                            (max m (Math/abs (aget g i))))
+                                     m))]]
+        (is (> max-gradient 1e-3)
+            (str "GPU gradient array " k " is effectively zero: " max-gradient))))))

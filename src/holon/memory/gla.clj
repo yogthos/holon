@@ -2128,9 +2128,12 @@
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         [poffs ptotal P] (packed-params model)
         G (zeros ptotal)
-        rms-g (:rms-g params)]
-    (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
-                    toks tgts P B rms-g G)
+        rms-g (:rms-g params)
+        backward-fn (if (= :gpu (:backend model))
+                      (requiring-resolve 'holon.memory.gla.gpu/backward-into!)
+                      backward-into!)]
+    (backward-fn V di dk dv K dff W dswa bnorm qkmode T inv-n
+                 toks tgts P B rms-g G)
     (let [grads (transient {})]
       (doseq [k (param-keys-for dff W bnorm? ns)]
         (let [sz (param-size k V di dk dv K dff dswa W ns)
