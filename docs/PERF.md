@@ -576,3 +576,17 @@ pointer bit-casts or public ownership changes were introduced.
 A full benchmark after this investigation passed Metal T=256 at 2.381x/1.823x
 and missed Vulkan at 1.184x/1.163x (minimum/median). The implementation is
 unchanged from the retained 43-dispatch version. The Vulkan gate remains open.
+
+
+### Structural timestep-fusion experiment (blocked)
+
+A 26-buffer `post-forward!` kernel was implemented to compute recurrent readout,
+full SWA scoring/value accumulation, residual/gate, complete FFN, RMSNorm, and
+the reciprocal in one operation per timestep. It used grouped parameters to
+stay within function and kernel buffer limits and was enabled only for the
+combined FFN+SWA, non-branch-normalized architecture. A score-width naming
+collision was fixed, after which the four-token correctness test did not
+complete native-region compilation after more than seven minutes. The process
+was stopped and the experiment was reverted. No valid correctness or timing
+result was available. The retained 43-dispatch implementation and its open
+Vulkan minimum gate are unchanged.
