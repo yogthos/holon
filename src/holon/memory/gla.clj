@@ -28,6 +28,7 @@
   the sequence given); the state is constant-size, independent of length.
   This is the gradient glue of the proposal, not the main learner."
   (:require [holon.arrays :as arrays]
+            [holon.memory.gla.layout :as layout]
             [holon.memory.gla.tied :as tied]
             [holon.rng :as rng]
             [holon.spiking :as spk]
@@ -372,111 +373,24 @@
                    (+ s (* (aget rctx (+ sbase (+ nwin si))) sv))))
           (aset rctx (+ 2 l) s))))))
 
-(def ^:private base-param-keys
-  [:E :conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br :rms-g :Wo :bo])
-
-(def ^:private ffn-param-keys
-  [:Wup :bup :Wgate :bgate :Wdown :bdown])
-
-(def ^:private swa-param-keys
-  [:Wqa :Wka :Wva :b_lag])
+(def ^:private base-buf-keys layout/base-buf-keys)
+(def ^:private buf-keys layout/buf-keys)
 
 (defn- param-keys-for [^long dff ^long W bnorm? ^long ns]
-  (cond-> base-param-keys
-    (pos? dff) (into ffn-param-keys)
-    (pos? W) (into swa-param-keys)
-    bnorm? (into [:norm-gla-g])
-    (and bnorm? (pos? W)) (into [:norm-swa-g])
-    (pos? ns) (into [:swa-sink-k :swa-sink-v])))
-
-(def ^:private base-buf-keys
-  [:emb :e :q :k :v :z :g :zg :sil :S :rgate :o-pre :o-gated :o :rms :logits :probs])
-
-(def ^:private swa-buf-keys
-  [:q-swa :k-swa :v-swa])
-
-(def ^:private buf-keys
-  (into base-buf-keys swa-buf-keys))
+  (layout/param-keys-for dff W bnorm? ns))
 
 (defn- param-size ^long
   [k ^long V ^long di ^long dk ^long dv ^long K ^long dff ^long dswa ^long W ^long ns]
-  (case k
-    :E (* V di)
-    :conv-k (* di K)
-    :conv-b di
-    :Wq (* dk di)
-    :Wk (* dk di)
-    :Wv (* dv di)
-    :Wg (* dk di)
-    :bg dk
-    :Wz (* dv di)
-    :bz dv
-    :Wr (* dv di)
-    :br dv
-    :rms-g dv
-    :Wo (* V dv)
-    :bo V
-    :Wup (* dff dv)
-    :bup dff
-    :Wgate (* dff dv)
-    :bgate dff
-    :Wdown (* dv dff)
-    :bdown dv
-    :Wqa (* dswa di)
-    :Wka (* dswa di)
-    :Wva (* dv di)
-    :b_lag W
-    :norm-gla-g dv
-    :norm-swa-g dv
-    :swa-sink-k (* ns dswa)
-    :swa-sink-v (* ns dv)))
+  (layout/param-size k V di dk dv K dff dswa W ns))
 
 (defn- param-layout [V di dk dv K dff dswa W bnorm? ns]
-  (loop [ks (param-keys-for dff W bnorm? ns) offs {} off 0]
-    (if (seq ks)
-      (let [k (first ks)
-            sz (param-size k V di dk dv K dff dswa W ns)]
-        (recur (next ks) (assoc offs k off) (+ off sz)))
-      [offs off])))
-
-(defn- buf-size ^long
-  [k ^long V ^long di ^long dk ^long dv ^long T ^long W ^long dswa]
-  (case k
-    :emb (* T di)
-    :e (* T di)
-    :q (* T dk)
-    :k (* T dk)
-    :v (* T dv)
-    :z (* T dk)
-    :g (* T dk)
-    :zg (* T dv)
-    :sil (* T dv)
-    :S (* T dk dv)
-    :rgate (* T dv)
-    :o-pre (* T dv)
-    :o-gated (* T dv)
-    :o (* T dv)
-    :rms T
-    :logits (* T V)
-    :probs (* T V)
-    :q-swa (* T (if (> W 0) dswa 0))
-    :k-swa (* T (if (> W 0) dswa 0))
-    :v-swa (* T (if (> W 0) dv 0))))
+  (layout/param-layout V di dk dv K dff dswa W bnorm? ns))
 
 (defn- buf-layout [V di dk dv T W dswa]
-  (loop [ks buf-keys offs {} off 0]
-    (if (seq ks)
-      (let [k (first ks)
-            sz (buf-size k V di dk dv T W dswa)]
-        (recur (next ks) (assoc offs k off) (+ off sz)))
-      [offs off])))
+  (layout/buf-layout V di dk dv T W dswa))
 
 (defn- pack-params ^doubles [offsets total params]
-  (let [a (double-array total)]
-    (doseq [k (keys offsets)]
-      (let [^doubles src (get params k)]
-        (System/arraycopy src 0 a (long (get offsets k)) (alength src))))
-    a))
+  (layout/pack-params offsets total params))
 
 (defn- forward-region
   "Flat-buffer GLA forward over tokens. Reads packed parameters P and writes
@@ -736,17 +650,8 @@
     (validate-tokens! toks V)
     toks))
 
-(defn- packed-params
-  "Pack a model's parameter arrays into the flat native layout."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm swa-sinks params]}]
-  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        dff (long (or d-ff 0))
-        W (long (or swa-window 0))
-        dswa (long (or d-swa dv))
-        ns (long (or swa-sinks 0))
-        [poffs ptotal] (param-layout V di dk dv K dff dswa W (boolean branch-norm) ns)]
-    [poffs ptotal (pack-params poffs ptotal params)]))
+(defn- packed-params [model]
+  (layout/packed-params model))
 
 (defn- make-targets ^longs [^longs toks ^long T]
   (let [a (long-array T)]
