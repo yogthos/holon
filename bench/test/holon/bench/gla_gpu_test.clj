@@ -107,10 +107,26 @@
                      :backward-record-us :submit-wait-us :download-us
                      :cpu-materialization-us]))))))
 
+(deftest ffn-bias-backward-covers-dv-greater-than-dff
+  (when (= "1" (System/getenv "HOLON_GPU_TEST"))
+    (let [spec {:vocab 5 :d-in 6 :d-k 3 :d-v 4 :conv-kernel 3
+                :d-ff 2 :swa-window 2 :seed 3}
+          native-model (gla/init-model (assoc spec :backend :native))
+          gpu-model (gla/init-model (assoc spec :backend :gpu))
+          expected (gla/train-step! native-model [1 2 0 4]
+                                    {:lr 0.03 :weight-decay 0.01})
+          actual (gla/train-step! gpu-model [1 2 0 4]
+                                  {:lr 0.03 :weight-decay 0.01})]
+      (is (= :gpu (:backend gpu-model))
+          (str "GPU required, got " (:backend-info gpu-model)))
+      (assert-train-models-close actual expected))))
+
 (deftest gpu-batching-does-not-change-results
   (when (= "1" (System/getenv "HOLON_GPU_TEST"))
     (let [batch-var (requiring-resolve 'jolt.gpu/__batch)
           original-batch @batch-var
+          run-items-var (requiring-resolve 'jolt.gpu/run-items!)
+          original-run-items @run-items-var
           native-forward @#'holon.memory.gla/forward-flat-buffer
           native-backward @#'holon.memory.gla/backward-into!
           native-calls (atom 0)
@@ -128,11 +144,12 @@
                                  (case submission
                                    :batched (original-batch f)
                                    :immediate (f)
-                                   :submission-error
-                                   (do
-                                     (original-batch f)
-                                     (throw (ex-info "injected submission failure"
-                                                     {:submission submission})))))}
+                                   :submission-error (original-batch f)))
+                     run-items-var (fn [& args]
+                                     (if (= :submission-error submission)
+                                       (throw (ex-info "injected submission failure"
+                                                       {:submission submission}))
+                                       (apply original-run-items args)))}
                     #(try
                        (gla/train-step! model [1 2 0 4] {:lr 0.03 :weight-decay 0.01})
                        (catch Throwable error error)))))]

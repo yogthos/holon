@@ -459,7 +459,7 @@ The GPU rows are phase-1 `:gpu-boundary` calls, including parameter and
 optimizer upload, buffer allocation, dispatch, public synchronization, CPU
 download, and result materialization. Speedup is native time / GPU time.
 
-### Metal
+### Historical 49-dispatch Metal
 
 | T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -475,7 +475,7 @@ download, and result materialization. Speedup is native time / GPU time.
 Metal passes the 1.20x release gate on combined T=256 train-step in both
 minimum and median. T=48 remains native-faster.
 
-### Hardware Vulkan
+### Historical 49-dispatch hardware Vulkan
 
 | T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -493,7 +493,7 @@ isolated T=256 comparisons crossed 1.20x in some runs and fell below it in
 others, so release readiness is not claimed and the Vulkan gate remains open.
 The measured Apple M1 Max Vulkan device is hardware, not a software fallback.
 
-### Boundary cost profiles
+### Historical 49-dispatch boundary cost profiles
 
 These are separately instrumented warmed train-step calls from the same final
 benchmark. Recording rows measure host command construction; submission/wait
@@ -508,7 +508,7 @@ profiles are diagnostic and are not added to the warmed timings.
 | Vulkan | 48 | 49 | 44 | 1186 | 553 | 1095 | 11507 | 0 | 301 |
 | Vulkan | 256 | 49 | 49 | 3268 | 666 | 1240 | 20870 | 0 | 303 |
 
-Retained optimizations include whole-train dispatch batching, packed forward
+Optimizations retained at that stage included whole-train dispatch batching, packed forward
 and backward scratch buffers, one packed Adam kernel with a decay mask,
 parallel recurrent state/readout and reverse-partial reductions, fused
 projection and bias work, and reuse of forward FFN/SWA scratch during full
@@ -590,3 +590,52 @@ complete native-region compilation after more than seven minutes. The process
 was stopped and the experiment was reverted. No valid correctness or timing
 result was available. The retained 43-dispatch implementation and its open
 Vulkan minimum gate are unchanged.
+
+
+### Retained 43-dispatch full benchmark rows
+
+These are the complete retained-run rows from `task-9-metal-dispatch.edn` and
+`task-9-vulkan-dispatch.edn`, using the same command, workloads, and timing
+conventions shown above. The earlier 49-dispatch tables are historical, not the
+retained implementation. All values are microseconds; speedup is native/GPU.
+
+#### Retained Metal
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 366465 | 797870 | 916 | 970 | 4934 | 7032 | 0.186x | 0.138x |
+| 48 | backward | 909436 | 34296 | 3934 | 4055 | 8430 | 8993 | 0.467x | 0.451x |
+| 48 | train-step | 5068 | 9806 | 4805 | 4936 | 7601 | 8047 | 0.632x | 0.613x |
+| 48 | multi-step | 19662 | 37588 | 19083 | 19405 | 33807 | 37243 | 0.564x | 0.521x |
+| 256 | forward | 353670 | 12096 | 5196 | 5365 | 7941 | 9436 | 0.654x | 0.569x |
+| 256 | backward | 926079 | 20337 | 27466 | 27751 | 19080 | 21756 | 1.440x | 1.276x |
+| 256 | train-step | 32522 | 18586 | 31973 | 32496 | 13047 | 17767 | **2.451x** | **1.829x** |
+| 256 | multi-step | 129059 | 60113 | 128387 | 129492 | 53356 | 59180 | 2.406x | 2.188x |
+
+The retained Metal implementation passes the 1.20x gate on combined T=256
+train-step in both minimum and median.
+
+#### Retained hardware Vulkan
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 358740 | 803261 | 906 | 935 | 6091 | 6550 | 0.149x | 0.143x |
+| 48 | backward | 863966 | 56219 | 3874 | 3947 | 14898 | 15692 | 0.260x | 0.252x |
+| 48 | train-step | 4946 | 17869 | 4739 | 4901 | 15473 | 15931 | 0.306x | 0.308x |
+| 48 | multi-step | 19125 | 62888 | 18846 | 19196 | 62239 | 63189 | 0.303x | 0.304x |
+| 256 | forward | 346725 | 18064 | 5095 | 5311 | 10322 | 10830 | 0.494x | 0.490x |
+| 256 | backward | 877877 | 36846 | 27291 | 27647 | 27607 | 30530 | 0.989x | 0.906x |
+| 256 | train-step | 32583 | 26582 | 31451 | 32165 | 26415 | 26678 | **1.191x** | **1.206x** |
+| 256 | multi-step | 127919 | 110899 | 126330 | 127917 | 109640 | 112127 | 1.152x | 1.141x |
+
+The retained Vulkan best-effort result still misses the minimum 1.20x gate,
+even though median exceeds it. The gate remains open.
+
+#### Retained 43-dispatch boundary cost profile
+
+| Backend | T | Dispatches | Pack | Buffer alloc + upload | Forward record | Backward record | Submit + wait | Download | CPU materialization |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Metal | 48 | 43 | 47 | 888 | 586 | 1080 | 3961 | 0 | 314 |
+| Metal | 256 | 43 | 51 | 2273 | 602 | 1054 | 7350 | 0 | 624 |
+| Vulkan | 48 | 43 | 50 | 1174 | 560 | 1081 | 11293 | 0 | 310 |
+| Vulkan | 256 | 43 | 48 | 2772 | 601 | 1353 | 20750 | 0 | 314 |

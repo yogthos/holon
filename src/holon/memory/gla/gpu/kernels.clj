@@ -573,25 +573,28 @@
                   acc)))))))
 
 (defn ffn-bias-backward! [d-o-gated d-ffn-up d-ffn-gate gBdown gBup gBgate]
-  (gpu/kernel [^floats [d-o-gated T dv] ^floats [d-ffn-up T dff]
-               ^floats [d-ffn-gate T dff] ^floats [gBdown dv]
-               ^floats [gBup dff] ^floats [gBgate dff]] [i dff]
-    (when (< i dv)
-      (aset gBdown i
-            (loop [t (dec T) acc 0.0]
-              (if (>= t 0)
-                (recur (dec t) (+ acc (aget d-o-gated t i)))
-                acc))))
-    (aset gBup i
-          (loop [t (dec T) acc 0.0]
-            (if (>= t 0)
-              (recur (dec t) (+ acc (aget d-ffn-up t i)))
-              acc)))
-    (aset gBgate i
-          (loop [t (dec T) acc 0.0]
-            (if (>= t 0)
-              (recur (dec t) (+ acc (aget d-ffn-gate t i)))
-              acc)))))
+  (let [n (max (second (gpu/shape d-o-gated))
+               (second (gpu/shape d-ffn-up)))]
+    (gpu/kernel [^floats [d-o-gated T dv] ^floats [d-ffn-up T dff]
+                 ^floats [d-ffn-gate T dff] ^floats [gBdown dv]
+                 ^floats [gBup dff] ^floats [gBgate dff] ^long n] [i n]
+      (when (< i dv)
+        (aset gBdown i
+              (loop [t (dec T) acc 0.0]
+                (if (>= t 0)
+                  (recur (dec t) (+ acc (aget d-o-gated t i)))
+                  acc))))
+      (when (< i dff)
+        (aset gBup i
+              (loop [t (dec T) acc 0.0]
+                (if (>= t 0)
+                  (recur (dec t) (+ acc (aget d-ffn-up t i)))
+                  acc)))
+        (aset gBgate i
+              (loop [t (dec T) acc 0.0]
+                (if (>= t 0)
+                  (recur (dec t) (+ acc (aget d-ffn-gate t i)))
+                  acc)))))))
 
 (defn bias-grad! [dvalues grad]
   (gpu/kernel [^floats [dvalues T n] ^floats [grad n]] [i n]
