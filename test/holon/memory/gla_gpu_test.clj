@@ -12,6 +12,8 @@
   [:emb :e :q :k :v :z :g :zg :sil :S :rgate
    :o-pre :o-gated :o :logits :probs])
 
+(def ^:private swa-cache-array-keys [:q-swa :k-swa :v-swa])
+
 (def ^:private double-array-class (Class/forName "[D"))
 (def ^:private long-array-class (Class/forName "[J"))
 
@@ -368,7 +370,8 @@
     (is (= (set (keys expected-step)) (set (keys actual-step))))
     (test-utils/assert-close (str label ".cache[" t "].rms")
                              (:rms actual-step) (:rms expected-step) 1e-4 1e-3)
-    (doseq [k cache-array-keys]
+    (doseq [k (into cache-array-keys
+                    (when (:q-swa expected-step) swa-cache-array-keys))]
       (let [^doubles expected-array (get expected-step k)
             ^doubles actual-array (get actual-step k)]
         (is (= double-array-class (class actual-array)))
@@ -447,3 +450,139 @@
                   (without-native-train #(gla/train-step! gpu-model tokens opts))]
               (is (zero? native-calls))
               (assert-train-result-close label result expected-train))))))))
+
+
+(defn- attention-masses [model fwd]
+  (let [W (long (:swa-window model))
+        dswa (long (:d-swa model))
+        ns (long (or (:swa-sinks model) 0))
+        inv (/ 1.0 (Math/sqrt (double dswa)))
+        ^doubles b-lag (get-in model [:params :b_lag])
+        ^doubles sink-k (get-in model [:params :swa-sink-k])
+        cache (:cache fwd)]
+    (mapv
+      (fn [t]
+        (let [nwin (min W (inc t))
+              ^doubles qa (:q-swa (nth cache t))
+              raw (double-array (+ nwin ns))]
+          (dotimes [lag nwin]
+            (let [^doubles ks (:k-swa (nth cache (- t lag)))
+                  dot (loop [j 0 acc 0.0]
+                        (if (< j dswa)
+                          (recur (inc j) (+ acc (* (aget qa j) (aget ks j))))
+                          acc))]
+              (aset raw lag (+ (* inv dot) (aget b-lag lag)))))
+          (dotimes [s ns]
+            (let [off (* s dswa)
+                  dot (loop [j 0 acc 0.0]
+                        (if (< j dswa)
+                          (recur (inc j)
+                                 (+ acc (* (aget qa j) (aget sink-k (+ off j)))))
+                          acc))]
+              (aset raw (+ nwin s) (* inv dot))))
+          (let [mx (reduce max (seq raw))
+                exps (mapv #(Math/exp (- (double %) mx)) raw)
+                total (reduce + 0.0 exps)
+                probs (mapv #(/ (double %) total) exps)
+                window (reduce + 0.0 (take nwin probs))
+                sink (reduce + 0.0 (drop nwin probs))]
+            {:window window :sink sink :total (+ window sink)})))
+      (range (count cache)))))
+
+(defn- assert-attention-masses-close [label ns native-model native-fwd gpu-model gpu-fwd]
+  (let [expected (attention-masses native-model native-fwd)
+        actual (attention-masses gpu-model gpu-fwd)]
+    (is (= (count expected) (count actual)))
+    (doseq [[t expected-mass] (map-indexed vector expected)
+            :let [actual-mass (nth actual t)]]
+      (if (zero? ns)
+        (is (= 0.0 (:sink actual-mass)) (str label " step " t " has no sink slots"))
+        (is (pos? (:sink actual-mass)) (str label " step " t " sink mass must be positive")))
+      (test-utils/assert-close (str label ".mass[" t "].sink")
+                               (:sink actual-mass) (:sink expected-mass) 2e-5 1e-4)
+      (test-utils/assert-close (str label ".mass[" t "].window")
+                               (:window actual-mass) (:window expected-mass) 2e-5 1e-4)
+      (test-utils/assert-close (str label ".mass[" t "].total")
+                               (:total actual-mass) 1.0 2e-5 0.0))))
+
+(deftest gpu-swa-sink-architecture-matrix
+  (when (test-utils/require-gpu!)
+    (doseq [ns [0 1 4]
+            [dff branch-norm] [[0 false] [4 false] [0 true] [4 true]]
+            :let [qk (nth [:none :relu :sigmoid] (mod (+ ns dff) 3))
+                  label (str "ns=" ns ", dff=" dff ", branch-norm=" branch-norm
+                             ", qk=" (name qk))
+                  spec (assoc model-spec
+                              :d-ff dff :branch-norm branch-norm :qk-activation qk
+                              :swa-window 4 :d-swa 3 :swa-sinks ns)
+                  added-param-keys (cond-> [:Wqa :Wka :Wva :b_lag]
+                                     branch-norm (conj :norm-swa-g)
+                                     (pos? ns) (into [:swa-sink-k :swa-sink-v]))]]
+      (testing label
+        (let [[native-model gpu-model] (trained-architecture-models spec)]
+          (doseq [sequence [tokens [1 2]]]
+            (let [sequence-label (str label ", T=" (count sequence))
+                  expected (gla/forward native-model sequence)
+                  actual (without-native-forward #(gla/forward gpu-model sequence))
+                  expected-grads (gla/backward native-model expected)
+                  actual-grads (without-native-backward
+                                #(gla/backward gpu-model actual))]
+              (testing "all activations and gradients match native"
+                (assert-forward-close sequence-label actual expected)
+                (assert-attention-masses-close sequence-label ns
+                                               native-model expected gpu-model actual)
+                (is (= (set (keys expected-grads)) (set (keys actual-grads))))
+                (doseq [k (sort (keys expected-grads))
+                        :let [^doubles expected-array (get expected-grads k)
+                              ^doubles actual-array (get actual-grads k)]]
+                  (is (= double-array-class (class actual-array)))
+                  (is (= (alength expected-array) (alength actual-array)))
+                  (dotimes [i (alength expected-array)]
+                    (test-utils/assert-close
+                      (str sequence-label ".grad." (name k) "[" i "]")
+                      (aget actual-array i) (aget expected-array i) 1e-4 5e-3))))
+              (when (= sequence tokens)
+                (testing "every SWA and sink parameter has a non-trivial gradient"
+                  (doseq [k added-param-keys
+                          :let [^doubles native-gradient (get expected-grads k)
+                                ^doubles gpu-gradient (get actual-grads k)]]
+                    (is (> (reduce max 0.0 (map #(Math/abs (double %)) (seq native-gradient)))
+                           1e-6)
+                        (str label " native gradient " k))
+                    (is (> (reduce max 0.0 (map #(Math/abs (double %)) (seq gpu-gradient)))
+                           1e-6)
+                        (str label " GPU gradient " k)))))))
+          (testing "Adam state and three full train steps match native"
+            (loop [step 1 native native-model gpu gpu-model]
+              (let [expected (gla/train-step! native tokens {:lr 0.03 :weight-decay 0.01})
+                    {:keys [result native-calls]}
+                    (without-native-train
+                      #(gla/train-step! gpu tokens {:lr 0.03 :weight-decay 0.01}))]
+                (is (zero? native-calls))
+                (assert-train-result-close (str label ", train step " step) result expected)
+                (when (< step 3)
+                  (recur (inc step) (:model expected) (:model result)))))))))))
+
+(deftest gpu-swa-sink-gradients-match-finite-differences
+  (when (test-utils/require-gpu!)
+    (let [[_ gpu-model] (trained-architecture-models
+                         (assoc model-spec
+                                :d-ff 4 :branch-norm true :qk-activation :sigmoid
+                                :swa-window 4 :d-swa 3 :swa-sinks 4))
+          fwd (gla/forward gpu-model tokens)
+          grads (without-native-backward #(gla/backward gpu-model fwd))
+          eps 5e-3
+          mismatches
+          (vec
+            (for [k (sort (keys (:params gpu-model)))
+                  :let [^doubles p (get (:params gpu-model) k)
+                        ^doubles g (get grads k)]
+                  i (range (alength p))
+                  :let [numeric (central-difference gpu-model tokens p i eps)
+                        analytic (aget g i)
+                        tolerance (+ 1e-4 (* 5e-3 (Math/abs analytic)))]
+                  :when (> (Math/abs (- numeric analytic)) tolerance)]
+              [k i analytic numeric tolerance]))]
+      (is (empty? mismatches)
+          (str "SWA GPU finite-difference mismatches (first 5): "
+               (pr-str (take 5 mismatches)))))))

@@ -11,8 +11,7 @@
     jolt.gpu.backprop/matmul-grad-b!])
 
 (def ^:private supported-architecture-keys
-  (set (into (layout/param-keys-for 0 0 false 0)
-             [:Wup :bup :Wgate :bgate :Wdown :bdown :norm-gla-g])))
+  (set (layout/param-keys-for 1 1 true 4)))
 
 (defn- runtime-var [sym]
   (try
@@ -23,13 +22,11 @@
   [{:keys [d-ff swa-window branch-norm swa-sinks qk-activation gate-mode]}]
   (and (= :independent (or gate-mode :independent))
        (contains? #{:none :relu :sigmoid} (or qk-activation :none))
-       (zero? (long (or swa-window 0)))
-       (zero? (long (or swa-sinks 0)))
        (every? supported-architecture-keys
                (layout/param-keys-for (long (or d-ff 0))
-                                      0
+                                      (long (or swa-window 0))
                                       (boolean branch-norm)
-                                      0))))
+                                      (long (or swa-sinks 0))))))
 
 (defn capabilities
   "Report GPU runtime, device, and architecture support for a GLA model."

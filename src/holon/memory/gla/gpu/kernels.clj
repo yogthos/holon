@@ -294,3 +294,193 @@
       (aset p i (if (and decay (> wd 0.0))
                   (* p1 (- 1.0 (* lr wd)))
                   p1)))))
+
+
+(defn swa-forward! [q k v b-lag sink-k sink-v scores out W ns]
+  (let [inv (/ 1.0 (Math/sqrt (double (second (gpu/shape q)))))]
+    (gpu/kernel [^floats [q T dswa] ^floats [k T dswa] ^floats [v T dv]
+                 ^floats b-lag ^floats sink-k ^floats sink-v
+                 ^floats [scores T S] ^floats [out T dv]
+                 ^long W ^long ns ^double inv] [t T]
+      (let [nwin (min W (inc t)) ntot (+ nwin ns)]
+        (loop [lag 0]
+          (when (< lag nwin)
+            (let [s (- t lag)
+                  dot (loop [j 0 acc 0.0]
+                        (if (< j dswa)
+                          (recur (inc j) (+ acc (* (aget q t j) (aget k s j))))
+                          acc))]
+              (aset scores t lag (+ (* inv dot) (aget b-lag lag))))
+            (recur (inc lag))))
+        (loop [s 0]
+          (when (< s ns)
+            (let [off (* s dswa)
+                  dot (loop [j 0 acc 0.0]
+                        (if (< j dswa)
+                          (recur (inc j) (+ acc (* (aget q t j) (aget sink-k (+ off j)))))
+                          acc))]
+              (aset scores t (+ nwin s) (* inv dot)))
+            (recur (inc s))))
+        (let [mx (loop [i 0 m (aget scores t 0)]
+                   (if (< i ntot)
+                     (recur (inc i) (Math/max m (aget scores t i)))
+                     m))
+              total (loop [i 0 sum 0.0]
+                      (if (< i ntot)
+                        (let [e (Math/exp (- (aget scores t i) mx))]
+                          (aset scores t i e)
+                          (recur (inc i) (+ sum e)))
+                        sum))]
+          (loop [i 0]
+            (when (< i ntot)
+              (aset scores t i (/ (aget scores t i) total))
+              (recur (inc i)))))
+        (loop [l 0]
+          (when (< l dv)
+            (let [window (loop [lag 0 acc 0.0]
+                           (if (< lag nwin)
+                             (recur (inc lag)
+                                    (+ acc (* (aget scores t lag) (aget v (- t lag) l))))
+                             acc))
+                  total (loop [s 0 acc window]
+                          (if (< s ns)
+                            (recur (inc s)
+                                   (+ acc (* (aget scores t (+ nwin s))
+                                             (aget sink-v (+ (* s dv) l)))))
+                            acc))]
+              (aset out t l total))
+            (recur (inc l))))))))
+
+(defn swa-backward-scores! [q k b-lag sink-k scores W ns]
+  (let [inv (/ 1.0 (Math/sqrt (double (second (gpu/shape q)))))]
+    (gpu/kernel [^floats [q T dswa] ^floats [k T dswa]
+                 ^floats b-lag ^floats sink-k ^floats [scores T S]
+                 ^long W ^long ns ^double inv] [t T]
+      (let [nwin (min W (inc t)) ntot (+ nwin ns)]
+        (loop [lag 0]
+          (when (< lag nwin)
+            (let [s (- t lag)
+                  dot (loop [j 0 acc 0.0]
+                        (if (< j dswa)
+                          (recur (inc j) (+ acc (* (aget q t j) (aget k s j))))
+                          acc))]
+              (aset scores t lag (+ (* inv dot) (aget b-lag lag))))
+            (recur (inc lag))))
+        (loop [s 0]
+          (when (< s ns)
+            (let [off (* s dswa)
+                  dot (loop [j 0 acc 0.0]
+                        (if (< j dswa)
+                          (recur (inc j) (+ acc (* (aget q t j) (aget sink-k (+ off j)))))
+                          acc))]
+              (aset scores t (+ nwin s) (* inv dot)))
+            (recur (inc s))))
+        (let [mx (loop [i 0 m (aget scores t 0)]
+                   (if (< i ntot)
+                     (recur (inc i) (Math/max m (aget scores t i)))
+                     m))
+              total (loop [i 0 sum 0.0]
+                      (if (< i ntot)
+                        (let [e (Math/exp (- (aget scores t i) mx))]
+                          (aset scores t i e)
+                          (recur (inc i) (+ sum e)))
+                        sum))]
+          (loop [i 0]
+            (when (< i ntot)
+              (aset scores t i (/ (aget scores t i) total))
+              (recur (inc i)))))))))
+
+(defn swa-softmax-backward! [scores v sink-v d-swa dscores W ns]
+  (gpu/kernel [^floats [scores T S] ^floats [v T dv] ^floats sink-v
+               ^floats [d-swa T dv] ^floats [dscores T S]
+               ^long W ^long ns] [t T]
+    (let [nwin (min W (inc t)) ntot (+ nwin ns)
+          sum (loop [i 0 acc 0.0]
+                (if (< i ntot)
+                  (let [da (if (< i nwin)
+                             (loop [l 0 s 0.0]
+                               (if (< l dv)
+                                 (recur (inc l) (+ s (* (aget d-swa t l) (aget v (- t i) l))))
+                                 s))
+                             (let [off (* (- i nwin) dv)]
+                               (loop [l 0 s 0.0]
+                                 (if (< l dv)
+                                   (recur (inc l) (+ s (* (aget d-swa t l) (aget sink-v (+ off l)))))
+                                   s))))]
+                    (aset dscores t i da)
+                    (recur (inc i) (+ acc (* (aget scores t i) da))))
+                  acc))]
+      (loop [i 0]
+        (when (< i ntot)
+          (aset dscores t i (* (aget scores t i) (- (aget dscores t i) sum)))
+          (recur (inc i)))))))
+
+(defn swa-query-backward! [k sink-k dscores dq W ns]
+  (let [inv (/ 1.0 (Math/sqrt (double (second (gpu/shape k)))))]
+    (gpu/kernel [^floats [k T dswa] ^floats sink-k ^floats [dscores T S]
+                 ^floats [dq T dswa] ^long W ^long ns ^double inv] [t T j dswa]
+      (let [nwin (min W (inc t))
+            window (loop [lag 0 acc 0.0]
+                     (if (< lag nwin)
+                       (recur (inc lag) (+ acc (* (aget dscores t lag) (aget k (- t lag) j))))
+                       acc))
+            sinks (loop [s 0 acc window]
+                    (if (< s ns)
+                      (recur (inc s) (+ acc (* (aget dscores t (+ nwin s))
+                                               (aget sink-k (+ (* s dswa) j)))))
+                      acc))]
+        (aset dq t j (* inv sinks))))))
+
+(defn swa-key-backward! [q dscores dk W]
+  (let [inv (/ 1.0 (Math/sqrt (double (second (gpu/shape q)))))]
+    (gpu/kernel [^floats [q T dswa] ^floats [dscores T S]
+                 ^floats [dk T dswa] ^long W ^double inv] [s T j dswa]
+      (aset dk s j
+            (* inv
+               (loop [t s acc 0.0]
+                 (if (and (< t T) (< (- t s) W))
+                   (recur (inc t) (+ acc (* (aget dscores t (- t s)) (aget q t j))))
+                   acc)))))))
+
+(defn swa-value-backward! [scores d-swa d-v W]
+  (gpu/kernel [^floats [scores T S] ^floats [d-swa T dv]
+               ^floats [d-v T dv] ^long W] [s T l dv]
+    (aset d-v s l
+          (loop [t s acc 0.0]
+            (if (and (< t T) (< (- t s) W))
+              (recur (inc t) (+ acc (* (aget scores t (- t s)) (aget d-swa t l))))
+              acc)))))
+
+(defn swa-lag-grad! [dscores grad]
+  (gpu/kernel [^floats [dscores T S] ^floats [grad W]] [lag W]
+    (aset grad lag
+          (loop [t lag acc 0.0]
+            (if (< t T)
+              (recur (inc t) (+ acc (aget dscores t lag)))
+              acc)))))
+
+(defn swa-sink-key-grad! [q dscores grad W ns]
+  (let [inv (/ 1.0 (Math/sqrt (double (second (gpu/shape q)))))]
+    (gpu/kernel [^floats [q T dswa] ^floats [dscores T S]
+                 ^floats [grad ns dswa] ^long W ^long ns ^double inv] [s ns j dswa]
+      (aset grad s j
+            (* inv
+               (loop [t 0 acc 0.0]
+                 (if (< t T)
+                   (let [nwin (min W (inc t))]
+                     (recur (inc t) (+ acc (* (aget dscores t (+ nwin s)) (aget q t j)))))
+                   acc)))))))
+
+(defn swa-sink-value-grad! [scores d-swa grad W ns]
+  (gpu/kernel [^floats [scores T S] ^floats [d-swa T dv]
+               ^floats [grad ns dv] ^long W ^long ns] [s ns l dv]
+    (aset grad s l
+          (loop [t 0 acc 0.0]
+            (if (< t T)
+              (let [nwin (min W (inc t))]
+                (recur (inc t) (+ acc (* (aget scores t (+ nwin s)) (aget d-swa t l)))))
+              acc)))))
+
+(defn copy! [src dst]
+  (gpu/kernel [^floats [src T n] ^floats [dst T n]] [t T i n]
+    (aset dst t i (aget src t i))))
