@@ -561,3 +561,18 @@ submission. The change was reverted completely. The retained implementation
 remains the 43-dispatch version at Vulkan 1.191x/1.206x; its minimum gate is
 still unmet. A separate 29-buffer projection combination was also rejected by
 Jolt's duplicate-output alias rule and was not retained.
+
+
+### Host conversion/materialization investigation
+
+The host cost center was measured separately. A double-to-float parameter array
+conversion costs 111 us (15760 elements); a 4096-element float-to-double
+conversion costs 31 us, and per-call overhead for small parameter arrays is
+below timer resolution. Jolt native regions and `defnative` reject `^floats`
+parameters, so a safe native-region conversion cannot be added for the GPU's
+float arrays. The existing typed Clojure conversion loops were retained; no
+pointer bit-casts or public ownership changes were introduced.
+
+A full benchmark after this investigation passed Metal T=256 at 2.381x/1.823x
+and missed Vulkan at 1.184x/1.163x (minimum/median). The implementation is
+unchanged from the retained 43-dispatch version. The Vulkan gate remains open.
