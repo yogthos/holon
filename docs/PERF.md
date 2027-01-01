@@ -438,3 +438,86 @@ threads reused across calls; idle threads kept 60s):
   matching workers 1 bit-for-bit, and unwrapped chunk exception propagation.
 - Full engine suite: 272 tests / 19,109 assertions green; bnm-compat 11 tests / 175
   assertions green (forecast outputs unchanged); bench test suite green.
+
+
+## Phase-1 GLA GPU train-step comparison (Task 9)
+
+Runtime `v0.8.37-346-gc35ce6365`; device Apple M1 Max for both Metal and
+hardware Vulkan. Workloads use vocab 256, d-in 24, d-k/d-v 16, d-ff 32,
+SWA window 32, model seed 1, token seed 3, and T=48 or T=256. Multi-step is
+four public train calls. The commands were run serially with no other
+benchmark load:
+
+```sh
+JOLT_GPU=metal jolt -A:bench -m holon.bench.gla-gpu --warmup 4 --runs 15
+JOLT_GPU=vulkan jolt -A:bench -m holon.bench.gla-gpu --warmup 4 --runs 15
+```
+
+All times are microseconds. `N cold` and `G cold` are the first public call
+for that operation; warmed min/median use interleaved native/GPU iterations.
+The GPU rows are phase-1 `:gpu-boundary` calls, including parameter and
+optimizer upload, buffer allocation, dispatch, public synchronization, CPU
+download, and result materialization. Speedup is native time / GPU time.
+
+### Metal
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 369176 | 696220 | 927 | 952 | 4774 | 6275 | 0.194x | 0.152x |
+| 48 | backward | 925496 | 35351 | 3919 | 4067 | 8887 | 9395 | 0.441x | 0.433x |
+| 48 | train-step | 5075 | 8529 | 4687 | 4868 | 7560 | 8007 | 0.620x | 0.608x |
+| 48 | multi-step | 19487 | 38914 | 19175 | 19618 | 33658 | 37252 | 0.570x | 0.527x |
+| 256 | forward | 359335 | 12689 | 5112 | 5358 | 7994 | 9559 | 0.639x | 0.561x |
+| 256 | backward | 920578 | 27107 | 27399 | 27813 | 18096 | 21677 | 1.514x | 1.283x |
+| 256 | train-step | 32183 | 17793 | 31817 | 32377 | 13614 | 17008 | **2.337x** | **1.904x** |
+| 256 | multi-step | 130665 | 67974 | 128606 | 129678 | 54121 | 59250 | 2.376x | 2.189x |
+
+Metal passes the 1.20x release gate on combined T=256 train-step in both
+minimum and median. T=48 remains native-faster.
+
+### Hardware Vulkan
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 356677 | 705142 | 915 | 932 | 6271 | 6579 | 0.146x | 0.142x |
+| 48 | backward | 861155 | 53730 | 3916 | 3958 | 15629 | 16164 | 0.251x | 0.245x |
+| 48 | train-step | 4903 | 18773 | 4752 | 4826 | 15620 | 15931 | 0.304x | 0.303x |
+| 48 | multi-step | 19681 | 64342 | 18671 | 19051 | 62681 | 63909 | 0.298x | 0.298x |
+| 256 | forward | 347989 | 17028 | 5096 | 5197 | 10455 | 11385 | 0.487x | 0.456x |
+| 256 | backward | 882107 | 39159 | 27176 | 27467 | 28954 | 32055 | 0.939x | 0.857x |
+| 256 | train-step | 33198 | 31344 | 31451 | 32533 | 26853 | 27191 | **1.171x** | **1.196x** |
+| 256 | multi-step | 132456 | 117434 | 128902 | 129552 | 112777 | 115926 | 1.143x | 1.118x |
+
+Vulkan does not satisfy the 1.20x gate on this final full run. Repeated
+isolated T=256 comparisons crossed 1.20x in some runs and fell below it in
+others, so release readiness is not claimed and the Vulkan gate remains open.
+The measured Apple M1 Max Vulkan device is hardware, not a software fallback.
+
+### Boundary cost profiles
+
+These are separately instrumented warmed train-step calls from the same final
+benchmark. Recording rows measure host command construction; submission/wait
+includes GPU execution and synchronization. Download is read overhead after
+excluding submission/wait (timer resolution rounds it to zero here). These
+profiles are diagnostic and are not added to the warmed timings.
+
+| Backend | T | Dispatches | Pack | Buffer alloc + upload | Forward record | Backward record | Submit + wait | Download | CPU materialization |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Metal | 48 | 49 | 52 | 862 | 566 | 1385 | 3885 | 0 | 320 |
+| Metal | 256 | 49 | 49 | 2308 | 606 | 1091 | 7034 | 0 | 315 |
+| Vulkan | 48 | 49 | 44 | 1186 | 553 | 1095 | 11507 | 0 | 301 |
+| Vulkan | 256 | 49 | 49 | 3268 | 666 | 1240 | 20870 | 0 | 303 |
+
+Retained optimizations include whole-train dispatch batching, packed forward
+and backward scratch buffers, one packed Adam kernel with a decay mask,
+parallel recurrent state/readout and reverse-partial reductions, fused
+projection and bias work, and reuse of forward FFN/SWA scratch during full
+train. Custom output, FFN-backward, packed-state, and embedding/convolution
+rewrites were measured and discarded when they regressed. Native implementation
+files were not changed; paired native times stayed within observed run noise.
+
+Correctness for these measurements: Metal and Vulkan each pass the complete
+`holon.memory.gla-gpu-test` suite (19 tests, 142340 assertions) and the GLA
+benchmark schema/batching suite (5 tests, 610 assertions). The schema includes
+`gpu-batching-does-not-change-results`, which compares batched and immediate
+submission and verifies submission errors propagate without a native retry.
