@@ -238,3 +238,17 @@
                                     acc)))
                          acc)))
               acc)))))
+
+(defn adam! [p grad m v lr beta1 beta2 b1t b2t eps wd decay]
+  (gpu/kernel [^floats [p n] ^floats [grad n] ^floats [m n] ^floats [v n]
+               ^double lr ^double beta1 ^double beta2 ^double b1t ^double b2t
+               ^double eps ^double wd ^boolean decay] [i n]
+    (let [g (aget grad i)
+          mi (+ (* beta1 (aget m i)) (* (- 1.0 beta1) g))
+          vi (+ (* beta2 (aget v i)) (* (- 1.0 beta2) g g))
+          p1 (- (aget p i) (* lr (/ (/ mi b1t) (+ (Math/sqrt (/ vi b2t)) eps))))]
+      (aset m i mi)
+      (aset v i vi)
+      (aset p i (if (and decay (> wd 0.0))
+                  (* p1 (- 1.0 (* lr wd)))
+                  p1)))))

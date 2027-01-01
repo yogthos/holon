@@ -116,6 +116,57 @@
        (throw (ex-info "unresolved GPU backward fell back to native" {})))}
     f))
 
+(defn- without-native-train [f]
+  (let [native-calls (atom 0)
+        native-tripwire (fn [operation]
+                          (fn [& _]
+                            (swap! native-calls inc)
+                            (throw (ex-info (str "GPU train invoked native " operation)
+                                            {:native-operation operation}))))
+        public-gpu-tripwire (fn [operation]
+                              (fn [& _]
+                                (throw (ex-info (str "GPU train composed public " operation)
+                                                {:public-gpu-operation operation}))))]
+    (with-redefs-fn
+      {#'holon.memory.gla/forward-flat-buffer (native-tripwire :forward)
+       #'holon.memory.gla/backward-into! (native-tripwire :backward)
+       #'holon.memory.gla/adam-step! (native-tripwire :adam)
+       (requiring-resolve 'holon.memory.gla.gpu/forward-flat-buffer)
+       (public-gpu-tripwire :forward)
+       (requiring-resolve 'holon.memory.gla.gpu/backward-into!)
+       (public-gpu-tripwire :backward)}
+      (fn []
+        (let [result (f)]
+          {:result result :native-calls @native-calls})))))
+
+(defn- assert-model-close [label actual expected]
+  (is (= (:step expected) (:step actual)))
+  (doseq [k (keys (:params expected))]
+    (let [^doubles expected-array (get-in expected [:params k])
+          ^doubles actual-array (get-in actual [:params k])]
+      (is (= double-array-class (class actual-array)))
+      (is (= (alength expected-array) (alength actual-array)))
+      (dotimes [i (alength expected-array)]
+        (test-utils/assert-close (str label ".params." (name k) "[" i "]")
+                                 (aget actual-array i) (aget expected-array i)
+                                 1e-4 5e-3))
+      (doseq [state [:m :v]]
+        (let [^doubles expected-opt (get-in expected [:opt k state])
+              ^doubles actual-opt (get-in actual [:opt k state])]
+          (is (= double-array-class (class actual-opt)))
+          (is (= (alength expected-opt) (alength actual-opt)))
+          (dotimes [i (alength expected-opt)]
+            (test-utils/assert-close (str label ".opt." (name k) "." (name state) "[" i "]")
+                                     (aget actual-opt i) (aget expected-opt i)
+                                     1e-4 5e-3)))))))
+
+(defn- assert-train-result-close [label actual expected]
+  (test-utils/assert-close (str label ".loss") (:loss actual) (:loss expected)
+                           1e-4 5e-3)
+  (test-utils/assert-close (str label ".accuracy") (:accuracy actual) (:accuracy expected)
+                           1e-4 5e-3)
+  (assert-model-close label (:model actual) (:model expected)))
+
 (defn- mean-loss [model tokens]
   (let [fwd (gla/forward model tokens)]
     (/ (double (:loss fwd)) (double (max 1 (long (:n-pred fwd)))))))
@@ -186,6 +237,70 @@
                                      m))]]
         (is (> max-gradient 1e-3)
             (str "GPU gradient array " k " is effectively zero: " max-gradient))))))
+
+(deftest gpu-train-step-matches-native-after-one-and-twenty-steps
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)
+          opts {:lr 0.03 :weight-decay 0.01}]
+      (loop [step 1 native native-model gpu gpu-model]
+        (let [expected (gla/train-step! native tokens opts)
+              {:keys [result native-calls]}
+              (without-native-train #(gla/train-step! gpu tokens opts))]
+          (is (zero? native-calls))
+          (when (contains? #{1 20} step)
+            (assert-train-result-close (str "step-" step) result expected))
+          (when (< step 20)
+            (recur (inc step) (:model expected) (:model result))))))))
+
+(deftest gpu-adam-honors-decay-key-mask
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)
+          no-decay-model (gla/init-model (assoc model-spec :backend :gpu))
+          opts {:lr 0.03 :weight-decay 0.01}
+          expected (gla/train-step! native-model tokens opts)
+          {:keys [result native-calls]}
+          (without-native-train #(gla/train-step! gpu-model tokens opts))
+          {no-decay-result :result no-decay-native-calls :native-calls}
+          (without-native-train
+            #(gla/train-step! no-decay-model tokens (assoc opts :weight-decay 0.0)))]
+      (is (zero? native-calls))
+      (is (zero? no-decay-native-calls))
+      (assert-train-result-close "decay-mask" result expected)
+      (doseq [k [:conv-b :bg :bz :br :rms-g :bo]]
+        (let [^doubles actual (get-in result [:model :params k])
+              ^doubles no-decay (get-in no-decay-result [:model :params k])]
+          (dotimes [i (alength actual)]
+            (test-utils/assert-close (str "non-decayed " k "[" i "]")
+                                     (aget actual i) (aget no-decay i) 0.0 0.0))))
+      (let [^doubles decayed (get-in result [:model :params :E])
+            ^doubles no-decay (get-in no-decay-result [:model :params :E])]
+        (is (some #(> (Math/abs (double %)) 1e-7)
+                  (map - (seq decayed) (seq no-decay)))
+            "weight matrices must receive decoupled weight decay")))))
+
+(deftest gpu-train-errors-do-not-trigger-native-retry
+  (when (test-utils/require-gpu!)
+    (let [[_ gpu-model] (test-utils/native-gpu-models model-spec)
+          kernel-var (requiring-resolve 'holon.memory.gla.gpu.kernels/bias-grad!)
+          original-kernel @kernel-var
+          injections (atom 0)
+          {:keys [result native-calls]}
+          (without-native-train
+            (fn []
+              (with-redefs-fn
+                {kernel-var (fn [& args]
+                              (apply original-kernel args)
+                              (swap! injections inc)
+                              (throw (ex-info "injected GPU kernel failure"
+                                              {:injected :after-gpu-write})))}
+                (fn []
+                  (try
+                    (gla/train-step! gpu-model tokens {:lr 0.03 :weight-decay 0.01})
+                    (catch Throwable error error))))))]
+      (is (= "injected GPU kernel failure" (ex-message result)))
+      (is (= :after-gpu-write (:injected (ex-data result))))
+      (is (= 1 @injections))
+      (is (zero? native-calls)))))
 
 (deftest gpu-backward-closes-owning-buffers
   (when (test-utils/require-gpu!)

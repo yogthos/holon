@@ -2166,17 +2166,27 @@
               (aset p i (* p1 lrwd))
               (aset p i p1))))))))
 
+(def ^:private adam-defaults
+  {:lr 0.05 :beta1 0.9 :beta2 0.999 :eps 1e-8 :weight-decay 0.0})
+
+(defn- adam-config [opts]
+  (merge adam-defaults opts))
+
+(def ^:private adam-decay-keys
+  #{:E :conv-k :Wq :Wk :Wv :Wg :Wz :Wr :Wo :Wup :Wgate :Wdown
+    :Wqa :Wka :Wva :swa-sink-k :swa-sink-v})
+
+(defn- adam-decay? [k]
+  (contains? adam-decay-keys k))
+
 (defn- adam-step!
-  [{:keys [params opt d-ff swa-window branch-norm swa-sinks] :as model} grads poffs
-   {:keys [lr beta1 beta2 eps weight-decay]
-    :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
-  (let [t (inc (long (:step model)))
+  [{:keys [params opt d-ff swa-window branch-norm swa-sinks] :as model} grads poffs opts]
+  (let [{:keys [lr beta1 beta2 eps weight-decay]} (adam-config opts)
+        t (inc (long (:step model)))
         b1 (double beta1) b2 (double beta2)
         b1t (- 1.0 (Math/pow b1 t))
         b2t (- 1.0 (Math/pow b2 t))
         lr (double lr) wd (double weight-decay) eps (double eps)
-        decay-keys #{:E :conv-k :Wq :Wk :Wv :Wg :Wz :Wr :Wo :Wup :Wgate :Wdown
-                     :Wqa :Wka :Wva :swa-sink-k :swa-sink-v}
         flat? (instance? double-array-class grads)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
@@ -2189,7 +2199,7 @@
             ^doubles m (get-in opt [k :m])
             ^doubles v (get-in opt [k :v])]
         (adam-kernel! (alength p) lr b1 b2 b1t b2t eps wd
-                      (contains? decay-keys k) goff p gr m v)))
+                      (adam-decay? k) goff p gr m v)))
     (assoc model :step t)))
 
 (defn train-step!
@@ -2198,28 +2208,30 @@
   ([model tokens] (train-step! model tokens {}))
   ([model tokens opts]
    (if (tied-model? model)
-    (pure-call :train-step! model tokens opts)
-    (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-                 branch-norm qk-activation swa-sinks params]} model
-         V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-         dff (long (or d-ff 0))
-         W (long (or swa-window 0))
-         dswa (long (or d-swa dv))
-         bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
-         qkmode (qk-mode qk-activation)
-         [poffs ptotal P] (packed-params model)
-         flat (forward-flat-packed model tokens P poffs ptotal)
-         ^longs toks (:toks flat)
-         ^longs tgts (:targets flat)
-         ^doubles B (:B flat)
-         T (long (:T flat))
-         inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
-         G (zeros ptotal)
-         _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
-                           toks tgts P B ^doubles (:rms-g params) G)
-         model (adam-step! model G poffs opts)
-         m (flat-metrics flat)]
-     {:model model :loss (:loss m) :accuracy (:accuracy m)})))
+     (pure-call :train-step! model tokens opts)
+     (if (= :gpu (:backend model))
+       ((requiring-resolve 'holon.memory.gla.gpu/train-step!) model tokens opts)
+       (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+                    branch-norm qk-activation swa-sinks params]} model
+             V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
+             dff (long (or d-ff 0))
+             W (long (or swa-window 0))
+             dswa (long (or d-swa dv))
+             bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
+             qkmode (qk-mode qk-activation)
+             [poffs ptotal P] (packed-params model)
+             flat (forward-flat-packed model tokens P poffs ptotal)
+             ^longs toks (:toks flat)
+             ^longs tgts (:targets flat)
+             ^doubles B (:B flat)
+             T (long (:T flat))
+             inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
+             G (zeros ptotal)
+             _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
+                               toks tgts P B ^doubles (:rms-g params) G)
+             model (adam-step! model G poffs opts)
+             m (flat-metrics flat)]
+         {:model model :loss (:loss m) :accuracy (:accuracy m)}))))
 )
 
 (defn evaluate
