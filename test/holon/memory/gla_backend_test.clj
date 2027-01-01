@@ -49,15 +49,16 @@
           (str "parameter array changed for " k)))))
 
 (deftest invalid-backend-is-rejected
-  (let [error (try
-                (backend/resolve-backend (assoc base-model :backend :auto)
-                                         (fn [_] (capability-fixture {})))
-                nil
-                (catch Exception e e))]
-    (is (some? error))
-    (is (= {:backend :auto :supported-backends [:native :gpu]}
-           (ex-data error))))
-  (is (thrown? Exception (gla/init-model (assoc base-model :backend :auto)))))
+  (doseq [invalid [:auto false]]
+    (let [error (try
+                  (backend/resolve-backend (assoc base-model :backend invalid)
+                                           (fn [_] (capability-fixture {})))
+                  nil
+                  (catch Exception e e))]
+      (is (some? error) (str "backend " (pr-str invalid)))
+      (is (= {:backend invalid :supported-backends [:native :gpu]}
+             (ex-data error))))
+    (is (thrown? Exception (gla/init-model (assoc base-model :backend invalid))))))
 
 (deftest gpu-fallback-reasons-are-reported
   (doseq [capabilities [(capability-fixture

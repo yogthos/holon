@@ -9,7 +9,7 @@
   ([model]
    (resolve-backend model gpu-capabilities))
   ([model capabilities-fn]
-   (let [requested (or (:backend model) :native)]
+   (let [requested (get model :backend :native)]
      (when-not (contains? #{:native :gpu} requested)
        (throw (ex-info "GLA backend must be :native or :gpu"
                        {:backend requested
