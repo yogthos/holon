@@ -5,17 +5,29 @@
             [jolt.gpu.backprop :as backprop]
             [jolt.gpu.matrix :as matrix]))
 
-(defn- view [buffer offset shape]
+(defn buffer-view
+  "Internal shaped view into an owning buffer."
+  [buffer offset shape]
   (let [n (reduce * 1 shape)]
     (apply gpu/reshape (gpu/rows buffer offset (+ offset n)) shape)))
 
+(defn packed-scratch-views
+  "Internal scratch views at offset in an owning float buffer."
+  ([buffer specs] (packed-scratch-views buffer 0 specs))
+  ([buffer base specs]
+   (into {}
+         (second
+           (reduce (fn [[offset result] [k n]]
+                     [(+ offset n)
+                      (conj result [k (buffer-view buffer (+ (long base) (long offset)) [n])])])
+                   [0 []] specs)))))
+
+(defn scratch-size [specs]
+  (reduce + 0 (map second specs)))
+
 (defn- call-with-packed-scratch [specs f]
-  (let [[total offsets]
-        (reduce (fn [[offset result] [k n]]
-                  [(+ offset n) (conj result [k offset n])])
-                [0 []] specs)]
-    (with-open [buffer (gpu/buffer :float total)]
-      (f (into {} (map (fn [[k offset n]] [k (view buffer offset [n])]) offsets))))))
+  (with-open [buffer (gpu/buffer :float (scratch-size specs))]
+    (f (packed-scratch-views buffer specs))))
 
 (defn- double-array-from-floats ^doubles [^floats values]
   (let [n (alength values)
@@ -38,21 +50,22 @@
               acc))]
     {:loss loss :stats (long-array [correct n]) :n-pred (max 0 (dec T))}))
 
-(defn- call-with-forward-scratch [^long T ^long dv ^long dff ^long W f]
+(defn forward-scratch-specs [^long T ^long dv ^long dff ^long W]
   (let [ffn-size (* T (max 1 dff))]
-    (call-with-packed-scratch
-      [[:ffn-up ffn-size]
-       [:ffn-gate ffn-size]
-       [:ffn-h ffn-size]
-       [:ffn-o (* T dv)]
-       [:lin-raw (* T dv)]
-       [:branch-rms T]
-       [:swa-scores (* T (if (pos? W) (+ W 4) 1))]
-       [:swa-raw (* T dv)]
-       [:swa-norm (* T dv)]
-       [:swa-rms T]
-       [:rinv T]]
-      f)))
+    [[:ffn-up ffn-size]
+     [:ffn-gate ffn-size]
+     [:ffn-h ffn-size]
+     [:ffn-o (* T dv)]
+     [:lin-raw (* T dv)]
+     [:branch-rms T]
+     [:swa-scores (* T (if (pos? W) (+ W 4) 1))]
+     [:swa-raw (* T dv)]
+     [:swa-norm (* T dv)]
+     [:swa-rms T]
+     [:rinv T]]))
+
+(defn- call-with-forward-scratch [^long T ^long dv ^long dff ^long W f]
+  (call-with-packed-scratch (forward-scratch-specs T dv dff W) f))
 
 (defn- run-ffn-forward!
   [^long dff Wup bup Wgate bgate Wdown bdown o-gated up gate h ffn-o]
@@ -67,8 +80,8 @@
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa ^long T
    ^long bnorm ^long qkmode
    token-buf target-buf pbuf bbuf loss-buf stats-buf poffs boffs scratch]
-  (let [pview (fn [k shape] (view pbuf (long (get poffs k)) shape))
-        bview (fn [k shape] (view bbuf (long (get boffs k)) shape))
+  (let [pview (fn [k shape] (buffer-view pbuf (long (get poffs k)) shape))
+        bview (fn [k shape] (buffer-view bbuf (long (get boffs k)) shape))
         branch-norm? (= 1 (bit-and bnorm 1))
         ns (bit-shift-right bnorm 1)
         E (pview :E [V di])
@@ -154,6 +167,15 @@
         (matrix/mm! o (gpu/trans Wo) logits)
         (kernels/softmax-loss! logits bo probs target-buf loss-buf stats-buf)))))
 
+(defn forward-buffers!
+  "Run forward on caller-owned buffers and read only metrics."
+  [{:keys [V di dk dv K dff W dswa T bnorm qkmode]}
+   {:keys [token-buf target-buf pbuf bbuf loss-buf stats-buf poffs boffs scratch]}]
+  (run-forward! V di dk dv K dff W dswa T bnorm qkmode
+                token-buf target-buf pbuf bbuf loss-buf stats-buf
+                poffs boffs scratch)
+  (read-metrics T loss-buf stats-buf))
+
 (defn- forward-flat-buffer-with-param-buffer
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
    ^long bnorm ^long qkmode ^longs toks pbuf poffs ^long ptotal]
@@ -170,11 +192,13 @@
       (call-with-forward-scratch
         T dv dff W
         (fn [scratch]
-          (run-forward! V di dk dv K dff W dswa T bnorm qkmode
-                        token-buf target-buf pbuf bbuf
-                        loss-buf stats-buf poffs boffs scratch)
           (merge
-            (read-metrics T loss-buf stats-buf)
+            (forward-buffers!
+              {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
+               :T T :bnorm bnorm :qkmode qkmode}
+              {:token-buf token-buf :target-buf target-buf :pbuf pbuf :bbuf bbuf
+               :loss-buf loss-buf :stats-buf stats-buf :poffs poffs :boffs boffs
+               :scratch scratch})
             {:B (double-array-from-floats (gpu/read bbuf))
              :toks toks
              :targets targets
@@ -202,46 +226,50 @@
               V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal))
           token-seqs)))
 
-(defn- call-with-backward-scratch
-  [^long V ^long di ^long dk ^long dv ^long T ^long dff ^long W ^long dswa f]
+(defn backward-scratch-specs
+  [^long V ^long di ^long dk ^long dv ^long T ^long dff ^long W ^long dswa]
   (let [ffn-size (* T (max 1 dff))
         swa-width (if (pos? W) dswa 1)]
-    (call-with-packed-scratch
-      [[:dlogits (* T V)]
-       [:d-o (* T dv)]
-       [:d-o-gated (* T dv)]
-       [:d-o-pre (* T dv)]
-       [:d-zg (* T dv)]
-       [:dq (* T dk)]
-       [:dk (* T dk)]
-       [:dv (* T dv)]
-       [:dz (* T dk)]
-       [:dr (* T dv)]
-       [:d-e (* T di)]
-       [:rinv T]
-       [:dS0 (* dk dv)]
-       [:recurrent-partials (* 5 T dk dv)]
-       [:d-ffn-h ffn-size]
-       [:d-ffn-up ffn-size]
-       [:d-ffn-gate ffn-size]
-       [:d-swa (* T dv)]
-       [:d-q-swa (* T swa-width)]
-       [:d-k-swa (* T swa-width)]
-       [:d-v-swa (* T dv)]
-       [:d-swa-scores (* T (if (pos? W) (+ W 4) 1))]]
-      (fn [backward-scratch]
-        (call-with-forward-scratch
-          T dv dff W
-          (fn [forward-scratch]
-            (f (merge forward-scratch backward-scratch))))))))
+    [[:dlogits (* T V)]
+     [:d-o (* T dv)]
+     [:d-o-gated (* T dv)]
+     [:d-o-pre (* T dv)]
+     [:d-zg (* T dv)]
+     [:dq (* T dk)]
+     [:dk (* T dk)]
+     [:dv (* T dv)]
+     [:dz (* T dk)]
+     [:dr (* T dv)]
+     [:d-e (* T di)]
+     [:rinv T]
+     [:dS0 (* dk dv)]
+     [:recurrent-partials (* 5 T dk dv)]
+     [:d-ffn-h ffn-size]
+     [:d-ffn-up ffn-size]
+     [:d-ffn-gate ffn-size]
+     [:d-swa (* T dv)]
+     [:d-q-swa (* T swa-width)]
+     [:d-k-swa (* T swa-width)]
+     [:d-v-swa (* T dv)]
+     [:d-swa-scores (* T (if (pos? W) (+ W 4) 1))]]))
+
+(defn- call-with-backward-scratch
+  [^long V ^long di ^long dk ^long dv ^long T ^long dff ^long W ^long dswa f]
+  (call-with-packed-scratch
+    (backward-scratch-specs V di dk dv T dff W dswa)
+    (fn [backward-scratch]
+      (call-with-forward-scratch
+        T dv dff W
+        (fn [forward-scratch]
+          (f (merge forward-scratch backward-scratch)))))))
 
 (defn- run-backward!
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa ^long T
    ^long bnorm ^long qkmode ^double inv-n
    token-buf target-buf pbuf bbuf gbuf poffs boffs scratch]
-  (let [pview (fn [k shape] (view pbuf (long (get poffs k)) shape))
-        bview (fn [k shape] (view bbuf (long (get boffs k)) shape))
-        gview (fn [k shape] (view gbuf (long (get poffs k)) shape))
+  (let [pview (fn [k shape] (buffer-view pbuf (long (get poffs k)) shape))
+        bview (fn [k shape] (buffer-view bbuf (long (get boffs k)) shape))
+        gview (fn [k shape] (buffer-view gbuf (long (get poffs k)) shape))
         branch-norm? (= 1 (bit-and bnorm 1))
         ns (bit-shift-right bnorm 1)
         E (pview :E [V di])
@@ -327,7 +355,7 @@
         d-e (gpu/reshape (:d-e scratch) T di)
         rinv (gpu/reshape (:rinv scratch) T)
         dS0 (gpu/reshape (:dS0 scratch) dk dv)
-        rpview (fn [n] (view (:recurrent-partials scratch) (* n T dk dv) [T dk dv]))
+        rpview (fn [n] (buffer-view (:recurrent-partials scratch) (* n T dk dv) [T dk dv]))
         dq-partials (rpview 0)
         dk-partials (rpview 1)
         dz-partials (rpview 2)
@@ -472,6 +500,20 @@
   (dotimes [i (alength target)]
     (aset target i (double (aget source (+ offset i))))))
 
+(defn train-step-buffers!
+  "Run the complete train step on caller-owned buffers and read only metrics."
+  [{:keys [V di dk dv K dff W dswa T bnorm qkmode inv-n lr b1 b2 b1t b2t eps wd]}
+   {:keys [token-buf target-buf pbuf bbuf gbuf mbuf vbuf decay-buf
+           loss-buf stats-buf poffs boffs scratch]}]
+  (gpu/batch
+    (run-forward! V di dk dv K dff W dswa T bnorm qkmode
+                  token-buf target-buf pbuf bbuf loss-buf stats-buf poffs boffs scratch)
+    (run-backward! V di dk dv K dff W dswa T bnorm qkmode inv-n
+                   token-buf target-buf pbuf bbuf gbuf poffs boffs
+                   (assoc scratch :recompute-scratch? false))
+    (kernels/adam-packed! pbuf gbuf mbuf vbuf decay-buf lr b1 b2 b1t b2t eps wd))
+  (read-metrics T loss-buf stats-buf))
+
 (defn train-step!
   "Run one complete GLA training step without materializing activations or
   gradients on the CPU. Public model and optimizer arrays are updated at return."
@@ -532,19 +574,18 @@
       (call-with-backward-scratch
         V di dk dv T dff W dswa
         (fn [scratch]
-          (gpu/batch
-            (run-forward! V di dk dv K dff W dswa T bnorm qkmode
-                          token-buf target-buf pbuf bbuf
-                          loss-buf stats-buf poffs boffs scratch)
-            (run-backward! V di dk dv K dff W dswa T bnorm qkmode inv-n
-                           token-buf target-buf pbuf bbuf gbuf poffs boffs
-                           (assoc scratch :recompute-scratch? false))
-            (kernels/adam-packed! pbuf gbuf mbuf vbuf decay-buf
-                                  lr b1 b2 b1t b2t eps wd))
-          (let [new-P (gpu/read pbuf)
+          (let [{:keys [loss stats]}
+                (train-step-buffers!
+                  {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
+                   :T T :bnorm bnorm :qkmode qkmode :inv-n inv-n
+                   :lr lr :b1 b1 :b2 b2 :b1t b1t :b2t b2t :eps eps :wd wd}
+                  {:token-buf token-buf :target-buf target-buf :pbuf pbuf :bbuf bbuf
+                   :gbuf gbuf :mbuf mbuf :vbuf vbuf :decay-buf decay-buf
+                   :loss-buf loss-buf :stats-buf stats-buf :poffs poffs :boffs boffs
+                   :scratch scratch})
+                new-P (gpu/read pbuf)
                 new-M (gpu/read mbuf)
                 new-V (gpu/read vbuf)
-                {:keys [loss stats]} (read-metrics T loss-buf stats-buf)
                 n (aget stats 1)
                 correct (aget stats 0)]
             (doseq [k (keys poffs)]

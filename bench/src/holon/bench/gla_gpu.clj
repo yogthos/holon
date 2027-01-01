@@ -1,8 +1,9 @@
 (ns holon.bench.gla-gpu
-  "Reproducible native and phase-1 GPU comparisons for independent-gate GLA.
-  Every timed call includes public CPU/GPU synchronization and result
-  materialization. GPU execution is opt-in through JOLT_GPU or :gpu-boundary."
+  "Reproducible native, phase-1 GPU, and resident-session GLA comparisons.
+  Boundary calls include CPU/GPU synchronization and result materialization;
+  resident synchronization is measured separately. GPU execution is opt-in."
   (:require [holon.memory.gla :as gla]
+            [holon.memory.gla.gpu.session :as session]
             [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
@@ -23,8 +24,9 @@
   [:forward :backward :train-step :multi-step])
 
 (defn- comparison-costs [backend]
-  (if (= :native backend)
-    [:public-call :native-computation :result-materialization]
+  (case backend
+    :native [:public-call :native-computation :result-materialization]
+    :gpu-resident [:session-train :gpu-dispatch :public-synchronization :metric-download]
     [:public-cpu-upload :buffer-allocation :gpu-dispatch
      :public-synchronization :cpu-download :result-materialization]))
 
@@ -84,6 +86,16 @@
     (when (= :backward operation)
       (swap! forwards assoc (:backend model) (gla/forward model tokens)))
     #(invoke-operation operation state tokens forwards multi-steps)))
+
+(defn- prepare-resident-invocation [session operation tokens multi-steps]
+  (case operation
+    :train-step #(session/train-step! session tokens (train-options))
+    :multi-step
+    (fn []
+      (let [result (atom nil)]
+        (dotimes [_ multi-steps]
+          (reset! result (session/train-step! session tokens (train-options))))
+        @result))))
 
 (defn- measure-backend
   [backend model operation tokens {:keys [warmup runs interleave? multi-steps]
@@ -152,30 +164,41 @@
 
 (defn- measure-backend-interleaved
   [native-model gpu-model operation tokens
-   {:keys [warmup runs interleave? multi-steps]
-    :or {multi-steps 4}}]
+   {:keys [warmup runs interleave? multi-steps resident-session open-us]
+    :or {multi-steps 4 open-us 0.0}}]
   (let [native-f (prepare-invocation :native native-model operation tokens multi-steps)
         gpu-f (prepare-invocation :gpu-boundary gpu-model operation tokens multi-steps)
+        resident-f (when resident-session
+                     (prepare-resident-invocation resident-session operation tokens multi-steps))
         native-cold (:us (elapsed-us native-f))
-        gpu-cold (:us (elapsed-us gpu-f))]
-    (dotimes [i warmup]
-      (if interleave?
-        (do (native-f) (gpu-f))
-        (if (zero? i)
-          (do (dotimes [_ warmup] (native-f))
-              (dotimes [_ warmup] (gpu-f)))
-          nil)))
+        gpu-cold (:us (elapsed-us gpu-f))
+        resident-cold (when resident-f (:us (elapsed-us resident-f)))]
+    (if interleave?
+      (dotimes [_ warmup]
+        (native-f)
+        (gpu-f)
+        (when resident-f (resident-f)))
+      (do
+        (dotimes [_ warmup] (native-f))
+        (dotimes [_ warmup] (gpu-f))
+        (when resident-f (dotimes [_ warmup] (resident-f)))))
     (let [native-times (double-array runs)
-          gpu-times (double-array runs)]
+          gpu-times (double-array runs)
+          resident-times (when resident-f (double-array runs))]
       (if interleave?
         (dotimes [i runs]
           (aset native-times i (:us (elapsed-us native-f)))
-          (aset gpu-times i (:us (elapsed-us gpu-f))))
+          (aset gpu-times i (:us (elapsed-us gpu-f)))
+          (when resident-f
+            (aset resident-times i (:us (elapsed-us resident-f)))))
         (do
           (dotimes [i runs] (aset native-times i (:us (elapsed-us native-f))))
-          (dotimes [i runs] (aset gpu-times i (:us (elapsed-us gpu-f))))))
+          (dotimes [i runs] (aset gpu-times i (:us (elapsed-us gpu-f))))
+          (when resident-f
+            (dotimes [i runs] (aset resident-times i (:us (elapsed-us resident-f)))))))
       (let [native-samples (vec native-times)
             gpu-samples (vec gpu-times)
+            resident-samples (when resident-times (vec resident-times))
             native-min (Math/round (double (apply min native-samples)))
             gpu-min (Math/round (double (apply min gpu-samples)))
             native-median (Math/round (double (median native-samples)))
@@ -183,28 +206,49 @@
             common {:workload (:workload native-model)
                     :operation operation
                     :runtime-revision (System/getProperty "jolt.version")
-                    :interleaved? (boolean interleave?)}]
-        [(merge common
-                {:backend :native :device (device-info :native native-model)
-                 :costs-included (comparison-costs :native)
-                 :cold-us (Math/round (double native-cold))
-                 :min-us native-min :median-us native-median
-                 :speedup 1.0 :median-speedup 1.0 :samples native-samples})
-         (cond-> (merge common
-                        {:backend :gpu-boundary :device (device-info :gpu-boundary gpu-model)
-                         :costs-included (comparison-costs :gpu-boundary)
-                         :cold-us (Math/round (double gpu-cold))
-                         :min-us gpu-min :median-us gpu-median
-                         :speedup (speedup native-min gpu-min)
-                         :median-speedup (speedup native-median gpu-median)
-                         :samples gpu-samples})
-           (= :train-step operation)
-           (assoc :cost-profile (profile-gpu-train-step gpu-model tokens)))]))))
+                    :interleaved? (boolean interleave?)}
+            native-row (merge common
+                              {:backend :native :device (device-info :native native-model)
+                               :costs-included (comparison-costs :native)
+                               :cold-us (Math/round (double native-cold))
+                               :min-us native-min :median-us native-median
+                               :speedup 1.0 :median-speedup 1.0 :samples native-samples})
+            gpu-row (cond-> (merge common
+                                   {:backend :gpu-boundary :device (device-info :gpu-boundary gpu-model)
+                                    :costs-included (comparison-costs :gpu-boundary)
+                                    :cold-us (Math/round (double gpu-cold))
+                                    :min-us gpu-min :median-us gpu-median
+                                    :speedup (speedup native-min gpu-min)
+                                    :median-speedup (speedup native-median gpu-median)
+                                    :samples gpu-samples})
+                      (= :train-step operation)
+                      (assoc :cost-profile (profile-gpu-train-step gpu-model tokens)))]
+        (if-not resident-f
+          [native-row gpu-row]
+          (let [resident-min (Math/round (double (apply min resident-samples)))
+                resident-median (Math/round (double (median resident-samples)))
+                materialize-us (:us (elapsed-us #(session/materialize resident-session)))
+                sync-in-us (:us (elapsed-us #(session/sync-in! resident-session gpu-model)))
+                resident-row (merge common
+                                    {:backend :gpu-resident
+                                     :device (device-info :gpu-resident gpu-model)
+                                     :costs-included (comparison-costs :gpu-resident)
+                                     :open-us (Math/round (double open-us))
+                                     :cold-us (Math/round (double resident-cold))
+                                     :min-us resident-min :median-us resident-median
+                                     :speedup (speedup native-min resident-min)
+                                     :median-speedup (speedup native-median resident-median)
+                                     :phase1-speedup (speedup gpu-min resident-min)
+                                     :phase1-median-speedup (speedup gpu-median resident-median)
+                                     :synchronization {:materialize-us (Math/round (double materialize-us))
+                                                       :sync-in-us (Math/round (double sync-in-us))}
+                                     :samples resident-samples})]
+            [native-row gpu-row resident-row]))))))
 
 (defn run-comparison
-  "Benchmark one workload and return native and, when requested and available,
-  phase-1 GPU-boundary rows. Options:
-  :backend :native (default) or :gpu-boundary, :workload, :operations,
+  "Benchmark one workload and return native and requested GPU rows. Resident
+  train operations include phase-1 rows and separate synchronization timings.
+  Options: :backend :native (default), :gpu-boundary or :gpu-resident, :workload, :operations,
   :warmup (default 3), :runs (default 9), :interleave? (default true), and
   :multi-steps (default 4). Cold first use is reported separately."
   [{:keys [backend workload warmup runs interleave? operations multi-steps]
@@ -219,18 +263,28 @@
         spec (:model workload)
         native-model (assoc (gla/init-model (assoc spec :backend :native))
                             :workload (dissoc workload :model))
-        gpu-model (when (= :gpu-boundary backend)
+        gpu-model (when (contains? #{:gpu-boundary :gpu-resident} backend)
                     (assoc (gla/init-model (assoc spec :backend :gpu))
                            :workload (dissoc workload :model)))
-        gpu? (and gpu-model (= :gpu (:backend gpu-model)))]
+        gpu? (and gpu-model (= :gpu (:backend gpu-model)))
+        resident? (= :gpu-resident backend)]
     (vec
       (mapcat
         (fn [operation]
           (if gpu?
-            (measure-backend-interleaved
-              native-model gpu-model operation tokens
-              {:warmup warmup :runs runs :interleave? interleave?
-               :multi-steps multi-steps})
+            (if (and resident? (contains? #{:train-step :multi-step} operation))
+              (let [{session :result open-us :us}
+                    (elapsed-us #(session/open gpu-model {:max-seq-len (count tokens)}))]
+                (with-open [resident-session session]
+                  (measure-backend-interleaved
+                    native-model gpu-model operation tokens
+                    {:warmup warmup :runs runs :interleave? interleave?
+                     :multi-steps multi-steps :resident-session resident-session
+                     :open-us open-us})))
+              (measure-backend-interleaved
+                native-model gpu-model operation tokens
+                {:warmup warmup :runs runs :interleave? interleave?
+                 :multi-steps multi-steps}))
             [(cond-> (measure-backend
                        :native native-model operation tokens
                        {:warmup warmup :runs runs :interleave? interleave?
@@ -255,6 +309,7 @@
       (case arg
         "--native" (recur (next args) (assoc opts :backend :native))
         "--gpu" (recur (next args) (assoc opts :backend :gpu-boundary))
+        "--resident" (recur (next args) (assoc opts :backend :gpu-resident))
         "--no-interleave" (recur (next args) (assoc opts :interleave? false))
         "--workload"
         (let [name (keyword (second args))

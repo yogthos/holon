@@ -639,3 +639,64 @@ even though median exceeds it. The gate remains open.
 | Metal | 256 | 43 | 51 | 2273 | 602 | 1054 | 7350 | 0 | 624 |
 | Vulkan | 48 | 43 | 50 | 1174 | 560 | 1081 | 11293 | 0 | 310 |
 | Vulkan | 256 | 43 | 48 | 2772 | 601 | 1353 | 20750 | 0 | 314 |
+
+
+## GPU-resident GLA training sessions (Task 10)
+
+`holon.memory.gla.gpu.session` provides an explicitly closeable session for
+repeated training and evaluation. Opening uploads model and Adam state and
+allocates reusable model, activation, gradient, token, and scratch buffers.
+Inside a GPU session those buffers are authoritative: edits to the old CPU model
+arrays are intentionally invisible until `sync-in!`. `materialize` returns an
+independent snapshot with the usual double-array `:params` and `:opt` structure.
+Larger token sequences grow the operation arenas without changing model state.
+`close!` and `java.io.Closeable.close` are idempotent, `with-open` releases all
+owners on exceptional exits, and closed sessions reject work. A native fallback
+session owns an isolated CPU snapshot and implements the same API. GPU execution
+errors propagate without a native retry.
+
+```clojure
+(require '[holon.memory.gla.gpu.session :as session])
+
+(with-open [s (session/open model {:max-seq-len 256})]
+  (session/train-step! s tokens {:lr 0.01 :weight-decay 0.01})
+  (session/evaluate s [tokens])
+  (session/sync-in! s model)       ; only when external CPU edits are intended
+  (session/materialize s))         ; current independent CPU snapshot
+```
+
+The benchmark backend `:gpu-resident` adds resident rows for `:train-step` and
+`:multi-step` alongside the native and phase-1 `:gpu-boundary` rows. Use
+`--resident` with `holon.bench.gla-gpu`. Warm resident samples include token
+upload, dispatch, synchronization, and metric download. Session open, parameter
+and optimizer materialization, and `sync-in!` are reported separately as
+`:open-us`, `:synchronization {:materialize-us ... :sync-in-us ...}`; they are
+not hidden inside the steady-state train timings. `:phase1-speedup` and
+`:phase1-median-speedup` compare directly with phase 1.
+
+### Resident-session measurements
+
+The public session API is retained because resident execution provides an
+additional benefit over phase 1. Measurements use `--resident --warmup 4 --runs
+15`, with session open, materialization, and sync-in reported separately.
+
+| Backend | Workload | Phase-1 min / median (us) | Resident min / median (us) | Phase-1 min / median speedup |
+|---|---|---:|---:|---:|
+| Metal | T=48 train-step | 8929 / 11276 | 6370 / 7519 | 1.402x / 1.500x |
+| Metal | T=256 train-step | 14126 / 15782 | 10263 / 12040 | 1.376x / 1.311x |
+| Metal | T=48 multi-step | 37816 / 40957 | 28678 / 31384 | 1.319x / 1.305x |
+| Metal | T=256 multi-step | 60788 / 64960 | 42961 / 48121 | 1.415x / 1.350x |
+
+Metal synchronization timings were sub-millisecond to roughly 1 ms for
+materialization and sync-in; session open is reported separately in each row.
+The native baseline remained between about 5.3 ms and 6.9 ms at T=48 and 33.0 ms
+and 40.9 ms at T=256 for the train-step operation.
+
+An isolated Vulkan T=48 train-step completed with phase-1 time 16546 us and
+resident time 14236 us, a 1.162x improvement. Vulkan is best effort: its T=256
+comparison repeatedly stalled in MoltenVK `vkWaitForFences` and was stopped,
+with a later isolated run showing the same driver issue rather than useful
+performance evidence. The T=256 Vulkan result is therefore not used to justify
+the API. The session tests themselves pass with 2851 assertions on each backend,
+including idempotent close, exceptional cleanup, capacity growth, and no native
+retry after execution errors.
