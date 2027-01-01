@@ -700,3 +700,40 @@ performance evidence. The T=256 Vulkan result is therefore not used to justify
 the API. The session tests themselves pass with 2851 assertions on each backend,
 including idempotent close, exceptional cleanup, capacity growth, and no native
 retry after execution errors.
+
+## Built GPU binary verification (Task 11)
+
+`test/fixtures/gla_gpu_app` builds a closed-world smoke binary with local Holon
+source paths. The first build exposed closed-world omission of `jolt.gpu`,
+matrix, and backprop namespaces. Making those APIs explicit build roots retained
+GPU support; `jolt build --jit` was not needed because the statically known
+regions compile to C.
+
+The binary runs base and combined train steps and a resident session, checks
+native/GPU loss and accuracy within `1e-4 + 5e-3*abs(native)`, reports the
+requested/actual backend and device, and exits nonzero on unexpected fallback or
+non-double model arrays. Both commands completed successfully:
+
+```sh
+HOLON_GPU_TEST=1 JOLT_GPU=metal ./target/gla-gpu-smoke
+HOLON_GPU_TEST=1 JOLT_GPU=vulkan ./target/gla-gpu-smoke
+```
+
+Metal and Vulkan both reported base loss `1.6094269752502441`, combined loss
+`1.8572200536727905`, accuracy `0.0`, and resident loss `1.8572200536727905`.
+The reported device was Apple M1 Max on each backend. Generated binaries are
+removed after recording the verification results.
+
+### Performance variability during built-binary verification
+
+The original Task 9 retained full run remains the accepted Metal gate result:
+2.451x minimum and 1.829x median. During Task 11's later repeated benchmark,
+Metal T=256 train-step produced 1.297x minimum / 0.024x median in one full run
+and 1.391x minimum / 0.040x median in another. These later medians are affected
+by large submit/wait outliers and do not satisfy the gate. Vulkan produced
+1.134x minimum / 1.143x median in the later comparison.
+
+The user accepted the earlier gate evidence with the current variability
+documented explicitly. No new performance claim is made from the anomalous
+later runs. Built-binary correctness, mutant probes, and all GPU session tests
+pass on both backends.

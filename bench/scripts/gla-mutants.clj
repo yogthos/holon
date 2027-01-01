@@ -54,12 +54,12 @@
     :to "(let [dei (aget d-e i)]"
     :gpu-file gpu-src
     :gpu-start "(defn- run-backward!" :gpu-next "(defn backward-into!"
-    :gpu-from "(matrix/mm! 1.0 dq-swa Wqa 1.0 d-e)\n          (matrix/mm! 1.0 dk-swa Wka 1.0 d-e)\n          (matrix/mm! 1.0 dv-swa Wva 1.0 d-e)"
-    :gpu-to "nil\n          nil\n          nil"}
+    :gpu-from "(kernels/swa-base-input-backward!\n              Wq Wk Wv Wg Wz Wr Wqa Wka Wva\n              dq d-k d-v d-z d-zg d-r dq-swa dk-swa dv-swa d-e)"
+    :gpu-to "nil"}
    {:name "ffn_drop_silu_gate_backward" :scope :backward
     :from "du (* dh (* g sg))" :to "du (* dh g)"
     :gpu-file gpu-kernels-src
-    :gpu-start "(defn swiglu-backward!" :gpu-next "(defn state-readout-backward!"
+    :gpu-start "(defn swiglu-backward!" :gpu-next "(defn recurrent-backward-partials!"
     :gpu-from "(aset dup t i (* dy g sg))" :gpu-to "(aset dup t i (* dy g))"}
    {:name "ffn_drop_residual_backward" :scope :backward
     :from "(aset do l (+ (aget do l) (* (aget P (+ oWup off)) du)))"
@@ -147,7 +147,13 @@
 
 (defn report [name result]
   (println (format "%-28s %s" name (pr-str result)))
+  (flush)
   [name result])
+
+(defn- selected-mutants []
+  (if-let [name (first *command-line-args*)]
+    (filter #(= name (:name %)) mutants)
+    mutants))
 
 (defn run-gpu-probe []
   (try
@@ -157,7 +163,7 @@
       (let [base (report "unmodified" (stats (trained) toks))]
         (cons base
               (doall
-                (for [m mutants]
+                (for [m (selected-mutants)]
                   (do
                     (load-file gpu-kernels-src)
                     (load-file gpu-src)
@@ -173,7 +179,7 @@
     (let [base (report "unmodified" (stats (trained) toks))]
       (cons base
             (doall
-              (for [m mutants]
+              (for [m (selected-mutants)]
                 (do
                   (spit mut-path (mutate-source m))
                   (load-file mut-path)
