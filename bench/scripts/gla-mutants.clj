@@ -52,10 +52,10 @@
    {:name "drop_swa_de_conv_backward" :scope :backward
     :from "(let [dei (+ (aget d-e i)\n                           (if (> W 0) (aget swa-de (+ eoff i)) 0.0))]"
     :to "(let [dei (aget d-e i)]"
-    :gpu-file gpu-src
-    :gpu-start "(defn- run-backward!" :gpu-next "(defn backward-into!"
-    :gpu-from "(kernels/swa-base-input-backward!\n              Wq Wk Wv Wg Wz Wr Wqa Wka Wva\n              dq d-k d-v d-z d-zg d-r dq-swa dk-swa dv-swa d-e)"
-    :gpu-to "nil"}
+    :gpu-file gpu-kernels-src
+    :gpu-start "(defn swa-base-input-backward!" :gpu-next "(defn projection-bias-backward!"
+    :gpu-from "(+ aswa avswa ak av)"
+    :gpu-to "(+ ak av)"}
    {:name "ffn_drop_silu_gate_backward" :scope :backward
     :from "du (* dh (* g sg))" :to "du (* dh g)"
     :gpu-file gpu-kernels-src

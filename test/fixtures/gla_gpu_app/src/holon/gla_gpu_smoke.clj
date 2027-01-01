@@ -48,6 +48,7 @@
         expected-model (gla/init-model (assoc spec :backend :native))
         actual (gla/train-step! model tokens train-opts)
         expected (gla/train-step! expected-model tokens train-opts)]
+    (assert-gpu (:model actual))
     (check-result actual expected)
     (when-not (double-params? (:model actual))
       (throw (ex-info "GPU train returned non-double parameters" {})))
@@ -56,10 +57,13 @@
      :backend-info (:backend-info (:model actual))}))
 
 (defn- run-resident []
-  (let [model (assert-gpu (gla/init-model (assoc combined-spec :backend :gpu)))]
+  (let [model (assert-gpu (gla/init-model (assoc combined-spec :backend :gpu)))
+        expected-model (gla/init-model (assoc combined-spec :backend :native))
+        expected (gla/train-step! expected-model tokens train-opts)]
     (with-open [s (session/open model {:max-seq-len (count tokens)})]
       (let [result (session/train-step! s tokens train-opts)
             snapshot (session/materialize s)]
+        (check-result result expected)
         (when-not (= :gpu (:actual-backend (session/backend-info s)))
           (throw (ex-info "resident session selected unexpected backend"
                           (session/backend-info s))))
