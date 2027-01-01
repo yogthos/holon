@@ -509,8 +509,8 @@
   (when (test-utils/require-gpu!)
     (doseq [ns [0 1 4]
             [dff branch-norm] [[0 false] [4 false] [0 true] [4 true]]
-            :let [qk (nth [:none :relu :sigmoid] (mod (+ ns dff) 3))
-                  label (str "ns=" ns ", dff=" dff ", branch-norm=" branch-norm
+            qk [:none :relu :sigmoid]
+            :let [label (str "ns=" ns ", dff=" dff ", branch-norm=" branch-norm
                              ", qk=" (name qk))
                   spec (assoc model-spec
                               :d-ff dff :branch-norm branch-norm :qk-activation qk

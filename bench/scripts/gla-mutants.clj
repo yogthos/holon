@@ -151,14 +151,19 @@
 
 (defn run-gpu-probe []
   (try
-    (let [base (report "unmodified" (stats (trained) toks))]
-      (cons base
-            (doall
-              (for [m mutants]
-                (do
-                  (spit gpu-mut-path (mutate-gpu-source m))
-                  (load-file gpu-mut-path)
-                  (report (:name m) (stats (trained) toks)))))))
+    (do
+      (load-file gpu-kernels-src)
+      (load-file gpu-src)
+      (let [base (report "unmodified" (stats (trained) toks))]
+        (cons base
+              (doall
+                (for [m mutants]
+                  (do
+                    (load-file gpu-kernels-src)
+                    (load-file gpu-src)
+                    (spit gpu-mut-path (mutate-gpu-source m))
+                    (load-file gpu-mut-path)
+                    (report (:name m) (stats (trained) toks))))))))
     (finally
       (load-file gpu-kernels-src)
       (load-file gpu-src))))
