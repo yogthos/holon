@@ -586,3 +586,263 @@
       (is (empty? mismatches)
           (str "SWA GPU finite-difference mismatches (first 5): "
                (pr-str (take 5 mismatches)))))))
+
+
+(def ^:private float-array-class (Class/forName "[F"))
+
+(defn- cpu-value [x]
+  (cond
+    (instance? double-array-class x) (vec ^doubles x)
+    (instance? long-array-class x) (vec ^longs x)
+    (instance? float-array-class x) (vec ^floats x)
+    (map? x) (into {} (map (fn [[k v]] [k (cpu-value v)]) x))
+    (sequential? x) (mapv cpu-value x)
+    :else x))
+
+(defn- assert-double-arrays-close [label actual expected abs rel]
+  (is (= double-array-class (class actual)) label)
+  (is (= (alength ^doubles expected) (alength ^doubles actual)) label)
+  (dotimes [i (alength ^doubles expected)]
+    (test-utils/assert-close (str label "[" i "]")
+                             (aget ^doubles actual i)
+                             (aget ^doubles expected i)
+                             abs rel)))
+
+(defn- assert-forward-maps-close [label actual expected]
+  (is (= #{:cache :loss :n-pred :final-state} (set (keys actual))) label)
+  (is (= (:n-pred expected) (:n-pred actual)) label)
+  (test-utils/assert-close (str label ".loss") (:loss actual) (:loss expected)
+                           1e-4 1e-4)
+  (assert-double-arrays-close (str label ".final-state")
+                              (:final-state actual) (:final-state expected)
+                              1e-4 1e-4)
+  (is (= (count (:cache expected)) (count (:cache actual))) label)
+  (doseq [[t expected-step] (map-indexed vector (:cache expected))
+          :let [actual-step (nth (:cache actual) t)]]
+    (is (= (set (keys expected-step)) (set (keys actual-step)))
+        (str label ".cache[" t "]"))
+    (doseq [[k expected-value] expected-step]
+      (let [actual-value (get actual-step k)]
+        (if (instance? double-array-class expected-value)
+          (assert-double-arrays-close (str label ".cache[" t "]." (name k))
+                                      actual-value expected-value 1e-4 1e-4)
+          (if (= :rms k)
+            (test-utils/assert-close (str label ".cache[" t "].rms")
+                                     actual-value expected-value 1e-4 1e-4)
+            (is (= expected-value actual-value))))))))
+
+(defn- assert-gradient-maps-close [label actual expected]
+  (is (= (set (keys expected)) (set (keys actual))) label)
+  (doseq [[k expected-array] expected]
+    (assert-double-arrays-close (str label "." (name k))
+                                (get actual k) expected-array 1e-4 5e-3)))
+
+(defn- error-summary [f]
+  (try
+    (f)
+    nil
+    (catch Exception e
+      {:message (ex-message e) :data (ex-data e)})))
+
+(deftest phase1-observes-direct-cpu-array-edits
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)
+          baseline (cpu-value (gla/forward gpu-model tokens))]
+      (doseq [model [native-model gpu-model]]
+        (let [^doubles Wo (get-in model [:params :Wo])
+              ^doubles bo (get-in model [:params :bo])]
+          (aset Wo 0 (+ (aget Wo 0) 0.375))
+          (aset bo 0 (+ (aget bo 0) 0.25)))
+        (doseq [[_ states] (:opt model)]
+          (doseq [state [:m :v]
+                  :let [^doubles a (get states state)]]
+            (when (pos? (alength a))
+              (aset a 0 (if (= state :m) 0.03125 0.0625))))))
+      (let [expected-forward (gla/forward native-model tokens)
+            actual-forward (without-native-forward #(gla/forward gpu-model tokens))
+            expected-backward (gla/backward native-model expected-forward)
+            actual-backward (without-native-backward
+                              #(gla/backward gpu-model actual-forward))
+            expected-probs (gla/next-probs native-model tokens)
+            actual-probs (gla/next-probs gpu-model tokens)
+            expected-evaluation (gla/evaluate native-model [tokens [2 4 1]])
+            actual-evaluation (gla/evaluate gpu-model [tokens [2 4 1]])
+            expected-score (gla/score-stream native-model tokens)
+            actual-score (gla/score-stream gpu-model tokens)
+            expected-train (gla/train-step! native-model tokens
+                                            {:lr 0.03 :weight-decay 0.01})
+            {actual-train :result native-calls :native-calls}
+            (without-native-train
+              #(gla/train-step! gpu-model tokens {:lr 0.03 :weight-decay 0.01}))
+            gpu-buffer? (requiring-resolve 'jolt.gpu/buffer?)]
+        (is (not= baseline (cpu-value actual-forward))
+            "direct Wo/bo edits must change the next GPU forward result")
+        (assert-forward-maps-close "edited-forward" actual-forward expected-forward)
+        (assert-gradient-maps-close "edited-backward" actual-backward expected-backward)
+        (assert-double-arrays-close "edited-next-probs" actual-probs expected-probs
+                                    1e-4 1e-4)
+        (is (= #{:loss :accuracy} (set (keys actual-evaluation))))
+        (doseq [k [:loss :accuracy]]
+          (test-utils/assert-close (str "edited-evaluate." (name k))
+                                   (get actual-evaluation k) (get expected-evaluation k)
+                                   1e-4 1e-4))
+        (is (= #{:n :loss :correct :accuracy :bpb} (set (keys actual-score))))
+        (doseq [k [:n :correct]]
+          (is (= (get expected-score k) (get actual-score k))))
+        (doseq [k [:loss :accuracy :bpb]]
+          (test-utils/assert-close (str "edited-score." (name k))
+                                   (get actual-score k) (get expected-score k)
+                                   1e-4 1e-4))
+        (is (= #{:model :loss :accuracy} (set (keys actual-train))))
+        (is (zero? native-calls))
+        (assert-train-result-close "directly-edited-optimizer" actual-train expected-train)
+        (is (not-any? gpu-buffer? (tree-seq coll? seq (meta actual-forward)))
+            "forward metadata must contain only CPU-owned values")))))
+
+(deftest evaluate-uploads-parameters-once-per-call
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)
+          buffer-var (requiring-resolve 'jolt.gpu/buffer)
+          gpu-buffer @buffer-var
+          uploads (atom 0)
+          expected (gla/evaluate native-model [tokens [2 4 1]])
+          actual (with-redefs-fn
+                   {buffer-var (fn [& args]
+                                 (when (and (instance? float-array-class (second args))
+                                            (= (gla/param-count gpu-model)
+                                               (alength ^floats (second args))))
+                                   (swap! uploads inc))
+                                 (apply gpu-buffer args))}
+                   #(without-native-forward
+                      (fn [] (gla/evaluate gpu-model [tokens [2 4 1]]))))]
+      (is (= 1 @uploads) "evaluate must upload packed parameters once for its whole collection")
+      (doseq [k [:loss :accuracy]]
+        (test-utils/assert-close (str "single-upload-evaluate." (name k))
+                                 (get actual k) (get expected k) 1e-4 1e-4)))))
+
+(deftest gpu-empty-single-token-and-zero-width-optional-branches
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model]
+          (test-utils/native-gpu-models
+            (assoc model-spec :d-ff 0 :swa-window 0))]
+      (doseq [xs [[] [2]]]
+        (let [expected-forward (gla/forward native-model xs)
+              actual-forward (gla/forward gpu-model xs)
+              expected-backward (gla/backward native-model expected-forward)
+              actual-backward (gla/backward gpu-model actual-forward)
+              expected-train (gla/train-step! native-model xs)
+              actual-train (gla/train-step! gpu-model xs)]
+          (assert-forward-maps-close (str "degenerate-" (count xs))
+                                     actual-forward expected-forward)
+          (assert-gradient-maps-close (str "degenerate-backward-" (count xs))
+                                      actual-backward expected-backward)
+          (assert-train-result-close (str "degenerate-train-" (count xs))
+                                     actual-train expected-train)
+          (is (= (select-keys (gla/score-stream native-model xs) [:n :correct])
+                 (select-keys (gla/score-stream gpu-model xs) [:n :correct]))
+              "prediction counts must match exactly")
+          (assert-double-arrays-close (str "degenerate-next-probs-" (count xs))
+                                      (gla/next-probs gpu-model xs)
+                                      (gla/next-probs native-model xs)
+                                      1e-4 1e-4)))
+      (is (= {:loss 0.0 :accuracy 0.0} (gla/evaluate gpu-model [])))
+      (let [expected (gla/evaluate native-model [[] [2] tokens])
+            actual (gla/evaluate gpu-model [[] [2] tokens])]
+        (doseq [k [:loss :accuracy]]
+          (test-utils/assert-close (str "mixed-empty-evaluate." (name k))
+                                   (get actual k) (get expected k) 1e-4 1e-4))))))
+
+(deftest gpu-validation-errors-match-native
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)
+          operations [(fn [m xs] (gla/forward m xs))
+                      (fn [m xs] (gla/train-step! m xs))
+                      (fn [m xs] (gla/evaluate m [xs]))
+                      (fn [m xs] (gla/next-probs m xs))
+                      (fn [m xs] (gla/score-stream m xs))]]
+      (doseq [bad [[5 1] [-1 1] [1 5]]
+              operation operations]
+        (let [native-error (error-summary #(operation native-model bad))
+              gpu-error (error-summary #(operation gpu-model bad))]
+          (is (some? native-error) (str "native validation did not reject " bad))
+          (is (= native-error gpu-error)
+              (str "validation mismatch for " bad))))
+      (doseq [[k invalid] [[:token 9] [:target 9]]]
+        (let [invalidate (fn [fwd]
+                           (update fwd :cache
+                                   (fn [cache]
+                                     (assoc cache 0 (assoc (first cache) k invalid)))))]
+          (let [native-error (error-summary
+                               #(gla/backward native-model
+                                              (invalidate (into {} (gla/forward native-model tokens)))))
+                gpu-error (error-summary
+                            #(gla/backward gpu-model
+                                           (invalidate (into {} (gla/forward gpu-model tokens)))))]
+            (is (some? native-error) (str "native backward did not reject invalid " k))
+            (is (= native-error gpu-error)
+                (str "backward " k " validation mismatch"))))))))
+
+(deftest gpu-copied-forward-maps-reconstruct-cpu-buffers
+  (when (test-utils/require-gpu!)
+    (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)
+          native-forward (into {} (gla/forward native-model tokens))
+          gpu-forward (into {} (gla/forward gpu-model tokens))]
+      (is (nil? (meta gpu-forward)))
+      (assert-gradient-maps-close "copied-forward"
+                                  (without-native-backward
+                                    #(gla/backward gpu-model gpu-forward))
+                                  (gla/backward native-model native-forward)))))
+
+(deftest gpu-non-finite-propagation-is-characterized
+  (when (test-utils/require-gpu!)
+    (doseq [[param value] [[:bo Double/NaN]
+                           [:bo Double/POSITIVE_INFINITY]
+                           [:Wo Double/NEGATIVE_INFINITY]
+                           [:Wo Double/NaN]]]
+      (let [[native-model gpu-model] (test-utils/native-gpu-models model-spec)]
+        (aset ^doubles (get-in native-model [:params param]) 0 (double value))
+        (aset ^doubles (get-in gpu-model [:params param]) 0 (double value))
+        (let [native-forward (gla/forward native-model tokens)
+              gpu-forward (gla/forward gpu-model tokens)
+              native-probs (:probs (last (:cache native-forward)))
+              gpu-probs (:probs (last (:cache gpu-forward)))]
+          (is (Double/isNaN (double (:loss native-forward))))
+          (is (Double/isNaN (double (:loss gpu-forward))))
+          (is (every? #(Double/isNaN (double %)) (seq native-probs)))
+          (is (every? #(Double/isNaN (double %)) (seq gpu-probs)))
+          (is (Double/isNaN
+                (aget ^doubles (:rms-g (gla/backward native-model native-forward)) 0)))
+          (is (Double/isNaN
+                (aget ^doubles (:rms-g (gla/backward gpu-model gpu-forward)) 0))))))))
+
+(deftest gpu-kernel-wrapper-rejects-read-write-alias
+  (when (test-utils/require-gpu!)
+    (let [gpu-buffer (requiring-resolve 'jolt.gpu/buffer)
+          gpu-reshape (requiring-resolve 'jolt.gpu/reshape)
+          residual-add! (requiring-resolve 'holon.memory.gla.gpu.kernels/residual-add!)]
+      (with-open [owner (gpu-buffer :float (float-array [1.0 2.0]))]
+        (let [x (gpu-reshape owner 1 2)
+              residual (gpu-reshape owner 1 2)
+              error (try
+                      (residual-add! x residual)
+                      nil
+                      (catch IllegalArgumentException e e))]
+          (is (and error (.contains (ex-message error) "cannot share memory"))
+              (ex-message error)))))))
+
+(deftest gpu-repeated-calls-are-deterministic-on-one-device
+  (when (test-utils/require-gpu!)
+    (let [[_ gpu-model] (test-utils/native-gpu-models model-spec)
+          fwd (gla/forward gpu-model tokens)
+          repeated (fn []
+                     {:forward (gla/forward gpu-model tokens)
+                      :backward (gla/backward gpu-model fwd)
+                      :evaluate (gla/evaluate gpu-model [tokens [2 4 1]])
+                      :next-probs (gla/next-probs gpu-model tokens)
+                      :score-stream (gla/score-stream gpu-model tokens)})]
+      (is (= (cpu-value (repeated)) (cpu-value (repeated))))
+      (let [[_ other-gpu-model] (test-utils/native-gpu-models model-spec)
+            first-result (gla/train-step! gpu-model tokens {:lr 0.03})
+            second-result (gla/train-step! other-gpu-model tokens {:lr 0.03})]
+        (is (= (cpu-value first-result) (cpu-value second-result))
+            "identical initial models must train deterministically on one backend/device")))))

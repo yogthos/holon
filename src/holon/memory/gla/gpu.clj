@@ -178,18 +178,15 @@
         (kernels/add-bias! logits bo)
         (kernels/softmax-loss! logits probs target-buf loss-buf stats-buf)))))
 
-(defn forward-flat-buffer
-  "Run independent-gate GLA forward in float32 GPU buffers and materialize
-  the ordinary flat double-array result at the public boundary."
+(defn- forward-flat-buffer-with-param-buffer
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^long bnorm ^long qkmode ^longs toks ^doubles P poffs ^long ptotal]
+   ^long bnorm ^long qkmode ^longs toks pbuf poffs ^long ptotal]
   (let [T (alength toks)
         [boffs btotal] (layout/buf-layout V di dk dv T W dswa)
         targets (long-array T)]
     (dotimes [t T]
       (aset targets t (if (< (inc t) T) (aget toks (inc t)) -1)))
-    (with-open [pbuf (gpu/buffer :float (float-array P))
-                token-buf (gpu/buffer :long toks)
+    (with-open [token-buf (gpu/buffer :long toks)
                 target-buf (gpu/buffer :long targets)
                 bbuf (gpu/buffer :float btotal)
                 loss-buf (gpu/buffer :float T)
@@ -209,6 +206,25 @@
              :boffs boffs
              :poffs poffs
              :ptotal ptotal}))))))
+
+(defn forward-flat-buffer
+  "Run independent-gate GLA forward in float32 GPU buffers and materialize
+  the ordinary flat double-array result at the public boundary."
+  [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
+   ^long bnorm ^long qkmode ^longs toks ^doubles P poffs ^long ptotal]
+  (with-open [pbuf (gpu/buffer :float (float-array P))]
+    (forward-flat-buffer-with-param-buffer
+      V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal)))
+
+(defn forward-flat-collection
+  "Run validated token sequences with one packed-parameter upload."
+  [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
+   ^long bnorm ^long qkmode token-seqs ^doubles P poffs ^long ptotal]
+  (with-open [pbuf (gpu/buffer :float (float-array P))]
+    (mapv (fn [toks]
+            (forward-flat-buffer-with-param-buffer
+              V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal))
+          token-seqs)))
 
 (defn- call-with-backward-scratch
   [^long V ^long di ^long dk ^long dv ^long T ^long dff ^long W ^long dswa f]
@@ -514,15 +530,6 @@
   (dotimes [i (alength target)]
     (aset target i (double (aget source (+ offset i))))))
 
-(defn- train-tokens ^longs [tokens ^long V]
-  (let [toks (long-array (map long tokens))]
-    (dotimes [i (alength toks)]
-      (let [token (aget toks i)]
-        (when-not (and (>= token 0) (< token V))
-          (throw (ex-info "token id out of range"
-                          {:index i :token token :vocab V})))))
-    toks))
-
 (defn train-step!
   "Run one complete GLA training step without materializing activations or
   gradients on the CPU. Public model and optimizer arrays are updated at return."
@@ -545,7 +552,7 @@
         [poffs ptotal P] (layout/packed-params model)
         M (packed-opt opt :m poffs ptotal)
         V-state (packed-opt opt :v poffs ptotal)
-        toks (train-tokens tokens V)
+        toks ((requiring-resolve 'holon.memory.gla/as-tokens) tokens V)
         T (alength toks)
         targets (long-array T)
         [boffs btotal] (layout/buf-layout V di dk dv T W dswa)
