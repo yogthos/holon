@@ -57,6 +57,27 @@
               (recur (inc j) (+ acc (* (aget q j) (aget S j l))))
               acc)))))
 
+(defn qk-activation! [q k mode]
+  (gpu/kernel [^floats [q T dk] ^floats [k T dk] ^long mode] [t T j dk]
+    (let [qv (aget q t j) kv (aget k t j)]
+      (aset q t j (cond (= mode 1) (Math/max 0.0 qv)
+                        (= mode 2) (/ 1.0 (+ 1.0 (Math/exp (- qv))))
+                        :else qv))
+      (aset k t j (cond (= mode 1) (Math/max 0.0 kv)
+                        (= mode 2) (/ 1.0 (+ 1.0 (Math/exp (- kv))))
+                        :else kv)))))
+
+(defn swiglu! [up gate h]
+  (gpu/kernel [^floats [up T dff] ^floats [gate T dff]
+               ^floats [h T dff]] [t T i dff]
+    (let [u (aget up t i) g (aget gate t i)
+          sg (/ 1.0 (+ 1.0 (Math/exp (- g))))]
+      (aset h t i (* u g sg)))))
+
+(defn residual-add! [x residual]
+  (gpu/kernel [^floats [x T dv] ^floats [residual T dv]] [t T i dv]
+    (aset x t i (+ (aget x t i) (aget residual t i)))))
+
 (defn gate! [o-pre sil o-gated]
   (gpu/kernel [^floats [o-pre T dv] ^floats [sil T dv]
                ^floats [o-gated T dv]] [t T l dv]
@@ -143,6 +164,27 @@
       (aset d-o-pre t l (* dy (aget sil t l)))
       (aset d-zg t l (* dy (aget o-pre t l) sg
                         (+ 1.0 (* z (- 1.0 sg))))))))
+
+(defn qk-backward! [q k dq d-k mode]
+  (gpu/kernel [^floats [q T dk] ^floats [k T dk]
+               ^floats [dq T dk] ^floats [d-k T dk] ^long mode] [t T j dk]
+    (let [qv (aget q t j) kv (aget k t j)]
+      (aset dq t j (* (aget dq t j)
+                      (cond (= mode 1) (if (> qv 0.0) 1.0 0.0)
+                            (= mode 2) (* qv (- 1.0 qv))
+                            :else 1.0)))
+      (aset d-k t j (* (aget d-k t j)
+                       (cond (= mode 1) (if (> kv 0.0) 1.0 0.0)
+                             (= mode 2) (* kv (- 1.0 kv))
+                             :else 1.0))))))
+
+(defn swiglu-backward! [up gate dh dup dg]
+  (gpu/kernel [^floats [up T dff] ^floats [gate T dff] ^floats [dh T dff]
+               ^floats [dup T dff] ^floats [dg T dff]] [t T i dff]
+    (let [u (aget up t i) g (aget gate t i) dy (aget dh t i)
+          sg (/ 1.0 (+ 1.0 (Math/exp (- g))))]
+      (aset dup t i (* dy g sg))
+      (aset dg t i (* dy u sg (+ 1.0 (* g (- 1.0 sg))))))))
 
 (defn state-readout-backward! [q S d-o-pre carry dS dq]
   (gpu/kernel [^floats [q dk] ^floats [S dk dv] ^floats [d-o-pre dv]

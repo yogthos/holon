@@ -337,3 +337,113 @@
                 (is (pos? @allocations))
                 (is (= @allocations @closes)
                     "every owning GPU buffer must be closed directly; reshaped views are non-owning")))))))))
+
+(defn- trained-architecture-models [spec]
+  (let [[native gpu] (test-utils/native-gpu-models spec)
+        trained (reduce (fn [m _]
+                          (reduce (fn [m s]
+                                    (:model (gla/train-step! m s {:lr 0.05})))
+                                  m training-sequences))
+                        native (range 20))]
+    [trained (assoc gpu
+                    :params (into {} (for [[k a] (:params trained)]
+                                       [k (double-array a)]))
+                    :opt (into {} (for [[k states] (:opt trained)]
+                                    [k {:m (double-array (:m states))
+                                        :v (double-array (:v states))}]))
+                    :step (:step trained))]))
+
+(defn- assert-forward-close [label actual expected]
+  (test-utils/assert-close (str label ".loss") (:loss actual) (:loss expected)
+                           1e-4 1e-3)
+  (is (= (:n-pred expected) (:n-pred actual)))
+  (dotimes [i (alength ^doubles (:final-state expected))]
+    (test-utils/assert-close (str label ".final-state[" i "]")
+                             (aget ^doubles (:final-state actual) i)
+                             (aget ^doubles (:final-state expected) i)
+                             1e-4 1e-3))
+  (is (= (count (:cache expected)) (count (:cache actual))))
+  (doseq [[t expected-step] (map-indexed vector (:cache expected))
+          :let [actual-step (nth (:cache actual) t)]]
+    (is (= (set (keys expected-step)) (set (keys actual-step))))
+    (test-utils/assert-close (str label ".cache[" t "].rms")
+                             (:rms actual-step) (:rms expected-step) 1e-4 1e-3)
+    (doseq [k cache-array-keys]
+      (let [^doubles expected-array (get expected-step k)
+            ^doubles actual-array (get actual-step k)]
+        (is (= double-array-class (class actual-array)))
+        (is (= (alength expected-array) (alength actual-array)))
+        (dotimes [i (alength expected-array)]
+          (test-utils/assert-close (str label ".cache[" t "]." k "[" i "]")
+                                   (aget actual-array i) (aget expected-array i)
+                                   1e-4 1e-3))))))
+
+(deftest gpu-ffn-qk-and-branch-norm-architecture-matrix
+  (when (test-utils/require-gpu!)
+    (doseq [qk [:none :relu :sigmoid]
+            branch-norm [false true]
+            :let [label (str "qk=" (name qk) ", branch-norm=" branch-norm)
+                  spec (assoc model-spec
+                              :d-ff 4
+                              :swa-window 0
+                              :qk-activation qk
+                              :branch-norm branch-norm)
+                  added-param-keys (cond-> [:Wup :bup :Wgate :bgate :Wdown :bdown]
+                                     branch-norm (conj :norm-gla-g))]]
+      (testing label
+        (let [[native-model gpu-model] (trained-architecture-models spec)
+              expected (gla/forward native-model tokens)
+              actual (without-native-forward #(gla/forward gpu-model tokens))
+              expected-grads (gla/backward native-model expected)
+              actual-grads (without-native-backward
+                             #(gla/backward gpu-model actual))]
+          (testing "forward and backward match native"
+            (assert-forward-close label actual expected)
+            (is (= (set (keys expected-grads)) (set (keys actual-grads))))
+            (doseq [k (sort (keys expected-grads))
+                    :let [^doubles expected-array (get expected-grads k)
+                          ^doubles actual-array (get actual-grads k)]]
+              (is (= double-array-class (class actual-array)))
+              (is (= (alength expected-array) (alength actual-array)))
+              (dotimes [i (alength expected-array)]
+                (test-utils/assert-close (str label ".grad." (name k) "[" i "]")
+                                         (aget actual-array i) (aget expected-array i)
+                                         1e-4 5e-3))))
+          (testing "every FFN and branch-norm parameter has a non-trivial gradient"
+            (doseq [k added-param-keys
+                    :let [^doubles native-gradient (get expected-grads k)
+                          ^doubles gpu-gradient (get actual-grads k)]]
+              (is (> (reduce max 0.0 (map #(Math/abs (double %)) (seq native-gradient)))
+                     1e-3)
+                  (str label " native gradient " k))
+              (is (> (reduce max 0.0 (map #(Math/abs (double %)) (seq gpu-gradient)))
+                     1e-3)
+                  (str label " GPU gradient " k))))
+          (testing "direct CPU edits are observed by the next GPU forward"
+            (doseq [k added-param-keys]
+              (let [^doubles native-param (get-in native-model [:params k])
+                    ^doubles gpu-param (get-in gpu-model [:params k])
+                    native-original (aget native-param 0)
+                    gpu-original (aget gpu-param 0)]
+                (try
+                  (aset native-param 0 (+ native-original 0.25))
+                  (aset gpu-param 0 (+ gpu-original 0.25))
+                  (let [edited-native (gla/forward native-model tokens)
+                        edited-gpu (without-native-forward
+                                     #(gla/forward gpu-model tokens))]
+                    (is (> (Math/abs (- (:loss edited-native) (:loss expected))) 1e-7)
+                        (str label " native edit " k " changed loss"))
+                    (is (> (Math/abs (- (:loss edited-gpu) (:loss actual))) 1e-7)
+                        (str label " GPU edit " k " changed loss"))
+                    (assert-forward-close (str label ".edit." (name k))
+                                          edited-gpu edited-native))
+                  (finally
+                    (aset native-param 0 native-original)
+                    (aset gpu-param 0 gpu-original))))))
+          (testing "full GPU train step matches native without native retry"
+            (let [opts {:lr 0.03 :weight-decay 0.01}
+                  expected-train (gla/train-step! native-model tokens opts)
+                  {:keys [result native-calls]}
+                  (without-native-train #(gla/train-step! gpu-model tokens opts))]
+              (is (zero? native-calls))
+              (assert-train-result-close label result expected-train))))))))
