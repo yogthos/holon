@@ -548,3 +548,16 @@ Median exceeds 1.20x, but the release rule requires both minimum and median,
 so the gate remains open. No isolated passing run is used to claim success.
 The final native focused suite passed 50 tests / 3879 assertions and each GPU
 suite passed 19 tests / 142340 assertions.
+
+
+### Additional bias-fusion experiment (discarded)
+
+A subsequent attempt combined output bias with the FFN bias kernel, reducing
+43 to 42 dispatches while preserving the required final `bias-grad!` failure
+injection path. It passed the full Metal and Vulkan GPU suites but regressed
+the full T=256 benchmark: Metal 2.063x/1.723x and Vulkan 1.140x/1.106x
+(minimum/median). The larger output-vocabulary grid cost more than the saved
+submission. The change was reverted completely. The retained implementation
+remains the 43-dispatch version at Vulkan 1.191x/1.206x; its minimum gate is
+still unmet. A separate 29-buffer projection combination was also rejected by
+Jolt's duplicate-output alias rule and was not retained.
