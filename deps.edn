@@ -41,8 +41,10 @@
                      :extra-paths ["test"]
                      :main-opts ["-m" "holon.quality"]}}
 
- :tasks {test {:doc "run the fast engine test suite"
-               :task (jolt "-M:test")}
+ :tasks {test {:doc "run the fast engine test suite (supports -j N / -j auto / n/m)"
+               :task (apply jolt "-M:test" *command-line-args*)}
+         test-parallel {:doc "run the full engine test suite in parallel across CPU cores"
+                        :task (apply jolt "-M:test" "-j" "auto" *command-line-args*)}
          test-slow {:doc "run the slow GLA test suite"
                     :task (jolt "-M:slow-test")}
          bench-test {:doc "run the benchmark test suite"

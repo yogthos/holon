@@ -42,15 +42,43 @@
         moves (into {} (keep (fn [i] (let [move (if (tied? i) (mapv - (on-axes (own i))) (mapv #(if (= i %) 1 0) axes))] (when-not (every? zero? move) [(nth signals i) move])))) (range n))]
     (if (empty? moves) {} {:moves moves :modulo (vec (for [k (range (dec (count axes)) -1 -1) :let [i (axes k) row (own i)] :when row] [k (row i) (on-axes row)]))})))
 
-(defn within "Coordinates as a place has them, where a cycle leads back." [{:keys [modulo]} at] (reduce (fn [at [k many row]] (let [times (long (times-in (nth at k) many))] (if (zero? times) at (less at times row)))) at modulo))
+(defn within "Coordinates as a place has them, where a cycle leads back." [{:keys [modulo]} at]
+  (if (empty? modulo)
+    at
+    (reduce (fn [at [k many row]] (let [times (long (times-in (nth at k) many))] (if (zero? times) at (less at times row)))) at modulo)))
 
 (defn origin "The place where a grid begins." [{:keys [moves]}] (mapv (constantly 0) (some-> (first moves) val)))
 (defn step
   "Where a signal leads from a place on a grid, nil if it is not on it. If that goes by which of
   some `looks` the place shows it is nil where no rule tells, and `:unknown` if these do not."
-  [{:keys [moves by-look] :as grid} at signal & [looks]]
-  (let [by (get by-look signal) [far & others] (if by (distinct (map (fn [look] (some (fn [[far guard]] (when (contains? guard look) far)) by)) looks)) [(get moves signal)])]
-    (cond (or others (and by (empty? looks))) :unknown far (within grid (mapv + at far)))))
+  ([{:keys [moves modulo by-look] :as grid} at signal]
+   (if by-look
+     (step grid at signal nil)
+     (when-let [far (get moves signal)]
+       (let [to (case (count at)
+                  2 [(+ (long (nth at 0)) (long (nth far 0))) (+ (long (nth at 1)) (long (nth far 1)))]
+                  1 [(+ (long (nth at 0)) (long (nth far 0)))]
+                  (mapv + at far))]
+         (if (empty? modulo) to (within grid to))))))
+  ([{:keys [moves modulo by-look] :as grid} at signal looks]
+   (if-let [by (when by-look (get by-look signal))]
+     (if (and (set? looks) (== 1 (count looks)))
+       (let [lk (first looks)]
+         (when-let [far (reduce-kv (fn [_ far guard] (if (contains? guard lk) (reduced far) nil)) nil by)]
+           (let [to (case (count at)
+                      2 [(+ (long (nth at 0)) (long (nth far 0))) (+ (long (nth at 1)) (long (nth far 1)))]
+                      1 [(+ (long (nth at 0)) (long (nth far 0)))]
+                      (mapv + at far))]
+             (if (empty? modulo) to (within grid to)))))
+       (let [[far & others] (distinct (map (fn [look] (some (fn [[far guard]] (when (contains? guard look) far)) by)) looks))]
+         (cond (or others (empty? looks)) :unknown
+               far (if (empty? modulo) (mapv + at far) (within grid (mapv + at far))))))
+     (when-let [far (get moves signal)]
+       (let [to (case (count at)
+                  2 [(+ (long (nth at 0)) (long (nth far 0))) (+ (long (nth at 1)) (long (nth far 1)))]
+                  1 [(+ (long (nth at 0)) (long (nth far 0)))]
+                  (mapv + at far))]
+         (if (empty? modulo) to (within grid to)))))))
 
 ;; ------------------------------------------------------- which rules allow for one
 

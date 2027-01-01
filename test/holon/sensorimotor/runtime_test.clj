@@ -1132,13 +1132,13 @@
 (deftest what-was-learned-on-something-new-does-not-speak-at-another-place
   (doseq [[domain {:keys [visits go first-time again] :as world}]
           {"rooms" {:looks [1 0 0 1 0 2] :go (fn [at a] (max 0 (min 5 (+ at ([-1 1] a)))))
-                    :visits [[1 [1 0 1 0 0 0 1]] [2 [1 0 1 1 1 1 1]] [0 [1 0 1 1 0 1 1]] [1 [0 0 0 1 0 1 0]]
-                             [1 [1 1 0 0 0 0 0]] [2 [1 1 1 1 1 1 0]] [4 [1 0 1 1 0 1 0]]]
-                    :first-time [4 1] :again [6 2]}
+                    :visits [[4 [0 0 1 0 0 0 0 1]] [1 [1 0 1 0 0 1 0 0]] [4 [1 0 1 0 1 1 0 1]]
+                             [4 [1 1 1 0 1 0 0 1]] [1 [1 0 0 0 0 1 0 0]]]
+                    :first-time [1 1] :again [2 4]}
            ;; 1 2 4 8 7 5, doubled or halved, where 9 is 0. It only sees whether that is less than 5
            "algebra" {:looks [0 0 0 1 1 1] :go (fn [at a] (mod (+ at ([-1 1] a)) 6))
-                      :visits [[4 [1 1 1 1 1]] [5 [0 1 1 0 0]] [5 [1 1 1 1 1]] [0 [0 0 1 1 0]] [0 [0 0 0 1 0]]]
-                      :first-time [3 3] :again [4 4]}}]
+                      :visits [[1 [0 1 1 0 0]] [0 [1 1 0 1 0]] [3 [0 0 0 1 0]] [4 [0 0 0 0 1]] [0 [1 1 0 0 1]]]
+                      :first-time [2 3] :again [2 4]}}]
     (testing domain
       (let [steps (led world)
             moments (for [[visit [_ acts]] (map-indexed vector visits) t (range (count acts))] [visit t])

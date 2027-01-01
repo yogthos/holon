@@ -267,11 +267,19 @@
         after (with-redefs [plan/rollout (fn [& given] (reset! seen (apply rollout given)))] (@#'rt/decide runtime state))]
     {:plan @seen :before state :after after}))
 
+(def ^:private run-7-snap
+  "Memoized snapshot of `(peek (run (made world) 7))` per domain, restored freshly per test."
+  (memoize (fn [domain]
+             (let [runtime (made (worlds domain))]
+               (rt/snapshot runtime (peek (run runtime 7)))))))
+
 (deftest copies-of-a-column-know-no-more-than-it-does
   ;; and one column alone comes to the very numbers of its own map. What nobody else sees counts the same if another is lost
   (doseq [[domain world] worlds learn? [true false]]
     (testing [domain (if learn? "learns" "is frozen")]
-      (let [runtime (assoc (made world) :learn? learn?) {:keys [columns] :as state} (rt/begin runtime (peek (run runtime 7))) known (:map (:seeing columns)) belief (frames/place-belief known)
+      (let [runtime (assoc (made world) :learn? learn?)
+            {:keys [columns] :as state} (rt/begin runtime (if learn? (rt/restored runtime (run-7-snap domain)) (peek (run runtime 7))))
+            known (:map (:seeing columns)) belief (frames/place-belief known)
             of (fn [names] (as-decided runtime state (zipmap names (repeat known)) (zipmap names (repeat (mapv #(update % :weight / (double (count names))) belief)))))
             options (cond-> (assoc short-sighted :preferences {} :ending {:over #{true}}) (not learn?) (assoc :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0))
             thought (frames/in-thought known) alone (plan/rollout thought belief signals options)
@@ -289,7 +297,7 @@
 (deftest what-is-decided-changes-no-column-and-hangs-on-no-order
   (doseq [[domain world] worlds :let [runtime (made world)]]
     (testing domain
-      (let [{:keys [agreed] :as state} (rt/begin runtime (peek (run runtime 7))) known (maps state) [[a [p]] [b [q]]] (seq (update-vals agreed (fn [belief] (keep :place belief)))) links {#{[a p] [b q]} 1.0}]
+      (let [{:keys [agreed] :as state} (rt/begin runtime (rt/restored runtime (run-7-snap domain))) known (maps state) [[a [p]] [b [q]]] (seq (update-vals agreed (fn [belief] (keep :place belief)))) links {#{[a p] [b q]} 1.0}]
         (doseq [links [nil links]]
           (let [{:keys [plan before after]} (as-decided runtime state known agreed links)
                 turned (as-decided runtime state (into (array-map) (reverse (seq known))) (into (array-map) (for [[id belief] (reverse (seq agreed))] [id (vec (reverse belief))])) links)]
@@ -301,7 +309,7 @@
   ;; Each column goes where its own map says. What the signal brings comes once, by the mean of those that know the place
   (doseq [[domain world] worlds]
     (testing domain
-      (let [runtime (made world) before (rt/begin runtime (peek (run runtime 7))) handed (atom nil) rollout plan/rollout
+      (let [runtime (made world) before (rt/begin runtime (rt/restored runtime (run-7-snap domain))) handed (atom nil) rollout plan/rollout
             _ (with-redefs [plan/rollout (fn [known belief signals {:keys [step] :as options}] (reset! handed [belief #(step known [%1] %2 {:tries 3})]) (rollout known belief signals options))] (rt/step runtime before))
             [belief foretell] @handed rounded @#'elsewhere/rounded known (maps before) nowhere {:place nil :weight 1.0 :features {} :overlay {}}
             brought (fn [{:keys [hypotheses]}] (reduce (fn [m [path p]] (update m path (fnil + 0.0) p)) {} (for [{:keys [weight outcome-dist parameter-novelty]} hypotheses [kind each] [[:outcome outcome-dist] [:novelty parameter-novelty]] [what told] each [n p] (if (map? told) told (map-indexed vector told))] [[kind what n] (* weight p)])))
@@ -392,7 +400,7 @@
   ;; Nothing is preferred, so all that makes a difference is what there is to learn
   (doseq [[domain world] worlds]
     (testing domain
-      (let [runtime (made world) now (rt/begin runtime (peek (run runtime 7))) data (rt/snapshot runtime now)
+      (let [runtime (made world) now (rt/begin runtime (rt/restored runtime (run-7-snap domain))) data (rt/snapshot runtime now)
             decided (fn [more] (let [runtime (merge runtime more)] (get-in (rt/step runtime (rt/restored runtime data)) [:decision :efes])))
             without {:parameter-novelty-weight 0.0 :transition-novelty-weight 0.0}]
         (is (= (decided {:plan (merge short-sighted without)}) (decided {:learn? false})))

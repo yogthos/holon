@@ -162,11 +162,47 @@
 (defn- in-looks
   "The hypotheses of a column as [[weight hypothesis] ..], one for each way in which what is shown may turn out, the weights
   adding up to one. The order is that of what they say, so it does not hang on that in which they come."
-  [hypotheses]
-  (let [each (for [{:keys [place weight features] :as h} hypotheses [p shown] (if place (plan/each-look features) [[1.0 {}]]) :let [w (* (double weight) (double p))] :when (pos? w)]
-               [w (assoc (dissoc h :weight) :features shown)])
-        all (double (reduce + 0.0 (sort (map first each))))]
-    (mapv (fn [[w h]] [(/ (double w) all) h]) (sort-by (fn [[_ {:keys [place reading] :as h}]] (mapv canonical/canonical-edn [place reading h])) each))))
+  ([hypotheses]
+   (in-looks hypotheses nil))
+  ([hypotheses ce-caches]
+   (let [each (vec (for [{:keys [place weight features] :as h} hypotheses
+                         [p shown] (if place (plan/each-look features) [[1.0 {}]])
+                         :let [w (* (double weight) (double p))]
+                         :when (pos? w)]
+                     [w (assoc (dissoc h :weight) :features shown)]))
+         n (count each)]
+     (if (<= n 1)
+       (if (zero? n) [] [[1.0 (second (nth each 0))]])
+       (let [all (double (reduce + 0.0 (sort (map first each))))
+             [ce-place ce-reading ce-feat ce-full] (or ce-caches [(volatile! {}) (volatile! {}) (volatile! {}) (volatile! {})])
+             edn-of (fn [cache x]
+                      (if-let [e (find @cache x)]
+                        (val e)
+                        (let [s (canonical/canonical-edn x)]
+                          (when (> (count @cache) 4096) (vreset! cache {}))
+                          (vswap! cache assoc x s)
+                          s)))
+             cmp (fn [[_ a] [_ b]]
+                   (let [pa (:place a) pb (:place b)
+                         c (if (or (identical? pa pb) (= pa pb))
+                             0
+                             (compare (edn-of ce-place pa) (edn-of ce-place pb)))]
+                     (if-not (zero? c)
+                       c
+                       (let [ra (:reading a) rb (:reading b)
+                             c2 (if (or (identical? ra rb) (= ra rb))
+                                  0
+                                  (compare (edn-of ce-reading ra) (edn-of ce-reading rb)))]
+                         (if-not (zero? c2)
+                           c2
+                           (if (and (identical? (:applied-rules a) (:applied-rules b))
+                                    (identical? (:outcome-dist a) (:outcome-dist b))
+                                    (identical? (:overlay a) (:overlay b))
+                                    (identical? (:parameter-novelty a) (:parameter-novelty b))
+                                    (identical? (:recalled a) (:recalled b)))
+                             (compare (edn-of ce-feat (:features a)) (edn-of ce-feat (:features b)))
+                             (compare (edn-of ce-full a) (edn-of ce-full b))))))))]
+         (mapv (fn [[w h]] [(/ (double w) all) h]) (sort cmp each)))))))
 
 (def ^:private hardly "A weight that only comes of rounding." 1.0e-12)
 
@@ -210,14 +246,54 @@
                 (vec (for [[[i j] p] (paired links (mapv first so-far) (mapv first belief))] [p (assoc (second (nth so-far i)) column (second (nth belief j)))]))))
             (mapv (fn [[w h]] [w {column h}]) belief) more)))
 
-(defn- mean
-  "The mean of what is told, [[share x] ..], each x a number, or several by order or by name. What one does not tell is nothing."
-  [told]
-  (let [x (some second told) of (fn [f] (mean (for [[share x] told] [share (f x)])))]
-    (cond (nil? (next told)) (second (first told))
-          (map? x) (into {} (for [k (distinct (mapcat (comp keys second) told))] [k (of #(get % k))]))
-          (vector? x) (mapv (fn [n] (of #(nth % n nil))) (range (reduce max (map (comp count second) told))))
-          :else (reduce + 0.0 (map (fn [[share x]] (* (double share) (double (or x 0.0)))) told)))))
+(defn- mean-weighted
+  "Weighted mean of `xs` by `^doubles shares` (same length `n`), recursively over maps, vectors, and numbers."
+  [^doubles shares xs]
+  (let [n (alength shares)]
+    (if (= 1 n)
+      (nth xs 0)
+      (let [x (loop [i 0]
+                (when (< i n)
+                  (let [v (nth xs i)]
+                    (if (some? v) v (recur (inc i))))))]
+        (cond
+          (map? x)
+          (let [ks (loop [i 0 ks (transient #{})]
+                     (if (= i n)
+                       (persistent! ks)
+                       (let [m (nth xs i)]
+                         (recur (inc i) (if (seq m) (reduce-kv (fn [s k _] (conj! s k)) ks m) ks)))))]
+            (persistent!
+              (reduce (fn [acc k]
+                        (let [sub (loop [i 0 v (transient [])]
+                                    (if (= i n)
+                                      (persistent! v)
+                                      (let [m (nth xs i)]
+                                        (recur (inc i) (conj! v (when m (get m k)))))))]
+                          (assoc! acc k (mean-weighted shares sub))))
+                      (transient {}) ks)))
+
+          (vector? x)
+          (let [mx (loop [i 0 mx 0]
+                     (if (= i n)
+                       mx
+                       (let [v (nth xs i) c (if v (count v) 0)]
+                         (recur (inc i) (if (> c mx) c mx)))))]
+            (loop [j 0 out (transient [])]
+              (if (= j mx)
+                (persistent! out)
+                (let [s (loop [i 0 acc 0.0]
+                          (if (= i n)
+                            acc
+                            (let [v (nth xs i) elem (when (and v (< j (count v))) (nth v j))]
+                              (recur (inc i) (+ acc (* (aget shares i) (double (or elem 0.0))))))))]
+                  (recur (inc j) (conj! out s))))))
+
+          :else
+          (loop [i 0 acc 0.0]
+            (if (= i n)
+              acc
+              (recur (inc i) (+ acc (* (aget shares i) (double (or (nth xs i) 0.0))))))))))))
 
 (defn- believed
   "Where the agent may be by what is `agreed`, as hypotheses of one world, and how much each column `:counts`. That goes for what
@@ -234,13 +310,32 @@
   the plan asks it. Those columns tell it that know where they are by that, or all if none does, each once for the same."
   [links counts maps]
   (let [several? (next counts)
+        ce-caches (when several? [(volatile! {}) (volatile! {}) (volatile! {}) (volatile! {})])
         tell (memoize (fn [column h signal budget]
-                        (cond-> (frames/generative-step (maps column) [h] signal budget) several? (update :hypotheses in-looks))))]
+                        (cond-> (frames/generative-step (maps column) [h] signal budget) several? (update :hypotheses in-looks ce-caches))))]
     (fn [_ [{:keys [place] :as here}] signal budget]
-      (let [columns (map key (in-order (or place counts))) answers (into {} (for [column columns] [column (tell column (as-column here column) signal budget)]))
-            all (reduce + 0.0 (map counts columns)) of-all (fn [f] (mean (for [column columns] [(/ (double (counts column)) (double all)) (f column)])))
+      (let [columns (mapv key (in-order (or place counts)))
+            n-cols (count columns)
+            answers (into {} (for [column columns] [column (tell column (as-column here column) signal budget)]))
+            all (double (reduce + 0.0 (map counts columns)))
+            shares (double-array n-cols)
+            _ (dotimes [i n-cols] (aset shares i (/ (double (counts (nth columns i))) all)))
+            of-all (fn [f] (mean-weighted shares (mapv f columns)))
+            od-cache (volatile! {})
+            pn-cache (volatile! {})
             lessons (map (comp :transition-novelty answers) columns)
-            as-told (fn [each] (assoc (as-world each) :outcome-dist (of-all #(get-in each [% :outcome-dist])) :parameter-novelty (of-all #(get-in each [% :parameter-novelty]))))
+            as-told (fn [each]
+                      (let [od (if (= 1 n-cols)
+                                 (:outcome-dist (get each (nth columns 0)))
+                                 (let [xs (mapv #(:outcome-dist (get each %)) columns)]
+                                   (or (get @od-cache xs)
+                                       (let [r (mean-weighted shares xs)] (vswap! od-cache assoc xs r) r))))
+                            pn (if (= 1 n-cols)
+                                 (:parameter-novelty (get each (nth columns 0)))
+                                 (let [xs (mapv #(:parameter-novelty (get each %)) columns)]
+                                   (or (get @pn-cache xs)
+                                       (let [r (mean-weighted shares xs)] (vswap! pn-cache assoc xs r) r))))]
+                        (assoc (as-world each) :outcome-dist od :parameter-novelty pn)))
             ends (if several? (together links (update-vals answers :hypotheses)) (for [[column {:keys [hypotheses]}] answers h hypotheses] [(:weight h) {column h}]))]
         (when-not (and (every? some? lessons) (apply = (map count lessons)))
           (sensory/fail! "Each column has to tell of as many tries what they teach" {:tries (mapv #(some-> % count) lessons)}))

@@ -35,7 +35,7 @@
 
 (def ^:private in-brief (of-length 24))
 
-(defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'filing/step (assoc state :looks (get-in state [:senses :look])) signal look nil nil nil))
+(defn- step "The state after the signal led to the look, by the one sense there is." [state signal look] (@#'filing/step (assoc state :looks (get-in state [:senses :look])) signal look nil nil))
 
 (defn- before
   "What is known before the walk, had these rules been known from the start."

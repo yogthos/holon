@@ -51,19 +51,58 @@
         (let [signal (nth signals (rng/next-int! r (count signals))) w (go w signal)]
           (recur (inc n) w (conj states (frames/observe (peek states) signal (pattern (see w)))))))))
 
+(defn- rng-after
+  "An RNG from `seed` advanced by `n` draws of `(rng/next-int! r bound)`."
+  [seed bound n]
+  (let [r (rng/make-rng seed)]
+    (dotimes [_ n] (rng/next-int! r bound))
+    r))
+
+(def ^:private walked-64
+  "Memoized 64-step walk from `frames/nothing` with `:rulesets [(ruled/by-moves moves)] :next-fit 1000000`."
+  (memoize (fn [domain moves seed]
+             (let [start (assoc frames/nothing :rulesets [(ruled/by-moves moves)] :next-fit 1000000)]
+               (walked domain start (rng/make-rng seed) 64)))))
+
 ;; The same two, but the agent shows something itself, a `:sign` that one signal changes wherever it is: the
 ;; lamp is one that it carries, and what is written of a number may be the number or what is missing to nothing
 (def ^:private carrying {"house" (assoc house :see (juxt :in :at) :changes :e) "powers" (assoc powers :changes :turn)})
 
+(defn- walked-with-from
+  "Continues `walked-with` from step `n0`, world state `w0`, and `states0`."
+  [{:keys [signals see go changes]} r steps missing n0 w0 states0]
+  (let [signals (vec (distinct (conj signals changes)))
+        go (fn [[at on] signal] [(if (= :turn signal) at (go at signal)) (if (= changes signal) (- 1 on) on)])
+        seen (fn [state signal [at on] n] (:state (frames/observe-transition state {:signal signal :shows (reduce dissoc {:look (pattern (see at)) :sign (pattern [:sign on])} (get missing n))} {})))]
+    (loop [n n0 w w0 states states0]
+      (if (= n steps) states
+          (let [signal (when-not (= n (quot (* 2 steps) 3)) (nth signals (rng/next-int! r (count signals)))) w (if signal (go w signal) w)]
+            (recur (inc n) w (conj states (seen (peek states) signal w (inc n)))))))))
+
 (defn- walked-with
   "As `walked`, by one that carries something. After two thirds of the way it finds itself where it is.
   `missing` has which of the senses tell nothing after so many steps, {n #{sense ..}}."
-  [{:keys [from signals see go changes]} state r steps & [missing]]
-  (let [signals (vec (distinct (conj signals changes))) go (fn [[at on] signal] [(if (= :turn signal) at (go at signal)) (if (= changes signal) (- 1 on) on)])
-        seen (fn [state signal [at on] n] (:state (frames/observe-transition state {:signal signal :shows (reduce dissoc {:look (pattern (see at)) :sign (pattern [:sign on])} (get missing n))} {})))]
-    (loop [n 0 w [from 0] states [(seen state nil [from 0] 0)]]
-      (if (= n steps) states
-          (let [signal (when-not (= n (quot (* 2 steps) 3)) (nth signals (rng/next-int! r (count signals)))) w (if signal (go w signal) w)] (recur (inc n) w (conj states (seen (peek states) signal w (inc n)))))))))
+  [{:keys [from see] :as domain} state r steps & [missing]]
+  (let [seen0 (:state (frames/observe-transition state {:signal nil :shows (reduce dissoc {:look (pattern (see from)) :sign (pattern [:sign 0])} (get missing 0))} {}))]
+    (walked-with-from domain r steps missing 0 [from 0] [seen0])))
+
+(def ^:private walked-with-prefix-33
+  "Memoized 33-step prefix (before the two-thirds break at 33 for 50-step or 42 for 64-step runs) with `:enough 64`."
+  (memoize (fn [{:keys [from signals see go changes grid]} seed]
+             (let [signals (vec (distinct (conj signals changes)))
+                   go (fn [[at on] signal] [(if (= :turn signal) at (go at signal)) (if (= changes signal) (- 1 on) on)])
+                   seen (fn [state signal [at on]] (:state (frames/observe-transition state {:signal signal :shows {:look (pattern (see at)) :sign (pattern [:sign on])}} {})))
+                   state (assoc frames/nothing :rulesets [(ruled/by-moves grid)] :next-fit 1000000 :enough 64)
+                   r (rng/make-rng seed)]
+               (loop [n 0 w [from 0] states [(seen state nil [from 0])]]
+                 (if (= n 33)
+                   [w states (count signals)]
+                   (let [signal (nth signals (rng/next-int! r (count signals))) w (go w signal)]
+                     (recur (inc n) w (conj states (seen (peek states) signal w))))))))))
+
+(defn- walked-with-enough-64 [domain seed steps]
+  (let [[w33 states33 n-sigs] (walked-with-prefix-33 domain seed)]
+    (walked-with-from domain (rng-after seed n-sigs 33) steps nil 33 w33 states33)))
 
 ;; Places that look the same, in both domains. A ring of four rooms, two of them alike, and numbers of which only
 ;; the square is seen, modulo 5, so that 1 looks like 4 and 2 like 3
@@ -228,8 +267,9 @@
 (deftest all-that-is-known-is-frames
   (doseq [[name {:keys [grid] :as domain}] {"house" house "powers" powers} [way moves] {"by its grid" grid "by links alone" {}}]
     (testing (str name " " way)
-      (let [r (rng/make-rng 1) start (assoc frames/nothing :rulesets [(ruled/by-moves moves)] :next-fit 1000000)
-            first-time (walked domain start r 40) again (walked domain (peek first-time) r 25) all (concat first-time again)]
+      (let [first-time (subvec (walked-64 domain moves 1) 0 41)
+            again (walked domain (peek first-time) (rng-after 1 (count (:signals domain)) 40) 25)
+            all (concat first-time again)]
         (is (= [] (into [] (comp (mapcat strange) (take 3)) all)) "on the way")
         (is (= [] (take 3 (strange (@#'filing/ended (peek again))))) "and when a visit is over")
         (is (= #{:met :stands} (into #{} (mapcat (comp keys :size)) (vals (get-in (@#'filing/ended (peek again)) [:memory :frames])))) "what the agent has been in, and what stands somewhere")))))
@@ -237,9 +277,9 @@
 ;; ------------------------------------------------- whose the rules are
 
 (deftest that-the-agent-shows-something-itself-adds-no-other-kind
-  (doseq [[name {:keys [grid] :as domain}] carrying]
+  (doseq [[name domain] carrying]
     (testing name
-      (let [states (walked-with domain (assoc frames/nothing :rulesets [(ruled/by-moves grid)] :next-fit 1000000 :enough 64) (rng/make-rng 1) 50)]
+      (let [states (walked-with-enough-64 domain 1 50)]
         (is (= [] (into [] (comp (mapcat strange) (take 3)) states)) "on the way")
         (is (= [] (take 3 (strange (@#'filing/ended (peek states))))) "and when a visit is over")
         (is (= #{#{} #{:sign} #{:look}} (into #{} (mapcat (fn [{:keys [its-own others]}] (cons its-own (map :its-own others)))) states)) "each way to take it was one of those")
@@ -261,7 +301,7 @@
 (deftest each-frame-has-rules-of-its-own
   (doseq [[name {:keys [grid] :as domain} signal more] [["house" house :a [[:a :a] []]] ["powers" powers :times-x [[:times-x :times-x] []]]]]
     (testing name
-      (let [r (rng/make-rng 1) known (ruled/by-moves grid) state (@#'filing/ended (peek (walked domain (assoc frames/nothing :rulesets [known] :next-fit 1000000) r 60))) all (get-in state [:memory :frames])
+      (let [known (ruled/by-moves grid) state (@#'filing/ended (nth (walked-64 domain grid 1) 60)) all (get-in state [:memory :frames])
             ids (map key (filter (comp :met :size val) all)) [id] ids [left right] more
             other (update-in state [:memory :frames id :rules] topology/with-rule {:frame-id id :left left :right right :provenance #{:more}} 1000)]
         (is (seq ids))
@@ -291,12 +331,13 @@
 (deftest what-is-filed-counts-as-it-came
   (doseq [[name domain moves] [["ring by links alone" ring {}] ["squares by links alone" squares {}] ["ring on a line" ring (:grid ring)] ["house by its grid" house walk] ["house by links alone" house {}] ["powers by links alone" powers {}]] seed [1 3]]
     (testing (str name ", " seed)
-      (let [r (rng/make-rng seed) once (ended (peek (walked domain (assoc frames/nothing :rulesets [(ruled/by-moves moves)] :next-fit 1000000) r 64))) twice (ended (peek (walked domain once r 32)))]
+      (let [once (ended (peek (walked-64 domain moves seed)))
+            twice (ended (peek (walked domain once (rng-after seed (count (:signals domain)) 64) 32)))]
         (is (= [] (take 2 (of-pieces once))) "after a visit")
         (is (= [] (take 2 (of-pieces twice))) "and after the next one"))))
-  (doseq [[name {:keys [grid] :as domain}] carrying seed [1 3]]
+  (doseq [[name domain] carrying seed [1 3]]
     (testing (str name " with what it carries, " seed)
-      (let [state (ended (peek (walked-with domain (assoc frames/nothing :rulesets [(ruled/by-moves grid)] :next-fit 1000000 :enough 64) (rng/make-rng seed) 64)))]
+      (let [state (ended (peek (walked-with-enough-64 domain seed 64)))]
         (is (= #{:sign} (:its-own state)))
         (is (= [] (take 2 (of-pieces state))) "after two visits")))))
 

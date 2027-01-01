@@ -191,33 +191,84 @@
   "Where signals lead by the rules, by what is shown, {[part place] look}. What was told before is told again if all places that
   were asked for what they show do show the same: the same places come again, and most rules ask for none."
   [known]
-  (let [told (volatile! {})]
-    (fn [shows [part at] signal]
-      (let [look-of (fn [place] (get shows [part place])) before (some (fn [[asked to]] (when (every? (fn [[place look]] (= look (look-of place))) asked) [to])) (get @told [at signal]))]
-        (if before (peek before)
-            (let [asked (volatile! {}) to (topology/leads (topology/showing known (fn [place] (let [look (look-of place)] (vswap! asked assoc place look) (when (some? look) #{look})))) at signal)]
-              (vswap! told update [at signal] (fnil conj []) [@asked to])
-              to))))))
+  (let [g (:grid known)
+        names (:names known)]
+    (cond
+      (not (topology/guarded? known))
+      (if g
+        (fn [_ [_ at] signal] (when (contains? names signal) (compiler/step g at signal)))
+        (let [told (volatile! {})]
+          (fn [_ [_ at] signal]
+            (let [k [at signal]
+                  m @told]
+              (if-let [e (find m k)]
+                (val e)
+                (let [to (topology/leads known at signal)]
+                  (vswap! told assoc k to)
+                  to))))))
+
+      (and g (:by-look g))
+      (fn [shows [part at] signal]
+        (when (contains? names signal)
+          (let [lk (get shows [part at])]
+            (compiler/step g at signal (when (some? lk) #{lk})))))
+
+      :else
+      (let [told (volatile! {})]
+        (fn [shows [part at] signal]
+          (let [look-of (fn [place] (get shows [part place]))
+                before (some (fn [[asked to]] (when (every? (fn [[place look]] (= look (look-of place))) asked) [to])) (get @told [at signal]))]
+            (if before (peek before)
+                (let [asked (volatile! {})
+                      to (topology/leads (topology/showing known (fn [place] (let [look (look-of place)] (vswap! asked assoc place look) (when (some? look) #{look})))) at signal)]
+                  (vswap! told update [at signal] (fnil conj []) [@asked to])
+                  to))))))))
 
 (defn- begun "Before the first step. If the rules take the place of those that are held, what these `:told` is `owed?` wherever they do not tell it." [known & [owed?]]
   {:known known :owed? owed? :leads (as-shown known) :readings [{:at nil :nats 0.0 :shows {} :where {} :rows {} :led [0 0] :apart 0 :asked 0 :been []}]})
 
-(defn- went-on
-  "What a reading may be after a signal that the rules name. What came of it at the
-  place before comes again, but for one time in ten. The first time it changes nothing
-  as often as it does elsewhere, or leads to where the rules say. If nothing is known of
-  that place it may show any look. Or they do not hold there, and then it is as
-  surprising as it was, and more by what is `owed`. Else it is `nats` less than that."
-  [to {:keys [at shows rows led] :as reading} {:keys [signal was look nats stay looks owed] :as step}]
-  (let [stay (double stay) row (get rows [at signal]) times (double (reduce + 0 (vals row))) to [(first at) to] there (get shows to)
-        [on out] led [few all] ends leaves (/ (+ (double out) (double few)) (+ (double on) (double out) (double all)))
-        came (fn [what base] (-> reading (update :nats + (Math/log (/ (+ (double (get row what 0)) (* 0.1 (double base))) (+ times 0.1)))) (update-in [:rows [at signal] what] (fnil inc 0))
-                                 (cond-> (and (zero? times) (not= what :stay)) (update-in [:led (if (= what :on) 0 1)] inc))))
-        less #(update % :nats + (double nats)) went (* (- 1.0 stay) (- 1.0 leaves))]
-    (concat (when (= look was) [(less (came :stay stay))])
-            (cond (nil? there) [(less (at-new (update (came :on went) :nats - (Math/log (inc (double looks)))) to look))]
-                  (= look there) [(less (assoc (came :on went) :at to))])
-            (when (not= look was) (out-of (update (came :out (* (- 1.0 stay) leaves)) :nats - owed) step)))))
+(defn- went-on!
+  "Emits readings after a signal that the rules name directly into `add-one!` without
+  intermediate lazy sequences."
+  [add-one! to {:keys [at shows rows led] :as reading} {:keys [signal was look nats stay owed] :as step} ^double log-looks]
+  (let [stay (double stay)
+        rk [at signal]
+        row (get rows rk)
+        times (if row (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 row)) 0.0)
+        denom (+ times 0.1)
+        to [(first at) to]
+        there (get shows to)
+        on (double (nth led 0))
+        out (double (nth led 1))
+        leaves (/ (+ out (double (nth ends 0))) (+ on out (double (nth ends 1))))
+        nats-d (double nats)
+        same-look? (= look was)
+        came (fn [what ^double base]
+               (let [cnt (double (long (if row (get row what 0) 0)))
+                     row' (assoc (or row {}) what (inc (long cnt)))
+                     r (-> reading
+                           (assoc :nats (+ (double (:nats reading)) (Math/log (/ (+ cnt (* 0.1 base)) denom)))
+                                  :rows (assoc rows rk row')))]
+                 (if (and (zero? times) (not= what :stay))
+                   (if (= what :on)
+                     (assoc r :led [(inc (long on)) (long out)])
+                     (assoc r :led [(long on) (inc (long out))]))
+                   r)))
+        went (* (- 1.0 stay) (- 1.0 leaves))]
+    (when same-look?
+      (let [r (came :stay stay)]
+        (add-one! (assoc r :nats (+ (double (:nats r)) nats-d)))))
+    (cond
+      (nil? there)
+      (let [r (came :on went)]
+        (add-one! (at-new (assoc r :nats (+ (- (double (:nats r)) log-looks) nats-d)) to look)))
+      (= look there)
+      (let [r (came :on went)]
+        (add-one! (assoc r :at to :nats (+ (double (:nats r)) nats-d)))))
+    (when-not same-look?
+      (let [r (came :out (* (- 1.0 stay) leaves))
+            r (assoc r :nats (- (double (:nats r)) (double owed)))]
+        (doseq [o (out-of r step)] (add-one! o))))))
 
 (defn- in-order "Readings, the one that saves most first." [readings] (sort-by (comp - :nats) readings))
 
@@ -226,12 +277,32 @@
   place and know the same of others the best one is enough. Of those that have it out of
   the places where the rules hold each has to know more than those that are better."
   [readings]
-  (let [sorted (in-order readings) best (double (:nats (first sorted))) {in true out false} (group-by (comp some? :at) (take-while #(< (- best (double (:nats %))) (double behind)) sorted)) [many some] few
-        in (first (reduce (fn [[all seen] {:keys [at shows] :as reading}]
-                            (let [key [at (count shows)] others (get seen key)] (if (some? (first (filter #(= shows %) others))) [all seen] [(conj all reading) (assoc seen key (conj (or others []) shows))])))
-                          [[] {}] in))
-        out (first (reduce (fn [[all most] {:keys [shows] :as reading}] (if (< (long most) (count shows)) [(conj all reading) (count shows)] [all most])) [[] -1] out))]
-    (into (into [] (take many) in) (take some) out)))
+  (let [sorted (in-order readings) best (double (:nats (first sorted))) [many some-out] few]
+    (loop [rs sorted in-t (transient []) out-t (transient []) seen-in {} n-in 0 most-out -1 n-out 0]
+      (if (empty? rs)
+        (persistent! (reduce conj! in-t (persistent! out-t)))
+        (let [{:keys [at shows nats] :as r} (first rs)]
+          (if-not (< (- best (double nats)) (double behind))
+            (persistent! (reduce conj! in-t (persistent! out-t)))
+            (if (some? at)
+              (if (< n-in (long many))
+                (let [bk [at (count shows)]
+                      prev (get seen-in bk)]
+                  (if (and prev (loop [i 0 n (count prev)]
+                                  (if (== i n)
+                                    false
+                                    (if (= shows (nth prev i))
+                                      true
+                                      (recur (inc i) n)))))
+                    (recur (next rs) in-t out-t seen-in n-in most-out n-out)
+                    (recur (next rs) (conj! in-t r) out-t (assoc seen-in bk (if prev (conj prev shows) [shows])) (inc n-in) most-out n-out)))
+                (recur (next rs) in-t out-t seen-in n-in most-out n-out))
+              (if (< n-out (long some-out))
+                (let [cnt (count shows)]
+                  (if (< most-out cnt)
+                    (recur (next rs) in-t (conj! out-t r) seen-in n-in cnt (inc n-out))
+                    (recur (next rs) in-t out-t seen-in n-in most-out n-out)))
+                (recur (next rs) in-t out-t seen-in n-in most-out n-out)))))))))
 
 (defn- read-on
   "All readings after one step: `signal` led from a place that showed `was` to one
@@ -239,15 +310,39 @@
   signal changed nothing so far, `looks` how many there are, and `told` how much the rules
   told that are held. That the rules hold from here on is asked if no reading that has the
   agent at a known place is as good."
-  [{:keys [known leads readings owed?] :as so-far} {:keys [signal was look told] :as step}]
+  [{:keys [known leads readings owed?] :as so-far} {:keys [signal was look told looks] :as step}]
   (let [owed (if owed? (double told) 0.0) step (assoc step :owed owed)
-        next (into [] (mapcat (fn [{:keys [at shows] :as reading}]
-                                (let [to (when (and signal at (topology/names? known signal)) (leads shows at signal)) owes (delay (update reading :nats - owed))]
-                                  (cond (not (contains? #{nil :unknown} to)) (went-on to reading step)
-                                        (and signal (= look was)) [@owes]
-                                        :else (out-of @owes step))))) readings)
-        {[in] true [out] false} (update-vals (group-by (comp some? :at) next) in-order) fresh (when out (begins known out step))]
-    (assoc so-far :readings (mapv (fn [{:keys [at] :as reading}] (update reading :been conj at)) (best-ones (cond-> next (and fresh (or (nil? in) (< (double (:nats in)) (double (:nats fresh))))) (conj fresh)))))))
+        log-looks (Math/log (inc (double looks)))
+        named? (and signal (topology/names? known signal))
+        same-look? (= look was)
+        next-v (volatile! (transient []))
+        best-in (volatile! nil)
+        best-out (volatile! nil)
+        add-one! (fn [r]
+                   (vswap! next-v conj! r)
+                   (if (some? (:at r))
+                     (let [cur @best-in]
+                       (when (or (nil? cur) (> (double (:nats r)) (double (:nats cur))))
+                         (vreset! best-in r)))
+                     (let [cur @best-out]
+                       (when (or (nil? cur) (> (double (:nats r)) (double (:nats cur))))
+                         (vreset! best-out r)))))]
+    (doseq [{:keys [at shows] :as reading} readings]
+      (let [to (when (and named? at) (leads shows at signal))]
+        (cond (and (some? to) (not= :unknown to))
+              (went-on! add-one! to reading step log-looks)
+              (and signal same-look?)
+              (add-one! (if (zero? owed) reading (update reading :nats - owed)))
+              :else
+              (let [owes (if (zero? owed) reading (update reading :nats - owed))]
+                (doseq [r (out-of owes step)] (add-one! r))))))
+    (let [in @best-in
+          out @best-out
+          fresh (when out (begins known out step))
+          _ (when (and fresh (or (nil? in) (< (double (:nats in)) (double (:nats fresh)))))
+              (vswap! next-v conj! fresh))
+          kept (best-ones (persistent! @next-v))]
+      (assoc so-far :readings (mapv (fn [{:keys [at] :as reading}] (update reading :been conj at)) kept)))))
 
 (defn- saved "How much less surprising a walk was by the rules." ^double [{:keys [readings]}] (double (reduce max (map :nats readings))))
 
@@ -317,21 +412,90 @@
 
 (defn- as-told? "Whether two words led to the same place nearly each time." [{:keys [same other]}] (<= (double other) (* 0.1 (double same))))
 
-(defn- ends-in? [word part] (let [before (- (count word) (count part))] (and (<= 0 before) (= part (subvec word before)))))
+(defn- ends-in? [word part]
+  (let [nw (count word)
+        np (count part)
+        before (- nw np)]
+    (and (<= 0 before)
+         (loop [i 0]
+           (if (= i np)
+             true
+             (if (= (nth word (+ before i)) (nth part i))
+               (recur (inc i))
+               false))))))
+
+(defn- by-last-signal [parts]
+  (reduce (fn [m part]
+            (if (seq part)
+              (let [k (peek part)]
+                (assoc m k (conj (get m k []) part)))
+              m))
+          {} parts))
+
+(defn- ends-in-any? [by-last word]
+  (when-let [cands (when (seq word) (get by-last (peek word)))]
+    (let [nc (count cands)]
+      (loop [i 0]
+        (if (= i nc)
+          false
+          (if (ends-in? word (nth cands i))
+            true
+            (recur (inc i))))))))
+
+(defn- words-step [table ends by-last]
+  (let [out (transient [])]
+    (reduce
+      (fn [_ [word at]]
+        (when-let [edges (get table at)]
+          (reduce-kv
+            (fn [_ signal [to]]
+              (when (not= to at)
+                (let [w (conj word signal)]
+                  (when-not (ends-in-any? by-last w)
+                    (conj! out [w to]))))
+              nil)
+            nil edges))
+        nil)
+      nil ends)
+    (persistent! out)))
 
 (defn- words-from
   "All words of up to so many signals that led somewhere from a place, [[word place] ..], but for those that can be said
   shorter, as they have one of the `longer` in them."
-  [table from most longer]
+  [table from most by-last]
   (loop [all [[[] from]] ends all left (long most)]
-    (let [on (when (pos? left) (vec (for [[word at] ends [signal [to]] (get table at) :let [word (conj word signal)] :when (and (not= to at) (not-any? (partial ends-in? word) longer))] [word to])))]
-      (if (seq on) (recur (into all on) on (dec left)) all))))
+    (let [on (when (pos? left) (words-step table ends by-last))]
+      (if (seq on) (recur (into all on) on (dec left)) [all ends]))))
 
-(defn- meet
-  "Which two of all `words` from some place led to one place and are of so many signals together, [[u v] ..], the simpler one last."
-  [words size]
-  (let [by (group-by (fn [[word to]] [to (count word)]) words)]
-    (for [[[to longer] some] by :when (<= size (* 2 longer)) [v] (by [to (- size longer)]) [u] some :when (neg? (rules/simpler v u))] [u v])))
+(defn- add-meet!
+  "Accumulates `share` into `met` for every pair `[u v]` in `words` meeting at the same place with total length `size`."
+  [met share words ^long size]
+  (let [by (reduce (fn [m [word to]]
+                     (let [len (count word)
+                           tm (get m to)
+                           lv (get tm len)]
+                       (assoc m to (assoc (or tm {}) len (conj (or lv []) word)))))
+                   {} words)
+        sh (double share)]
+    (reduce-kv
+      (fn [met _ by-len]
+        (reduce-kv
+          (fn [met longer-len us]
+            (let [ll (long longer-len)]
+              (if (<= size (* 2 ll))
+                (if-let [vs (get by-len (- size ll))]
+                  (reduce (fn [met v]
+                            (reduce (fn [met u]
+                                      (if (neg? (rules/simpler v u))
+                                        (let [pair [u v]]
+                                          (assoc met pair (+ sh (double (get met pair 0.0)))))
+                                        met))
+                                    met us))
+                          met vs)
+                  met)
+                met)))
+          met by-len))
+      met by)))
 
 (defn- says-more?
   "Whether two words say more than what is left of them without what they begin or end with alike: whether that led to two places from somewhere."
@@ -362,7 +526,7 @@
   guess. So many looks were `seen`, and if it is told how many `looks` there may be it is asked with which of them two words do."
   [tables words size n seen looks]
   (let [enough? (fn [places & [where]] (worth-it? size n seen places (when where (as-rare-with looks (count where)))))
-        met (reduce (fn [met [share words]] (reduce (fn [met pair] (assoc met pair (+ (double share) (double (get met pair 0.0))))) met (meet words size))) {} words)
+        met (reduce (fn [met [share ws]] (add-meet! met share ws size)) {} words)
         ;; what changes nothing leads to no other place, so nothing meets there
         again (when (= size 3) (for [signal (distinct (mapcat keys (mapcat (comp vals second) tables)))] [[signal signal] [signal]]))]
     (->> (concat (filter (partial apply says-more? tables) (keys (filter (comp enough? val) met))) again)
@@ -394,18 +558,32 @@
   gone on with, as there were too many. Those that follow from shorter ones that hold are left out. Words are as long as it
   could be worth to say so if two of them led to one place from wherever the agent was."
   [tables signals n seen & [looks]]
-  (loop [size 1 known (rules/ruleset nil) shown known found [] places (reduce max 0 (map (comp count second) tables))]
-    (let [longer (fn [known] (map :left (vals (:rewrites known)))) words (vec (for [[share table] tables from (keys table)] [share (words-from table from size (longer known))]))
-          [known shown found] (reduce (fn [[known shown found :as so-far] {:keys [u v where] :as one}]
-                                        (if (if where (follows-there? shown tables one) (alike? known u v)) so-far
-                                            (let [{:keys [rules] :as one} (to-ask tables one) holds? (as-told? one)] [(if (and holds? (nil? where)) (with-all known rules signals) known) (if (and holds? (or where (not (follows-there? shown tables one)))) (with-all shown rules signals) shown) (conj found one)])))
-                                      [known shown found] (of-one-size tables words size n seen looks))
-          all (reduce + (map (comp count second) words)) longer (longer known) ; by what was found just now as well
-          short? (memoize (fn [word] (or (empty? word) (and (not-any? (partial ends-in? word) longer) (recur (pop word))))))
-          open (reduce + (map (fn [[_ words]] (count (filter (fn [[word]] (and (= size (count word)) (short? word))) words))) words))]
-      (cond (or (zero? open) (not (worth-it? (inc size) n seen places))) [found 0]
-            (< (long so-many-words) (+ (long all) (* (long n) (long open)))) [found open]
-            :else (recur (inc size) known shown found places)))))
+  (let [entries (vec (for [[share table] tables from (keys table)] [share table from]))
+        places (reduce max 0 (map (comp count second) tables))]
+    (loop [size 1 known (rules/ruleset nil) shown known found [] prev-longer nil prev-states nil]
+      (let [longer-v (mapv :left (vals (:rewrites known)))
+            by-last (by-last-signal longer-v)
+            states (if (and prev-states (= longer-v prev-longer))
+                     (mapv (fn [[_ table _] [all ends]]
+                             (let [on (words-step table ends by-last)]
+                               [(if (seq on) (into all on) all) on]))
+                           entries prev-states)
+                     (mapv (fn [[_ table from]] (words-from table from size by-last)) entries))
+            words (mapv (fn [[share] [all]] [share all]) entries states)
+            [known shown found] (reduce (fn [[known shown found :as so-far] {:keys [u v where] :as one}]
+                                          (if (if where (follows-there? shown tables one) (alike? known u v)) so-far
+                                              (let [{:keys [rules] :as one} (to-ask tables one) holds? (as-told? one)] [(if (and holds? (nil? where)) (with-all known rules signals) known) (if (and holds? (or where (not (follows-there? shown tables one)))) (with-all shown rules signals) shown) (conj found one)])))
+                                        [known shown found] (of-one-size tables words size n seen looks))
+            all (reduce + 0 (map (comp count second) words))
+            longer-after (mapv :left (vals (:rewrites known)))
+            by-last-after (if (= longer-after longer-v) by-last (by-last-signal longer-after))
+            open (if (= longer-after longer-v)
+                   (reduce + 0 (map (comp count second) states))
+                   (let [short? (memoize (fn short? [word] (or (empty? word) (and (not (ends-in-any? by-last-after word)) (short? (pop word))))))]
+                     (reduce + 0 (map (fn [[_ ends]] (count (filter (fn [[word]] (short? word)) ends))) states))))]
+        (cond (or (zero? open) (not (worth-it? (inc size) n seen places))) [found 0]
+              (< (long so-many-words) (+ (long all) (* (long n) (long open)))) [found open]
+              :else (recur (inc size) known shown found longer-v states))))))
 
 ;; ------------------------------------------------------------ what is asked for
 
@@ -414,11 +592,18 @@
 (def ^:private so-often "How often it is asked at most what one signal does as its place shows, each time by what was found before." 6)
 (def ^:private at-once "How many of them are tried as the next one: those that tell most of what the ones before do not." 6)
 
+(defonce ^:private made-of-cache (atom {}))
+
 (defn- made-of
   "The topology of a frame by some forms of what may hold: `:words` lead back and no order of their signals matters, and
   `:rules` hold as they are."
   [forms]
-  (topology/by-rules nil (concat (compiler/in-any-order (mapcat :words forms)) (mapcat :rules forms)) plenty))
+  (let [rs (into [] (concat (compiler/in-any-order (mapcat :words forms)) (mapcat :rules forms)))
+        k (set rs)]
+    (or (get @made-of-cache k)
+        (let [res (topology/by-rules nil rs plenty)]
+          (swap! made-of-cache (fn [m] (assoc (if (> (count m) 2048) {} m) k res)))
+          res))))
 
 (defn- news "How much more something tells than was `told` by others." ^double [told {:keys [tells]}]
   (double (reduce-kv (fn [sum moment nats] (+ (double sum) (max 0.0 (- (double nats) (double (get told moment 0.0)))))) 0.0 tells)))
@@ -540,15 +725,22 @@
   was not asked for is told as `:left-out` with what this is."
   [walk n held & [guesses looks]]
   (let [walk (vec walk) guesses (or guesses [[1.0 (mapv second walk)]]) steps (in-steps walk (peek (apply max-key first guesses))) held-says (mapv topology/says held) paid (price held-says n looks) worth (atom {}) made (memoize made-of)
+        read-cache (volatile! {})
+        read-for (fn [known owed?]
+                   (let [k [(:shape known) (boolean owed?)]]
+                     (or (get @read-cache k)
+                         (let [r (reduce read-on (begun known owed?) steps)]
+                           (vswap! read-cache assoc k r)
+                           r))))
         ;; they come next to those that are held, or take the place of some, and then they have to tell what these told
-        less (fn [known others owed?] (- (saved (reduce read-on (begun known owed?) steps)) (- (price (conj others (topology/says known)) n looks) paid)))
+        less (fn [known others owed?] (- (saved (read-for known owed?)) (- (price (conj others (topology/says known)) n looks) paid)))
         gain (fn [taken]
                (let [{:keys [shape names] :as known} (made (mapv peek taken))]
                  (when (every? names (distinct (mapcat (fn [{:keys [left right]}] (concat left right)) (topology/rules-of known))))
                    (or (get @worth shape)
                        (let [others (into [] (keep (fn [[one says]] (when-not (topology/may-replace? known one) says))) (map vector held held-says)) nats (cond-> (less known held-says false) (< (count others) (count held)) (max (less known others true)))]
                          (swap! worth assoc shape nats) nats)))))
-        otherwise (memoize (partial said-otherwise #(gain (mapv (partial vector nil) %)) #(reduce read-on (begun (made %) true) steps) steps))
+        otherwise (memoize (partial said-otherwise #(gain (mapv (partial vector nil) %)) #(read-for (made %) true) steps))
         by-look (fn [taken]
                   (when (and looks (pos? (long looks)))
                     (let [named (fn [forms] (:names (made forms))) all (named (mapv peek taken))]

@@ -84,11 +84,19 @@
       (let [a ([:right :left :down :up] (rng/next-int! r 4)) to (mapv + at (walks a)) to (if (thing to) to at)]
         (recur (inc i) to (models/observe state a (thing to) learn?))))))
 
+(def ^:private alike-fixture
+  (delay
+    (let [r (rng/make-rng 5) look #(vec (sort (rng/sample-indices r 150 10)))
+          one (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look))
+          other (assoc one [0 0] (look) [2 2] (look)) third (assoc one [0 0] (look))
+          state (reduce (fn [state thing] (first (walked r state thing [1 1] 30 true))) models/nothing [one other other one other one one other one])]
+      {:r r :one one :other other :third third :state state})))
+
 (deftest what-is-alike-is-known-once
-  (let [r (rng/make-rng 5) look #(vec (sort (rng/sample-indices r 150 10)))
-        one (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look))
-        other (assoc one [0 0] (look) [2 2] (look)) third (assoc one [0 0] (look))
-        state (reduce (fn [state thing] (first (walked r state thing [1 1] 30 true))) models/nothing [one other other one other one one other one])
+  (let [{:keys [one third state]} @alike-fixture
+        r (rng/make-rng 5)
+        _ (dotimes [_ 12] (rng/sample-indices r 150 10))
+        _ (dotimes [_ (* 9 30)] (rng/next-int! r 4))
         {:keys [models]} state]
     (is (= 2 (count models)))
     (is (= 1 (count (set (map :frame (vals models))))) "they share a frame")
@@ -105,10 +113,7 @@
         (is (= (third [0 0]) (models/expected state :up)) "but where it differs, as it was there")))))
 
 (deftest what-agreed-is-trusted
-  (let [r (rng/make-rng 5) look #(vec (sort (rng/sample-indices r 150 10)))
-        one (zipmap (for [x (range 3) y (range 3)] [x y]) (repeatedly look))
-        other (assoc one [0 0] (look) [2 2] (look))
-        state (reduce (fn [state thing] (first (walked r state thing [1 1] 30 true))) models/nothing [one other other one other one one other one])
+  (let [{:keys [state]} @alike-fixture
         {:keys [models]} state [_ {:keys [frame places]}] (first models)
         ;; not the places where the two differ
         same (sort (filter (fn [at] (= 1 (count (set (map #(set (keys (get-in % [:places at]))) (vals models)))))) (keys places)))

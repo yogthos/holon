@@ -18,25 +18,48 @@
   (vec (map-indexed (fn [i [signal w missing]] [signal w (if-let [what (get told i)] {sense what} missing)]) walk)))
 (defn- ends-well "How likely the signals from where a walk ended are to show what they do, but for the one that changes something, each." [{:keys [signals leads] :as world} state w] (mapv #(foretold world state % (leads w %)) (rest signals)))
 
+(def ^:private clean-before-then
+  (memoize (fn [name world seed moment]
+             (let [[_ knew] (known name world)
+                   steps (visit world seed 12)
+                   [before after] (split-at (inc moment) steps)
+                   well (lived world knew before)
+                   then-well (lived world well (take 2 after))]
+               [steps before after well then-well]))))
+
 (deftest who-is-misled-once-still-knows-where-it-is-and-what-comes
   ;; next to one that was told what is so. At that moment the place may as well have changed, or it was led somewhere
   ;; else, so it is less sure. After two steps it knows
   (doseq [[what name world sense] all-worlds seed [5 6] moment [3 6]]
     (testing (str what " " seed " at " moment)
-      (let [[walk knew] (known name world) steps (visit world seed 12) [before after] (split-at (inc moment) steps) here (called walk (:at (second (last before))))
-            [bad well :as both] (map #(lived world knew %) [(misled before sense {moment [:never sense]}) before]) w (second (second after)) then (called walk (:at w))
-            [then-bad then-well] (map #(lived world % (take 2 after)) both)]
+      (let [[walk knew] (known name world)
+            [_ before after well then-well] (clean-before-then name world seed moment)
+            here (called walk (:at (second (last before))))
+            bad (lived world knew (misled before sense {moment [:never sense]}))
+            w (second (second after)) then (called walk (:at w))
+            then-bad (lived world bad (take 2 after))]
         (is (= [] (strange bad)))
         (is (< 0.05 (at bad here) (at well here)))
         (is (< (- (at then-well then) 0.15) (at then-bad then)))
         (doseq [[p q] (map vector (ends-well world then-bad w) (ends-well world then-well w))] (is (< (- q 0.15) p)))))))
 
+(def ^:private clean-not-so
+  (memoize (fn [name {:keys [from] :as world} seed]
+             (let [[_ knew] (known name world)
+                   steps (visit world seed 10)
+                   well (lived world knew (conj steps [nil from]))
+                   sure (peek (reduce (fn [[state all] [signal w :as now]] [(:state (step world state now)) (conj all (foretold world state signal w))]) [well []] (rest steps)))]
+               [steps well (/ (reduce + sure) 10.0)]))))
+
 (deftest nothing-is-learned-from-what-is-not-so
   ;; the visit is over, and it knows as many places as who was told what is so, and as much of what comes on that way
   (doseq [[what name {:keys [from] :as world} sense] all-worlds seed [5 6]]
     (testing (str what " " seed)
-      (let [[_ knew] (known name world) steps (visit world seed 10) [bad well] (map #(lived world knew (conj % [nil from])) [(misled steps sense {3 [:never sense] 7 [:never-either sense]}) steps])
-            sure (fn [state] (peek (reduce (fn [[state all] [signal w :as now]] [(:state (step world state now)) (conj all (foretold world state signal w))]) [state []] (rest steps)))) [p q] (map #(/ (reduce + (sure %)) 10.0) [bad well])]
+      (let [[_ knew] (known name world)
+            [steps well q] (clean-not-so name world seed)
+            bad (lived world knew (conj (misled steps sense {3 [:never sense] 7 [:never-either sense]}) [nil from]))
+            sure (fn [state] (peek (reduce (fn [[state all] [signal w :as now]] [(:state (step world state now)) (conj all (foretold world state signal w))]) [state []] (rest steps))))
+            p (/ (reduce + (sure bad)) 10.0)]
         (is (= (reduce max (frames/outline well)) (reduce max (frames/outline bad))))
         (is (= [] (strange bad)))
         (is (< (- q 0.05) p) (pr-str p q))))))
@@ -76,10 +99,11 @@
             [same other] (map (fn [told] (Math/exp (double (:log-likelihood (step world state [signal w {sense told}]))))) [[:never sense] [:never-either sense]])]
         (is (< (* 10 other) same))))))
 
-(defn- often-misled
+(def ^:private often-misled
   "What one makes of the world who knows its way, and then finds these senses wrong now and then, one after the other."
-  [world knew senses]
-  (lived world knew (vec (map-indexed (fn [i [signal w]] [signal w (when (zero? (mod i 4)) (let [sense (nth senses (mod (quot i 4) (count senses)))] {sense [:never sense]}))]) (visit world 5 48)))))
+  (memoize
+    (fn [world knew senses]
+      (lived world knew (vec (map-indexed (fn [i [signal w]] [signal w (when (zero? (mod i 4)) (let [sense (nth senses (mod (quot i 4) (count senses)))] {sense [:never sense]}))]) (visit world 5 48)))))))
 
 (deftest a-visit-may-begin-with-what-is-not-so
   (doseq [[what name world sense] all-worlds]
