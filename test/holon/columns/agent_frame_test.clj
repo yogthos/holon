@@ -101,7 +101,10 @@
 (deftest it-is-learned-whatever-the-senses-are-called
   (doseq [name (keys worlds) [of its-own] [[{:p :place :q :has} #{:q}] [{:q :place :p :has} #{:p}] [{:p :place :q :sound} #{}] [{:q :place :p :sound} #{}]]]
     (testing (str name " " of)
-      (let [world (worlds name) state (peek (lived world of (knowing world) (walks/wandered world (tried name) 60)))]
+      (let [world (worlds name)
+            state (if (= {:p :place :q :has} of)
+                    (nth (second (walked name)) 60)
+                    (peek (lived world of (knowing world) (walks/wandered world (tried name) 60))))]
         (is (= its-own (own state)))
         (is (certain? state) (pr-str (frames/carried state)))))))
 
@@ -248,12 +251,34 @@
 (deftest each-way-to-take-it-has-rules-of-its-own
   ;; the one that is held may have no use for any, or for others, so another one has to find them by itself before it is said to be
   ;; too dear. Whoever takes the senses in one way only finds them, and then all together are to be as sure of it
-  (doseq [[name steps] [["rooms" 40] ["algebra" 40] ["algebra" 48]] :let [world (worlds name) budget {:guesses 8 :asked {:rules 3 :ties 0 :readings 0}} hints {:p 0.9 :q 0.1} walk (tried-out world steps)
-                                                                            through (fn [] (reduce (fn [state [signal w]] (let [{:keys [p q]} (sensed world {:p :place :q :has} w)] (:state (frames/observe-transition state {:signal signal :shows {:q q} :agent {:p p}} budget)))) (assoc frames/nothing :next-fit steps) walk))]]
-    (testing (str name " " steps)
-      (let [weights (into {} (map (juxt :own :weight)) (frames/explanations (through)))
-            nats (into {} (for [own (all-ways (keys hints))] [own (@#'filing/in-all (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (through)))])) all (fe/log-sum-exp (map - (vals nats)))]
-        (doseq [[own nats] nats :let [alone (- (- nats) all)] :when (< -7.0 alone)] (is (< (abs (- (Math/log (max 1.0e-300 (double (weights own 0.0)))) alone)) 1.0) (str own " " (weights own) " " (Math/exp alone))))))))
+  (let [budget {:guesses 8 :asked {:rules 3 :ties 0 :readings 0}}
+        hints {:p 0.9 :q 0.1}
+        step-with (fn [world] (fn [state [signal w]] (let [{:keys [p q]} (sensed world {:p :place :q :has} w)] (:state (frames/observe-transition state {:signal signal :shows {:q q} :agent {:p p}} budget)))))
+        with-next-fit (fn [state n] (cond-> (assoc state :next-fit n) (:kept state) (assoc-in [:kept :next-fit] n) (seq (:others state)) (update :others #(mapv (fn [o] (assoc o :next-fit n)) %))))
+        alg-walk (tried-out (worlds "algebra") 48)
+        alg-step (step-with (worlds "algebra"))
+        alg-prefix (fn [own]
+                     (let [run #(reduce alg-step (assoc frames/nothing :next-fit 48) (subvec alg-walk 0 39))]
+                       (if own
+                         (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (run))
+                         (run))))
+        alg-prefixes (delay (into {nil (alg-prefix nil)} (for [own (all-ways (keys hints))] [own (alg-prefix own)])))]
+    (doseq [[name steps] [["rooms" 40] ["algebra" 40] ["algebra" 48]]
+            :let [world (worlds name)
+                  walk (if (= name "algebra") (subvec alg-walk 0 steps) (tried-out world steps))
+                  step (step-with world)
+                  through (fn [own]
+                            (let [run #(if (= name "algebra")
+                                         (reduce step (with-next-fit (@alg-prefixes own) steps) (subvec walk 39))
+                                         (reduce step (assoc frames/nothing :next-fit steps) walk))]
+                              (if own
+                                (with-redefs [senses/views (fn [& _] [[(senses/believed hints own) own]])] (run))
+                                (run))))]]
+      (testing (str name " " steps)
+        (let [weights (into {} (map (juxt :own :weight)) (frames/explanations (through nil)))
+              nats (into {} (for [own (all-ways (keys hints))] [own (@#'filing/in-all (through own))]))
+              all (fe/log-sum-exp (map - (vals nats)))]
+          (doseq [[own nats] nats :let [alone (- (- nats) all)] :when (< -7.0 alone)] (is (< (abs (- (Math/log (max 1.0e-300 (double (weights own 0.0)))) alone)) 1.0) (str own " " (weights own) " " (Math/exp alone)))))))))
 
 (deftest what-was-broken-off-is-taken-to-go-on-like-that
   ;; so one that is dear from the beginning and one that was gone through to the end can be told apart
@@ -410,7 +435,9 @@
   ;; it only tells in which order they are gone through; under factored chain order P(S1)P(S2|S1), early #{}-view surprise differs slightly (~0.3 nats) while carried and outline agree
   (doseq [[name world] worlds]
     (testing name
-      (let [walk (walks/wandered world (tried name) 50) end (fn [of] (peek (lived world of (knowing world) walk))) one (end {:p :place :q :has}) other (end {:y :place :b :has})
+      (let [walk (walks/wandered world (tried name) 50)
+            one (nth (second (walked name)) 50)
+            other (peek (lived world {:y :place :b :has} (knowing world) walk))
             c1 (frames/carried one) c2 (update-keys (frames/carried other) {:y :p :b :q})]
         (is (< (abs (- (double (:surprise one)) (double (:surprise other)))) 0.5))
         (is (every? (fn [k] (< (abs (- (double (c1 k)) (double (c2 k)))) 1.0e-3)) (keys c1)) (pr-str [c1 c2]))

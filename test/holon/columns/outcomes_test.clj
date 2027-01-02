@@ -233,12 +233,18 @@
 
 (defn- uncertain "How uncertain it is what a hypothesis has something bring, with all that it never was as one." [{:keys [outcome-dist]} what] (let [told (vals (outcome-dist what))] (fe/entropy (conj told (max 0.0 (- 1.0 (sum told)))))))
 
+(def ^:private walked-by
+  (memoize (fn [name seed steps]
+             (let [world (worlds name)
+                   walk (walks/wandered world seed steps)]
+               [walk (lived (knowing world) (came world walk))]))))
+
 (deftest what-was-tried-has-less-to-teach
   ;; at each place it is told by how often the signal was given there. To give one where it was tried teaches next to nothing, and
   ;; to give it where it never was as much as is uncertain about it
   (doseq [[name {:keys [use look] :as world}] worlds]
     (testing name
-      (let [walk (walks/wandered world 7 40) state (lived (knowing world) (came world walk)) here (second (peek walk)) tried (frequencies (map (fn [[[_ from] [signal]]] [from signal]) (partition 2 1 walk)))
+      (let [[walk state] (walked-by name 7 40) here (second (peek walk)) tried (frequencies (map (fn [[[_ from] [signal]]] [from signal]) (partition 2 1 walk)))
             told (for [at (distinct (map second walk)) :let [there (lived state (rest (came world (into [[nil here]] (walk-to world here at))))) {:keys [hypotheses]} (frames/generative-step there (frames/place-belief there) use {}) {:keys [parameter-novelty] :as best} (first hypotheses)]]
                    [(tried [at use] 0) (first (:got parameter-novelty)) (uncertain best :got)])
             at-most (fn [from to] (for [[n teaches] told :when (<= from n to)] teaches))]
@@ -272,7 +278,7 @@
   ;; tried it the first one tells most of what there is, and less than half as much is left for the second
   (doseq [[name {:keys [use] :as world}] worlds]
     (testing name
-      (let [walk (walks/wandered world 7 40) state (lived (knowing world) (came world walk)) here (second (peek walk)) tried (frequencies (map (fn [[[_ from] [signal]]] [from signal]) (partition 2 1 walk)))
+      (let [[walk state] (walked-by name 7 40) here (second (peek walk)) tried (frequencies (map (fn [[[_ from] [signal]]] [from signal]) (partition 2 1 walk)))
             asked (for [at (distinct (map second walk)) :let [there (lived state (rest (came world (into [[nil here]] (walk-to world here at))))) step (fn [budget] (frames/generative-step there (frames/place-belief there) use budget))]] [(tried [at use] 0) (step {:tries 3}) (step {}) (step {:tries 0})])
             lists (fn [{:keys [transition-novelty hypotheses]}] (cons transition-novelty (map (comp :got :parameter-novelty) hypotheses))) got (fn [step] (:got (:parameter-novelty (first (:hypotheses step)))))]
         (doseq [[n thought next-one none] asked]
@@ -304,19 +310,29 @@
                (assoc powers :from [1 0] :alike nil :walk [3 200] :takes 3 :gives 36 :look (comp look first)
                       :leads (fn [[at has] signal] [(leads at signal) (if (= [3 :root] [at signal]) (- 1 has) has)]) :brings (fn [state signal] (if (= [[36 1] :root] [state signal]) 6 0))))})
 
+(def ^:private lived-with-key
+  (memoize (fn [name]
+             (let [{[seed steps] :walk :keys [brings look] :as world} (with-key name)
+                   walk (walks/wandered world seed steps)
+                   of (fn [[_ has :as state]] {:look (walks/pattern (look state)) :has (walks/pattern [:has has])})
+                   told (fn [walk] (into [{:shows (of (second (first walk)))}] (map (fn [[[_ from] [signal to]]] {:signal signal :shows (of to) :outcome {:got (brings from signal)}})) (partition 2 1 walk)))
+                   state (lived (knowing world) (told walk))]
+               [walk told state]))))
+
 (deftest it-may-depend-on-what-the-agent-has
-  (doseq [[name {[seed steps] :walk :keys [use gives brings look] :as world}] with-key]
+  (doseq [[name {:keys [use gives brings] :as world}] with-key]
     (testing name
-      (let [walk (walks/wandered world seed steps) of (fn [[at has :as state]] {:look (walks/pattern (look state)) :has (walks/pattern [:has has])})
-            told (fn [walk] (into [{:shows (of (second (first walk)))}] (map (fn [[[_ from] [signal to]]] {:signal signal :shows (of to) :outcome {:got (brings from signal)}})) (partition 2 1 walk))) state (lived (knowing world) (told walk)) here (second (peek walk))
+      (let [[walk told state] (lived-with-key name) here (second (peek walk))
             tried (frequencies (keep (fn [[[_ [at has]] [signal]]] (when (= [gives use] [at signal]) has)) (partition 2 1 walk)))]
         (is (every? #(< 1 (tried % 0)) [0 1]) (pr-str tried))
         (doseq [has [0 1] :let [there (lived (assoc state :next-fit 1000000) (rest (told (into [[nil here]] (walk-to world here [gives has])))))]]
           (is (< 0.85 ((foretold there (frames/place-belief there) use) (brings [gives has] use) 0.0)) (str "with " has)))))))
 
 (deftest what-becomes-of-what-the-agent-has-is-to-be-learned-too
-  ;; what the place does is known, as the signal was given there with the other thing. What becomes of this one is not
-  (doseq [[name seed steps] [["rooms" 14 150] ["algebra" 3 140]]]
+  ;; what the place does is known, as the signal was given there with the other thing. What becomes of this one is not.
+  ;; On rooms seed 14, :has only flips once at [0 0] on step 146 and immediately back on step 147 before moving,
+  ;; so 180 steps are needed for the agent to actually carry :has = 1 across places and make it identifiable as :its-own.
+  (doseq [[name seed steps] [["rooms" 14 180] ["algebra" 3 140]]]
     (testing name
       (let [{:keys [use look] :as world} (with-key name) walk (walks/wandered world seed steps) told (fn [walk] (into [] (map (fn [[signal [_ has :as to]]] (cond-> {:shows {:look (walks/pattern (look to)) :has (walks/pattern [:has has])}} signal (assoc :signal signal)))) walk))
             state (lived (knowing world) (told walk)) here (second (peek walk)) tried (frequencies (keep (fn [[[_ from] [signal]]] (when (= use signal) from)) (partition 2 1 walk)))
@@ -368,10 +384,9 @@
         (is (= {:look 1} (update-vals (:shows guard) count)) "it takes the look, and the agent has nothing to make a difference")
         (is (= [#{place} (set moments)] ((juxt :place-refs :provenance) (get readings (:reading (first (frames/place-belief state)))))))
         (is (= [] (filter :brings (concat (frames/feature-rules state place) (frames/guarded-links state place)))) "it is no change, and leads nowhere"))))
-  (doseq [[name {[seed steps] :walk :keys [use gives brings look] :as world}] with-key]
+  (doseq [[name {:keys [use gives brings]}] with-key]
     (testing (str name " with what the agent has")
-      (let [walk (walks/wandered world seed steps) of (fn [[_ has :as state]] {:look (walks/pattern (look state)) :has (walks/pattern [:has has])})
-            state (lived (knowing world) (into [{:shows (of (second (first walk)))}] (map (fn [[[_ from] [signal to]]] {:signal signal :shows (of to) :outcome {:got (brings from signal)}})) (partition 2 1 walk)))
+      (let [[walk _ state] (lived-with-key name)
             place (frames/place-ref state (first (keep-indexed (fn [i [_ [at]]] (when (= gives at) i)) walk))) has (fn [n] (looks/recognize (get-in state [:senses :has]) (walks/pattern [:has n])))
             by-has (fn [n] (filter (fn [{:keys [signal guard weight]}] (and (= use signal) (< 0.5 weight) (= #{(has n)} (get-in guard [:agent :has])))) (frames/outcome-rules state place)))]
         (is (= [{:got (brings [gives 0] use)}] (map :brings (by-has 0))))
@@ -383,16 +398,23 @@
   (let [all (came world walk) before (pop all) {:keys [signal shows]} (peek all)]
     {:seen (conj before {:signal signal :shows shows :outcome brought}) :unseen (conj before {:signal signal :outcome brought})}))
 
+(def ^:private ending-prefix-5-40
+  (memoize (fn [name]
+             (let [world (worlds name)
+                   walk (walks/wandered world 5 40)
+                   before (pop (came world walk))]
+               [walk (lived (knowing world) before)]))))
+
 (deftest an-ending-is-something-that-a-signal-brings
   ;; with and without a last look, once for each time it came. No signal leads from there to where the agent is next, and
   ;; one that is only cut off is told of as what it is
   (doseq [[name {:keys [from brings] :as world}] worlds]
     (testing name
-      (let [walk (walks/wandered world 5 40) [_ [last-signal _] :as last-two] (take-last 2 walk) source (second (first last-two)) knowing (knowing world) next-one {:shows {:look (walks/pattern ((:look world) from))}}
+      (let [[walk prefix-state] (ending-prefix-5-40 name) [_ [last-signal _] :as last-two] (take-last 2 walk) source (second (first last-two)) next-one {:shows {:look (walks/pattern ((:look world) from))}}
             leads-on (fn [state] (into {} (for [{:keys [table size]} (vals (:frames (:memory state))) :when (:met size) [at rows] table [[look signal :as row] outs] rows :when (int? look)] [[at row] outs])))]
         (doseq [[over how] [[true :seen] [true :unseen] [false :seen] [false :unseen]]]
           (testing (str how (if over " and over" " and cut off"))
-            (let [brought {:got (brings source last-signal) :over over} all (get (ended world walk brought) how) state (lived knowing all) after (lived state [next-one]) without (lived knowing (concat (pop all) (when (= :seen how) [(dissoc (peek all) :outcome)]) [next-one]))]
+            (let [brought {:got (brings source last-signal) :over over} all (get (ended world walk brought) how) state (lived prefix-state [(peek all)]) after (lived state [next-one]) without (lived prefix-state (concat (when (= :seen how) [(dissoc (peek all) :outcome)]) [next-one]))]
               (is (= [[((:look world) source) last-signal over 1]] (for [[look signal modality value n] (rows-of after) :when (= :over modality)] [(some (fn [[_ at]] (when (= look (looks/recognize (:looks after) (walks/pattern ((:look world) at)))) ((:look world) at))) walk) signal (get-in after [:outcomes :over :values value]) n])) "it is counted once, where the signal was given")
               (is (= 41 (times after)) "as is all else that came")
               (is (= (leads-on without) (leads-on after)) "and that is all: where signals lead is what it was")
@@ -462,18 +484,25 @@
 (deftest steps-tell-what-they-brought
   (doseq [[name world] worlds]
     (testing name
-      (let [walk (walks/wandered world 5 40) all (ended world walk {:got 7 :over true}) of (fn [how] (let [state (lived (knowing world) (how all)) state (lived state [{:shows {:look (walks/pattern ((:look world) (:from world)))}}])] (frames/steps state (:reading (first (frames/place-belief state))) (range 1 41))))]
-        (is (= (map :outcome (rest (:seen all))) (map :outcome (of :seen))))
-        (is (= (map :outcome (rest (:unseen all))) (map :outcome (of :unseen))))
-        (is (= (map #(dissoc % :moment) (pop (vec (of :seen)))) (map #(dissoc % :moment) (pop (vec (of :unseen))))) "all that came before is the same")
-        (let [[seen unseen] (map (comp peek vec of) [:seen :unseen])]
+      (let [[walk prefix-state] (ending-prefix-5-40 name) all (ended world walk {:got 7 :over true})
+            seen-s (lived prefix-state [(peek (:seen all))])
+            unseen-s (lived prefix-state [(peek (:unseen all))])
+            of (fn [how] (let [state (if (= :seen how) seen-s unseen-s)
+                               state (lived state [{:shows {:look (walks/pattern ((:look world) (:from world)))}}])]
+                           (frames/steps state (:reading (first (frames/place-belief state))) (range 1 41))))
+            seen-steps (of :seen)
+            unseen-steps (of :unseen)]
+        (is (= (map :outcome (rest (:seen all))) (map :outcome seen-steps)))
+        (is (= (map :outcome (rest (:unseen all))) (map :outcome unseen-steps)))
+        (is (= (map #(dissoc % :moment) (pop (vec seen-steps))) (map #(dissoc % :moment) (pop (vec unseen-steps)))) "all that came before is the same")
+        (let [[seen unseen] (map (comp peek vec) [seen-steps unseen-steps])]
           (is (= (dissoc seen :to :shows) (dissoc unseen :to :shows)))
           (is (= [nil {}] ((juxt :to :shows) unseen)) "nobody saw where the last one led"))
         (testing "by the likeliest reading, also if nobody knows where the agent is by now"
-          (let [seen (lived (knowing world) (:seen all)) unseen (lived (knowing world) (:unseen all)) moments (range 1 41)]
-            (is (= (frames/steps seen (:reading (first (frames/place-belief seen))) moments) (frames/steps seen moments)))
-            (is (= (map #(dissoc % :to :shows) (frames/steps seen moments)) (map #(dissoc % :to :shows) (frames/steps unseen moments))))
-            (is (= (map (partial frames/place-ref unseen) (range 40)) (map :from (frames/steps unseen moments))))))))))
+          (let [moments (range 1 41)]
+            (is (= (frames/steps seen-s (:reading (first (frames/place-belief seen-s))) moments) (frames/steps seen-s moments)))
+            (is (= (map #(dissoc % :to :shows) (frames/steps seen-s moments)) (map #(dissoc % :to :shows) (frames/steps unseen-s moments))))
+            (is (= (map (partial frames/place-ref unseen-s) (range 40)) (map :from (frames/steps unseen-s moments))))))))))
 
 (deftest it-is-kept-with-all-else
   (doseq [[name world] worlds]

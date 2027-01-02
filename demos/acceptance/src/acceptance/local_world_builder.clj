@@ -22,11 +22,11 @@
 (defn- noisy-pat
   "Flips `k` indices of `pat` in `[0, 150)` deterministically using `r`."
   [r pat k]
-  (let [gone (set (rng/sample-indices r (count pat) k))]
-    (loop [out (set (keep-indexed #(when-not (gone %1) %2) pat))]
-      (if (= (count pat) (count out))
-        (vec (sort out))
-        (recur (conj out (rng/next-int! r 150)))))))
+  (let [dropped (map pat (rng/sample-indices r (count pat) k))]
+    (loop [bits (apply disj (set pat) dropped)]
+      (if (== (count pat) (count bits))
+        (vec (sort bits))
+        (recur (conj bits (rng/next-int! r 150)))))))
 
 ;; ---------------------------------------------------------- paired worlds
 
@@ -170,17 +170,22 @@
         top (first (frames/place-belief state))
         surp-count (reduce + 0 (map count (vals (:surprised told))))
         new-count (reduce + 0 (map count (vals (:new told))))
+        realized (:shows told)
         hit? (and (some? issued)
-                  (some? (:s1 shows))
-                  (= (if (map? issued) (:s1 issued) issued) (:s1 shows)))
+                  (some? (:s1 realized))
+                  (= (if (map? issued) (:s1 issued) issued) (:s1 realized)))
+        all-hit? (and (map? issued)
+                      (seq realized)
+                      (every? (fn [[k v]] (= (get issued k) v)) realized))
         ev {:step step
             :signal signal
             :truth truth
             :occluded? occluded?
             :noisy? noisy?
             :issued (when issued (if (map? issued) (update-vals issued count) (count issued)))
-            :realized (update-vals shows count)
+            :realized (update-vals realized count)
             :prediction-hit? (boolean hit?)
+            :exact-all-hit? (boolean all-hit?)
             :top-place (:place top)
             :top-weight (h/round4 (:weight top 0.0))
             :log-likelihood (h/round4 log-likelihood)
@@ -207,6 +212,7 @@
         n (max 1 (count non-occ))
         mean-ll (/ (double (reduce + 0.0 (map :log-likelihood non-occ))) (double n))
         hit-rate (/ (double (count (filter :prediction-hit? non-occ))) (double n))
+        all-hit-rate (/ (double (count (filter :exact-all-hit? non-occ))) (double n))
         mean-top-w (/ (double (reduce + 0.0 (map :top-weight non-occ))) (double n))
         mean-surp (/ (double (reduce + 0.0 (map :tm-surprised non-occ))) (double n))
         mean-unf (/ (double (reduce + 0.0 (map #(+ (long (:tm-surprised %)) (long (:tm-new %))) non-occ))) (double n))]
@@ -215,6 +221,7 @@
      :reports reps
      :mean-ll (h/round4 mean-ll)
      :hit-rate (h/round4 hit-rate)
+     :all-hit-rate (h/round4 all-hit-rate)
      :mean-top-weight (h/round4 mean-top-w)
      :mean-tm-surprised (h/round4 mean-surp)
      :mean-tm-unforetold (h/round4 mean-unf)}))
@@ -542,6 +549,7 @@
                   :test-steps test-steps
                   :controls [:beats-frozen-control
                              :beats-shuffled-sense-control
+                             :exact-next-sensation-prediction-competence
                              :tm-anticipation-and-zero-frames-leakage
                              :wrong-localization-provenance-and-isolation
                              :occlusion-mints-no-look-place-or-calibrator-mutation
@@ -658,15 +666,21 @@
                          ;; 13. Multi-reading frontier plan settling + opaque reading & strays? regression check
                          frontier-plan (frontier-plan-settling-check dom-key seed)]
                      {:domain dom-key
-                      :treatment {:mean-ll (:mean-ll eval-tr) :hit-rate (:hit-rate eval-tr)
+                      :treatment {:mean-ll (:mean-ll eval-tr)
+                                  :hit-rate (:hit-rate eval-tr)
+                                  :all-hit-rate (:all-hit-rate eval-tr)
                                   :mean-top-weight (:mean-top-weight eval-tr)
                                   :mean-tm-surprised (:mean-tm-surprised eval-tr)
                                   :mean-tm-unforetold (:mean-tm-unforetold eval-tr)
                                   :outline (frames/outline (:frames eng-tr))}
                       :no-tm {:mean-ll (:mean-ll eval-notm)
                               :frames-identical? (= (:frames eng-tr) (:frames eng-notm))}
-                      :shuffled-sense {:mean-ll (:mean-ll eval-shuf) :hit-rate (:hit-rate eval-shuf)}
-                      :frozen {:mean-ll (:mean-ll eval-frz) :hit-rate (:hit-rate eval-frz)}
+                      :shuffled-sense {:mean-ll (:mean-ll eval-shuf)
+                                       :hit-rate (:hit-rate eval-shuf)
+                                       :all-hit-rate (:all-hit-rate eval-shuf)}
+                      :frozen {:mean-ll (:mean-ll eval-frz)
+                               :hit-rate (:hit-rate eval-frz)
+                               :all-hit-rate (:all-hit-rate eval-frz)}
                       :wrong-localization {:mean-tm-surprised (:mean-tm-surprised eval-wrong)
                                            :mean-tm-unforetold (:mean-tm-unforetold eval-wrong)
                                            :carries-low-weight? (every? #(= 0.35 %) wrong-weights)
@@ -697,15 +711,33 @@
         both (fn [pred] (every? #(and (pred (:spatial %)) (pred (:abstract %))) per-seed))
         checks
         [(h/check :beats-frozen-control
-                  (both #(> (:mean-ll (:treatment %)) (:mean-ll (:frozen %))))
+                  (both #(and (> (:mean-ll (:treatment %)) (:mean-ll (:frozen %)))
+                              (> (:hit-rate (:treatment %)) (:hit-rate (:frozen %)))))
                   (mapv (fn [s] {:seed (:seed s)
-                                 :sp [(:mean-ll (:treatment (:spatial s))) (:mean-ll (:frozen (:spatial s)))]
-                                 :ab [(:mean-ll (:treatment (:abstract s))) (:mean-ll (:frozen (:abstract s)))]}) per-seed))
+                                 :sp-ll [(:mean-ll (:treatment (:spatial s))) (:mean-ll (:frozen (:spatial s)))]
+                                 :ab-ll [(:mean-ll (:treatment (:abstract s))) (:mean-ll (:frozen (:abstract s)))]
+                                 :sp-hit [(:hit-rate (:treatment (:spatial s))) (:hit-rate (:frozen (:spatial s)))]
+                                 :ab-hit [(:hit-rate (:treatment (:abstract s))) (:hit-rate (:frozen (:abstract s)))]}) per-seed))
          (h/check :beats-shuffled-sense-control
-                  (both #(> (:mean-ll (:treatment %)) (:mean-ll (:shuffled-sense %))))
+                  (both #(and (> (:mean-ll (:treatment %)) (:mean-ll (:shuffled-sense %)))
+                              (> (:hit-rate (:treatment %)) (:hit-rate (:shuffled-sense %)))))
                   (mapv (fn [s] {:seed (:seed s)
-                                 :sp [(:mean-ll (:treatment (:spatial s))) (:mean-ll (:shuffled-sense (:spatial s)))]
-                                 :ab [(:mean-ll (:treatment (:abstract s))) (:mean-ll (:shuffled-sense (:abstract s)))]}) per-seed))
+                                 :sp-ll [(:mean-ll (:treatment (:spatial s))) (:mean-ll (:shuffled-sense (:spatial s)))]
+                                 :ab-ll [(:mean-ll (:treatment (:abstract s))) (:mean-ll (:shuffled-sense (:abstract s)))]
+                                 :sp-hit [(:hit-rate (:treatment (:spatial s))) (:hit-rate (:shuffled-sense (:spatial s)))]
+                                 :ab-hit [(:hit-rate (:treatment (:abstract s))) (:hit-rate (:shuffled-sense (:abstract s)))]}) per-seed))
+         (h/check :exact-next-sensation-prediction-competence
+                  (both #(and (>= (:hit-rate (:treatment %)) 0.6)
+                              (>= (:all-hit-rate (:treatment %)) 0.6)
+                              (> (:hit-rate (:treatment %)) (:hit-rate (:frozen %)))
+                              (> (:hit-rate (:treatment %)) (:hit-rate (:shuffled-sense %)))))
+                  (mapv (fn [s] {:seed (:seed s)
+                                 :sp {:tr [(:hit-rate (:treatment (:spatial s))) (:all-hit-rate (:treatment (:spatial s)))]
+                                      :frz [(:hit-rate (:frozen (:spatial s))) (:all-hit-rate (:frozen (:spatial s)))]
+                                      :shuf [(:hit-rate (:shuffled-sense (:spatial s))) (:all-hit-rate (:shuffled-sense (:spatial s)))]}
+                                 :ab {:tr [(:hit-rate (:treatment (:abstract s))) (:all-hit-rate (:treatment (:abstract s)))]
+                                      :frz [(:hit-rate (:frozen (:abstract s))) (:all-hit-rate (:frozen (:abstract s)))]
+                                      :shuf [(:hit-rate (:shuffled-sense (:abstract s))) (:all-hit-rate (:shuffled-sense (:abstract s)))]}}) per-seed))
          (h/check :tm-anticipation-and-zero-frames-leakage
                   (both #(and (:frames-identical? (:no-tm %))
                               (< (:mean-tm-unforetold (:treatment %)) (:mean-tm-unforetold (:wrong-localization %)))))

@@ -438,6 +438,20 @@
                             :steps (vec piece)))
                    (remove (comp affected? first) (partition-by affected? steps))))))
 
+(defn- scale-habitual-weights [table factor]
+  (if (map? table)
+    (reduce-kv (fn [m a row]
+                 (assoc m a (reduce-kv (fn [rm f w] (assoc rm f (* (double w) (double factor)))) {} row)))
+               {} table)
+    {}))
+
+(defn- discount-habitual [habitual factor]
+  (when habitual
+    (-> habitual
+        (update :weights scale-habitual-weights factor)
+        (update :choice-weights scale-habitual-weights factor)
+        (assoc :traces {} :trace-shares {}))))
+
 (defn- shock-sweep
   "Drops what is known of the wings with a shock, and of all steps without a wing from
   before `:regime-epoch`. Each step is asked by itself: what a trajectory says of itself
@@ -484,10 +498,12 @@
                            (get-in semimarkov-model [:group-duration-priors :priors])
                            (update-in [:group-duration-priors :priors] #(reduce dissoc % doubtful)))
         inference-model (some-> (:inference-model components)
-                                (update :pi0 relax-pi0))]
-    (assoc components
-           :state state' :action-model action-model :semimarkov semimarkov-model
-           :inference-model inference-model)))
+                                (update :pi0 relax-pi0))
+        habitual-state (discount-habitual (:habitual components) factor)]
+    (cond-> (assoc components
+                   :state state' :action-model action-model :semimarkov semimarkov-model
+                   :inference-model inference-model)
+      (contains? components :habitual) (assoc :habitual habitual-state))))
 
 (defn consolidate!
   "Save what is waiting into the models and the sequence memory. If nothing

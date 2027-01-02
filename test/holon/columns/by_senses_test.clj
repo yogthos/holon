@@ -30,6 +30,13 @@
 (defn- walks-of [name world] (vec (mapcat #(visit world % 24) (two/seeds name))))
 (defn- where "How likely the agent is where it is, after a walk." [walk state] (at state (called walk (:at (second (peek walk))))))
 
+(def ^:private walked-through
+  "Memoized baseline walk and resulting `[walk state nats]` for immutable `[name world]`."
+  (memoize (fn [name world]
+             (let [walk (walks-of name world)
+                   [state nats] (through world (beginner world) walk)]
+               [walk state nats]))))
+
 ;; ------------------------------------------------------------------- sums
 
 (defn- all-that-may-come "Whatever each of some senses may tell, what it knows and what it never met." [world state senses]
@@ -37,11 +44,20 @@
 
 (deftest all-that-some-senses-may-tell-adds-up-to-one
   ;; with each of three missing in turn, now, before that, or both
-  (doseq [[name {:keys [leads from] :as world}] worlds :let [world (copies world 1) walk (walks-of name world) [state] (through world (beginner world) walk) states (mapv second walk) all (senses-of world)]
-          [was now] (concat [[nil nil]] (for [sense all] [nil sense]) (for [sense all] [sense nil]) (for [sense all] [sense sense]))
-          signal (take 2 (:signals world)) :let [[before] (through world state [[nil from]] (constantly (when was [was])))]]
+  (doseq [[name {:keys [from] :as world0}] worlds
+          :let [world (copies world0 1)
+                [walk state] (walked-through name world)
+                states (mapv second walk)
+                all (senses-of world)
+                state-at (assoc state :known-at states)
+                told-for (memoize #(vec (all-that-may-come world state-at (remove #{%} all))))
+                was-groups (cons [nil (cons nil all)] (for [sense all] [sense [nil sense]]))]
+          [was nows] was-groups
+          :let [[before] (through world state [[nil from]] (constantly (when was [was])))]
+          signal (take 2 (:signals world))
+          now nows]
     (testing (str name ", without " was " and then without " now ", " signal)
-      (let [told (all-that-may-come world (assoc state :known-at states) (remove #{now} all))]
+      (let [told (told-for now)]
         (is (close? 1.0 (reduce + (map #(Math/exp (double (:log-likelihood (frames/observe-transition before {:signal signal :shows %} {})))) told)) 1.0e-3))))))
 
 ;; ------------------------------------------------------- what a sense adds
@@ -51,15 +67,15 @@
     (/ (where walk state) (- 1.0 (double open)))))
 
 (deftest who-is-told-the-same-again-knows-no-more
-  (doseq [[name world] worlds :let [walk (walks-of name world) [alone nats] (through world (beginner world) walk)] n [1 4]]
+  (doseq [[name world] worlds :let [[walk alone nats] (walked-through name world)] n [1 4]]
     (testing (str name ", " n " more")
-      (let [more (copies world n) [state dearer] (through more (beginner world) walk)]
+      (let [more (copies world n) [_ state dearer] (walked-through name more)]
         (is (< (- dearer nats) (* n 25.0)) "to find out that it is the same is paid for once")
         (is (= (frames/outline alone) (frames/outline state)))
         (is (close? (where walk alone) (where-asked walk state) 0.02))))))
 
 (deftest what-goes-by-chance-tells-nothing-of-the-place
-  (doseq [[name world] worlds :let [walk (walks-of name world) [alone] (through world (beginner world) walk)] [what alike] {"by chance" 0.0 "the same half of the time" 0.5}]
+  (doseq [[name world] worlds :let [[walk alone] (walked-through name world)] [what alike] {"by chance" 0.0 "the same half of the time" 0.5}]
     (testing (str name ", " what)
       (let [[state] (through world (beginner world) (by-chance world 1 alike walk))]
         (is (= (frames/outline alone) (frames/outline state)) "there is no other place because of it")

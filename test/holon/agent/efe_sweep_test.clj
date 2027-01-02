@@ -210,7 +210,7 @@
 (defn- which-room [sign?]
   (let [[room-a room-b end-a end-b] (range 4) [left right read] (range 3)
         goes (fn [a s] (cond (= a read) s (= s room-a) end-a (= s room-b) end-b :else s))
-        shown (fn [a s] (cond (or (> s room-b)) 0
+        shown (fn [a s] (cond (> s room-b) 0
                               (= a read) (if (and sign? (= s room-a)) 3 4)
                               (= (= a left) (= s room-a)) 1
                               :else 2))]

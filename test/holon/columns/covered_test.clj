@@ -20,11 +20,19 @@
         (is (= 40 (count (:log dark)))) (is (= [{:place nil :weight 1.0}] (map #(select-keys % [:place :weight]) (frames/place-belief dark))))
         (is (some? (:place (first (frames/place-belief seen)))))))))
 
+(def ^:private full-walk-12
+  (memoize (fn [name world seed]
+             (let [[_ state] (known name world)]
+               (lived world state (visit world seed 12 nil))))))
+
 (deftest what-is-missing-is-no-look-of-its-own
   ;; next to one that missed nothing on the same way
   (doseq [[name world] worlds [what missing] {"one or the other" now-and-then "both" dark-at} seed [5 6]]
     (testing (str name ", " what " missing, " seed)
-      (let [[walk state] (known name world) [now full] (map #(lived world state (visit world seed 12 %)) [(missing world) nil]) many (fn [state] (conj (mapv (comp count :looks val) (sort-by key (:senses state))) (senses/how-many state)))]
+      (let [[walk state] (known name world)
+            now (lived world state (visit world seed 12 (missing world)))
+            full (full-walk-12 name world seed)
+            many (fn [state] (conj (mapv (comp count :looks val) (sort-by key (:senses state))) (senses/how-many state)))]
         (is (every? true? (map <= (many state) (many now) (many full))))
         (is (= (frames/outline full) (frames/outline now)) "nor is there another place")
         (is (= [] (take 3 (mapcat @#'structure-test/strange [now (lived world now [[nil (:from world)]])]))))))))
@@ -35,11 +43,12 @@
     (testing (str name " " seed)
       (let [[walk knew] (known name world) state knew]
         (reduce (fn [[state full] [i [signal w missing :as now]]]
-                  (let [[state full] [(:state (step world state now)) (:state (step world full [signal w]))]]
+                  (let [[state full] [(:state (step world state now)) (:state (step world full [signal w]))]
+                        fresh (lived world knew [[nil w]])]
                     (testing (str "moment " i ", without " missing)
                       (is (< (- (at full (called walk (:at w))) 0.1) (at state (called walk (:at w)))))
                       (is (close? 1.0 (first (likely (frames/place-belief state) (look-of state (sensed world w missing)))) 0.01) "what was told is so")
-                      (doseq [signal (rest signals) :let [p (reduce min (map #(foretold world % signal (leads w signal)) [full (lived world knew [[nil w]])]))] :when (< 0.7 p)] (is (< (- p 0.1) (foretold world state signal (leads w signal))) signal)))
+                      (doseq [signal (rest signals) :let [p (reduce min (map #(foretold world % signal (leads w signal)) [full fresh]))] :when (< 0.7 p)] (is (< (- p 0.1) (foretold world state signal (leads w signal))) signal)))
                     [state full]))
                 [state state] (map-indexed vector (visit world seed 12 (now-and-then world))))))))
 

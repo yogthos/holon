@@ -285,7 +285,7 @@
 
 (deftest what-is-next-to-impossible-is-still-told
   ;; both ways that it may be are less likely than any number can tell
-  (with-redefs [inference/met-there (fn [& _] #{}) senses/unmet? (constantly true) senses/as-one (fn [& _] [0.5 0.5])]
+  (with-redefs [inference/met-there (fn [& _] #{}) senses/unmet? (constantly true) senses/all-along-ways (fn [& _] [[:a :a 0.5] [:b :b 0.5]])]
     (is (< (abs (- 800.0 (@#'inference/still-the-other {} {} [0 []] [:some] :look (fn [_ _] 800.0)))) 1.0e-9)))
   (with-redefs [inference/by-now (fn [_ guess & _] [[guess 0.5] [guess 0.5]]) inference/dearer (fn [& _] (fn [_ _] 800.0)) inference/arriving (fn [& _] 3.0)]
     (is (< (abs (- 797.0 (:cost (@#'inference/found-now {} {:cost 0.0 :prior 0.0 :last {[0 []] {:was 1 :since [:a]}}} [0 []] :look)))) 1.0e-9))))

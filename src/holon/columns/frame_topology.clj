@@ -25,6 +25,171 @@
 
 (def ^:private enough "What a single step may take. It is as much as thousands of signals read." 10000)
 
+(def ^:private topo-cache (atom []))
+
+(defn- pure-cancel-map
+  "When a non-grid, unguarded, unsettled topology has only length-2 cancellation rewrites
+  `[a b] -> []` with unique first symbols, returns `{a b}` so `further` reduces to exact
+  adjacent-pair cancellation in O(|in|)."
+  [{:keys [grid normal-forms settled with-looks]}]
+  (when (and (nil? grid)
+             (empty? settled)
+             (empty? with-looks)
+             (nil? (:shows normal-forms))
+             (nil? (:going? normal-forms)))
+    (let [rws (vals (:rewrites normal-forms))]
+      (when (seq rws)
+        (reduce (fn [m {:keys [left right where]}]
+                  (if (and (nil? where) (= 2 (count left)) (empty? right) (not (contains? m (nth left 0))))
+                    (assoc m (nth left 0) (nth left 1))
+                    (reduced nil)))
+                {} rws)))))
+
+(defn- free-append
+  "Exact equivalent of `(:out (further known out in enough))` for a pure-cancellation rewrite map `{a b}`."
+  [inv out in]
+  (let [n (count in)]
+    (loop [i 0 acc out]
+      (if (= i n)
+        acc
+        (let [x (nth in i)]
+          (if (and (pos? (count acc)) (= x (get inv (peek acc))))
+            (recur (inc i) (pop acc))
+            (recur (inc i) (conj acc x))))))))
+
+(defn- free-modules?
+  "True when a non-grid, unguarded topology decomposes completely into independent settled
+  grid modules (no `:by-look` and every rewrite lives inside a single settled grid module),
+  so `further` is exact module run-token merging in O(|in|)."
+  [{:keys [grid normal-forms settled modules with-looks]}]
+  (boolean
+    (and (nil? grid)
+         (seq settled)
+         (empty? with-looks)
+         (nil? (:shows normal-forms))
+         (nil? (:going? normal-forms))
+         (every? #(nil? (:by-look (:grid %))) (vals modules))
+         (every? (fn [{:keys [left right where]}]
+                   (and (nil? where)
+                        (let [syms (concat left right)]
+                          (and (every? settled syms)
+                               (let [m0 (get modules (first syms))]
+                                 (and (:grid m0)
+                                      (every? #(identical? m0 (get modules %)) (rest syms))))))))
+                 (vals (:rewrites normal-forms))))))
+
+(defn- add-coords [grid a b]
+  (let [to (case (count a)
+             1 [(+ (long (nth a 0)) (long (nth b 0)))]
+             2 [(+ (long (nth a 0)) (long (nth b 0))) (+ (long (nth a 1)) (long (nth b 1)))]
+             (mapv + a b))]
+    (if (empty? (:modulo grid)) to (compiler/within grid to))))
+
+(defn- all-zero? [v]
+  (case (count v)
+    1 (zero? (long (nth v 0)))
+    2 (and (zero? (long (nth v 0))) (zero? (long (nth v 1))))
+    (every? zero? v)))
+
+(defn- free-modules-step [modules acc x]
+  (let [sym (if (compiler/run? x) (first (second x)) x)
+        m (get modules sym)]
+    (if-let [grid (:grid m)]
+      (let [signals (:signals m)
+            p (peek acc)
+            more? (and (compiler/run? p) (= signals (second p)))
+            at (if more? (peek p) (compiler/origin grid))
+            to (if (compiler/run? x)
+                 (add-coords grid at (peek x))
+                 (or (compiler/step grid at x) at))
+            before (if more? (pop acc) acc)]
+        (if (all-zero? to) before (conj before (compiler/run signals to))))
+      (conj acc x))))
+
+(defn- free-modules-append
+  "Exact O(cancelled) concatenation of normalized run-token places in a free-modules topology."
+  [modules out in]
+  (let [n2 (count in)]
+    (cond
+      (zero? n2) out
+      (empty? out) in
+      :else
+      (loop [acc out i 0]
+        (if (= i n2)
+          acc
+          (let [x (nth in i)]
+            (if (empty? acc)
+              (if (zero? i) in (subvec in i))
+              (let [p (peek acc)]
+                (if (and (compiler/run? p) (compiler/run? x) (= (second p) (second x)))
+                  (let [m (get modules (first (second x)))
+                        grid (:grid m)
+                        to (add-coords grid (peek p) (peek x))
+                        before (pop acc)]
+                    (if (all-zero? to)
+                      (recur before (inc i))
+                      (let [acc' (conj before (compiler/run (:signals m) to))
+                            ni (inc i)]
+                        (if (= ni n2) acc' (into acc' (subvec in ni))))))
+                  (if (zero? i)
+                    (into acc in)
+                    (into acc (subvec in i))))))))))))
+
+(defn- free-modules-inv
+  "Inverts a normalized run-token word in a free-modules topology when every token is invertible, else nil."
+  [modules undone word]
+  (let [n (count word)]
+    (loop [i (dec n) acc []]
+      (if (neg? i)
+        acc
+        (let [x (nth word i)]
+          (if (compiler/run? x)
+            (let [sigs (second x)
+                  m (get modules (first sigs))]
+              (when (and (:grid m) (every? undone sigs))
+                (let [c (peek x)
+                      neg (case (count c)
+                            1 [(- (long (nth c 0)))]
+                            2 [(- (long (nth c 0))) (- (long (nth c 1)))]
+                            (mapv - c))
+                      grid (:grid m)
+                      inv-c (if (empty? (:modulo grid)) neg (compiler/within grid neg))]
+                  (recur (dec i) (if (all-zero? inv-c) acc (free-modules-step modules acc (compiler/run sigs inv-c)))))))
+            (when-let [u (get undone x)]
+              (recur (dec i) (reduce #(free-modules-step modules %1 %2) acc u)))))))))
+
+(defn- topo-entry
+  "Bounded per-topology memo entry for non-grid, unguarded topologies (`identical?` on `:rewrites`, `:modules`, `:settled`, `:undone`)."
+  [{:keys [grid normal-forms modules settled undone] :as known}]
+  (when (and (nil? grid) (nil? (:shows normal-forms)) (nil? (:going? normal-forms)))
+    (let [rw (:rewrites normal-forms)
+          entries @topo-cache]
+      (or (loop [i 0 n (count entries)]
+            (when (< i n)
+              (let [e (nth entries i)]
+                (if (and (identical? rw (:rw e))
+                         (identical? modules (:mods e))
+                         (identical? settled (:settled e))
+                         (identical? undone (:und e)))
+                  e
+                  (recur (inc i) n)))))
+          (let [e {:rw rw :mods modules :settled settled :und undone
+                   :inv (pure-cancel-map known)
+                   :fm? (free-modules? known)
+                   :on (atom {}) :off (atom {}) :between (atom {}) :way (atom {})}]
+            (swap! topo-cache (fn [v]
+                                (let [v (conj v e)]
+                                  (if (> (count v) 32) (subvec v 1) v))))
+            e)))))
+
+(defn- cached-op [cache-atom k f]
+  (let [m @cache-atom]
+    (if-let [e (find m k)]
+      (val e)
+      (let [v (f)]
+        (swap! cache-atom (fn [cm] (assoc (if (> (count cm) 8192) {} cm) k v)))
+        v))))
+
 ;; -------------------------------------------------------- what the rules make of it
 
 (defn- quicker "Where signals lead that have coordinates, for those who ask the rules." [{:keys [modules settled normal-forms]}] (when (seq settled) {:jump (partial compiler/jump modules (:shows normal-forms)) :settled settled}))
@@ -79,8 +244,12 @@
   (let [{:keys [modules settled normal-forms] :as known} (compiler/compile-grid rules budget before)
         as-simple (fn [{:keys [left right where]}] (let [{:keys [out open?]} (further (assoc-in known [:normal-forms :shows] where) [] right 1000)] [left (if open? right out) where]))
         [module & others :as all] (distinct (vals modules)) grid (when-not others (not-empty (:grid module))) names (into #{} (remove (fn [signal] (empty? (:out (further known [] [signal] 1000))))) (keys modules))
-        undone (undoing known)]
+        undone (undoing known)
+        rs (rules-of known)
+        g? (boolean (not-every? rules/everywhere? rs))
+        asked-g (when g? (into #{} (comp (map :guard) (filter set?) (mapcat identity)) rs))]
     (assoc known :grid grid :names names :with-looks (not-empty (by-its-place known)) :undone undone :closed (closed known grid names)
+           :guarded? g? :asked-guards asked-g
            :shape (or grid (into (into #{} (keep (comp not-empty :grid)) all) (comp (remove (fn [{:keys [left right]}] (contains? settled (or (first left) (first right))))) (map as-simple)) (vals (:rewrites normal-forms)))))))
 
 (defn by-rules "The topology of a frame with some rules, and what follows from them as far as the budget goes." [frame-id & [rules budget]] (laid (rules/ruleset frame-id rules) (or budget 0) nil))
@@ -92,8 +261,13 @@
 
 (defn origin "The place where a frame begins." [{:keys [grid]}] (if grid (compiler/origin grid) []))
 
-(defn way "A word that leads to a place: to some coordinates, or along a simple word. nil if there is none." [{:keys [grid modules undone]} place]
-  (if grid (compiler/straight undone grid place) (reduce (fn [word x] (if-let [on (if (compiler/run? x) (compiler/straight undone (:grid (modules (first (second x)))) (peek x)) [x])] (into word on) (reduced nil))) [] place)))
+(defn way "A word that leads to a place: to some coordinates, or along a simple word. nil if there is none." [{:keys [grid modules undone] :as known} place]
+  (if grid
+    (compiler/straight undone grid place)
+    (if-let [te (topo-entry known)]
+      (cached-op (:way te) place
+                 #(reduce (fn [word x] (if-let [on (if (compiler/run? x) (compiler/straight undone (:grid (modules (first (second x)))) (peek x)) [x])] (into word on) (reduced nil))) [] place))
+      (reduce (fn [word x] (if-let [on (if (compiler/run? x) (compiler/straight undone (:grid (modules (first (second x)))) (peek x)) [x])] (into word on) (reduced nil))) [] place))))
 
 (defn- by-word "A place as the simple word that it is: coordinates are a single run." [{:keys [grid modules]} place]
   (cond (nil? grid) place (every? zero? place) [] :else [(compiler/run (:signals (first (vals modules))) place)]))
@@ -113,19 +287,45 @@
   and no rule tells it of one like this. `:unknown` if that is not told within the budget, or if it is not known
   what some place shows (`showing`)."
   ([known at signal] (leads known at signal enough))
-  ([{:keys [grid normal-forms with-looks] :as known} at signal budget]
-   (cond (not (names? known signal)) nil
-         (and grid (<= (long budget) 0)) :unknown
-         grid (compiler/step grid at signal (when (:by-look grid) (some-> (:shows normal-forms) (as-> shows (shows (by-word known at))))))
-         :else (let [{:keys [out open?]} (further known at [signal] budget) told? (get with-looks signal) looks (when told? (some-> (:shows normal-forms) (as-> shows (shows at))))]
-                 (cond open? :unknown (or (nil? told?) (and (seq looks) (every? told? looks))) out (or (empty? looks) (some told? looks)) :unknown :else nil)))))
+  ([{:keys [grid normal-forms with-looks names] :as known} at signal budget]
+   (cond (not (contains? names signal)) nil
+         grid (if (<= (long budget) 0)
+                :unknown
+                (if (:by-look grid)
+                  (compiler/step grid at signal (some-> (:shows normal-forms) (as-> shows (shows (by-word known at)))))
+                  (compiler/step grid at signal)))
+         :else (if-let [te (and (pos? (long budget)) (topo-entry known))]
+                 (cond
+                   (:fm? te) (free-modules-step (:mods te) at signal)
+                   (:inv te) (if (and (pos? (count at)) (= signal (get (:inv te) (peek at))))
+                               (pop at)
+                               (conj at signal))
+                   :else (let [{:keys [out open?]} (further known at [signal] budget) told? (get with-looks signal) looks (when told? (some-> (:shows normal-forms) (as-> shows (shows at))))]
+                           (cond open? :unknown (or (nil? told?) (and (seq looks) (every? told? looks))) out (or (empty? looks) (some told? looks)) :unknown :else nil)))
+                 (let [{:keys [out open?]} (further known at [signal] budget) told? (get with-looks signal) looks (when told? (some-> (:shows normal-forms) (as-> shows (shows at))))]
+                   (cond open? :unknown (or (nil? told?) (and (seq looks) (every? told? looks))) out (or (empty? looks) (some told? looks)) :unknown :else nil))))))
 
 (defn along "Where a way leads from a place by the rules, nil unless they tell that of each signal of it (`leads`)." [known at way]
   (reduce (fn [at signal] (let [to (leads known at signal)] (if (contains? #{nil :unknown} to) (reduced nil) to))) at way))
 
-(defn guarded? "Whether some of its rules hold with some looks only, so that it matters what is shown (`showing`)." [known] (not-every? rules/everywhere? (rules-of known)))
+(defn guarded? "Whether some of its rules hold with some looks only, so that it matters what is shown (`showing`)." [known]
+  (if (contains? known :guarded?) (:guarded? known) (boolean (not-every? rules/everywhere? (rules-of known)))))
+(defn asked-guards "Guard looks named by guarded rules of `known`, nil if none." [known]
+  (if (contains? known :asked-guards)
+    (:asked-guards known)
+    (when (guarded? known) (into #{} (comp (map :guard) (filter set?) (mapcat identity)) (rules-of known)))))
 (defn showing "The topology as its rules hold if `looks-at` tells which looks a place may have, #{look}, nil if that is not known. If all of them hold everywhere it is the same." [known looks-at]
   (if (guarded? known) (update known :normal-forms rules/showing (fn [word] (some-> (as-place known word) looks-at))) known))
+(defn leads-showing
+  "Where `signal` leads from `at` when `looks-at` tells which looks a place may have, skipping
+  `showing` map wrapping on guarded grids or when `signal` is unnamed."
+  [{:keys [grid names] :as known} at signal looks-at]
+  (cond (not (contains? names signal)) nil
+        grid (if (:by-look grid)
+               (compiler/step grid at signal (looks-at at))
+               (compiler/step grid at signal))
+        (guarded? known) (leads (showing known looks-at) at signal)
+        :else (leads known at signal)))
 
 (defn seen-from
   "The topology at a place from where some places are known, by the way there and the
@@ -194,7 +394,19 @@
   (when-let [way (way source place)] (along known origin (map #(get signals % %) way))))
 
 (defn on "Where a place lies if the origin lies at `by`." [{:keys [grid] :as known} at by]
-  (cond (nil? by) at (map? by) (lies known by at) grid (compiler/within grid (mapv + at by)) :else (:out (further known by at enough))))
+  (cond (nil? by) at
+        (map? by) (lies known by at)
+        grid (let [to (case (count at)
+                        2 [(+ (long (nth at 0)) (long (nth by 0))) (+ (long (nth at 1)) (long (nth by 1)))]
+                        1 [(+ (long (nth at 0)) (long (nth by 0)))]
+                        (mapv + at by))]
+               (if (empty? (:modulo grid)) to (compiler/within grid to)))
+        :else (if-let [te (topo-entry known)]
+                (cond
+                  (and (:fm? te) (< (count at) 5000)) (free-modules-append (:mods te) by at)
+                  (and (:inv te) (< (count at) 5000)) (free-append (:inv te) by at)
+                  :else (cached-op (:on te) [by at] #(:out (further known by at enough))))
+                (:out (further known by at enough)))))
 
 (defn- back "The way that undoes a way, nil if there is none." [{:keys [undone]} way]
   (when way (let [ways (map undone (rseq way))] (when (every? some? ways) (into [] cat ways)))))
@@ -202,8 +414,23 @@
 (declare inverse)
 
 (defn off "The place that lies at `at` if the origin lies at `by`, nil if that is not told. It may be one before the origin, to which no `way` leads: a frame begins where it was begun." [{:keys [grid] :as known} at by]
-  (cond (nil? by) at (map? by) (when-let [back (inverse known by)] (on (:source by) at back)) grid (compiler/within grid (mapv - at by))
-        :else (when-let [back (back known (way known by))] (:out (further known (:out (further known [] back enough)) at enough)))))
+  (cond (nil? by) at
+        (map? by) (when-let [back (inverse known by)] (on (:source by) at back))
+        grid (let [to (case (count at)
+                        2 [(- (long (nth at 0)) (long (nth by 0))) (- (long (nth at 1)) (long (nth by 1)))]
+                        1 [(- (long (nth at 0)) (long (nth by 0)))]
+                        (mapv - at by))]
+               (if (empty? (:modulo grid)) to (compiler/within grid to)))
+        :else (if-let [te (topo-entry known)]
+                (cond
+                  (and (:fm? te) (< (count at) 5000))
+                  (when-let [inv-by (free-modules-inv (:mods te) (:und te) by)]
+                    (free-modules-append (:mods te) inv-by at))
+                  (and (:inv te) (< (count at) 5000))
+                  (when-let [b (back known (way known by))]
+                    (free-append (:inv te) (free-append (:inv te) [] b) at))
+                  :else (cached-op (:off te) [by at] #(when-let [b (back known (way known by))] (:out (further known (:out (further known [] b enough)) at enough)))))
+                (when-let [back (back known (way known by))] (:out (further known (:out (further known [] back enough)) at enough))))))
 
 (defn inverse "How a frame lies in what lies in it, nil if that is not told." [known by]
   (cond (nil? by) nil
@@ -224,13 +451,122 @@
   "Where the origin lies if one place lies at another, nil if that is not told: the
   way from the origin may be one that can not be undone."
   [{:keys [grid] :as known} at to]
-  (if grid (compiler/within grid (mapv - to at)) (when-let [back (back known (way known at))] (:out (further known to back enough)))))
+  (if grid
+    (let [d (case (count at)
+              2 [(- (long (nth to 0)) (long (nth at 0))) (- (long (nth to 1)) (long (nth at 1)))]
+              1 [(- (long (nth to 0)) (long (nth at 0)))]
+              (mapv - to at))]
+      (if (empty? (:modulo grid)) d (compiler/within grid d)))
+    (if-let [te (topo-entry known)]
+      (cond
+        (:fm? te) (when-let [inv-at (free-modules-inv (:mods te) (:und te) at)]
+                    (free-modules-append (:mods te) to inv-at))
+        (:inv te) (when-let [b (back known (way known at))]
+                    (free-append (:inv te) to b))
+        :else (cached-op (:between te) [at to] #(when-let [b (back known (way known at))] (:out (further known to b enough)))))
+      (when-let [back (back known (way known at))] (:out (further known to back enough))))))
 
 (defn origins
   "Where the origin may lie if one place lies at another: as told, or else at some of
   those that are known."
   [known at to places]
   (if-let [by (between known at to)] [by] (filterv #(= to (on known at %)) places)))
+
+(defn- shift-places-direct [{:keys [grid] :as known} te shifts q-keys table]
+  (let [step-fn (cond
+                  grid (let [no-mod? (empty? (:modulo grid))]
+                         (fn [shift at]
+                           (cond (nil? shift) at
+                                 (map? shift) (lies known shift at)
+                                 :else (let [to (case (count at)
+                                                  2 [(+ (long (nth at 0)) (long (nth shift 0))) (+ (long (nth at 1)) (long (nth shift 1)))]
+                                                  1 [(+ (long (nth at 0)) (long (nth shift 0)))]
+                                                  (mapv + at shift))]
+                                         (if no-mod? to (compiler/within grid to))))))
+                  (:fm? te) (let [mods (:mods te)]
+                              (fn [shift at]
+                                (cond (nil? shift) at
+                                      (map? shift) (lies known shift at)
+                                      :else (free-modules-append mods shift at))))
+                  :else (fn [shift at] (on known at shift)))]
+    (reduce (fn [acc shift]
+              (assoc acc shift (reduce (fn [m at]
+                                         (let [there (step-fn shift at)]
+                                           (if (contains? table there) (assoc m at there) m)))
+                                       {} q-keys)))
+            {} shifts)))
+
+(defn- shift-places-grid-inv [grid shifts q-keys table]
+  (let [s-set (set shifts)
+        t-keys (vec (keys table))
+        no-mod? (empty? (:modulo grid))]
+    (reduce (fn [acc at]
+              (let [d (count at)]
+                (reduce (fn [acc to]
+                          (let [raw (case d
+                                      2 [(- (long (nth to 0)) (long (nth at 0))) (- (long (nth to 1)) (long (nth at 1)))]
+                                      1 [(- (long (nth to 0)) (long (nth at 0)))]
+                                      (mapv - to at))
+                                sh (if no-mod? raw (compiler/within grid raw))]
+                            (if (contains? s-set sh) (assoc-in acc [sh at] to) acc)))
+                        acc t-keys)))
+            (zipmap shifts (repeat {})) q-keys)))
+
+(defn- shift-places-fm-inv [mods und shifts q-keys table]
+  (when-let [invs (loop [qs (seq q-keys) out (transient [])]
+                    (if (nil? qs)
+                      (persistent! out)
+                      (when-let [ia (free-modules-inv mods und (first qs))]
+                        (recur (next qs) (conj! out [(first qs) ia])))))]
+    (let [s-set (set shifts)
+          t-keys (vec (keys table))]
+      (reduce (fn [acc [at inv-at]]
+                (reduce (fn [acc to]
+                          (let [sh (free-modules-append mods to inv-at)]
+                            (if (contains? s-set sh) (assoc-in acc [sh at] to) acc)))
+                        acc t-keys))
+              (zipmap shifts (repeat {})) invs))))
+
+(defn shift-places
+  "For each candidate shift in `shifts`, returns `{shift {at there}}` for all `at` in `q-keys`
+  with `there = (on known at shift)` in `table`. When `known` is invertible and `shifts` outnumbers
+  `table`, computes via `between` over `q-keys x table` in O(|Q|*|T|) instead of O(|S|*|Q|)."
+  [{:keys [grid] :as known} shifts q-keys table]
+  (let [te (when-not grid (topo-entry known))]
+    (cond
+      (<= (count shifts) (count table)) (shift-places-direct known te shifts q-keys table)
+      grid (shift-places-grid-inv grid shifts q-keys table)
+      (:fm? te) (or (shift-places-fm-inv (:mods te) (:und te) shifts q-keys table)
+                    (shift-places-direct known te shifts q-keys table))
+      :else (shift-places-direct known te shifts q-keys table))))
+
+(defn single-origins-by-at
+  "When `known` is invertible (`grid` or invertible `free-modules`), returns a function `(fn [at] (fn [to] shift))`
+  that precomputes `inv(at)` once per `at`, else nil."
+  [{:keys [grid] :as known}]
+  (cond
+    grid
+    (let [no-mod? (empty? (:modulo grid))]
+      (fn [at]
+        (let [d (count at)]
+          (if (and no-mod? (= d 2))
+            (let [ax (long (nth at 0)) ay (long (nth at 1))]
+              (fn [to] [(- (long (nth to 0)) ax) (- (long (nth to 1)) ay)]))
+            (fn [to]
+              (let [raw (case d
+                          2 [(- (long (nth to 0)) (long (nth at 0))) (- (long (nth to 1)) (long (nth at 1)))]
+                          1 [(- (long (nth to 0)) (long (nth at 0)))]
+                          (mapv - to at))]
+                (if no-mod? raw (compiler/within grid raw))))))))
+
+    :else
+    (when-let [te (topo-entry known)]
+      (when (:fm? te)
+        (let [mods (:mods te)
+              und (:und te)]
+          (fn [at]
+            (when-let [inv-at (free-modules-inv mods und at)]
+              (fn [to] (free-modules-append mods to inv-at)))))))))
 
 (defn again "A place as it is called once more, or less, is known, nil if its way has a signal of which it is not told on a grid where that leads." [before now place budget]
   (when-let [way (way before place)]

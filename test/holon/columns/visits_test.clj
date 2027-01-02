@@ -153,10 +153,14 @@
         (when-not later? (is (< (abs (- all on-the-way)) 1.0e-6) "and so it was on the way"))
         (is (and (= 0 (:readings left-out)) all-asked?))))))
 
+(def ^:private on-small
+  (memoize (fn [name ways]
+             (on (assoc frames/nothing :next-fit 1000000) {:ways ways} (visits (small name))))))
+
 (deftest what-a-visit-may-have-been-adds-up-to-one
-  (doseq [[name world] small ways [0 1 3 :all]]
+  (doseq [[name _] small ways [0 1 3 :all]]
     (testing (str name " " ways)
-      (let [[state] (on (assoc frames/nothing :next-fit 1000000) {:ways ways} (visits world)) followed (@#'filing/by-each state)]
+      (let [[state] (on-small name ways) followed (@#'filing/by-each state)]
         (is (if (= :all ways) (< 50 (count followed)) (= (inc ways) (count followed))))
         (is (< (abs (- 1.0 (reduce + (map #(Math/exp (- (double (:apart %)))) followed)))) 1.0e-9) "the likeliest one stands for all that nobody follows")))))
 
@@ -246,9 +250,11 @@
 (deftest what-is-not-followed-is-told
   (doseq [[name world] small]
     (testing name
-      (let [visits (visits world) readings (fn [ways visits] (let [[_ _ {:keys [readings]} all-asked?] (on (assoc frames/nothing :next-fit 1000000) {:ways ways} visits)] [(pos? readings) all-asked?]))]
-        (is (= [false true] (readings 0 (take 1 visits))) "nothing is over yet")
-        (is (= [[true false] [true false] [false true]] (map #(readings % visits) [0 3 :all])))))))
+      (let [vs (visits world)
+            readings (fn [ways] (let [[_ _ {:keys [readings]} all-asked?] (on-small name ways)] [(pos? readings) all-asked?]))
+            first-only (let [[_ _ {:keys [readings]} all-asked?] (on (assoc frames/nothing :next-fit 1000000) {:ways 0} (take 1 vs))] [(pos? readings) all-asked?])]
+        (is (= [false true] first-only) "nothing is over yet")
+        (is (= [[true false] [true false] [false true]] (map readings [0 3 :all])))))))
 
 (deftest no-visit-is-counted-twice
   (doseq [name (keys twins)]

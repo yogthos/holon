@@ -14,7 +14,15 @@
   last (`views`)."
   (:require [holon.columns.looks :as looks]))
 
-(defn in-order [senses] (sort-by str senses))
+(defn in-order [senses]
+  (let [xs (if (vector? senses) senses (vec senses))
+        n (count xs)]
+    (case n
+      0 ()
+      1 xs
+      2 (let [a (nth xs 0) b (nth xs 1)]
+          (if (neg? (compare (str a) (str b))) xs [b a]))
+      (sort-by str xs))))
 
 (defn learn
   "Learns what is `sensed` by some of the `senses` as the look it is, [senses {sense look}]. One that
@@ -121,14 +129,67 @@
   "Orders place senses using learned `:sense-order` in `(:memory state)` when present,
   falling back to alphabetical `in-order`."
   [state senses]
-  (if-let [ord (seq (get-in state [:memory :sense-order]))]
-    (let [rank (zipmap ord (range))]
-      (sort-by (fn [s] [(get rank s 1000000) (str s)]) senses))
-    (in-order senses)))
+  (let [ord (get-in state [:memory :sense-order])]
+    (if (empty? ord)
+      (in-order senses)
+      (let [s-set (if (set? senses) senses (set senses))
+            matched (filterv #(contains? s-set %) ord)]
+        (if (= (count matched) (count s-set))
+          matched
+          (let [m-set (set matched)]
+            (into matched (in-order (remove m-set s-set)))))))))
 
-(defn of-place "The senses that tell what a place shows, in order." [{:keys [senses its-own] :as state}] (place-order state (remove (or its-own #{}) (keys senses))))
-(defn of-agent "The senses that tell what the agent shows, in order." [{:keys [its-own]}] (in-order its-own))
-(defn several? "Whether it takes several senses to tell what a place shows." [state] (some? (next (of-place state))))
+(defn place-order-of-map
+  "Orders keys of map `m` using precomputed `:place-order-all` when valid, falling back to `place-order`."
+  [state m]
+  (let [po (:place-order-all state)
+        n (count m)]
+    (if (and po
+             (identical? (:senses state) (:place-order-senses state))
+             (identical? (:its-own state) (:place-order-own state))
+             (identical? (get-in state [:memory :sense-order]) (:place-order-src state)))
+      (let [pn (count po)]
+        (if (= n pn)
+          (loop [i 0]
+            (if (= i pn)
+              po
+              (if (contains? m (nth po i))
+                (recur (inc i))
+                (place-order state (keys m)))))
+          (loop [i 0 acc (transient [])]
+            (if (= i pn)
+              (let [res (persistent! acc)]
+                (if (= (count res) n)
+                  res
+                  (place-order state (keys m))))
+              (let [k (nth po i)]
+                (recur (inc i) (if (contains? m k) (conj! acc k) acc)))))))
+      (place-order state (keys m)))))
+
+(defn of-place "The senses that tell what a place shows, in order." [{:keys [senses its-own] :as state}]
+  (let [po (:place-order-all state)]
+    (if (and po
+             (identical? senses (:place-order-senses state))
+             (identical? its-own (:place-order-own state))
+             (identical? (get-in state [:memory :sense-order]) (:place-order-src state)))
+      po
+      (place-order state (remove (or its-own #{}) (keys senses))))))
+
+(defn of-agent "The senses that tell what the agent shows, in order." [{:keys [its-own] :as state}]
+  (let [ao (:agent-order-all state)]
+    (if (and ao (identical? its-own (:place-order-own state)))
+      ao
+      (in-order its-own))))
+(defn several? "Whether it takes several senses to tell what a place shows." [{:keys [senses its-own]}]
+  (let [n (count senses)]
+    (cond (<= n 1) false
+          (empty? its-own) true
+          :else (loop [ks (keys senses) seen 0]
+                  (if (empty? ks)
+                    false
+                    (if (contains? its-own (first ks))
+                      (recur (rest ks) seen)
+                      (if (= seen 1) true (recur (rest ks) 1))))))))
 (defn several-own? "Whether it takes several senses to tell what the agent shows." [{:keys [its-own]}] (some? (next its-own)))
 
 (defn as-view
@@ -205,18 +266,30 @@
   ^double [counts ^doubles rs ^doubles lrs ^doubles l1rs ^doubles lps]
   (let [fails (double (long (get counts true 0)))
         holds (double (long (get counts false 0)))
-        n (alength rs)
-        ls (double-array n)]
-    (loop [i 0 mx ##-Inf]
-      (if (= i n)
+        n (alength rs)]
+    (if (== n 4)
+      (let [l0 (+ (aget lps 0) (* fails (aget lrs 0)) (* holds (aget l1rs 0)))
+            l1 (+ (aget lps 1) (* fails (aget lrs 1)) (* holds (aget l1rs 1)))
+            l2 (+ (aget lps 2) (* fails (aget lrs 2)) (* holds (aget l1rs 2)))
+            l3 (+ (aget lps 3) (* fails (aget lrs 3)) (* holds (aget l1rs 3)))
+            mx (max l0 l1 l2 l3)
+            w0 (Math/exp (- l0 mx))
+            w1 (Math/exp (- l1 mx))
+            w2 (Math/exp (- l2 mx))
+            w3 (Math/exp (- l3 mx))]
+        (/ (+ (* w0 (aget rs 0)) (* w1 (aget rs 1)) (* w2 (aget rs 2)) (* w3 (aget rs 3)))
+           (+ w0 w1 w2 w3)))
+      (let [mx (loop [i 0 mx ##-Inf]
+                 (if (= i n)
+                   mx
+                   (let [l (+ (aget lps i) (* fails (aget lrs i)) (* holds (aget l1rs i)))]
+                     (recur (inc i) (if (> l mx) l mx)))))]
         (loop [i 0 sum-w 0.0 sum-wr 0.0]
           (if (= i n)
             (/ sum-wr sum-w)
-            (let [w (Math/exp (- (aget ls i) mx))]
-              (recur (inc i) (+ sum-w w) (+ sum-wr (* w (aget rs i)))))))
-        (let [l (+ (aget lps i) (* fails (aget lrs i)) (* holds (aget l1rs i)))]
-          (aset ls i l)
-          (recur (inc i) (if (> l mx) l mx)))))))
+            (let [l (+ (aget lps i) (* fails (aget lrs i)) (* holds (aget l1rs i)))
+                  w (Math/exp (- l mx))]
+              (recur (inc i) (+ sum-w w) (+ sum-wr (* w (aget rs i)))))))))))
 
 (defn- wrong-from-at
   "Expected failure rate over `at-times`, honoring dynamic `with-redefs` on `at-times`."
@@ -323,119 +396,314 @@
                 (aset fls (inc i) flj))
               (recur (inc i) (+ sok (* w okj)) (+ sf (* w flj))))))))))
 
+(defn- believed-prev-step [now more [sense look prevs told wrongly fails?] ^doubles oks ^doubles fls]
+  (let [m (count prevs)
+        now (update now [::wrong-ev sense :self] (fnil + 0.0)
+                    (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))]
+    (loop [k 0 u now]
+      (if (= k m)
+        u
+        (let [j (nth prevs k)
+              fj (contains? wrongly j)
+              u (cond-> (more u [::wrong-by sense j fj] fails?)
+                  (and fails? fj) (more [::instead-by sense j (get told j)] look))
+              u (update u [::wrong-ev sense j] (fnil + 0.0)
+                        (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
+          (recur (inc k) u))))))
+
+(defn- believed-delta-prev-step [delta usual more [sense look prevs told wrongly fails?] ^doubles oks ^doubles fls]
+  (let [m (count prevs)
+        k0 [::wrong-ev sense :self]
+        v0 (+ (double (if (contains? delta k0) (get delta k0) (get usual k0 0.0)))
+              (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))
+        delta (assoc delta k0 v0)]
+    (loop [k 0 d delta]
+      (if (= k m)
+        d
+        (let [j (nth prevs k)
+              fj (contains? wrongly j)
+              d (cond-> (more d [::wrong-by sense j fj] fails?)
+                  (and fails? fj) (more [::instead-by sense j (get told j)] look))
+              kj [::wrong-ev sense j]
+              vj (+ (double (if (contains? d kj) (get d kj) (get usual kj 0.0)))
+                    (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
+          (recur (inc k) (assoc d kj vj)))))))
+
 (defn believed-of
   "What it takes that of what is `told` of a place, {sense look}, this is so but for what those senses tell that are `wrongly`
   in it, and what is `usual` then: [nats usual]."
   [state usual told wrongly]
+  (if (= 1 (count told))
+    (let [[sense look] (first told)
+          fails? (contains? wrongly sense)
+          p-self (wrong usual sense)
+          prob (max 1.0e-300 (if fails? (* p-self (instead state usual sense look)) (- 1.0 p-self)))
+          now (cond-> (update-in usual [[::wrong sense] fails?] (fnil inc 0))
+                fails? (update-in [[::instead sense] look] (fnil inc 0)))]
+      [(- (Math/log prob)) now])
+    (let [ordered (vec (in-order (keys told)))
+          n (count ordered)
+          more (fn [now by out] (update-in now [by out] (fnil inc 0)))]
+      (loop [i 0 prevs [] nats 0.0 now usual]
+        (if (= i n)
+          [nats now]
+          (let [sense (nth ordered i)
+                look (get told sense)
+                fails? (contains? wrongly sense)
+                [^double p-ok ^double p-fail ^doubles oks ^doubles fls] (sense-fail-step state usual sense look prevs told wrongly true)
+                prob (max 1.0e-300 (if fails? p-fail p-ok))
+                now (-> now
+                        (more [::wrong sense] fails?)
+                        (cond-> fails? (more [::instead sense] look))
+                        (cond-> (seq prevs) (believed-prev-step more [sense look prevs told wrongly fails?] oks fls)))]
+            (recur (inc i) (conj prevs sense) (- nats (Math/log prob)) now)))))))
+
+(defn believed-of-delta
+  "As `believed-of`, returning `[nats delta]` where `delta` holds only the updated bad-look
+  tracking entries so `(merge usual delta)` equals `(second (believed-of state usual told wrongly))`."
+  [state usual told wrongly]
+  (if (= 1 (count told))
+    (let [[sense look] (first told)
+          fails? (contains? wrongly sense)
+          p-self (wrong usual sense)
+          prob (max 1.0e-300 (if fails? (* p-self (instead state usual sense look)) (- 1.0 p-self)))
+          k1 [::wrong sense]
+          c1 (get usual k1 {})
+          d1 {k1 (assoc c1 fails? (inc (long (get c1 fails? 0))))}
+          delta (if fails?
+                  (let [k2 [::instead sense] c2 (get usual k2 {})]
+                    (assoc d1 k2 (assoc c2 look (inc (long (get c2 look 0))))))
+                  d1)]
+      [(- (Math/log prob)) delta])
+    (let [ordered (vec (in-order (keys told)))
+          n (count ordered)
+          more (fn [delta by out]
+                 (let [cur (if (contains? delta by) (get delta by) (get usual by {}))]
+                   (assoc delta by (assoc cur out (inc (long (get cur out 0)))))))]
+      (loop [i 0 prevs [] nats 0.0 delta {}]
+        (if (= i n)
+          [nats delta]
+          (let [sense (nth ordered i)
+                look (get told sense)
+                fails? (contains? wrongly sense)
+                [^double p-ok ^double p-fail ^doubles oks ^doubles fls] (sense-fail-step state usual sense look prevs told wrongly true)
+                prob (max 1.0e-300 (if fails? p-fail p-ok))
+                delta (-> delta
+                          (more [::wrong sense] fails?)
+                          (cond-> fails? (more [::instead sense] look)))
+                delta (if (empty? prevs)
+                        delta
+                        (believed-delta-prev-step delta usual more [sense look prevs told wrongly fails?] oks fls))]
+            (recur (inc i) (conj prevs sense) (- nats (Math/log prob)) delta)))))))
+
+(def ^:private wrong-tag? #{::wrong ::instead ::wrong-by ::instead-by ::wrong-ev})
+
+(defn wrong-key?
+  "Whether `k` is a bad-look tracking key inside `:usual`."
+  [k]
+  (and (vector? k) (contains? wrong-tag? (nth k 0 nil))))
+
+(defn wrong-usual
+  "Only the bad-look tracking entries of `usual`."
+  [usual]
+  (reduce-kv (fn [m k v] (if (wrong-key? k) (assoc m k v) m)) {} usual))
+
+(defn prep-told
+  "Precomputes per-sense failure tables for `(state, usual, told)` so repeated `wrongly` subsets
+  (in `may-be-wrong` and `believed-of-nats`) need zero map lookups or `Math/exp` evaluations."
+  [state usual told]
   (let [ordered (vec (in-order (keys told)))
-        n (count ordered)
-        more (fn [now by out] (update-in now [by out] (fnil inc 0)))]
-    (loop [i 0 prevs [] nats 0.0 now usual]
-      (if (= i n)
-        [nats now]
-        (let [sense (nth ordered i)
-              look (get told sense)
-              fails? (contains? wrongly sense)
-              [^double p-ok ^double p-fail ^doubles oks ^doubles fls] (sense-fail-step state usual sense look prevs told wrongly true)
-              prob (max 1.0e-300 (if fails? p-fail p-ok))
-              now (-> now
-                      (more [::wrong sense] fails?)
-                      (cond-> fails? (more [::instead sense] look)))
-              now (if (empty? prevs)
-                    now
-                    (let [m (count prevs)
-                          now (update now [::wrong-ev sense :self] (fnil + 0.0)
-                                      (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))]
-                      (loop [k 0 u now]
-                        (if (= k m)
-                          u
-                          (let [j (nth prevs k)
-                                fj (contains? wrongly j)
-                                u (cond-> (more u [::wrong-by sense j fj] fails?)
-                                    (and fails? fj) (more [::instead-by sense j (get told j)] look))
-                                u (update u [::wrong-ev sense j] (fnil + 0.0)
-                                          (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
-                            (recur (inc k) u))))))]
-          (recur (inc i) (conj prevs sense) (- nats (Math/log prob)) now))))))
+        m (count ordered)
+        ok0 (double-array m)
+        fl0 (double-array m)
+        w0 (double-array m)
+        mm (* m m)
+        wok0 (when (> m 1) (double-array mm))
+        wfl0 (when (> m 1) (double-array mm))
+        wok1 (when (> m 1) (double-array mm))
+        wfl1 (when (> m 1) (double-array mm))]
+    (dotimes [i m]
+      (let [sense (nth ordered i)
+            look (get told sense)
+            p-self (wrong usual sense)
+            i-self (instead state usual sense look)]
+        (aset ok0 i (- 1.0 p-self))
+        (aset fl0 i (* p-self i-self))
+        (when (pos? i)
+          (let [prevs (subvec ordered 0 i)
+                ^doubles ws (wrong-weights-arr usual sense prevs)
+                off (* i m)]
+            (aset w0 i (aget ws 0))
+            (dotimes [k i]
+              (let [j (nth prevs k)
+                    w (aget ws (inc k))
+                    p0 (wrong-co (get usual [::wrong-by sense j false]) false)
+                    p1 (wrong-co (get usual [::wrong-by sense j true]) true)
+                    i1 (instead-by state usual sense j (get told j) look)
+                    idx (+ off k)]
+                (aset ^doubles wok0 idx (* w (- 1.0 p0)))
+                (aset ^doubles wfl0 idx (* w p0 i-self))
+                (aset ^doubles wok1 idx (* w (- 1.0 p1)))
+                (aset ^doubles wfl1 idx (* w p1 i1))))))))
+    {:state state :usual usual :told told :ordered ordered :m m
+     :ok0 ok0 :fl0 fl0 :w0 w0 :wok0 wok0 :wfl0 wfl0 :wok1 wok1 :wfl1 wfl1}))
+
+(defn believed-of-nats-prepped
+  "Exact `^double` cost `(first (believed-of state usual told wrongly))` using precomputed `prep-told`,
+  without allocating any updated `usual` or `delta` map."
+  ^double [{:keys [state usual told ordered ^long m ^doubles ok0 ^doubles fl0 ^doubles w0
+                   ^doubles wok0 ^doubles wfl0 ^doubles wok1 ^doubles wfl1]} wrongly]
+  (cond
+    (zero? m) 0.0
+    (== m 1)
+    (- (Math/log (max 1.0e-300 (if (contains? wrongly (nth ordered 0)) (aget fl0 0) (aget ok0 0)))))
+    (> m 60)
+    (double (first (believed-of-delta state usual told wrongly)))
+    :else
+    (let [wmask (loop [i 0 wm 0]
+                  (if (= i m)
+                    wm
+                    (recur (inc i) (if (contains? wrongly (nth ordered i)) (bit-set wm i) wm))))]
+      (loop [i 0 nats 0.0]
+        (if (= i m)
+          nats
+          (let [fails? (bit-test wmask i)
+                prob (if (zero? i)
+                       (if fails? (aget fl0 0) (aget ok0 0))
+                       (let [off (* i m)]
+                         (if fails?
+                           (loop [k 0 s (* (aget w0 i) (aget fl0 i))]
+                             (if (= k i)
+                               s
+                               (recur (inc k) (+ s (if (bit-test wmask k)
+                                                     (aget wfl1 (+ off k))
+                                                     (aget wfl0 (+ off k)))))))
+                           (loop [k 0 s (* (aget w0 i) (aget ok0 i))]
+                             (if (= k i)
+                               s
+                               (recur (inc k) (+ s (if (bit-test wmask k)
+                                                     (aget wok1 (+ off k))
+                                                     (aget wok0 (+ off k))))))))))]
+            (recur (inc i) (- nats (Math/log (max 1.0e-300 prob))))))))))
+
+(defn- suffix-lower-bounds ^doubles [^doubles lb ^long m]
+  (let [suffix-lb (double-array (inc m))]
+    (loop [i (dec m) acc 0.0]
+      (when (>= i 0)
+        (let [acc (+ acc (aget lb i))]
+          (aset suffix-lb i acc)
+          (recur (dec i) acc))))
+    suffix-lb))
+
+(defn- prepped-step-probs [{:keys [^doubles ok0 ^doubles fl0 ^doubles w0 ^doubles wok0 ^doubles wfl0 ^doubles wok1 ^doubles wfl1]} ^long m ^long i ^long wmask]
+  (if (zero? i)
+    [(aget ok0 0) (aget fl0 0)]
+    (let [off (* i m) w0i (aget w0 i)]
+      (loop [k 0 sok (* w0i (aget ok0 i)) sfl (* w0i (aget fl0 i))]
+        (if (= k i)
+          [sok sfl]
+          (let [idx (+ off k)]
+            (if (bit-test wmask k)
+              (recur (inc k) (+ sok (aget wok1 idx)) (+ sfl (aget wfl1 idx)))
+              (recur (inc k) (+ sok (aget wok0 idx)) (+ sfl (aget wfl0 idx))))))))))
+
+(defn- may-be-wrong-prepped [{:keys [ordered ^doubles ok0 ^doubles fl0 ^doubles w0 ^doubles wok0 ^doubles wfl0 ^doubles wok1 ^doubles wfl1] :as p} ^long m ^double most]
+  (let [lb (double-array m)]
+    (dotimes [i m]
+      (if (zero? i)
+        (aset lb 0 (min (- (Math/log (max 1.0e-300 (aget ok0 0)))) (- (Math/log (max 1.0e-300 (aget fl0 0))))))
+        (let [off (* i m) w0i (aget w0 i)]
+          (loop [k 0 sok (* w0i (aget ok0 i)) sfl (* w0i (aget fl0 i))]
+            (if (= k i)
+              (aset lb i (min (- (Math/log (max 1.0e-300 sok))) (- (Math/log (max 1.0e-300 sfl)))))
+              (let [idx (+ off k)]
+                (recur (inc k) (+ sok (max (aget wok0 idx) (aget wok1 idx))) (+ sfl (max (aget wfl0 idx) (aget wfl1 idx))))))))))
+    (let [suffix-lb (suffix-lower-bounds lb m)
+          lim (+ most 1.0e-12)]
+      (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 0]) out [] expanded 0]
+        (if (or (empty? open) (>= expanded 512))
+          out
+          (let [[^double f ^double g ^long i ^long wmask :as cur] (first open)
+                open (disj open cur)]
+            (cond
+              (> f lim) out
+              (= i m) (recur open (if (pos? wmask)
+                                    (conj out [g (into #{} (keep #(when (bit-test wmask %) (nth ordered %))) (range m))])
+                                    out)
+                             expanded)
+              :else (let [[^double p-ok ^double p-fl] (prepped-step-probs p m i wmask)
+                          rem-lb (aget suffix-lb (inc i))
+                          g-ok (+ g (- (Math/log (max 1.0e-300 p-ok))))
+                          g-fl (+ g (- (Math/log (max 1.0e-300 p-fl))))
+                          open (cond-> open
+                                 (<= (+ g-ok rem-lb) lim) (conj [(+ g-ok rem-lb) g-ok (inc i) wmask])
+                                 (<= (+ g-fl rem-lb) lim) (conj [(+ g-fl rem-lb) g-fl (inc i) (bit-set wmask i)]))]
+                      (recur open out (inc expanded))))))))))
+
+(defn- may-be-wrong-general [state usual told ^long m ^double most]
+  (let [ordered (vec (in-order (keys told)))
+        lb (double-array m)]
+    (dotimes [i m]
+      (let [sense (nth ordered i) look (get told sense) p-self (wrong usual sense) i-self (instead state usual sense look)]
+        (if (zero? i)
+          (aset lb 0 (min (- (Math/log (max 1.0e-300 (- 1.0 p-self)))) (- (Math/log (max 1.0e-300 (* p-self i-self))))))
+          (let [prevs (subvec ordered 0 i) ^doubles ws (wrong-weights-arr usual sense prevs) w0 (aget ws 0)
+                [^double max-ok ^double max-fl]
+                (loop [k 0 sok (* w0 (- 1.0 p-self)) sfl (* w0 p-self i-self)]
+                  (if (= k i)
+                    [sok sfl]
+                    (let [j (nth prevs k) w (aget ws (inc k))
+                          p0 (wrong-co (get usual [::wrong-by sense j false]) false)
+                          p1 (wrong-co (get usual [::wrong-by sense j true]) true)
+                          i1 (instead-by state usual sense j (get told j) look)]
+                      (recur (inc k) (+ sok (* w (- 1.0 (min p0 p1)))) (+ sfl (* w (max (* p0 i-self) (* p1 i1))))))))]
+            (aset lb i (min (- (Math/log (max 1.0e-300 max-ok))) (- (Math/log (max 1.0e-300 max-fl)))))))))
+    (let [suffix-lb (suffix-lower-bounds lb m)
+          lim (+ most 1.0e-12)]
+      (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 []]) out [] expanded 0]
+        (if (or (empty? open) (>= expanded 512))
+          out
+          (let [[^double f ^double g ^long i widxs :as cur] (first open)
+                open (disj open cur)]
+            (cond
+              (> f lim) out
+              (= i m) (recur open (if (seq widxs) (conj out [g (into #{} (map #(nth ordered %)) widxs)]) out) expanded)
+              :else (let [sense (nth ordered i)
+                          wset (into #{} (map #(nth ordered %)) widxs)
+                          [^double p-ok ^double p-fl] (sense-fail-step state usual sense (get told sense) (subvec ordered 0 i) told wset false)
+                          rem-lb (aget suffix-lb (inc i))
+                          g-ok (+ g (- (Math/log (max 1.0e-300 p-ok))))
+                          g-fl (+ g (- (Math/log (max 1.0e-300 p-fl))))
+                          open (cond-> open
+                                 (<= (+ g-ok rem-lb) lim) (conj [(+ g-ok rem-lb) g-ok (inc i) widxs])
+                                 (<= (+ g-fl rem-lb) lim) (conj [(+ g-fl rem-lb) g-fl (inc i) (conj widxs i)]))]
+                      (recur open out (inc expanded))))))))))
 
 (defn may-be-wrong
   "Which senses may tell what is not so of what is `told`, and what that takes, [[nats #{sense ..}] ..], the likeliest first, but for those that take more than `most`."
-  [state usual told most]
-  (let [ordered (vec (in-order (keys told)))
-        m (count ordered)
-        most (double most)]
-    (cond
-      (zero? m) ()
-      (= 1 m)
-      (let [sense (nth ordered 0)
-            look (get told sense)
-            nats (- (Math/log (max 1.0e-300 (* (wrong usual sense) (instead state usual sense look)))))]
-        (if (<= nats most) (list [nats #{sense}]) ()))
-      :else
-      ;; Precompute admissible per-sense minimum cost bounds across all predecessor failure patterns
-      (let [lb (double-array m)
-            _ (dotimes [i m]
-                (let [sense (nth ordered i)
-                      look (get told sense)
-                      p-self (wrong usual sense)
-                      i-self (instead state usual sense look)]
-                  (if (zero? i)
-                    (aset lb i (min (- (Math/log (max 1.0e-300 (- 1.0 p-self))))
-                                    (- (Math/log (max 1.0e-300 (* p-self i-self))))))
-                    (let [prevs (subvec ordered 0 i)
-                          ^doubles ws (wrong-weights-arr usual sense prevs)
-                          w0 (aget ws 0)
-                          [max-ok max-fl]
-                          (loop [k 0 sok (* w0 (- 1.0 p-self)) sfl (* w0 (* p-self i-self))]
-                            (if (= k i)
-                              [sok sfl]
-                              (let [j (nth prevs k)
-                                    w (aget ws (inc k))
-                                    p0 (wrong-co (get usual [::wrong-by sense j false]) false)
-                                    p1 (wrong-co (get usual [::wrong-by sense j true]) true)
-                                    i1 (instead-by state usual sense j (get told j) look)]
-                                (recur (inc k)
-                                       (+ sok (* w (- 1.0 (min p0 p1))))
-                                       (+ sfl (* w (max (* p0 i-self) (* p1 i1))))))))]
-                      (aset lb i (min (- (Math/log (max 1.0e-300 (double max-ok))))
-                                      (- (Math/log (max 1.0e-300 (double max-fl))))))))))
-            suffix-lb (double-array (inc m))
-            _ (loop [i (dec m) acc 0.0]
-                (when (>= i 0)
-                  (let [acc (+ acc (aget lb i))]
-                    (aset suffix-lb i acc)
-                    (recur (dec i) acc))))
-            max-expansions 512]
-        (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 []])
-               out []
-               expanded 0]
-          (if (or (empty? open) (>= expanded max-expansions))
-            out
-            (let [[^double f ^double g ^long i widxs :as cur] (first open)
-                  open (disj open cur)]
-              (if (> f (+ most 1.0e-12))
-                out
-                (if (= i m)
-                  (recur open (if (seq widxs) (conj out [g (into #{} (map #(nth ordered %)) widxs)]) out) expanded)
-                  (let [sense (nth ordered i)
-                        look (get told sense)
-                        prevs (subvec ordered 0 i)
-                        wset (into #{} (map #(nth ordered %)) widxs)
-                        [^double p-ok ^double p-fl] (sense-fail-step state usual sense look prevs told wset false)
-                        c-ok (- (Math/log (max 1.0e-300 p-ok)))
-                        c-fl (- (Math/log (max 1.0e-300 p-fl)))
-                        rem-lb (aget suffix-lb (inc i))
-                        g-ok (+ g c-ok) f-ok (+ g-ok rem-lb)
-                        g-fl (+ g c-fl) f-fl (+ g-fl rem-lb)
-                        open (cond-> open
-                               (<= f-ok (+ most 1.0e-12)) (conj [f-ok g-ok (inc i) widxs])
-                               (<= f-fl (+ most 1.0e-12)) (conj [f-fl g-fl (inc i) (conj widxs i)]))]
-                    (recur open out (inc expanded))))))))))))
+  ([state usual told most]
+   (may-be-wrong state usual told most nil))
+  ([state usual told most prep]
+   (let [m (count told)
+         most (double most)]
+     (cond
+       (zero? m) ()
+       (= 1 m)
+       (let [[sense look] (first told)
+             nats (if prep
+                    (- (Math/log (max 1.0e-300 (aget ^doubles (:fl0 prep) 0))))
+                    (- (Math/log (max 1.0e-300 (* (wrong usual sense) (instead state usual sense look))))))]
+         (if (<= nats most) (list [nats #{sense}]) ()))
+       (<= m 60) (may-be-wrong-prepped (or prep (prep-told state usual told)) m most)
+       :else (may-be-wrong-general state usual told m most)))))
 
 ;; What a place shows, by sense and back. What was never met is `:other`.
 
 (defn shown "What a place shows as this look, {sense look}, as far as anything told it." [state look]
-  (if (or (map? look) (several? state)) (or look {}) (into {} (map (fn [sense] [sense look])) (of-place state))))
+  (if (or (map? look) (several? state))
+    (or look {})
+    (let [ps (of-place state)]
+      (if (seq ps) {(first ps) look} {}))))
 
 (defn look-of "The look of a place that shows this, {sense look}." [state shown] (if (several? state) shown (val (first shown))))
 
@@ -504,10 +772,22 @@
   (first (all-along-ways state was look met)))
 
 (defn features "How likely each sense tells what of a place, {sense {look p}}, by how likely the place has each look, {look p}." [state likely]
-  (reduce-kv (fn [all look p] (reduce-kv (fn [all sense look] (update-in all [sense look] (fnil + 0.0) p)) all (shown state look))) {} likely))
+  (if (empty? likely)
+    {}
+    (if (not (several? state))
+      (let [ps (of-place state)]
+        (if (seq ps)
+          (let [s0 (first ps)]
+            (if (reduce-kv (fn [_ k v] (if (or (map? k) (not (float? v))) (reduced false) true)) true likely)
+              {s0 likely}
+              (reduce-kv (fn [all look p] (reduce-kv (fn [all sense look] (update-in all [sense look] (fnil + 0.0) p)) all (shown state look))) {} likely)))
+          {}))
+      (reduce-kv (fn [all look p] (reduce-kv (fn [all sense look] (update-in all [sense look] (fnil + 0.0) p)) all (shown state look))) {} likely))))
 
 (defn looks-of
   "How likely a place has each look, {look p}, by what is told of it, {sense {look p}}, each sense for itself."
   [{:keys [its-own] :as state} features]
-  (let [told (reduce dissoc features its-own)]
-    (if (several? state) (reduce-kv (fn [likely sense looks] (into {} (for [[shown p] likely [look q] looks :when (pos? (double q))] [(assoc shown sense look) (* (double p) (double q))]))) {{} 1.0} told) (val (first told)))))
+  (let [told (if (empty? its-own) features (reduce dissoc features its-own))]
+    (if (several? state)
+      (reduce-kv (fn [likely sense looks] (into {} (for [[shown p] likely [look q] looks :when (pos? (double q))] [(assoc shown sense look) (* (double p) (double q))]))) {{} 1.0} told)
+      (val (first told)))))

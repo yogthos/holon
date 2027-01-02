@@ -14,84 +14,191 @@
   how often an input came with them, learn the causes behind what they receive
   (Nessler et al. 2013, Bayesian computation emerges in generic cortical
   microcircuits through spike-timing-dependent plasticity)."
-  (:require [holon.free-energy :as fe]))
+  (:require [holon.free-energy :as fe]
+            [jolt.native :refer [defnative native]]))
 
 (def nothing "Before anything was sensed. `:new` is how many of the sensations were a new look, each as far as it was." {:n 0 :inputs {} :looks {} :next 0 :new 0.0})
 
-(defn- usual
-  "How often an input is active, whatever is sensed."
-  ^double [{:keys [n inputs]} input]
-  (/ (+ 0.5 (double (get inputs input 0))) (+ 1.0 (double n))))
+(defnative ^:private nat-log-gamma [x]
+  (let [y (/ 1.0 (* x x))]
+    (+ (* (- x 0.5) (Math/log x)) (- x) (/ (- (/ 1.0 12.0) (* y (- (/ 1.0 360.0) (/ y 1260.0)))) x))))
 
-(defn- either
-  "Log of a probability that is `a` with the chance `own`, and else `b`, both
-  given as logs."
-  ^double [^double own ^double a ^double b]
-  (let [most (max a b)] (+ most (Math/log (+ (* own (Math/exp (- a most))) (* (- 1.0 own) (Math/exp (- b most))))))))
+(defnative ^:private nat-rising [a n]
+  (let [few (if (< n 8) n 8)
+        start (loop [i 0 acc 0.0]
+                (if (< i few)
+                  (recur (inc i) (+ acc (Math/log (+ a (double i)))))
+                  acc))]
+    (if (< few n)
+      (+ start (- (nat-log-gamma (+ a (double n))) (nat-log-gamma (+ a (double few)))))
+      start)))
 
-(defn- telling
-  "What is to be expected of an input that comes at `rate`, for a look nothing
-  is known of. Of what comes the part `own` belongs to the look and the rest is
-  chance. What belongs to a look may come with it at any rate, so it `:may`
-  belong the more easily the more common it is. All of it together comes to
-  `rate` again. `:seen` and `:missed` are what knowing so little counts for."
-  [own rate]
-  (let [own (double own) rate (double rate) mean (max 0.5 rate) may (/ (* own rate) mean)]
-    {:may may :chance (/ (* rate (- 1.0 own)) (- 1.0 may)) :seen (* 2.0 mean) :missed (* 2.0 (- 1.0 mean))}))
+(defnative ^:private nat-belongs [own rate c n]
+  (let [mean (if (> 0.5 rate) 0.5 rate)
+        may (/ (* own rate) mean)
+        chance (/ (* rate (- 1.0 own)) (- 1.0 may))
+        seen (* 2.0 mean)
+        missed (* 2.0 (- 1.0 mean))
+        bc (+ (* (double c) (Math/log chance)) (* (double (- n c)) (Math/log (- 1.0 chance))))
+        io (- (+ (nat-rising seen c) (nat-rising missed (- n c))) (nat-rising (+ seen missed) n))
+        more (- bc io)
+        capped (if (< more 700.0) more 700.0)]
+    (/ may (+ may (* (- 1.0 may) (Math/exp capped))))))
 
-(defn- by-chance ^double [{:keys [chance]} ^double c ^double n]
-  (+ (* c (Math/log (double chance))) (* (- n c) (Math/log (- 1.0 (double chance))))))
+(defnative ^:private nat-coming [own rate c n]
+  (let [mean (if (> 0.5 rate) 0.5 rate)
+        may (/ (* own rate) mean)
+        chance (/ (* rate (- 1.0 own)) (- 1.0 may))
+        seen (* 2.0 mean)
+        missed (* 2.0 (- 1.0 mean))
+        bc (+ (* (double c) (Math/log chance)) (* (double (- n c)) (Math/log (- 1.0 chance))))
+        io (- (+ (nat-rising seen c) (nat-rising missed (- n c))) (nat-rising (+ seen missed) n))
+        more (- bc io)
+        capped (if (< more 700.0) more 700.0)
+        bel (/ may (+ may (* (- 1.0 may) (Math/exp capped))))]
+    (+ chance (* bel (- (/ (+ (double c) seen) (+ (double n) seen missed)) chance)))))
 
-(defn- its-own ^double [{:keys [seen missed]} ^double c ^double n] (fe/log-evidence-of c n seen missed))
+(defnative ^:private nat-came [own rate c n]
+  (let [mean (if (> 0.5 rate) 0.5 rate)
+        may (/ (* own rate) mean)
+        chance (/ (* rate (- 1.0 own)) (- 1.0 may))
+        seen (* 2.0 mean)
+        missed (* 2.0 (- 1.0 mean))
+        bc (+ (* (double c) (Math/log chance)) (* (double (- n c)) (Math/log (- 1.0 chance))))
+        io (- (+ (nat-rising seen c) (nat-rising missed (- n c))) (nat-rising (+ seen missed) n))
+        most (if (> io bc) io bc)]
+    (+ most (Math/log (+ (* may (Math/exp (- io most))) (* (- 1.0 may) (Math/exp (- bc most))))))))
 
-(defn- belongs
-  "How likely an input that came with a look `c` of `n` times belongs to it."
-  ^double [{:keys [may] :as input} ^double c ^double n]
-  (let [may (double may) more (- (by-chance input c n) (its-own input c n))]
-    (/ may (+ may (* (- 1.0 may) (Math/exp (min 700.0 more)))))))
+(defnative ^:private nat-missing [own rate c n]
+  (let [p (nat-coming own rate c n)]
+    (Math/log (/ (- 1.0 p) (- 1.0 rate)))))
 
-(defn- coming
-  "How likely an input is to come with a look it came with `c` of `n` times.
-  Most inputs have nothing to do with a look: they come as often as ever, and
-  what they do tells nothing about it. Which those are shows in the counts, as
-  in the cortex only some inputs get a synapse."
-  ^double [{:keys [chance seen missed] :as input} ^double c ^double n]
-  (+ (double chance) (* (belongs input c n) (- (/ (+ c (double seen)) (+ n (double seen) (double missed))) (double chance)))))
+(defnative ^:private nat-on-delta [own rate c n]
+  (let [p (nat-coming own rate c n)
+        miss (Math/log (/ (- 1.0 p) (- 1.0 rate)))]
+    (- (Math/log (/ p rate)) miss)))
 
-(defn- came
-  "Log probability that an input came with a look `c` of `n` times."
-  ^double [{:keys [may] :as input} ^double c ^double n]
-  (either may (its-own input c n) (by-chance input c n)))
+(defn- belongs-val ^double [^double own ^double rate ^long c ^long n]
+  (native ^:hold-gc [^double own ^double rate ^long c ^long n]
+    (nat-belongs own rate c n)))
+
+(defn- came-val ^double [^double own ^double rate ^long c ^long n]
+  (native ^:hold-gc [^double own ^double rate ^long c ^long n]
+    (nat-came own rate c n)))
+
+(defn- came-diff ^double [^double own ^double rate ^long c ^long n]
+  (native ^:hold-gc [^double own ^double rate ^long c ^long n]
+    (- (nat-came own rate c n) (nat-came own rate 0 n))))
+
+(defn- miss-diff ^double [^double own ^double rate ^long c ^long n]
+  (native ^:hold-gc [^double own ^double rate ^long c ^long n]
+    (- (nat-missing own rate c n) (nat-missing own rate 0 n))))
+
+(defn- on-delta-val ^double [^double own ^double rate ^long c ^long n]
+  (native ^:hold-gc [^double own ^double rate ^long c ^long n]
+    (nat-on-delta own rate c n)))
+
+(defn- on-delta-diff ^double [^double own ^double rate ^long c ^long n]
+  (native ^:hold-gc [^double own ^double rate ^long c ^long n]
+    (- (nat-on-delta own rate c n) (nat-on-delta own rate 0 n))))
+
+(defn- base-missing-by-n [^double own ^doubles rate-arr ^longs ns-arr]
+  (let [nr (alength rate-arr)
+        nn (alength ns-arr)
+        out (double-array nn)]
+    (when (and (pos? nr) (pos? nn))
+      (native ^:hold-gc [^double own ^doubles rate-arr ^long nr ^longs ns-arr ^long nn ^doubles out]
+        (loop [ni 0]
+          (when (< ni nn)
+            (let [nl (aget ns-arr ni)
+                  s (loop [i 0 acc 0.0]
+                      (if (< i nr)
+                        (recur (inc i) (+ acc (nat-missing own (aget rate-arr i) 0 nl)))
+                        acc))]
+              (aset out ni s))
+            (recur (inc ni))))))
+    out))
+
+(defn- base-sum-for-n ^double [^double own ^doubles rate-arr ^long nl ^boolean came?]
+  (let [nr (alength rate-arr)]
+    (if (zero? nr)
+      0.0
+      (native ^:hold-gc [^double own ^doubles rate-arr ^long nr ^long nl ^boolean came?]
+        (if came?
+          (loop [i 0 acc 0.0]
+            (if (< i nr)
+              (recur (inc i) (+ acc (nat-came own (aget rate-arr i) 0 nl)))
+              acc))
+          (loop [i 0 acc 0.0]
+            (if (< i nr)
+              (recur (inc i) (+ acc (nat-missing own (aget rate-arr i) 0 nl)))
+              acc)))))))
+
+(defn- base-sum-cached ^double [^double own rates ^doubles rate-arr cache ^long nl ^boolean came?]
+  (if (and rate-arr cache)
+    (if-let [v (get @cache nl)]
+      (double v)
+      (let [v (base-sum-for-n own rate-arr nl came?)]
+        (vswap! cache assoc nl v)
+        v))
+    (let [nr (count rates) arr (double-array nr)]
+      (loop [s (seq rates) i 0]
+        (when s (aset arr i (double (val (first s)))) (recur (next s) (inc i))))
+      (base-sum-for-n own arr nl came?))))
 
 (defn- weights
   "What each input says for a look, as a log ratio to chance: `:none` if none
-  comes, and how much more it is for each that does. As with synapses this only
-  changes if the look learns."
-  [{:keys [own rates]} {:keys [n inputs]}]
-  (let [n (double n)]
-    (loop [none 0.0 on (transient {}) [[input rate] & more :as left] (seq rates)]
-      (if left
-        (let [rate (double rate) p (coming (telling own rate) (double (get inputs input 0)) n) missing (Math/log (/ (- 1.0 p) (- 1.0 rate)))]
-          (recur (+ none missing) (assoc! on input (- (Math/log (/ p rate)) missing)) more))
-        {:none none :on (persistent! on)}))))
+  comes, and sparse look counts for evaluating any sensation without building a
+  dense table across every known input."
+  [{:keys [own rates rate-arr base-miss-cache]} {:keys [n inputs]}]
+  (let [own (double own)
+        nl (long n)
+        bn (base-sum-cached own rates rate-arr base-miss-cache nl false)
+        none (reduce-kv
+               (fn [^double acc input c]
+                 (if-let [r (get rates input)]
+                   (+ acc (miss-diff own (double r) (long c) nl))
+                   acc))
+               bn inputs)]
+    {:own own :rates rates :n nl :inputs inputs :none none}))
 
 (defn- explains
   "How much better a look explains the sensation than chance does."
-  ^double [{:keys [none on]} sensed]
-  (reduce (fn [sum input] (+ (double sum) (double (get on input 0.0)))) none sensed))
+  ^double [{:keys [own rates n inputs none]} sensed]
+  (let [own (double own)
+        nl (long n)]
+    (reduce (fn [^double sum input]
+              (if-let [r (get rates input)]
+                (+ sum (on-delta-val own (double r) (long (get inputs input 0)) nl))
+                sum))
+            (double none) sensed)))
 
 (defn- rates-of
   "What is to be expected of any look: how often each input comes anyway, and
   how much of what comes with a look belongs to it. So how noisy the senses are
   is learned as well, from how much of what came with the known looks did again."
-  [{:keys [inputs looks] :as known}]
-  (let [rates (into {} (map (fn [i] [i (usual known i)])) (keys inputs)) tells (update-vals rates #(telling 0.5 %))
-        [belong all] (reduce (fn [sums {:keys [n inputs]}]
-                               (if (< 1 (long n))
-                                 (reduce-kv (fn [[b a] input c] [(+ (double b) (* (double c) (belongs (tells input) (double c) (double n)))) (+ (double a) (double c))]) sums inputs)
-                                 sums))
-                             [1.0 2.0] (vals looks))]
-    {:own (/ (double belong) (double all)) :rates rates}))
+  [{:keys [n inputs looks]}]
+  (let [denom (+ 1.0 (double n))
+        rates (persistent! (reduce-kv (fn [m i c] (assoc! m i (/ (+ 0.5 (double c)) denom))) (transient {}) inputs))
+        nr (count rates)
+        rate-arr (double-array nr)
+        _ (loop [s (seq rates) i 0]
+            (when s (aset rate-arr i (double (val (first s)))) (recur (next s) (inc i))))
+        [belong all]
+        (reduce-kv
+          (fn [[b a] _ {:keys [n inputs]}]
+            (let [nl (long n)]
+              (if (< 1 nl)
+                (reduce-kv
+                  (fn [[b a] input c]
+                    (let [cl (long c)
+                          r (double (get rates input (/ 0.5 denom)))]
+                      [(+ (double b) (* (double cl) (belongs-val 0.5 r cl nl))) (+ (double a) (double cl))]))
+                  [b a] inputs)
+                [b a])))
+          [1.0 2.0] looks)]
+    {:own (/ (double belong) (double all)) :rates rates :rate-arr rate-arr
+     :base-miss-cache (volatile! {}) :base-came-cache (volatile! {})}))
 
 (def ^:private news "How often something new may come, against one that came once. Before anything is known it may be as rare as it may be frequent." [1.0e-4 1.0e-3 0.01 0.1 1.0 10.0 100.0 1000.0 10000.0])
 
@@ -110,13 +217,101 @@
 (defn- costs [looks weighed sensed]
   (into {:new 0.0} (map (fn [[id {:keys [n]}]] [id (- (+ (Math/log (double n)) (explains (get weighed id) sensed)))])) looks))
 
+(defonce ^:private summary-cache (atom []))
+
+(defn- known-summary [{:keys [n inputs looks] :as known}]
+  (or (some (fn [e]
+              (when (and (== (long n) (long (:n e)))
+                         (identical? inputs (:inputs e))
+                         (identical? looks (:looks e)))
+                (:val e)))
+            @summary-cache)
+      (let [{:keys [own rates rate-arr]} (rates-of known)
+            own (double own)
+            uniq-ns (persistent! (reduce-kv (fn [s _ {:keys [n]}] (conj! s (long n))) (transient #{}) looks))
+            ns-vec (vec uniq-ns)
+            nn (count ns-vec)
+            ns-arr (long-array nn)
+            _ (dotimes [i nn] (aset ns-arr i (long (nth ns-vec i))))
+            bm-arr (base-missing-by-n own rate-arr ns-arr)
+            base-by-n (loop [i 0 m (transient {})]
+                        (if (= i nn)
+                          (persistent! m)
+                          (recur (inc i) (assoc! m (nth ns-vec i) (aget bm-arr i)))))
+            look-nones (persistent!
+                         (reduce-kv
+                           (fn [m id {:keys [n inputs]}]
+                             (let [nl (long n)
+                                   bn (double (get base-by-n nl 0.0))
+                                   none (reduce-kv
+                                          (fn [^double acc input c]
+                                            (if-let [r (get rates input)]
+                                              (+ acc (miss-diff own (double r) (long c) nl))
+                                              acc))
+                                          bn inputs)]
+                               (assoc! m id none)))
+                           (transient {}) looks))
+            v {:own own :rates rates :ns-vec ns-vec :ns-arr ns-arr :look-nones look-nones}]
+        (swap! summary-cache (fn [c] (let [c (conj c {:n n :inputs inputs :looks looks :val v})] (if (> (count c) 8) (subvec c 1) c))))
+        v)))
+
+(defn- base-sensed-by-n
+  "Baseline log-ratio contribution of `known-s` and `n-unseen` inputs for each distinct look count."
+  [^double own known-s ^long n-unseen ^double u0 ns-vec ^longs ns-arr]
+  (let [n-ks (count known-s)
+        ks-rates (double-array n-ks)
+        nn (count ns-vec)
+        bs-arr (double-array nn)]
+    (dotimes [i n-ks] (aset ks-rates i (double (nth (nth known-s i) 1))))
+    (when (or (pos? n-ks) (pos? n-unseen))
+      (native ^:hold-gc [^double own ^doubles ks-rates ^long n-ks ^long n-unseen ^double u0 ^longs ns-arr ^long nn ^doubles bs-arr]
+        (loop [ni 0]
+          (when (< ni nn)
+            (let [nl (aget ns-arr ni)
+                  s0 (loop [i 0 acc 0.0]
+                       (if (< i n-ks)
+                         (recur (inc i) (+ acc (nat-on-delta own (aget ks-rates i) 0 nl)))
+                         acc))
+                  su (if (pos? n-unseen)
+                       (* (double n-unseen) (Math/log (/ (nat-coming own u0 0 nl) u0)))
+                       0.0)]
+              (aset bs-arr ni (+ s0 su)))
+            (recur (inc ni))))))
+    (loop [i 0 m (transient {})]
+      (if (= i nn)
+        (persistent! m)
+        (recur (inc i) (assoc! m (nth ns-vec i) (aget bs-arr i)))))))
+
+(defn- look-on-delta-adj ^double [^double own known-s inputs ^long nl]
+  (let [n-ks (count known-s)]
+    (loop [i 0 acc 0.0]
+      (if (= i n-ks)
+        acc
+        (let [pair (nth known-s i)]
+          (if-let [c (get inputs (nth pair 0))]
+            (recur (inc i) (+ acc (on-delta-diff own (double (nth pair 1)) (long c) nl)))
+            (recur (inc i) acc)))))))
+
 (defn surprises
   "How surprising the sensation is if it is each of the known looks, or a
   `:new` one: {look -log p}, up to what all have in common. A look that was met
   often is met again more easily."
   [{:keys [looks n new] :as known} sensed]
-  (let [sensed (set sensed) rates (update (rates-of known) :rates into (map (fn [i] [i (usual known i)])) sensed)]
-    (update (costs looks (update-vals looks #(weights rates %)) sensed) :new - (newness (or new (count looks)) n))))
+  (let [new-c (- 0.0 (newness (or new (count looks)) n))]
+    (if (empty? looks)
+      {:new new-c}
+      (let [{:keys [own rates ns-vec ns-arr look-nones]} (known-summary known)
+            own (double own)
+            sensed-set (if (set? sensed) sensed (set sensed))
+            known-s (persistent! (reduce (fn [v i] (if-let [r (get rates i)] (conj! v [i (double r)]) v)) (transient []) sensed-set))
+            bs-by-n (base-sensed-by-n own known-s (- (count sensed-set) (count known-s)) (/ 0.5 (+ 1.0 (double n))) ns-vec ns-arr)]
+        (persistent!
+          (reduce-kv
+            (fn [m id {:keys [n inputs]}]
+              (let [nl (long n)
+                    exp-v (+ (double (get look-nones id)) (double (get bs-by-n nl)) (look-on-delta-adj own known-s inputs nl))]
+                (assoc! m id (- (+ (Math/log (double nl)) exp-v)))))
+            (transient {:new new-c}) looks))))))
 
 (defn- count-in [m sensed ^long d] (reduce (fn [m i] (let [c (+ d (long (get m i 0)))] (if (pos? c) (assoc m i c) (dissoc m i)))) m sensed))
 
@@ -136,7 +331,7 @@
   "The look that explains the sensation best, `:new` if that it is one of them,
   whichever, is less likely than a new one."
   ([known sensed] (recognize (surprises known sensed)))
-  ([costs] (if (< 0.5 (as-new costs)) :new (key (apply min-key val (sort-by (comp str key) (dissoc costs :new)))))))
+  ([costs] (if (< 0.5 (as-new costs)) :new (key (first (sort-by (juxt val (comp str key)) (dissoc costs :new)))))))
 
 (defn doubts
   "Which other looks it may be, if it was taken for `id`: {look how much more
@@ -220,12 +415,19 @@
   place that has shown it shows it again. So it is unlikely that one place
   shows one thing or another by chance. Any look is `new` once. (This is a
   hierarchical Dirichlet process: Teh et al. 2006, doi 10.1198/016214506000000302.)"
-  ^double [{:keys [own rates]} [all new] {:keys [n inputs]} at]
-  (reduce-kv (fn [sum input rate]
-               (+ (double sum) (came (telling own rate) (double (get inputs input 0)) (double n))))
-             (+ (double new) (- (log-factorial (dec (count at))) (* (count at) (Math/log (double all))))
-                (double (reduce + 0.0 (map #(log-factorial (dec (long %))) (vals at)))))
-             rates))
+  ^double [{:keys [own rates rate-arr base-came-cache]} [all new] {:keys [n inputs]} at]
+  (let [own (double own)
+        nl (long n)
+        bc (base-sum-cached own rates rate-arr base-came-cache nl true)
+        sum-came (reduce-kv
+                   (fn [^double sum input c]
+                     (if-let [r (get rates input)]
+                       (+ sum (came-diff own (double r) (long c) nl))
+                       sum))
+                   bc inputs)]
+    (+ sum-came
+       (double new) (- (log-factorial (dec (count at))) (* (count at) (Math/log (double all))))
+       (double (reduce + 0.0 (map #(log-factorial (dec (long %))) (vals at)))))))
 
 (defn- met-at "At how many places all looks were met together, and the `newness` by that." [at] (let [all (reduce + (map count (vals at)))] [all (newness (count at) all)]))
 
@@ -262,7 +464,7 @@
   [rates look sensations numbers]
   (let [n (count numbers) sensed (into {} (map (fn [i] [i (set (nth sensations i))])) numbers)
         look-of (fn [is] {:n (count is) :inputs (reduce #(count-in %1 (sensed %2) 1) {} is)})
-        chance (fn [c n input] (came (telling (:own rates) (get-in rates [:rates input])) (double c) (double n)))
+        chance (fn [c n input] (came-val (double (:own rates)) (double (get-in rates [:rates input])) (long c) (long n)))
         met (filter (fn [[_ c]] (< 1 (long c) n)) (:inputs look))
         tells (fn [[input _]]
                 (let [with (filterv #(contains? (sensed %) input) numbers) {m :n together :inputs} (look-of with)]
@@ -312,8 +514,12 @@
   "Log probability of all that was sensed with these looks, however noisy the
   senses are and however often something new comes."
   ^double [{:keys [looks] :as known} names places]
-  (let [{:keys [rates]} (rates-of known) at (places-of names places) mean (fn [logs] (- (double (fe/log-sum-exp logs)) (Math/log (count logs)))) n (reduce + (map count (vals at)))]
-    (+ (double (mean (map (fn [own] (reduce + 0.0 (map (fn [[id look]] (evidence {:own own :rates rates} [1 0.0] look (at id))) looks))) owns))) (double (mean (so-many-new (count looks) n))))))
+  (let [{:keys [rates rate-arr]} (rates-of known) at (places-of names places) mean (fn [logs] (- (double (fe/log-sum-exp logs)) (Math/log (count logs)))) n (reduce + (map count (vals at)))]
+    (+ (double (mean (map (fn [own]
+                            (let [r {:own own :rates rates :rate-arr rate-arr :base-came-cache (volatile! {})}]
+                              (reduce + 0.0 (map (fn [[id look]] (evidence r [1 0.0] look (at id))) looks))))
+                          owns)))
+       (double (mean (so-many-new (count looks) n))))))
 
 (defn- settled
   "Each sensation as the look it is, and looks split and joined, as long as that
