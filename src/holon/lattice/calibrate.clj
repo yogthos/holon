@@ -8,7 +8,8 @@
   b = 0 is the identity (no calibration); a < 1 softens overconfident
   probabilities, a > 1 sharpens underconfident ones, b shifts bias. The
   calibrator only reads forecast probabilities and binary outcomes."
-  (:require [augur.math :as m])
+  (:require [augur.math :as m]
+            [holon.lattice.conformal :as conf])
   (:refer-clojure :exclude [update]))
 
 (set! *unchecked-math* true)
@@ -260,13 +261,16 @@
 
 (defn widen-by
   "Sorted sample recalibrated for `key` under `spread`, per `mode`:
-  :coverage, :coverage-sides, :sides or default log-error learning."
+  default (nil, :default, or :conformal-aci) uses Adaptive Conformal Inference;
+  also supports :conformal, :conformal-rolling, :coverage, :coverage-sides,
+  :sides, and :spread (legacy log-error learning)."
   ^doubles [mode spread key ^doubles xs]
   (case mode
     :coverage (widen (coverage-factor spread key) xs)
     :coverage-sides (widen-sides (side-factors spread key) xs)
     :sides (widen-sides (spread-factors spread key) xs)
-    (widen (spread-factor spread key) xs)))
+    :spread (widen (spread-factor spread key) xs)
+    (conf/widen-conformal (conf/conformal-log-margin spread key) xs)))
 
 (def shock-rate
   "How far the shock's log-sd moves per unit of tail asymmetry in a period."
@@ -303,12 +307,17 @@
                     (filter #(> (double (:q90 %)) (double (:q10 %))) rows))))
 
 (defn learn-by
-  "`spread` updated with resolved forecast rows as `mode` learns; with a
-  configured learned shock, the shock size as well."
+  "`spread` updated with resolved forecast rows as `mode` learns (defaulting
+  to :conformal-aci); with a configured learned shock, the shock size as well."
   ([mode spread rows] (learn-by mode spread rows nil))
-  ([mode spread rows {:keys [shock-sd]}]
-   (cond-> (case mode
-             :coverage (learn-coverage spread rows)
-             :coverage-sides (learn-coverage-sides spread rows)
-             (learn-spread spread rows))
-     shock-sd (learn-shock rows shock-sd))))
+  ([mode spread rows {:keys [shock-sd] :as opts}]
+   (let [copts (dissoc opts :shock-sd)]
+     (cond-> (case mode
+               :coverage (learn-coverage spread rows)
+               :coverage-sides (learn-coverage-sides spread rows)
+               :spread (learn-spread spread rows)
+               :sides (learn-spread spread rows)
+               :conformal (conf/learn-conformal spread rows (merge {:mode :split} copts))
+               :conformal-rolling (conf/learn-conformal spread rows (merge {:mode :rolling} copts))
+               (conf/learn-conformal spread rows (merge {:mode :aci} copts)))
+       shock-sd (learn-shock rows shock-sd)))))

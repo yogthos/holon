@@ -5,7 +5,7 @@
     {:model <holon lattice model>
      :calibration <augur.calibrate table or {}>
      :spread <period spread calibration map or {}>
-     :spread-mode :coverage
+     :spread-mode :conformal-aci
      :track {:period :actual :hist :clim :forecasts :record}}
 
   Calibration/spread/track are evaluation state owned by the caller;
@@ -157,7 +157,7 @@
   (let [model (state-model state)
         cal-map (or (:calibration state) {})
         spread (or (:spread state) {})
-        mode (or (:spread-mode state) :coverage)
+        mode (or (:spread-mode state) :conformal-aci)
         tr (:track state)
         eopts (eval-opts state opts)
         chs (model-channels model eopts)
@@ -243,7 +243,7 @@
         outcomes (ev/outcomes rows opts)
         ranges (for [r rows :when (:median r)]
                  (assoc r :q10 (:low r) :q50 (:median r) :q90 (:high r)))
-        mode (or (:spread-mode state) :coverage)
+        mode (or (:spread-mode state) :conformal-aci)
         cfg (get-in state [:model :config] {})]
     (-> state
         (cond-> (seq outcomes)

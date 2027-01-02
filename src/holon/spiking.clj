@@ -292,3 +292,61 @@
         out (double-array out-dim)]
     (dotimes [j out-dim] (aset out j (* vth (aget y j))))
     out))
+
+;; --- E.10 Galushkin (1974): arctan surrogate gradient for hard thresholds ---
+
+(defn heaviside
+  "Hard spiking threshold H(u) = 1.0 if u >= 0 else 0.0."
+  ^double [^double u]
+  (if (>= u 0.0) 1.0 0.0))
+
+(defn atan-surrogate
+  "Galushkin (1974) / SpikingJelly ATan surrogate derivative for H(u):
+    dH/du ~= (B / pi) / (1 + (B * u)^2),  B = (pi / 2) * alpha.
+  Default alpha = 2.0 gives B = pi and derivative 1 / (1 + (pi * u)^2)."
+  (^double [^double u] (atan-surrogate u 2.0))
+  (^double [^double u ^double alpha]
+   (when-not (pos? alpha)
+     (throw (ex-info "atan-surrogate alpha must be positive" {:alpha alpha})))
+   (let [b (* 0.5 Math/PI alpha)
+         bu (* b u)]
+     (/ (* 0.5 alpha) (+ 1.0 (* bu bu))))))
+
+(defn spiking-layer-forward
+  "Forward pass of a hard-threshold spiking linear layer:
+    u_j = b_j + sum_i W[j, i] * x_i,   h_j = H(u_j) in {0.0, 1.0}.
+  `layer` is {:w double-array :b double-array :out-dim long :in-dim long}.
+  Returns {:pre double-array :spikes double-array}."
+  [{:keys [^doubles w ^doubles b ^long out-dim ^long in-dim]} ^doubles x]
+  (let [pre (double-array out-dim)
+        spikes (double-array out-dim)]
+    (dotimes [j out-dim]
+      (let [off (* j in-dim)
+            u (loop [i 0 acc (aget b j)]
+                (if (< i in-dim)
+                  (recur (inc i) (+ acc (* (aget w (+ off i)) (aget x i))))
+                  acc))]
+        (aset pre j u)
+        (aset spikes j (heaviside u))))
+    {:pre pre :spikes spikes}))
+
+(defn spiking-layer-backward
+  "Backward pass through a hard-threshold spiking layer using Galushkin's ATan
+  surrogate gradient. `layer` is {:w :out-dim :in-dim :alpha (default 2.0)}.
+  Returns {:d-w double-array :d-b double-array :d-x double-array :d-pre double-array}."
+  [{:keys [^doubles w ^long out-dim ^long in-dim alpha] :or {alpha 2.0}}
+   ^doubles x ^doubles pre ^doubles d-spikes]
+  (let [d-pre (double-array out-dim)
+        d-w (double-array (* out-dim in-dim))
+        d-b (double-array out-dim)
+        d-x (double-array in-dim)
+        a (double alpha)]
+    (dotimes [j out-dim]
+      (let [du (* (aget d-spikes j) (atan-surrogate (aget pre j) a))
+            off (* j in-dim)]
+        (aset d-pre j du)
+        (aset d-b j du)
+        (dotimes [i in-dim]
+          (aset d-w (+ off i) (* du (aget x i)))
+          (aset d-x i (+ (aget d-x i) (* du (aget w (+ off i))))))))
+    {:d-w d-w :d-b d-b :d-x d-x :d-pre d-pre}))

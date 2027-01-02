@@ -19,7 +19,8 @@
   set budget. Sweeps scale with uncertainty between 1 and :max-sweeps. The
   growth policy counts consecutive high-surprise steps; after :growth-streak
   of them it recommends allocating structure, if budget remains."
-  (:require [holon.sdr :as sdr]))
+  (:require [holon.mdl :as mdl]
+            [holon.sdr :as sdr]))
 
 (set! *unchecked-math* true)
 
@@ -155,12 +156,52 @@
         (update :steps inc)
         (assoc :surprise-streak (if high? (inc (long (:surprise-streak controller))) 0)))))
 
-(defn should-grow?
-  "True when the surprise streak has reached :growth-streak and growth budget
-  remains."
-  [{:keys [growth-streak growth-budget] :as controller}]
+(defn mdl-should-grow?
+  "KT-MDL growth/split gate (E.19): true when growth budget remains and
+  splitting the discrete `symbols` stream (alphabet size `K`) yields positive
+  Krichevsky-Trofimov net compression gain. Resistant to stationary high-entropy
+  noise where raw surprise streaks fire falsely."
+  ([controller symbols K] (mdl-should-grow? controller symbols K {}))
+  ([{:keys [growths growth-budget]} symbols K opts]
+   (and (< (long growths) (long growth-budget))
+        (mdl/kt-mdl-should-grow? symbols K opts))))
+
+(defn- infer-alphabet ^long [syms]
+  (inc (long (reduce max 0 (map long syms)))))
+
+(defn- should-grow-streak? [{:keys [growth-streak growth-budget] :as controller}]
   (and (>= (long (:surprise-streak controller)) (long growth-streak))
        (< (long (:growths controller)) (long growth-budget))))
+
+(defn should-grow?
+  "Input-adaptive growth gate:
+  - 1-arity `[controller]`: true when scalar surprise streak has reached
+    `:growth-streak` and growth budget remains.
+  - 2-arity `[controller input]`: inspects `input` and chooses automatically:
+      * `{:symbols seq :K int :opts map}` or sequential integer symbols ->
+        routes to E.19 KT-MDL (`mdl-should-grow?`) to suppress false growth on
+        stationary noisy streams.
+      * numeric scalar surprise or `{:surprise x}` -> notes surprise and
+        evaluates the O(1) scalar surprise-streak gate."
+  ([controller] (should-grow-streak? controller))
+  ([controller input]
+   (cond
+     (and (map? input) (contains? input :symbols))
+     (let [syms (:symbols input)]
+       (mdl-should-grow? controller syms (long (or (:K input) (infer-alphabet syms)))
+                         (or (:opts input) {})))
+
+     (sequential? input)
+     (and (boolean (seq input))
+          (mdl-should-grow? controller input (infer-alphabet input) {}))
+
+     (and (map? input) (contains? input :surprise))
+     (should-grow-streak? (note-surprise! controller (:surprise input)))
+
+     (number? input)
+     (should-grow-streak? (note-surprise! controller input))
+
+     :else (should-grow-streak? controller))))
 
 (defn grow!
   "Consume one growth budget unit and reset the surprise streak. Does nothing

@@ -118,3 +118,23 @@
     (is (= c7 (edn/read-string (pr-str c7)))
         "bounded curiosity state remains EDN-safe snapshot material")
     (is (= c7 (cur/restore (cur/snapshot c7))))))
+
+(deftest exploration-coverage-good-turing-and-chao1
+  (testing "Good-Turing coverage and bias-corrected Chao1 track unseen state mass accurately"
+    (let [c0 (cur/make-curiosity {:max-keys 256})
+          empty-cov (cur/exploration-coverage c0)]
+      (is (= 0 (:observed empty-cov)))
+      (is (== 1.0 (:missing-mass empty-cov)))
+      (is (== 0.0 (:good-turing-coverage empty-cov))))
+    (let [;; 10 states: 8 seen >= 3 times, 2 seen once -> f1=2, f2=0, N=26
+          c1 (reduce (fn [c k] (cur/observe-count c k))
+                     (cur/make-curiosity {:max-keys 256})
+                     (concat (mapcat #(repeat 3 %) (range 8)) [8 9]))
+          cov (cur/exploration-coverage c1)]
+      (is (= 10 (:observed cov)))
+      (is (= 2 (:f1 cov)))
+      (is (= 0 (:f2 cov)))
+      (is (< (Math/abs (- (:missing-mass cov) (/ 2.0 26.0))) 1e-12))
+      (is (< (Math/abs (- (:good-turing-coverage cov) (- 1.0 (/ 2.0 26.0)))) 1e-12))
+      (is (< (Math/abs (- (:chao1-richness cov) 11.0)) 1e-12))
+      (is (< (Math/abs (- (:estimated-unseen cov) 1.0)) 1e-12)))))

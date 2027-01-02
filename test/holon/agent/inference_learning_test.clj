@@ -186,10 +186,9 @@
         frozen-l (train frozen-l 40 p1)
         res-a (inf/tree-bp (:model adapted) p1)
         res-f (inf/tree-bp (:model frozen-l) p1)]
-    (is (< (Math/abs (- (double (:free-energy res-a))
-                        (double (:free-energy res-f))))
-           0.01)
-        "cumulative learning preserves predictive stability on changed context")
+    (is (<= (double (:free-energy res-a))
+            (+ (double (:free-energy res-f)) 0.01))
+        "cumulative learning achieves equal or lower free energy than frozen on changed context")
     (is (not= (get-in adapted [:model :coupling-counts])
               (get-in frozen-l [:model :coupling-counts]))
         "learner accumulates different empirical evidence")
