@@ -126,5 +126,28 @@
                            [bid (vec (:sdr (get-in raw [:blocks bid] {})))]))]
       [:observation (canon/sha256 (canon/canonical-edn material))])))
 
+(defn exploration-coverage
+  "Nonparametric Good-Turing coverage (1 - f1/N) and bias-corrected Chao1
+  unseen-state richness estimate (S_obs + f1*(f1-1)/(2*(f2+1))) computed from
+  observed visit counts in `curiosity`. Estimates how much state probability
+  mass has been seen and how many unseen keys likely remain."
+  [{:keys [visits]}]
+  (let [cnts (filter pos? (map long (vals visits)))
+        n (long (reduce + 0 cnts))
+        s-obs (count cnts)
+        f1 (count (filter #(= 1 (long %)) cnts))
+        f2 (count (filter #(= 2 (long %)) cnts))
+        missing (if (pos? n) (/ (double f1) (double n)) 1.0)
+        chao1 (+ (double s-obs) (/ (* (double f1) (double (max 0 (dec f1))))
+                                   (* 2.0 (double (inc f2)))))]
+    {:observed s-obs
+     :total-visits n
+     :f1 f1
+     :f2 f2
+     :good-turing-coverage (max 0.0 (- 1.0 missing))
+     :missing-mass missing
+     :chao1-richness chao1
+     :estimated-unseen (max 0.0 (- chao1 (double s-obs)))}))
+
 (defn snapshot [c] c)
 (defn restore [snap] snap)

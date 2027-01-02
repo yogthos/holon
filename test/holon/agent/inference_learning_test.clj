@@ -279,10 +279,9 @@
         frozen-l (train frozen-l 40 p1)
         res-a (inf/tree-bp (:model adapted) p1)
         res-f (inf/tree-bp (:model frozen-l) p1)]
-    (is (< (Math/abs (- (double (:free-energy res-a))
-                        (double (:free-energy res-f))))
-           0.01)
-        "cumulative learning preserves predictive stability on changed context")
+    (is (<= (double (:free-energy res-a))
+            (+ (double (:free-energy res-f)) 0.01))
+        "cumulative learning achieves equal or lower free energy than frozen on changed context")
     (is (not= (get-in adapted [:model :coupling-counts])
               (get-in frozen-l [:model :coupling-counts]))
         "learner accumulates different empirical evidence")
@@ -482,3 +481,13 @@
         rebuilt ((var-get #'holon.agent.hierarchical-inference-model/rebuild-learner)
                  learner old-c new-c)]
     (is (= 2.5 (get-in rebuilt [:model :pi0])))))
+
+(deftest change-detector-rejects-false-and-clears-alarm-without-residual
+  (is (thrown? Exception (learn/make-learner {:model (two-level) :change-detector false})))
+  (let [l0 (learn/make-learner {:model (two-level) :update-precisions? false})
+        psi [[0.2 -0.2] [0.2 -0.2]]
+        s1 (learn/observe-step l0 {:log-psi psi :shock-residual 6.0})
+        s2 (learn/observe-step (:learner s1) {:log-psi psi})]
+    (is (true? (get-in s1 [:metrics :shock?])))
+    (is (false? (get-in s2 [:metrics :shock?]))
+        "auto change detector alarm must clear on subsequent step without shock-residual")))

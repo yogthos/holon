@@ -206,33 +206,107 @@
                  (- 1.0 (/ (double (:pi0 ctx)) (double (:pi ctx)))))]
     (+ (- e-g e-q) prior)))
 
+(defn- edge-contexts [model result]
+  (for [l (range (dec (count (:sizes model))))]
+    {:log-G (nth (:log-G model) l)
+     :log-Gtilde (nth (:log-Gtilde result) l)
+     :parent-marginal (nth (:marginals result) (inc l))
+     :joint (nth (:joints result) l)
+     :pi (nth (:precisions result) l)
+     :pi0 (im/param-at (:pi0 model) l)
+     :lambda (im/param-at (:lambda model) l)}))
+
 (defn precision-gradient
   "Exact outer gradient dF_reg/dPi_l for each edge from an inference result."
   [model result]
-  (vec (for [l (range (dec (count (:sizes model))))]
-         (edge-gradient
-          {:log-G (nth (:log-G model) l)
-           :log-Gtilde (nth (:log-Gtilde result) l)
-           :parent-marginal (nth (:marginals result) (inc l))
-           :joint (nth (:joints result) l)
-           :pi (nth (:precisions result) l)
-           :pi0 (im/param-at (:pi0 model) l)
-           :lambda (im/param-at (:lambda model) l)}))))
+  (mapv edge-gradient (edge-contexts model result)))
+
+(defn- row-log-variance ^double [qp lrow lgtrow]
+  (let [ps (mapv #(Math/exp (double %)) lgtrow)
+        e1 (weighted-log-dot ps lrow)
+        var-sum (reduce + 0.0
+                        (map (fn [p lg]
+                               (if (or (<= (double p) 0.0) (not (im/finite-number? lg)))
+                                 0.0
+                                 (let [d (- (double lg) e1)]
+                                   (* (double p) d d))))
+                             ps lrow))]
+    (* (double qp) (max 0.0 var-sum))))
+
+(defn- edge-fisher-curvature [ctx]
+  (let [var-term (reduce + 0.0
+                         (map row-log-variance
+                              (:parent-marginal ctx) (:log-G ctx) (:log-Gtilde ctx)))
+        pi (double (:pi ctx))
+        prior-curv (* (double (:lambda ctx)) (/ (double (:pi0 ctx)) (* pi pi)))]
+    (max 1e-6 (+ var-term prior-curv))))
+
+(defn fisher-curvature
+  "Exact diagonal Fisher-Rao metric plus prior curvature for each tempered edge:
+    I_l(Pi) = E_{q(p)}[Var_{Gtilde(.|p)}(log G_l(c|p))] + lambda_l * pi0_l / Pi_l^2."
+  [model result]
+  (mapv edge-fisher-curvature (edge-contexts model result)))
+
+(defn fisher-rao-inner
+  "Chentsov (1972) Fisher-Rao tangent inner product at simplex point `p`:
+    g_p(u, v) = sum_i (u_i * v_i) / p_i."
+  ^double [p u v]
+  (when-not (= (count p) (count u) (count v))
+    (im/fail! "fisher-rao-inner vectors must have matching length"
+              {:p (count p) :u (count u) :v (count v)}))
+  (reduce + 0.0
+          (map (fn [pi ui vi]
+                 (let [pi (double pi)]
+                   (when (neg? pi)
+                     (im/fail! "fisher-rao-inner simplex weights must be non-negative"
+                               {:p-i pi}))
+                   (if (> pi 1e-15)
+                     (/ (* (double ui) (double vi)) pi)
+                     0.0)))
+               p u v)))
+
+(defn- apply-kernel [K vec-x]
+  (let [cols (count vec-x)]
+    (when (empty? K)
+      (im/fail! "Markov kernel K must be non-empty" {:rows 0}))
+    (mapv (fn [row]
+            (when-not (= (count row) cols)
+              (im/fail! "Markov kernel K column count must match vector length"
+                        {:expected cols :got (count row)}))
+            (reduce + 0.0 (map #(* (double %1) (double %2)) row vec-x)))
+          K)))
+
+(defn fisher-rao-contraction
+  "Chentsov (1972) information-loss diagnostic for a column-stochastic Markov
+  kernel `K` (rows = output states, cols = input states, columns sum to 1)
+  applied to distribution `p` and tangent vector `u`. Returns
+  {:before g_p(u,u) :after g_{Kp}(Ku,Ku) :ratio after/before}, where ratio <= 1
+  (and ratio == 1 for sufficient embeddings)."
+  [K p u]
+  (when-not (= (count p) (count u))
+    (im/fail! "fisher-rao-contraction p and u must have matching length"
+              {:p (count p) :u (count u)}))
+  (let [kp (apply-kernel K p)
+        ku (apply-kernel K u)
+        before (fisher-rao-inner p u u)
+        after (fisher-rao-inner kp ku ku)
+        ratio (if (> before 1e-15) (/ after before) 1.0)]
+    {:before before :after after :ratio ratio}))
 
 (defn- gradient-norm [grad]
   (Math/sqrt (reduce + 0.0 (map #(* (double %) (double %)) grad))))
 
-(defn- clamped-precisions [model gradient alpha]
+(defn- clamped-precisions [model direction alpha]
   (let [lo (double (:min-pi model))
         hi (double (:max-pi model))]
-    (mapv (fn [pi g]
+    (mapv (fn [pi d]
             (Math/min hi (Math/max lo
-                                   (- (double pi) (* (double alpha) (double g))))))
-          (:precisions model) gradient)))
+                                   (- (double pi) (* (double alpha) (double d))))))
+          (:precisions model) direction)))
 
-(defn- try-precision-step [{:keys [model psi f0 gradient alpha]}]
+(defn- try-precision-step [{:keys [model psi f0 direction alpha]}]
   (loop [a (double alpha) bt 0]
-    (let [pis (clamped-precisions model gradient a)]
+    (let [pis (clamped-precisions model direction a)]
       (cond
         (= pis (:precisions model))
         {:accepted? false :backtracks bt}
@@ -258,6 +332,9 @@
                             (long (:backtracks cand))))
       (update :sweeps inc)))
 
+(defn- fisher-direction [model res gradient]
+  (mapv (fn [g c] (/ (double g) (double c))) gradient (fisher-curvature model res)))
+
 (defn- next-sweep [state]
   (let [{:keys [model psi res f]} state
         gradient (precision-gradient model res)
@@ -265,8 +342,8 @@
     (if (<= (double gn) (double (:grad-tol model)))
       (assoc state :done? true :converged? true :grad-norm gn)
       (let [cand (try-precision-step {:model model :psi psi :f0 f
-                                      :gradient gradient
-                                      :alpha (:step-size model)})]
+                                      :direction (fisher-direction model res gradient)
+                                      :alpha 1.0})]
         (if (:accepted? cand)
           (accept-candidate state cand gn)
           (assoc state :done? true :converged? false :stalled? true
@@ -290,8 +367,10 @@
                  :f-reg-history hist}}))
 
 (defn update-precisions
-  "Run bounded outer gradient-descent sweeps on edge precisions minimizing
-  F_reg with backtracking monotone acceptance (no reward/residual heuristics).
+  "Run bounded outer natural-gradient sweeps on edge precisions minimizing
+  F_reg with backtracking monotone acceptance (no reward/residual heuristics),
+  preconditioned by Chentsov (1972) diagonal Fisher-Rao edge curvature
+  I_l(Pi) = E_q[Var_{Gtilde}(log G_l)] + lambda_l*pi0_l/Pi_l^2.
   Returns {:model updated-model :result final-tree-bp-result :telemetry {...}}."
   ([model log-psi] (update-precisions model log-psi nil))
   ([model log-psi opts]

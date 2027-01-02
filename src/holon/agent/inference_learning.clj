@@ -13,7 +13,8 @@
             [holon.agent.inference-perception :as ip]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]
-            [holon.region.calibration :as calibration]))
+            [holon.region.calibration :as calibration]
+            [holon.change-detection :as chg]))
 
 (set! *unchecked-math* true)
 
@@ -82,29 +83,51 @@
                                      #(and (>= % 0.0) (<= % 1.0))))
     model))
 
+(def ^:private change-detectors
+  #{:auto :cusum :stefanyuk :darkhovsky :darkhovsky-scale :darkhovsky-both})
+
+(defn- make-change-detector [kind opts]
+  (case kind
+    :auto (chg/make-auto-detector (or opts {}))
+    :cusum nil
+    :stefanyuk (chg/make-stefanyuk-detector (or opts {}))
+    :darkhovsky (chg/make-darkhovsky-detector (merge {:mode :location} opts))
+    :darkhovsky-scale (chg/make-darkhovsky-detector (merge {:mode :scale} opts))
+    :darkhovsky-both (chg/make-darkhovsky-detector (merge {:mode :both} opts))
+    (invalid! "change-detector must be :auto, :cusum, :stefanyuk, :darkhovsky, :darkhovsky-scale, or :darkhovsky-both"
+              {:change-detector kind})))
+
 (defn- learner-config [opts]
-  {:dwell-innovation
-   (im/validate-hyper-number "dwell-innovation"
-                             (:dwell-innovation opts 0.25)
-                             #(and (>= % 0.0) (<= % 1.0)))
-   :coupling-prior (im/validate-hyper-number
-                    "coupling-prior"
-                    (:coupling-prior opts (get-in opts [:model :coupling-prior] 1.0))
-                    pos?)
-   :precision-sweeps (validate-precision-sweeps (:precision-sweeps opts 1))
-   :update-precisions? (if (contains? opts :update-precisions?)
-                         (boolean (:update-precisions? opts))
+  (let [raw-cd (:change-detector opts)
+        cdet (if (nil? raw-cd) :auto raw-cd)]
+    (when-not (contains? change-detectors cdet)
+      (invalid! "invalid change-detector" {:change-detector cdet}))
+    {:dwell-innovation
+     (im/validate-hyper-number "dwell-innovation"
+                               (:dwell-innovation opts 0.25)
+                               #(and (>= % 0.0) (<= % 1.0)))
+     :coupling-prior (im/validate-hyper-number
+                      "coupling-prior"
+                      (:coupling-prior opts (get-in opts [:model :coupling-prior] 1.0))
+                      pos?)
+     :precision-sweeps (validate-precision-sweeps (:precision-sweeps opts 1))
+     :update-precisions? (if (contains? opts :update-precisions?)
+                           (boolean (:update-precisions? opts))
+                           true)
+     :update-coupling? (if (contains? opts :update-coupling?)
+                         (boolean (:update-coupling? opts))
                          true)
-   :update-coupling? (if (contains? opts :update-coupling?)
-                       (boolean (:update-coupling? opts))
-                       true)})
+     :change-detector cdet}))
 
 (defn make-learner
   "Create an online inference learner. Options: :model (existing inference
   model) or model construction keys, :partition/:micros/:basins/:counts to seed
   coupling counts, :coupling-prior (default that of the model, or 1.0),
   :dwell-innovation (h in [0,1], default 0.25), :update-precisions? (default
-  true), :precision-sweeps (default 1), :coupling-forget override."
+  true), :precision-sweeps (default 1), :change-detector (:auto default —
+  automatically selects CUSUM, Darkhovsky, or Stefanyuk from empirical stream
+  tails/shape — or explicit :cusum, :stefanyuk, :darkhovsky, :darkhovsky-scale,
+  :darkhovsky-both), :change-detector-opts, :coupling-forget override."
   [opts]
   (when-not (map? opts)
     (invalid! "make-learner expects a map" {:opts opts}))
@@ -114,11 +137,14 @@
                  (sync-model-counts model1 (:coupling-counts model1)
                                    (:coupling-prior cfg))
                  model1)
-        model3 (with-forget-override opts model2)]
-    {:schema-version 1 :type :inference-learner
-     :model model3 :timestep 0
-     :cusum (calibration/make-cusum)
-     :config cfg :last-result nil :metrics {}}))
+        model3 (with-forget-override opts model2)
+        cd-state (make-change-detector (:change-detector cfg)
+                                       (:change-detector-opts opts))]
+    (cond-> {:schema-version 1 :type :inference-learner
+             :model model3 :timestep 0
+             :cusum (calibration/make-cusum)
+             :config cfg :last-result nil :metrics {}}
+      cd-state (assoc :change-detector cd-state))))
 
 (defn- state-changed? [step]
   (or (true? (:state-changed? step))
@@ -141,6 +167,18 @@
     ;; an alarm is of the step that raised it
     (assoc (:cusum learner) :last-alarm nil)))
 
+(defn- next-change-detector [learner step]
+  (when-let [det (:change-detector learner)]
+    (if (contains? step :shock-residual)
+      (let [r (:shock-residual step)]
+        (when-not (and (number? r) (canon/finite-number? r))
+          (invalid! "shock-residual must be finite" {:value r}))
+        (case (:type det)
+          :auto (chg/auto-step det r)
+          :stefanyuk (chg/stefanyuk-step det r)
+          (chg/darkhovsky-step det r)))
+      (assoc det :last-alarm nil))))
+
 (defn- learner-ctrl-base [step]
   (merge (select-keys step [:drive-features :uncertainty :surprise
                             :floor-proximity :recovery-velocity
@@ -148,25 +186,24 @@
          {:pi (double (or (:pi step) 1.0))
           :u-plan (double (or (:u-plan step) 0.0))}))
 
-(defn- learner-safety [learner step cusum]
+(defn- safety-ctx [base step alarm?]
+  (let [rc-key (keyword "region" "calibration")]
+    (cond-> (merge base (select-keys step [:regions :hierarchy :damage
+                                           :damage-event :shock? :shock-severity]))
+      (contains? step rc-key) (assoc rc-key (get step rc-key))
+      alarm? (assoc :shock-alarm true))))
+
+(defn- learner-safety [step cusum det]
   (let [base (learner-ctrl-base step)
-        rc-key (keyword "region" "calibration")
-        ctrl-ctx (merge base
-                        (select-keys step [:regions :hierarchy :damage
-                                           :damage-event :shock?
-                                           :shock-severity])
-                        (when (contains? step rc-key)
-                          {rc-key (get step rc-key)})
-                        (when (some? (:last-alarm cusum))
-                          {:shock-alarm true}))
-        base-prec (:precision (ctrl/control-precision base))
+        alarm? (some? (:last-alarm (or det cusum)))
+        ctrl-ctx (safety-ctx base step alarm?)
         threat (ctrl/assess-threat ctrl-ctx)
         res-ctrl (ctrl/control-precision ctrl-ctx)]
     {:shock? (boolean (:shock? threat))
      :shock-sources (:sources threat)
      :pi-control (double (:precision res-ctrl))
      :g-safe (double (:g-safe res-ctrl))
-     :base-control-precision (double base-prec)}))
+     :base-control-precision (double (:precision (ctrl/control-precision base)))}))
 
 (defn- sweep-telemetry [out]
   (select-keys (:telemetry out)
@@ -175,8 +212,7 @@
 
 (defn- learner-precision-update [model psi cfg]
   (if (:update-precisions? cfg)
-    (let [out (inf/update-precisions model psi
-                                      {:max-sweeps (:precision-sweeps cfg)})]
+    (let [out (inf/update-precisions model psi {:max-sweeps (:precision-sweeps cfg)})]
       [(:model out) (:result out) (sweep-telemetry out)])
     [model (inf/tree-bp model psi)
      {:outer-sweeps 0 :converged? false :stalled? false
@@ -208,14 +244,15 @@
     {:ft ft :cum cum :hist hist}))
 
 (defn- build-metrics
-  [{:keys [model result w ft cum hist cusum safety sweep]}]
+  [{:keys [model result w cum hist cusum det safety sweep]}]
   (merge
-   {:innovation w
-    :tree-free-energy (:free-energy result)
-    :cumulative-free-energy cum
-    :free-energy-history hist
-    :precision (:precisions model)
-    :cusum cusum}
+   (cond-> {:innovation w
+            :tree-free-energy (:free-energy result)
+            :cumulative-free-energy cum
+            :free-energy-history hist
+            :precision (:precisions model)
+            :cusum cusum}
+     det (assoc :change-detector det))
    sweep safety))
 
 (defn- checked-step [learner step]
@@ -228,40 +265,39 @@
   step)
 
 (defn- updated-learner
-  [{:keys [learner model3 result metrics cusum]}]
-  (assoc learner
-         :model model3
-         :timestep (inc (long (:timestep learner 0)))
-         :cusum cusum
-         :last-result result
-         :metrics metrics))
+  [{:keys [learner model3 result metrics cusum det]}]
+  (cond-> (assoc learner
+                 :model model3
+                 :timestep (inc (long (:timestep learner 0)))
+                 :cusum cusum
+                 :last-result result
+                 :metrics metrics)
+    det (assoc :change-detector det)))
 
 (defn observe-step
   "Observe one perception step with unary `:log-psi`. Computes exact tree BP,
   updates sparse coupling counts with innovation weight (1.0 on state change
   or boundary crossing, h while dwelling) and per-visit evidence caps, resynchronizes log-G
   from counts, optionally runs bounded precision learning, advances the CUSUM
-  shock detector, and computes control precision with shock/damage/floor/
-  recovery safety attenuation. Returns {:learner :model :result :metrics}."
+  (or opt-in nonparametric) shock detector, and computes control precision with
+  shock/damage/floor/recovery safety attenuation. Returns {:learner :model
+  :result :metrics}."
   [learner step]
   (let [step (checked-step learner step)
         psi (:log-psi step)
-        model (:model learner)
-        r0 (inf/tree-bp model psi)
-        w (innovation-weight learner step)
+        r0 (inf/tree-bp (:model learner) psi)
         model1 (update-learner-counts learner step r0)
-        [model3 result sweep] (learner-precision-update
-                               model1 psi (:config learner))
+        [model3 result sweep] (learner-precision-update model1 psi (:config learner))
         {:keys [ft cum hist]} (free-energy-stats learner result)
         cusum (next-cusum learner step)
-        safety (learner-safety learner step cusum)
-        metrics (build-metrics {:model model3 :result result :w w :ft ft
-                                :cum cum :hist hist :cusum cusum
-                                :safety safety :sweep sweep})
-        learner' (updated-learner {:learner learner :model3 model3
-                                   :result result :metrics metrics
-                                   :cusum cusum})]
-    {:learner learner' :model model3 :result result :metrics metrics}))
+        det (next-change-detector learner step)
+        safety (learner-safety step cusum det)
+        metrics (build-metrics {:model model3 :result result :w (innovation-weight learner step)
+                                :ft ft :cum cum :hist hist :cusum cusum :det det
+                                :safety safety :sweep sweep})]
+    {:learner (updated-learner {:learner learner :model3 model3 :result result
+                                :metrics metrics :cusum cusum :det det})
+     :model model3 :result result :metrics metrics}))
 
 (defn- parent-index [ids]
   (into {} (map-indexed (fn [i id] [id (long i)]) ids)))

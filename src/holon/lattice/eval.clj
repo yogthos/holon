@@ -196,7 +196,7 @@
      :eval-options eval-opts
      :calibration (or calibration {})
      :spread (or spread {})
-     :spread-mode (or spread-mode :coverage)}))
+     :spread-mode (or spread-mode :conformal-aci)}))
 
 (defn- log-sorted [xs]
   (let [arr (double-array (map #(Math/log1p (max 0.0 (double %))) xs))]
