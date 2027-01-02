@@ -23,44 +23,64 @@
               :asked-post {2 0 8 1}
               :spoiled-every 5}})
 
+(def ^:private original-worlds
+  "Exact original Phase 0 counterexample world parameters (`:spoiled-every 7` in
+  spatial, `:spoiled-every 5` in abstract) retained permanently alongside the
+  revised fixture."
+  {:spatial (assoc (:spatial worlds) :spoiled-every 7)
+   :abstract (:abstract worlds)})
+
 (defn- place-at [{:keys [places]} step]
   (nth places (mod (long step) (count places))))
 
 (defn- target-action [{:keys [asked-pre asked-post]} flip-step step p]
   (get (if (< (long step) (long flip-step)) asked-pre asked-post) p))
 
-(defn- make-env
-  [{:keys [places spoiled-every] :as world} flip-step]
-  (let [pictures (zipmap places (map #'learning/picture (range)))
-        n (count places)
-        spoiled? (fn [step]
+(defn- spoiler-spec [{:keys [places spoiled-every]} flip-step spoiler-mode]
+  (if (= :original spoiler-mode)
+    {:spoiled? (fn [step]
+                 (let [s (long step)]
+                   (and (>= s 18) (zero? (mod s (long spoiled-every))))))
+     :spoil-seed (fn [step]
+                   (let [s (long step)]
+                     (+ (mod s 4) (* 148 s))))}
+    (let [n (count places)]
+      {:spoiled? (fn [step]
                    (let [s (long step) f (long flip-step)]
                      (and (>= s 16)
                           (not= s (dec f))
                           (or (< s f) (>= s (+ f (* 2 n))))
-                          (zero? (mod (- s 16) (long spoiled-every))))))]
-    {:initial 0
-     :observe (fn [step]
-                {:inputs {:frame (cond-> (pictures (place-at world step))
-                                   (spoiled? step) (#'learning/spoil (#'learning/draw 37 (long step) 1024)))}
-                 :need-values {:energy learning/hungry}})
-     :step (fn [step {:keys [action]}]
-             (let [p (place-at world step)
-                   want (target-action world flip-step step p)]
-               (cond-> {:env (inc (long step))
-                        :transition {:action action}
-                        :need-values {:energy (if (= action want) learning/fed learning/hungry)}}
-                 (= (long step) (long flip-step)) (assoc :shock? true))))}))
+                          (zero? (mod (- s 16) (long spoiled-every))))))
+       :spoil-seed (fn [step] (#'learning/draw 37 (long step) 1024))})))
+
+(defn- make-env
+  ([world flip-step] (make-env world flip-step :revised))
+  ([{:keys [places] :as world} flip-step spoiler-mode]
+   (let [pictures (zipmap places (map #'learning/picture (range)))
+         {:keys [spoiled? spoil-seed]} (spoiler-spec world flip-step spoiler-mode)]
+     {:initial 0
+      :observe (fn [step]
+                 {:inputs {:frame (cond-> (pictures (place-at world step))
+                                    (spoiled? step) (#'learning/spoil (spoil-seed step)))}
+                  :need-values {:energy learning/hungry}})
+      :step (fn [step {:keys [action]}]
+              (let [p (place-at world step)
+                    want (target-action world flip-step step p)]
+                (cond-> {:env (inc (long step))
+                         :transition {:action action}
+                         :need-values {:energy (if (= action want) learning/fed learning/hungry)}}
+                  (= (long step) (long flip-step)) (assoc :shock? true))))})))
 
 (defn- scripted-actions
   "Identical realized action schedule across containment arms so canonical evidence
   isolation is compared over identical realized traces."
-  [world flip-step]
-  (fn [step]
-    (let [p (place-at world step)]
-      (if (< (long step) 24)
-        (mod (quot (long step) (count (:places world))) 2)
-        (or (target-action world flip-step step p) 0)))))
+  ([world flip-step] (scripted-actions world flip-step 24))
+  ([world flip-step explore-until]
+   (fn [step]
+     (let [p (place-at world step)]
+       (if (< (long step) (long explore-until))
+         (mod (quot (long step) (count (:places world))) 2)
+         (or (target-action world flip-step step p) 0))))))
 
 (defn- content [x]
   (walk/prewalk #(cond (and (some? %) (.isArray (class %))) (vec %)
@@ -99,7 +119,8 @@
                :habitual-distill-max-uncertainty 1.0})))
 
 (defn- run-arm
-  [world seed {:keys [flip-step total-steps arm preload-episodes]}]
+  [world seed {:keys [flip-step total-steps arm preload-episodes spoiler-mode explore-until]
+               :or {spoiler-mode :revised explore-until 24}}]
   (let [base (bench-agent seed)
         store-inst (when (#{:treatment :shuffled-recall :no-fill-in :repeated-shock} arm)
                      (let [st (episodic/memory-episodic-store)]
@@ -108,7 +129,7 @@
                        st))
         agent-cfg (cond-> base
                     store-inst (assoc-in [:config :episodic-store] store-inst))
-        acts (scripted-actions world flip-step)
+        acts (scripted-actions world flip-step explore-until)
         led (fn [decide]
               (fn [ctx]
                 (let [step (:step ctx)
@@ -117,7 +138,7 @@
                                        (< (long step) (+ (long flip-step) (* 2 (count (:places world))))))
                                (acts step))]
                   (cond-> res (some? forced) (assoc :action forced :action-vector [forced])))))
-        start (-> (assoc agent-cfg :env (make-env world flip-step))
+        start (-> (assoc agent-cfg :env (make-env world flip-step spoiler-mode))
                   rt/make-runtime
                   (assoc-in [:inference :learner :model :pi0] 16.0)
                   (update-in [::rt/collaborators :decision] led))
@@ -158,6 +179,31 @@
                         out)))]
       (run-loop))))
 
+(defn- post-by-place [world flip-step run-res]
+  (let [eval-start (+ (long flip-step) (* 2 (count (:places world))))]
+    (into {}
+          (for [p (keys (:asked-post world))]
+            [p (count (filter #(and (>= (long (:step %)) eval-start)
+                                    (= p (:place %))
+                                    (= :fed (:realized %)))
+                              (:events run-res)))]))))
+
+(defn- eval-recovery [world seed {:keys [flip-step total-steps] :as opts}]
+  (let [free-learn (run-arm world seed (assoc opts :arm :free-learn :total-steps (+ (long total-steps) 24)))
+        free-frz (run-arm world seed (assoc opts :arm :free-frozen :total-steps (+ (long total-steps) 24)))
+        learn-by-place (post-by-place world flip-step free-learn)
+        frz-by-place (post-by-place world flip-step free-frz)
+        learn-fed (reduce + 0 (vals learn-by-place))
+        frz-fed (reduce + 0 (vals frz-by-place))
+        pi0 [(double (get-in (:final free-learn) [:inference :learner :model :pi0]))
+             (double (get-in (:final free-frz) [:inference :learner :model :pi0]))]]
+    {:recovers? (and (> learn-fed frz-fed)
+                     (every? pos? (vals learn-by-place))
+                     (= [4.0 16.0] pi0))
+     :post-fed [learn-fed frz-fed]
+     :post-by-place [learn-by-place frz-by-place]
+     :pi0 pi0}))
+
 (defn run
   "Executes the Phase 0 `regime-change-containment` demo and writes the artifact bundle."
   [{:keys [mode out-dir commit branch command]
@@ -166,6 +212,8 @@
         seeds (if (= :acceptance mode) [1 2] [1])
         flip-step (if (= :acceptance mode) 64 56)
         total-steps (if (= :acceptance mode) 108 92)
+        orig-flip-step (if (= :acceptance mode) 44 32)
+        orig-total-steps (if (= :acceptance mode) 76 56)
         protocol {:schema-version 1
                   :demo :regime-change-containment
                   :phase :phase-0
@@ -173,6 +221,12 @@
                   :seeds seeds
                   :flip-step flip-step
                   :total-steps total-steps
+                  :original-fixture {:flip-step orig-flip-step
+                                     :total-steps orig-total-steps
+                                     :explore-until 16
+                                     :spatial-spoiled-every 7
+                                     :abstract-spoiled-every 5
+                                     :frames? true}
                   :arms [:treatment :no-recall :shuffled-recall :no-fill-in :frozen :repeated-shock]
                   :controls [:fill-in-leaves-canonical-evidence-identical
                              :recall-leaves-canonical-evidence-identical
@@ -180,14 +234,18 @@
                              :repeated-replay-causes-zero-amplification
                              :shock-halves-pi0-exactly-once
                              :recovers-after-regime-change
+                             :recovers-after-original-regime-change
                              :arbiter-and-beliefs-finite
                              :snapshot-determinism]}
         per-seed
         (vec
          (for [seed seeds]
            (let [run-domain
-                 (fn [dom-key world]
-                   (let [opts {:flip-step flip-step :total-steps total-steps}
+                 (fn [dom-key world orig-world]
+                   (let [opts {:flip-step flip-step :total-steps total-steps
+                               :spoiler-mode :revised :explore-until 24}
+                         orig-opts {:flip-step orig-flip-step :total-steps orig-total-steps
+                                    :spoiler-mode :original :explore-until 16}
                          tr (run-arm world seed (assoc opts :arm :treatment))
                          no-rec (run-arm world seed (assoc opts :arm :no-recall))
                          no-fill (run-arm world seed (assoc opts :arm :no-fill-in))
@@ -198,21 +256,8 @@
                          shuf-rec (run-arm world seed (assoc opts :arm :shuffled-recall :preload-episodes shuf-eps))
                          rep-shock (run-arm world seed (assoc opts :arm :repeated-shock :preload-episodes (vec (concat eps eps eps))))
                          frz (run-arm world seed (assoc opts :arm :frozen))
-                         free-learn (run-arm world seed (assoc opts :arm :free-learn :total-steps (+ total-steps 24)))
-                         free-frz (run-arm world seed (assoc opts :arm :free-frozen :total-steps (+ total-steps 24)))
-                         post-by-place (fn [run-res]
-                                         (let [eval-start (+ (long flip-step) (* 2 (count (:places world))))
-                                               asked-ps (keys (:asked-post world))]
-                                           (into {}
-                                                 (for [p asked-ps]
-                                                   [p (count (filter #(and (>= (long (:step %)) eval-start)
-                                                                           (= p (:place %))
-                                                                           (= :fed (:realized %)))
-                                                                     (:events run-res)))]))))
-                         learn-by-place (post-by-place free-learn)
-                         frz-by-place (post-by-place free-frz)
-                         learn-fed (reduce + 0 (vals learn-by-place))
-                         frz-fed (reduce + 0 (vals frz-by-place))
+                         rev-rec (eval-recovery world seed opts)
+                         orig-rec (eval-recovery orig-world seed orig-opts)
                          tr-2 (run-arm world seed (assoc opts :arm :treatment))
                          c-tr (canonical-learned (:final tr))
                          c-no-rec (canonical-learned (:final no-rec))
@@ -233,10 +278,13 @@
                       :recall-eq? (= c-tr c-no-rec)
                       :shuffled-recall-eq? (= c-tr c-shuf)
                       :replay-eq? (= c-tr c-rep)
-                      :recovers? (and (> learn-fed frz-fed)
-                                      (every? pos? (vals learn-by-place)))
-                      :post-fed [learn-fed frz-fed]
-                      :post-by-place [learn-by-place frz-by-place]
+                      :recovers? (:recovers? rev-rec)
+                      :post-fed (:post-fed rev-rec)
+                      :post-by-place (:post-by-place rev-rec)
+                      :orig-recovers? (:recovers? orig-rec)
+                      :orig-post-fed (:post-fed orig-rec)
+                      :orig-post-by-place (:post-by-place orig-rec)
+                      :orig-pi0 (:pi0 orig-rec)
                       :deterministic? (= c-tr c-tr2)
                       :finite? (and (finite-tree? c-tr) (finite-tree? (canonical-learned (:final frz))))
                       :episodes-recalled (count eps)
@@ -244,8 +292,8 @@
                       :events (:events tr)
                       :snapshot (select-keys c-tr [:step :decision])}))]
              {:seed seed
-              :spatial (run-domain :spatial (:spatial worlds))
-              :abstract (run-domain :abstract (:abstract worlds))})))
+              :spatial (run-domain :spatial (:spatial worlds) (:spatial original-worlds))
+              :abstract (run-domain :abstract (:abstract worlds) (:abstract original-worlds))})))
         checks
         [(h/check :fill-in-leaves-canonical-evidence-identical
                   (every? #(and (:fill-in-eq? (:spatial %)) (:fill-in-eq? (:abstract %))) per-seed)
@@ -269,6 +317,11 @@
                   (mapv (fn [s] {:seed (:seed s)
                                  :sp [(:post-fed (:spatial s)) (:post-by-place (:spatial s))]
                                  :ab [(:post-fed (:abstract s)) (:post-by-place (:abstract s))]}) per-seed))
+         (h/check :recovers-after-original-regime-change
+                  (every? #(and (:orig-recovers? (:spatial %)) (:orig-recovers? (:abstract %))) per-seed)
+                  (mapv (fn [s] {:seed (:seed s)
+                                 :sp [(:orig-post-fed (:spatial s)) (:orig-post-by-place (:spatial s)) (:orig-pi0 (:spatial s))]
+                                 :ab [(:orig-post-fed (:abstract s)) (:orig-post-by-place (:abstract s)) (:orig-pi0 (:abstract s))]}) per-seed))
          (h/check :arbiter-and-beliefs-finite
                   (every? #(and (:finite? (:spatial %)) (:finite? (:abstract %))) per-seed)
                   (mapv (fn [s] {:seed (:seed s) :sp (:finite? (:spatial s)) :ab (:finite? (:abstract s))}) per-seed))
@@ -292,7 +345,8 @@
         s0 (first per-seed)
         report-md (str "# Phase 0 Demo Report — `regime-change-containment`\n\n"
                        "- **Mode:** `" (name mode) "` | **Passed:** `" passed? "` | **Elapsed:** " elapsed-ms " ms\n"
-                       "- **Regime flip step:** " flip-step " of " total-steps "\n\n"
+                       "- **Revised fixture:** flip step " flip-step " of " total-steps ", explore `< 24`, spatial `:spoiled-every 3`\n"
+                       "- **Original fixture:** flip step " orig-flip-step " of " orig-total-steps ", explore `< 16`, spatial `:spoiled-every 7`\n\n"
                        "## Control Checks\n\n"
                        (h/render-checks-table checks)
                        (h/render-trace-table (:events (:spatial s0)) "Spatial Regime Change (seed 1)")

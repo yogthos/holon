@@ -4300,3 +4300,32 @@
             of-copy (ahead copy)]
         (is (= second-hall (first (second of-copy))))
         (is (= of-copy (ahead (steps 25))))))))
+
+(deftest map-habit-certainty-and-uniform-transitions-gate-decisions
+  (let [gate @#'rt/map-habit-certainty
+        uniform? @#'rt/uniform-map-transitions?
+        k0 [0 {[0] [0]} [1.0] 2]
+        d0 [0 {[0] [0]} [2.0] 8]
+        d1 [1 {[0] [0]} [0.0] 8]
+        d2 [0 {[0] [0]} [2.0] 9]]
+    (is (= {:log-habitual-weight 0.0} (gate {:here {k0 0.6 d0 0.4}} {:log-habitual-weight 1.0})))
+    (is (= {:log-habitual-weight 1.0} (gate {:here {k0 0.9 d0 0.1}} {:log-habitual-weight 1.0})))
+    (is (= {:log-habitual-weight 1.0} (gate {:here {}} {:log-habitual-weight 1.0})))
+    (is (true? (uniform? {:moves {[0] [1.0] [1] [-1.0]}}
+                         {:here {k0 1.0} :places {k0 {:next {[0] d0 [1] d0}}}}))
+        "identical mapped non-self destinations cannot distinguish actions")
+    (is (true? (uniform? {:moves {[0] [1.0]}}
+                         {:here {k0 1.0} :places {k0 {:next {[0] d0 [1] d1}}}}))
+        "single-move tracker landing on the same destination look across models")
+    (is (false? (uniform? {:moves {[0] [1.0] [1] [-1.0]}}
+                          {:here {k0 1.0} :places {k0 {:next {[0] d0 [1] d1}}}}))
+        "multi-move spatial frames preserve distinct places sharing a look")
+    (is (false? (uniform? {:moves {[0] [1.0]}}
+                          {:here {k0 1.0} :places {k0 {:next {[0] d0 [1] k0}}}}))
+        "self-loops distinguish moving from staying")
+    (is (false? (uniform? {:moves {[0] [1.0]}}
+                          {:here {k0 1.0} :places {k0 {:next {[0] d0 [1] d1} :untried {[0] 0.5}}}}))
+        "untried actions retain epistemic outlook")
+    (is (false? (uniform? {:moves {[0] [1.0]}}
+                          {:here {k0 1.0} :places {k0 {:next {[0] d0 [1] d2}}}}))
+        "distinct destination looks remain distinguishable")))
