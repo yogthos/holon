@@ -26,7 +26,7 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 
 - `holon.spiking`: SpikingBrain adaptive-threshold spiking, binary/ternary/bidirectional-bitwise/two's-complement spike coding, and event-driven `spike-accumulate` that matches dense linear layers while skipping zero spikes.
 - `holon.memory.delta`: gated delta-rule compressed associative memory with constant-size state, local test-time writes, and decay.
-- `holon.memory.gla`: a tiny trainable Gated Linear Attention block with causal depthwise convolution (kernel 3), q/k/v/state-gate projections, gated matrix state, selective decay per key and value dimension, SiLU output gate, output RMSNorm and readout. Forward, backward and AdamW (decoupled weight decay on weight matrices only) are hand-written; gradients are checked against finite differences for every parameter. It also has `next-probs`, `score-stream` for whole-passage scoring without chunk resets, and a spiking-coded readout path (`spiking-readout`) checked against dense logits.
+- `holon.memory.gla`: a tiny trainable Gated Linear Attention block with causal depthwise convolution (kernel 3), q/k/v/state-gate projections, gated matrix state, selective decay per key and value dimension, SiLU output gate, output RMSNorm and readout. Forward, backward and AdamW (decoupled weight decay on weight matrices only) are hand-written; gradients are checked against finite differences for every parameter. It also has `next-probs`, `score-stream` for whole-passage scoring without chunk resets, and a spiking-coded readout path (`spiking-readout`) checked against dense logits. Opt-in GPU training and resident GPU sessions are documented in [GLA-GPU.md](docs/GLA-GPU.md).
 - `holon.experts.blend`: evidence-weighted online pooling of expert distributions in log space, with discount and tempering. Noise experts shrink to zero weight.
 - `holon.model.hybrid`: the vertical slice. It wires the temporal-memory plus readout expert, the delta-memory expert, and optionally a pretrained GLA expert through the blend pool. On context-dependent sequences the pool shifts weight to temporal memory and the hybrid beats the delta expert alone. An optional `:controller` restricts the active expert set per token by pool weight, uncertainty and cost; with budget 1 it keeps only the best expert and matches its accuracy. Pool options `:pool-temper`/`:pool-discount` and optional TM apical context (`:apical-input-size`/`:apical-source`) are threaded through `hybrid-opts` and inherited by unified; defaults keep the previous behavior.
 
@@ -162,14 +162,15 @@ unchanged:
   posterior (the former linear mixture was removed in the Stage 5b cutover):
   it normalizes every proposal first (bare maps/vectors,
   `:scores`/`:means`/`:values`/`:probs`, including arbiter and skill) and
-  combines the habitual prior, EFE likelihood, absolute-precision-weighted
-  arbiter value (preferring Thompson `:scores`, falling back to `:means`;
-  overall precision scale preserved) and skill/extra spread in log space with
+  combines the habitual prior, EFE likelihood, the vote of an arbiter (how far
+  its `:means` are above their average, over the spread it sees: the root of the
+  variance that is left plus the one before it learned) and skill/extra spread in
+  log space with
   explicit keys `:log-habitual-weight`, `:log-habitual-warmup`,
-  `:log-efe-precision`, `:log-efe-temperature`, `:log-precision-floor`,
+  `:log-efe-precision`, `:log-efe-temperature`,
   `:log-arbiter-precision`, `:log-skill-weight`, `:log-prob-floor`,
   `:log-extra-weights`, using EFE `:scores` (`-total-efe`, higher better)
-  scaled by continuous planning precision and reporting
+  scaled by the EFE precision and reporting
   `KL(combined || habitual)` as `:policy-complexity` (also in telemetry).
   `:extra-proposals` slots pass through `decide`/combination;
   `habitual/distill` performs a clipped sparse policy update toward confident

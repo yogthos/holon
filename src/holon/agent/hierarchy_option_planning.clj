@@ -9,7 +9,7 @@
   dense O(A*S*S) action-model tensor is built. Root candidate indices map
   directly to the current basin's local option list. Trace entries record both
   the local option index and the actual option ID/state ID for deterministic
-  diagnostics."
+  diagnostics. What is left to learn counts as in `holon.agent.efe-sweep`."
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.hierarchy-model :as model]
@@ -40,7 +40,7 @@
                      (double (get counts o 0.0))))]
     {:counts counts
      :probs (canon/dirichlet-vector dense prior 0 (long outcomes))
-     :novelty (double (efe-math/dirichlet-novelty-from-counts dense prior))}))
+     :lessons (efe-math/dirichlet-lessons-from-counts dense prior)}))
 
 (defn- modality-prediction [sm-model basin oid m]
   (let [prior (double (:prior sm-model 1.0))
@@ -49,13 +49,23 @@
         dense (vec (for [o (range K)]
                      (double (get counts o 0.0))))]
     {:probs (canon/dirichlet-vector dense prior 0 K)
-     :novelty (double (efe-math/dirichlet-novelty-from-counts dense prior))}))
+     :lessons (efe-math/dirichlet-lessons-from-counts dense prior)}))
 
 (defn- modality-predictions [sm-model basin oid modalities]
   (into {}
         (for [m modalities :let [mid (:id m)]
               :let [p (modality-prediction sm-model basin oid m)]]
           [mid p])))
+
+(defn- teaching
+  "`row` if the same was tried `tries` times before on the way. If `tries` is nil,
+  what it teaches is left to a later step."
+  [row tries]
+  (let [lesson #(double (if tries (nth % tries 0.0) 0.0))]
+    (assoc row
+           :transition-novelty (lesson (:transition-lessons row))
+           :parameter-novelty (lesson (:outcome-lessons row))
+           :modality-parameter-novelty (update-vals (:modality-lessons row) lesson))))
 
 (defn- make-option-row [sm-model index-map ctx]
   (let [{:keys [basin idx oid outcomes]} ctx
@@ -66,22 +76,24 @@
         base {:option oid :local-index (long idx) :source basin
               :target (:target opt) :kind (:kind opt)
               :transition-counts transitions
-              :transition-novelty
-              (efe-math/dirichlet-novelty-from-counts
+              :transition-lessons
+              (efe-math/dirichlet-lessons-from-counts
                dense-transitions (double (:prior sm-model 1.0)))
               :risk-stats (risk/row-stats sm-model basin oid)
               :duration (sm/duration-node sm-model basin oid)}]
-    (if (sm/factored? sm-model)
-      (let [mods (modality-predictions sm-model basin oid (:modalities sm-model))]
-        (assoc base
-               :modality-outcome-probs
-               (into {} (for [[mid p] mods] [mid (:probs p)]))
-               :modality-parameter-novelty
-               (into {} (for [[mid p] mods] [mid (:novelty p)]))))
-      (let [out (outcome-predictions sm-model basin oid outcomes)]
-        (assoc base :outcome-counts (:counts out)
-               :outcome-probs (:probs out)
-               :parameter-novelty (:novelty out))))))
+    (teaching
+     (if (sm/factored? sm-model)
+       (let [mods (modality-predictions sm-model basin oid (:modalities sm-model))]
+         (assoc base
+                :modality-outcome-probs
+                (into {} (for [[mid p] mods] [mid (:probs p)]))
+                :modality-lessons
+                (into {} (for [[mid p] mods] [mid (:lessons p)]))))
+       (let [out (outcome-predictions sm-model basin oid outcomes)]
+         (assoc base :outcome-counts (:counts out)
+                :outcome-probs (:probs out)
+                :outcome-lessons (:lessons out))))
+     0)))
 
 (defn- basin-rows [sm-model index-map {:keys [basin outcomes]}]
   (vec (map-indexed
@@ -282,19 +294,26 @@
     {:value (belief-expectation belief (mapv :score plans))
      :trace (:trace plan)}))
 
-(defn- continue-plan [step k prev-plans]
+(defn- continue-plan [step k claims plans]
   (if (> (long k) 1)
-    (dominant-plan (:next-state-belief step) prev-plans)
+    (dominant-plan (:next-state-belief step) (plans (dec (long k)) claims))
     {:value 0.0 :trace []}))
 
 (defn- eval-step
-  [{:keys [rctx state-index local-index row k prev-plans root-bonus root-index]}]
+  "`tries` is how often the same counts as tried before and `claims` how many
+  lessons the steps after this one find claimed."
+  [{:keys [rctx state-index local-index row k plans root-bonus root-index tries claims]}]
   (let [depth (max 0 (- (long (:horizon rctx)) (long k)))
-        step (row-step rctx {:state-index state-index :row row
-                             :root-bonus root-bonus :root-index root-index
-                             :depth depth})
+        ;; the same step is part of the plans after every first one
+        at [state-index (:option row) depth tries]
+        step (or (get @(:steps rctx) at)
+                 (let [step (row-step rctx {:state-index state-index :row (teaching row tries)
+                                            :root-bonus root-bonus :root-index root-index
+                                            :depth depth})]
+                   (swap! (:steps rctx) assoc at step)
+                   step))
         d (step-discount step (:gamma rctx) (:duration? rctx))
-        cont (continue-plan step k prev-plans)
+        cont (continue-plan step k claims plans)
         total (+ (double (get-in step [:terms :total-efe]))
                  (* d (double (:value cont))))
         entry (trace-entry {:state-index state-index
@@ -302,13 +321,6 @@
                             :row row :step step :local-index local-index
                             :duration? (:duration? rctx)})]
     {:total total :step step :trace (into [entry] (:trace cont))}))
-
-(defn- step-plan [{:keys [rctx state-index local-index row k prev-plans]}]
-  (let [ev (eval-step {:rctx rctx :state-index state-index
-                       :local-index local-index :row row :k k
-                       :prev-plans prev-plans :root-bonus 0.0
-                       :root-index nil})]
-    {:score (:total ev) :action (long local-index) :trace (:trace ev)}))
 
 (defn- best-cont-result [results]
   (reduce (fn [best r]
@@ -319,34 +331,48 @@
               :else best))
           (first results) (rest results)))
 
-(defn- plan-state [rctx state-index k prev-plans]
+(defn- step-plan
+  "It counts what the step teaches, as if the same had been tried in each of the
+  `claims` before and in the first step if that `tried` it, or leaves it to a later
+  one, whichever is better."
+  [{:keys [state-index local-index row k claims tried] :as at}]
+  (let [plan (fn [tries claims]
+               (let [ev (eval-step (assoc at :root-bonus 0.0 :tries tries :claims claims))]
+                 {:score (:total ev) :action (long local-index) :trace (:trace ev)}))
+        claimed (plan (cond-> claims (= tried [state-index (:option row)]) inc) (inc (long claims)))]
+    (if (= 1 (long k)) claimed (best-cont-result [claimed (plan nil claims)]))))
+
+(defn- plan-state [{:keys [rctx state-index] :as at}]
   (let [rows (get-in (:pm rctx) [:rows-by-state state-index])
-        results (mapv (fn [[idx row]]
-                        (step-plan {:rctx rctx :state-index state-index
-                                    :local-index idx :row row :k k
-                                    :prev-plans prev-plans}))
+        results (mapv (fn [[idx row]] (step-plan (assoc at :local-index idx :row row)))
                       (map-indexed vector rows))]
     (if (empty? results)
       {:score 0.0 :trace [] :action nil}
       (best-cont-result results))))
 
-(defn- plan-layer [rctx k prev-plans]
-  (vec (for [s (range (long (:states (:pm rctx))))]
-         (plan-state rctx s k prev-plans))))
-
-(defn- continuation-plans [rctx horizon]
-  (loop [k 1 plans nil]
-    (if (>= (long k) (long horizon))
-      plans
-      (recur (inc (long k)) (plan-layer rctx k plans)))))
+(defn- continuation-plans
+  "The best plan of every state for what follows a first step that `tried` an option
+  in a state, by steps to go and lessons claimed since."
+  [rctx tried]
+  (let [known (atom {})]
+    (fn plans [k claims]
+      (or (get @known [k claims])
+          (let [layer (mapv #(plan-state {:rctx rctx :state-index % :k k :claims claims
+                                          :tried tried :plans plans})
+                            (range (long (:states (:pm rctx)))))]
+            (swap! known assoc [k claims] layer)
+            layer)))))
 
 (defn- option-unseen? [row]
   (zero? (reduce + 0.0 (vals (:transition-counts row)))))
 
-(defn- root-bonus [pm cfg state-index oid]
-  (let [row (get-in pm [:rows-by-index [(long state-index) oid]])
-        w (double (or (:option-exploration-weight cfg) 1.0))]
-    (if (and (= :reach (:kind row)) (option-unseen? row)) w 0.0)))
+(defn- root-bonus
+  "What it is worth to try an option for the first time. Nothing to an agent that
+  does not learn from it."
+  [{:keys [ctx cfg]} row]
+  (if (and (= :reach (:kind row)) (option-unseen? row) (not (false? (get-in ctx [:config :learn?]))))
+    (double (or (:option-exploration-weight cfg) 1.0))
+    0.0))
 
 (defn- sequence-meta [trace]
   {:continuation (mapv :action trace)
@@ -370,8 +396,8 @@
 
 (defn- root-candidate [rctx {:keys [root-state idx row root-bonus plans horizon]}]
   (let [ev (eval-step {:rctx rctx :state-index root-state :local-index idx
-                       :row row :k horizon :prev-plans plans
-                       :root-bonus root-bonus :root-index idx})]
+                       :row row :k horizon :plans (plans [root-state (:option row)])
+                       :root-bonus root-bonus :root-index idx :tries 0 :claims 0})]
     (root-result {:idx idx :row row :total (:total ev)
                   :step (:step ev) :trace (:trace ev)})))
 
@@ -457,19 +483,12 @@
     (invalid! "no relational options for current basin" {:basin basin})))
 
 (defn- belief-values [raw basins]
-  (cond
-    (map? raw)
-    (do
-      (doseq [k (keys raw)]
-        (when-not (some #(= k %) basins)
-          (invalid! "inferred-belief key is not a level basin" {:basin k})))
-      (mapv #(double (get raw % 0.0)) basins))
-    (sequential? raw)
-    (do (when-not (= (count basins) (count raw))
-          (invalid! "inferred-belief length mismatch"
-                    {:expected (count basins) :got (count raw)}))
-        (mapv double raw))
-    :else (invalid! "inferred-belief must be a map or vector" {})))
+  (when-not (map? raw)
+    (invalid! "inferred-belief must be a map by basin" {}))
+  (doseq [k (keys raw)]
+    (when-not (some #(= k %) basins)
+      (invalid! "inferred-belief key is not a level basin" {:basin k})))
+  (mapv #(double (get raw % 0.0)) basins))
 
 (defn- parsed-belief [raw pm]
   (let [basins (:basins pm)
@@ -499,13 +518,12 @@
                        :belief-map (inferred-belief ctx pm)
                        :root-basin basin
                        :root-state root-state
-                       :eval-count (atom 0)})]
+                       :eval-count (atom 0) :steps (atom {})})]
       {:rctx rctx :pm pm :scalars scalars :basin basin})))
 
 (defn- plan-candidates [rctx oids plans horizon]
   (let [root-state (:root-state rctx)
-        pm (:pm rctx)
-        cfg (:cfg rctx)]
+        pm (:pm rctx)]
     (into {}
           (for [[idx oid] (map-indexed vector oids)
                 :let [row (get-in pm [:rows-by-index [(long root-state) oid]])]
@@ -513,53 +531,51 @@
             [(long idx)
              (root-candidate rctx
                              {:root-state root-state :idx idx :row row
-                              :root-bonus (root-bonus pm cfg root-state oid)
+                              :root-bonus (root-bonus rctx row)
                               :plans plans :horizon horizon})]))))
 
-(defn- basin-option-row [pm b oid root-basin]
+(defn- basin-option-row
+  "What the option `oid` of the root basin is in basin `b`: to stay there, or to
+  reach the same target from there."
+  [pm b oid root-basin]
   (let [sidx (get (:basin-index pm) b)
-        oid (if (= oid (sm/stay-option-id root-basin))
-              (sm/stay-option-id b)
-              oid)]
-    (when (and (some? sidx) (some? oid))
-      (let [row (get-in pm [:rows-by-index [(long sidx) oid]])]
-        (when row {:state-index (long sidx) :oid oid :row row})))))
+        {:keys [kind target]} (get-in pm [:option-rows [root-basin oid]])
+        oid (if (= :stay kind) (sm/stay-option-id b) (sm/reach-option-id b target))
+        row (when sidx (get-in pm [:rows-by-index [(long sidx) oid]]))]
+    (when row {:state-index (long sidx) :row row})))
 
 (defn- basin-root-entry
   [rctx {:keys [idx oid plans horizon]} b q]
   (when-let [br (basin-option-row (:pm rctx) b oid (:root-basin rctx))]
-    (let [pm (:pm rctx) cfg (:cfg rctx)
-          sidx (:state-index br)
-          res (root-candidate
+    (let [res (root-candidate
                rctx
-               {:root-state sidx :idx idx :row (:row br)
-                :root-bonus (root-bonus pm cfg sidx (:oid br))
+               {:root-state (:state-index br) :idx idx :row (:row br)
+                :root-bonus (root-bonus rctx (:row br))
                 :plans plans :horizon horizon})]
       {:basin b :mass (double q) :result res})))
 
-(defn- belief-outcome-info [contribs mass]
-  (let [rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
-    (if (and (seq rows)
-             (every? sequential? rows)
-             (apply = (map count rows)))
-      (let [weights (mapv #(/ (double (:mass %)) mass) contribs)
-            mix (apply mapv (fn [& ps]
-                              (reduce + 0.0 (map * weights ps)))
-                       rows)
-            conditional (reduce + 0.0 (map #(* (double %1)
-                                               (fe/entropy %2))
-                                           weights rows))]
-        (max 0.0 (- (fe/entropy mix) conditional)))
-      0.0)))
+(defn- belief-outcome-info
+  "What the outcome of the root step is expected to tell about the basin, as
+  [total by-modality], see `efe-math/told-by`. A flat model has no modalities.
+  Nothing if the step rests on too few observations to say."
+  [{:keys [pm common]} contribs mass]
+  (let [belief (mapv #(/ (double (:mass %)) mass) contribs)
+        rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
+    (cond
+      (efe-math/fallback-step? (:observations pm) common) [0.0 nil]
+      (= :factored (:mode pm))
+      (let [told (efe-math/told-by (for [{:keys [id]} (:modalities pm)] [id (mapv #(get % id) rows)]) belief)]
+        [(reduce + 0.0 (vals told)) told])
+      :else [(:flat (efe-math/told-by [[:flat rows]] belief)) nil])))
 
-(defn- root-summary [contribs mass idx info-weight]
+(defn- root-summary [rctx contribs mass idx]
   (let [expected (/ (reduce + 0.0
                             (map #(* (double (:mass %))
                                      (double (get-in % [:result :efe])))
                                  contribs))
                     mass)
-        info (belief-outcome-info contribs mass)
-        adjustment (* (double info-weight) info)
+        [info by-modality] (belief-outcome-info rctx contribs mass)
+        adjustment (* (double (get-in rctx [:common :info-gain-weight] 1.0)) info)
         total (- expected adjustment)
         rep (:result
              (first (sort-by (fn [c] [(- (double (:mass c)))
@@ -573,10 +589,13 @@
                                       [(:basin c) (/ (double (:mass c)) mass)])))
         (update :terms
                 (fn [terms]
-                  (assoc terms
-                         :info-gain info
-                         :efe (- (double (:efe terms)) adjustment)
-                         :total-efe (- (double (:total-efe terms)) adjustment)))))))
+                  (reduce-kv (fn [terms id told]
+                               (assoc-in terms [:modality-terms id :info-gain] told))
+                             (assoc terms
+                                    :info-gain info
+                                    :efe (- (double (:efe terms)) adjustment)
+                                    :total-efe (- (double (:total-efe terms)) adjustment))
+                             by-modality))))))
 
 (defn- belief-root-candidate [rctx belief {:keys [idx oid plans horizon]}]
   (let [ctl {:idx idx :oid oid :plans plans :horizon horizon}
@@ -586,8 +605,7 @@
                             belief))
         mass (reduce + 0.0 (map :mass contribs))]
     (when (pos? mass)
-      (root-summary contribs mass idx
-                    (get-in rctx [:common :info-gain-weight] 1.0)))))
+      (root-summary rctx contribs mass idx))))
 
 (defn- plan-candidates-belief [rctx oids plans horizon]
   (let [belief (:belief-map rctx)]
@@ -606,7 +624,7 @@
   legacy compatibility."
   [level ctx cfg oids]
   (let [{:keys [rctx scalars basin]} (rollout-context level ctx cfg oids)
-        plans (continuation-plans rctx (:horizon scalars))
+        plans (partial continuation-plans rctx)
         candidates (if (:belief-map rctx)
                      (plan-candidates-belief rctx oids plans (:horizon scalars))
                      (plan-candidates rctx oids plans (:horizon scalars)))

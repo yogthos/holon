@@ -22,6 +22,16 @@
              (condp = at spot entry entry spot at)
              (let [[dx dy] (if (and (not stairs?) (= w :in)) ({:a [1 0] :b [-1 0]} a [0 0]) (walk a)) to [w (+ x dx) (+ y dy)]] (if (shown to) to at))))}))
 
+(defn- two-ways
+  "A room of 4 x 3 with two ways by the same signal into one of 3 x 3, and back.
+  `:fits`: both lie alike, as stairs in a house do, so the rooms could be layers
+  of one map. `:clashes`: they do not."
+  [what r]
+  (let [shown (looks-of r (concat (for [x (range 4) y (range 3)] [:out x y]) (for [x (range 3) y (range 3)] [:in x y])))
+        pairs {[:out 0 0] [:in 0 0] [:out 2 2] (if (= what :fits) [:in 2 2] [:in 1 0])} way (into pairs (map (fn [[a b]] [b a])) pairs)]
+    {:start [:out 0 0] :see shown :near? (set (keys way)) :kind (fn [from _ to] [(first from) (first to)])
+     :go (fn [[w x y :as at] a] (if (= a :e) (way at at) (let [[dx dy] (walk a) to [w (+ x dx) (+ y dy)]] (if (shown to) to at))))}))
+
 (defn- doors
   "Two rooms of 3 x 4 with two doors between them. A door is opened and closed
   from both sides, and stays as it is meanwhile."
@@ -40,16 +50,17 @@
 
 (defn- wander
   "Random steps. Gives the state, and [right wrong no-idea] for the second half
-  by the `kind` of step."
-  [world seed steps]
-  (let [r (rng/make-rng seed) {:keys [start go see near? kind]} (world r) actions [:a :b :c :d :e]
+  by the `kind` of step, with the `:world`, where the agent is in it (`:at`) and
+  the `:names` its actions go by. Any engine can be sent."
+  [world seed steps & [{:keys [nothing observe expected] :or {nothing models/nothing observe models/observe expected models/expected}}]]
+  (let [r (rng/make-rng seed) {:keys [start go see near? kind] :as of} (world r) actions [:a :b :c :d :e]
         names (zipmap actions (sort-by (fn [_] (rng/next-double! r)) (range 100 105)))]
-    (loop [i 0 w start state (models/observe models/nothing nil (see start)) right {}]
+    (loop [i 0 w start state (observe nothing nil (see start)) right {}]
       (if (= i steps)
-        {:state state :right right}
-        (let [a (if (and (near? w) (< (rng/next-double! r) 0.3)) :e (nth actions (rng/next-int! r 5))) to (go w a) guess (models/expected state (names a))
+        {:state state :right right :world of :at w :names names}
+        (let [a (if (and (near? w) (< (rng/next-double! r) 0.3)) :e (nth actions (rng/next-int! r 5))) to (go w a) guess (expected state (names a))
               hit (cond (nil? guess) [0 0 1] (= guess (see to)) [1 0 0] :else [0 1 0])]
-          (recur (inc i) to (models/observe state (names a) (see to)) (cond-> right (<= (quot steps 2) i) (update (kind w a to) #(mapv + (or % [0 0 0]) hit)))))))))
+          (recur (inc i) to (observe state (names a) (see to)) (cond-> right (<= (quot steps 2) i) (update (kind w a to) #(mapv + (or % [0 0 0]) hit)))))))))
 
 (defn- sure? [right] (every? (fn [[_ [_ wrong no-idea]]] (and (<= wrong 1) (<= no-idea 4))) right))
 

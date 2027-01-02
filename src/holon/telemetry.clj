@@ -391,7 +391,8 @@
 (defn spatial-pooler-snapshot
   "Read-only spatial-pooler structural/utilization snapshot: active/overlap
   duty cycles, boosts, dead/stalled/always-active counts, proximal
-  connections and saturation."
+  connections and saturation. `:never-active` is nil for a pooler that does
+  not count how often its columns were active (`:settle-wins` nil)."
   [sp]
   (if-let [senses (:senses sp)]
     {:schema-version schema-version :kind :sensory-regions
@@ -419,7 +420,8 @@
         ts (long (:timestep sp 0))
         stalled-thr (* 0.25 act-level)
         stalled (count (filter #(< (double %) stalled-thr) ad-v))
-        never (count (filter #(<= (double %) 0.0) ad-v))
+        ;; a duty cycle starts at the activation level, so it is never zero
+        never (when (:settle-wins prox) (count (filter zero? (:wins sp))))
         always (count (filter #(>= (double %) 0.9) ad-v))
         ^longs ssc (:seg-syn-count conn)
         at-cap (count (filter (fn [c]
@@ -456,7 +458,7 @@
                    :stalled-threshold stalled-thr
                    :always-active-threshold 0.9
                    :stalled-rate (if (pos? ncols) (/ (double stalled) (double ncols)) 0.0)
-                   :never-active-rate (if (pos? ncols) (/ (double never) (double ncols)) 0.0)
+                   :never-active-rate (when never (if (pos? ncols) (/ (double never) (double ncols)) 0.0))
                    :always-active-rate (if (pos? ncols) (/ (double always) (double ncols)) 0.0)}
      :proximal {:connections conn-snap
                 :synapses-per-column (summary-stats
@@ -966,14 +968,47 @@
         r (f)]
     [r (/ (double (- (System/nanoTime) t0)) 1.0e6)]))
 
+(defn- pooler-indicators
+  "The indicators of one pooler, from its snapshot."
+  [sp]
+  (let [u (:utilization sp)
+        columns (long (or (get-in sp [:config :columns]) 0))
+        never (long (or (:never-active u) 0))
+        stalled (long (:stalled u 0))
+        always (long (:always-active u 0))
+        always-rate (double (:always-active-rate u 0.0))
+        at-cap (long (or (get-in sp [:proximal :columns-at-synapse-cap]) 0))]
+    {:under-capacity? (or (pos? at-cap) (>= always-rate 0.2))
+     :over-capacity? (and (pos? columns)
+                          (>= (max never stalled) (* 0.5 (double columns))))
+     :saturated? (pos? at-cap)
+     :deep-columns at-cap
+     :dead-columns never
+     :stalled-columns stalled
+     :always-active-columns always
+     :columns-at-synapse-cap at-cap}))
+
+(defn- spatial-indicators
+  "The indicators of a pooler, or of the poolers of several senses together:
+  their counts are added, a flag is set if it is for any of them, and :senses
+  has those of each."
+  [{:keys [senses] :as sp}]
+  (if senses
+    (let [each (update-vals senses pooler-indicators)]
+      (assoc (apply merge-with #(if (boolean? %1) (or %1 %2) (+ (long %1) (long %2)))
+                    (vals each))
+             :senses each))
+    (pooler-indicators sp)))
+
 (defn capacity-indicators
   "Informational under/over-capacity indicators derived from snapshots.
   `:under-capacity?` means pressure/too small or faulty (dead fraction/burst/
   bounded-cap saturation for TM; synapse-cap/competition pressure for SP;
   near-full or cap-hit trace tables for RL). `:over-capacity?` means unused
   headroom (unused TM cells, never-active/stalled SP columns, mostly empty RL
-  trace tables). These are not gates; see capacity-health for rejection of
-  under-capacity pressure."
+  trace tables). With a pooler for each sense, those of SP cover all of them,
+  and its `:senses` has the ones of each. These are not gates; see
+  capacity-health for rejection of under-capacity pressure."
   [snaps]
   (let [sp (:spatial-pooler snaps)
         tm (:temporal-memory snaps)
@@ -983,27 +1018,7 @@
         agent (:agent snaps)
         attention (:attention snaps)
         base {:schema-version schema-version :kind :capacity-indicators}
-        base (if sp
-               (let [u (:utilization sp)
-                     columns (long (or (get-in sp [:config :columns]) 0))
-                     never (long (:never-active u 0))
-                     stalled (long (:stalled u 0))
-                     always (long (:always-active u 0))
-                     always-rate (double (:always-active-rate u 0.0))
-                     at-cap (long (or (get-in sp [:proximal :columns-at-synapse-cap]) 0))
-                     under? (or (pos? at-cap) (>= always-rate 0.2))
-                     over? (and (pos? columns)
-                                (>= (max never stalled) (* 0.5 (double columns))))]
-                 (assoc base :spatial-pooler
-                        {:under-capacity? under?
-                         :over-capacity? over?
-                         :saturated? (pos? at-cap)
-                         :deep-columns at-cap
-                         :dead-columns never
-                         :stalled-columns stalled
-                         :always-active-columns always
-                         :columns-at-synapse-cap at-cap}))
-               base)
+        base (if sp (assoc base :spatial-pooler (spatial-indicators sp)) base)
         base (if tm
                (let [a (:activity tm)
                      b (get-in tm [:connections :basal])

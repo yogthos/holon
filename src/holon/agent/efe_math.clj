@@ -5,8 +5,7 @@
             [holon.agent.preference :as preference]
             [holon.free-energy :as fe]
             [holon.canonical :as canon]
-            [holon.numeric :as numeric]
-            [holon.region.belief :as belief]))
+            [holon.numeric :as numeric]))
 
 (set! *unchecked-math* true)
 
@@ -72,77 +71,28 @@
                       {:error :invalid-efe-input :action action :cost c})))
     c))
 
-(defn- digamma ^double [^double x]
-  (loop [v x acc 0.0]
-    (if (< v 8.0)
-      (recur (+ v 1.0) (- acc (/ 1.0 v)))
-      (let [iv (/ 1.0 v)
-            iv2 (* iv iv)]
-        (+ acc (- (Math/log v) (* 0.5 iv) (* (/ 1.0 12.0) iv2))
-           (* (/ 1.0 120.0) iv2 iv2)
-           (- (* (/ 1.0 252.0) iv2 iv2 iv2)))))))
-
-(defn- dirichlet-row-alphas [model action state]
-  (belief/outcome-row-alphas model action state))
-
-(defn- grouped-novelty
-  "`dirichlet-novelty` of parameters given as [value how-many]."
-  ^double [groups]
-  (let [total (double (reduce (fn [acc [a n]] (+ (double acc) (* (double a) (double n)))) 0.0 groups))
-        psi-total (digamma (+ total 1.0))]
-    (max 0.0 (double (reduce (fn [acc [a n]]
-                               (let [a (double a) q (/ a total)]
-                                 (+ (double acc)
-                                    (* (double n) q (- (digamma (+ a 1.0)) psi-total (Math/log q))))))
-                             0.0 groups)))))
-
 (defn dirichlet-novelty
   "What one more draw is expected to teach about a Dirichlet row with these
   concentrations, all of them positive."
   [alphas]
-  (let [total (reduce + 0.0 alphas)
-        q (mapv #(/ (double %) total) alphas)
-        h (fe/entropy q)
-        psi-total (digamma (+ total 1.0))
-        e-term (reduce + 0.0
-                       (for [o (range (count q))
-                             :let [qo (double (nth q o))
-                                   ao (double (nth alphas o))]]
-                         (* qo (- (digamma (+ ao 1.0)) psi-total))))]
-    (max 0.0 (+ h e-term))))
+  (fe/to-learn (mapv #(vector % 1) alphas)))
 
-(defn dirichlet-row-novelty
-  "Expected parameter information gain about one outcome Dirichlet row from
-  one additional outcome draw (closed-form expected entropy difference)."
-  ^double [model action state]
-  (dirichlet-novelty (dirichlet-row-alphas model action state)))
+(def most-lessons "How many tries of the same a plan tells apart by what they teach." 4)
 
-(defn transition-dirichlet-row-novelty
-  "Expected parameter information gain for one transition Dirichlet row."
-  ^double [model action state]
-  (grouped-novelty (belief/transition-alphas model action state)))
+(defn lessons
+  "What the first draw from a row teaches, what the second, and so on. `groups` are
+  its concentrations as [value how-many]."
+  [groups]
+  (mapv #(fe/to-learn groups %) (range most-lessons)))
 
-(defn transition-table
-  "Rows and novelty of all transitions, as [action][state]."
-  [model]
-  (let [table (belief/transition-table model)]
-    {:transition-rows (mapv #(mapv :row %) table)
-     :transition-novelty (mapv (fn [rows] (mapv #(grouped-novelty (:alphas %)) rows)) table)}))
+(defn dirichlet-lessons
+  "`lessons` of a row with these concentrations."
+  [alphas]
+  (lessons (mapv #(vector % 1) alphas)))
 
-(defn modality-dirichlet-row-novelty
-  "Expected parameter information gain for one modality Dirichlet row."
-  ^double [model modality action state]
-  (dirichlet-novelty
-   (belief/modality-row-alphas model modality action state)))
-
-(defn dirichlet-parameter-novelty
-  "Public helper: posterior Dirichlet parameter novelty for (action,state)."
-  [model action state]
-  (dirichlet-row-novelty model action state))
-
-(defn dirichlet-novelty-from-counts
-  "Posterior Dirichlet parameter novelty from dense outcome counts and a
-  symmetric positive prior."
+(defn dirichlet-lessons-from-counts
+  "`lessons` of a posterior Dirichlet from dense outcome counts and a symmetric
+  positive prior."
   [counts prior]
   (let [p (double prior)]
     (when-not (and (finite-number? p) (pos? p))
@@ -153,7 +103,7 @@
                                  (>= (double %) 0.0)) counts))
       (throw (ex-info "Dirichlet counts must be finite non-negative"
                       {:error :invalid-efe-input :counts counts})))
-    (dirichlet-novelty (mapv #(+ p (double %)) counts))))
+    (dirichlet-lessons (mapv #(+ p (double %)) counts))))
 
 (defn- check-index! [label i n]
   (let [i (long i)]
@@ -251,12 +201,15 @@
           (aset out i (Math/max 0.0 (+ (aget out i) (if (nth known? i) to-known to-unseen)))))))
     (vec out)))
 
-(defn- fallback-step? [observations opts]
+(defn fallback-step?
+  "Whether a step rests on too few observations to say what its outcome tells
+  about the state."
+  [observations opts]
   (or (true? (:fallback? opts))
       (< (long observations)
          (long (or (:min-observations opts) 1)))))
 
-(defn- latent-efe [pv info w _fallback?]
+(defn- latent-efe [pv info w]
   (- (* (double (:rw w)) (double (:pragmatic pv)))
      (* (double (:iw w)) (double info))))
 
@@ -267,6 +220,28 @@
     {:cost cost
      :dp dp
      :term (if dp (double (:duration-cost dp)) cost)}))
+
+(defn root-options
+  "`opts` for taking `action` now, the only step that `:root-costs` and
+  `:root-action-durations` are for. A root cost comes on top of `:costs`. A root
+  duration goes before `:action-durations`, which hold for an action it does not
+  name. Each has the same form as the general one."
+  [opts action]
+  (let [costs (:root-costs opts) durations (:root-action-durations opts)]
+    (cond-> (dissoc opts :root-costs :root-action-durations)
+      (some? costs)
+      (assoc :costs {action (+ (double (cost-of-action (:costs opts) action))
+                               (double (cost-of-action costs action)))})
+      (if (map? durations) (contains? durations action) (some? durations))
+      (assoc :action-durations durations))))
+
+(defn action-price
+  "What `action` adds to the total of a step wherever it is taken: its cost,
+  less what it is worth by itself."
+  ^double [opts action]
+  (let [{:keys [cw intw]} (term-weights opts)]
+    (- (* (double cw) (double (:term (step-cost-duration opts action))))
+       (* (double intw) (double (action-intrinsic opts action))))))
 
 (defn- step-total [{:keys [latent w cost-term pn tn intrinsic td risk ad]}]
   (let [base (+ latent (* (double (:cw w)) (double cost-term))
@@ -328,7 +303,7 @@
   [{:keys [action b b-next pv info pn-raw observations opts] :as ctx}]
   (let [w (term-weights opts)
         fb? (fallback-step? observations opts)
-        latent (latent-efe pv info w fb?)
+        latent (latent-efe pv info w)
         pn (double pn-raw)
         tn (double (:tn-raw ctx 0.0))
         cd (step-cost-duration opts action)
@@ -338,11 +313,19 @@
     {:w w :fb? fb? :latent latent :pn pn :tn tn :cd cd :td td :ad ad
      :intrinsic intrinsic}))
 
+(defn- claiming-nothing
+  "`ctx` of a step whose rows rest on too little to say what its outcome tells
+  about the state. What is left to learn about them stays."
+  [ctx]
+  (cond-> (assoc ctx :info 0.0)
+    (:modality-terms ctx) (update :modality-terms update-vals #(assoc % :info-gain 0.0))))
+
 (defn assemble-step
   "Assemble a step result/terms map from precomputed predictive quantities."
-  [{:keys [action b b-next rows q-o pv info pn-raw observations opts]
-    :as ctx}]
-  (let [{:keys [w fb? latent pn tn cd td ad intrinsic]} (step-assembly ctx)
+  [{:keys [observations opts] :as ctx}]
+  (let [{:keys [action b b-next rows q-o pv info] :as ctx}
+        (cond-> ctx (fallback-step? observations opts) claiming-nothing)
+        {:keys [w fb? latent pn tn cd td ad intrinsic]} (step-assembly ctx)
         risk (:risk ctx)
         total (step-total {:latent latent :w w :cost-term (:term cd)
                            :pn pn :tn tn :intrinsic intrinsic :td td :risk risk
@@ -487,37 +470,78 @@
     (canon/check-nonneg-keyed-map (map :id mods) raw efe-input-fail)
     (into {} (for [m mods] [(:id m) (modality-weight m raw)]))))
 
-(defn- modality-predictive [{:keys [rows novs b pref beta]}]
-  (let [pv (predictive-values rows b pref beta)
-        info (preference/info-gain rows b)
-        pn (reduce + 0.0
-                   (for [s (range (count b))]
-                     (* (double (nth b s)) (double (nth novs s)))))]
-    {:pv pv :info info :pn pn}))
+(def together "How many combinations of outcomes are gone through." 256)
 
-(defn- weighted-modality-term [raw weight]
-  (let [pv (:pv raw) w (double weight)]
+(defn told-by
+  "What several outcomes are expected to tell about the state, in nats, as {id
+  nats}: each what those before it have not told. So two that say the same tell it
+  once, and all of them never tell more than there is to know. `rows` are the
+  likelihoods, [id [state outcome]] in their order. If there are too many
+  combinations, those that leave least open are taken to tell nothing further."
+  [rows b]
+  (let [open (filterv #(pos? (double (nth b %))) (range (count b)))
+        among (fn ^double [masses]
+                (let [total (double (reduce + 0.0 masses))]
+                  (if (pos? total) (* total (fe/entropy (mapv #(/ (double %) total) masses))) 0.0)))]
+    (loop [[[id row] & more] (when (next open) (seq rows))
+           ;; how likely every state is together with what was seen before
+           cells [(mapv #(double (nth b %)) open)]
+           told (into {} (map (fn [[id]] [id 0.0])) rows)]
+      (if (nil? row)
+        told
+        (let [likely (mapv #(nth row %) open)
+              parts (mapv (fn [cell] (mapv (fn [o] (mapv (fn [q ps] (* (double q) (double (nth ps o)))) cell likely))
+                                           (range (count (first likely)))))
+                          cells)
+              mass (fn ^double [cell] (double (reduce + 0.0 cell)))
+              nats (- (double (reduce + 0.0 (map #(among (mapv mass %)) parts)))
+                      (double (reduce + 0.0 (for [cell cells, [q ps] (map vector cell likely)]
+                                              (* (double q) (fe/entropy ps))))))]
+          (recur more
+                 (if (< 1.0e-12 nats)
+                   (into [] (comp (filter #(pos? (mass %))) (take together))
+                         (cond->> (apply concat parts)
+                           (< together (* (count cells) (count (first parts)))) (sort-by (comp - among))))
+                   cells)
+                 (assoc told id (max 0.0 nats))))))))
+
+(defn- weighted-modality-term
+  "One modality by its weight. That is about what is wished for, so what is told
+  and what is left to learn go without. An outcome that others have told of in part
+  is less open and the risk of it greater, by as much. Then the sums are those of
+  all outcomes together."
+  [{:keys [pv alone told pn]} weight]
+  (let [w (double weight) told (double told) told-before (- (double alone) told)]
     {:weight w
      :expected-utility (* w (double (:exp-util pv)))
      :pragmatic (* w (double (:pragmatic pv)))
-     :risk (* w (double (:risk pv)))
+     :risk (* w (+ (double (:risk pv)) told-before))
      :ambiguity (* w (double (:ambiguity pv)))
-     :info-gain (* w (double (:info raw)))
-     :parameter-novelty (* w (double (:pn raw)))
-     :entropy (* w (double (:entropy-q pv)))
+     :info-gain told
+     :parameter-novelty (double pn)
+     :entropy (* w (- (double (:entropy-q pv)) told-before))
      :q-o (:q-o pv)}))
 
-(defn- factored-model-terms [{:keys [prep a b prefs opts]}]
-  (let [wmap (modality-weights prep opts)
-        beta (double (or (:beta opts) default-beta))]
+(defn- modality-terms
+  "The terms of every modality in `b`, `parts` being {:id :rows :novs}."
+  [{:keys [modalities parts b prefs opts]}]
+  (let [weights (modality-weights {:modalities modalities} opts)
+        beta (double (or (:beta opts) default-beta))
+        told (told-by (mapv (juxt :id :rows) parts) b)]
     (into {}
-          (for [m (:modalities prep)
-                :let [mid (:id m)
-                      raw (modality-predictive
-                           {:rows (get-in prep [:modality-outcome-likelihoods mid a])
-                            :novs (get-in prep [:parameter-novelty mid a])
-                            :b b :pref (get prefs mid) :beta beta})]]
-            [mid (weighted-modality-term raw (get wmap mid))]))))
+          (for [{:keys [id rows novs]} parts]
+            [id (weighted-modality-term
+                 {:pv (predictive-values rows b (get prefs id) beta)
+                  :alone (preference/info-gain rows b) :told (get told id)
+                  :pn (reduce + 0.0 (map #(* (double %1) (double %2)) b novs))}
+                 (get weights id))]))))
+
+(defn- factored-model-terms [{:keys [prep a b prefs opts]}]
+  (modality-terms
+   {:modalities (:modalities prep) :b b :prefs prefs :opts opts
+    :parts (for [{:keys [id]} (:modalities prep)]
+             {:id id :rows (get-in prep [:modality-outcome-likelihoods id a])
+              :novs (get-in prep [:parameter-novelty id a])})}))
 
 (defn- aggregate-factored-terms [terms]
   (let [sum (fn [k]
@@ -646,19 +670,11 @@
                     :opts opts0})))
 
 (defn- factored-option-terms [{:keys [modalities probs novs b prefs opts]}]
-  (let [wmap (modality-weights {:modalities modalities} opts)
-        beta (double (or (:beta opts) default-beta))
-        S (count b)]
-    (into {}
-          (for [m modalities
-                :let [mid (:id m)
-                      row (vec (get probs mid []))
-                      nov (double (get novs mid 0.0))
-                      raw (modality-predictive
-                           {:rows (vec (repeat S row))
-                            :novs (vec (repeat S nov))
-                            :b b :pref (get prefs mid) :beta beta})]]
-            [mid (weighted-modality-term raw (get wmap mid))]))))
+  (modality-terms
+   {:modalities modalities :b b :prefs prefs :opts opts
+    :parts (for [{:keys [id]} modalities]
+             {:id id :rows (vec (repeat (count b) (vec (get probs id []))))
+              :novs (repeat (count b) (double (get novs id 0.0)))})}))
 
 (defn step-efe-factored-predictive
   "One-step EFE for a known state from a factored option predictive row:

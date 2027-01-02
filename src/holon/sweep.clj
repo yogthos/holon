@@ -271,6 +271,15 @@
                "no healthy config was statistically tied with selection reference")
      :candidates (count (:candidates summary))}))
 
+(defn- snapshot-key
+  "The key under which :snapshots has a snapshot of this kind. The poolers of
+  several senses are one spatial pooler there."
+  [kind]
+  (case kind
+    nil :temporal-memory
+    :sensory-regions :spatial-pooler
+    kind))
+
 (defn sweep->report-runs
   "Convert sweep results into run entries accepted by holon.telemetry.report
   /holon.telemetry.report/html-report; one run per config summarizing seeds
@@ -282,7 +291,7 @@
                    tele (:telemetry last-r)
                    snaps (or (:snapshots last-r)
                              (when tele
-                               {(or (:kind tele) :temporal-memory) tele}))
+                               {(snapshot-key (:kind tele)) tele}))
                    indicators (when snaps (tel/capacity-indicators snaps))
                    eps (map-indexed (fn [i r]
                                       {:episode i

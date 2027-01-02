@@ -15,6 +15,7 @@
   transition model), which is also what `:open-loop?` asks for."
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.efe-math :as math]
+            [holon.agent.efe-model :as efe-model]
             [holon.agent.efe-sweep :as sweep]
             [holon.free-energy :as fe]
             [holon.numeric :as numeric]
@@ -34,34 +35,44 @@
 (def default-transition-novelty-weight math/default-transition-novelty-weight)
 
 (def preference-distribution math/preference-distribution)
-(def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
+(def dirichlet-parameter-novelty efe-model/dirichlet-parameter-novelty)
 
 (defn- column [k table]
   (mapv #(mapv k %) table))
 
-(defn- novelty-column
-  "Rows with equal parameters, such as all unused ones, share the answer."
-  [table]
+(defn- learned-column
+  "`f` of the parameters of every row. Rows with equal ones, such as all unused,
+  share the answer."
+  [f table]
   (let [known (volatile! {})
-        novelty (fn [alphas]
-                  (or (get @known alphas)
-                      (let [n (math/dirichlet-novelty alphas)]
-                        (vswap! known assoc alphas n)
-                        n)))]
-    (mapv #(mapv (comp novelty :alphas) %) table)))
+        answer (fn [alphas]
+                 (or (get @known alphas)
+                     (let [x (f alphas)]
+                       (vswap! known assoc alphas x)
+                       x)))]
+    (mapv #(mapv (comp answer :alphas) %) table)))
+
+(defn- prepared-transitions [model]
+  (let [table (belief/transition-table model)
+        lessons (learned-column math/lessons table)]
+    {:transition-rows (column :row table)
+     :transition-novelty (column first lessons)
+     :transition-lessons lessons}))
 
 (defn- prepared-legacy-extras [model]
   (let [table (belief/outcome-table model)]
     {:schema-version 1
      :outcomes (long (:outcomes model))
      :outcome-likelihoods (column :probs table)
-     :parameter-novelty (novelty-column table)}))
+     :parameter-novelty (learned-column math/dirichlet-novelty table)
+     :outcome-lessons (learned-column math/dirichlet-lessons table)}))
 
 (defn- prepared-factored-extras [model]
   (let [tables (belief/outcome-table model)]
     {:schema-version 2 :mode :factored :modalities (:modalities model)
      :modality-outcome-likelihoods (update-vals tables #(column :probs %))
-     :parameter-novelty (update-vals tables novelty-column)}))
+     :parameter-novelty (update-vals tables #(learned-column math/dirichlet-novelty %))
+     :outcome-lessons (update-vals tables #(learned-column math/dirichlet-lessons %))}))
 
 (defn- build-prepared-model [model]
   (belief/validate-action-model model)
@@ -72,7 +83,7 @@
                        :observations (long (:observations model 0))
                        ;; which states share the `:known` probability of a row
                        :known? (mapv #(or (nil? active) (contains? active %)) (range S))}
-                      (math/transition-table model))]
+                      (prepared-transitions model))]
     (if (belief/factored-action-model? model)
       (merge common (prepared-factored-extras model))
       (merge common (prepared-legacy-extras model)))))
@@ -95,7 +106,8 @@
   (-> prep
       (assoc-in [:transition-rows a s] (belief/transition-row model a s))
       (assoc-in [:transition-novelty a s]
-                (math/transition-dirichlet-row-novelty model a s))
+                (efe-model/transition-dirichlet-row-novelty model a s))
+      (assoc-in [:transition-lessons a s] (efe-model/transition-row-lessons model a s))
       (assoc :observations (long (:observations model 0)))))
 
 (defn- update-legacy-rows [prep model a s]
@@ -103,7 +115,9 @@
       (assoc-in [:outcome-likelihoods a s]
                 (vec (belief/outcome-probs model a s)))
       (assoc-in [:parameter-novelty a s]
-                (math/dirichlet-row-novelty model a s))))
+                (efe-model/dirichlet-row-novelty model a s))
+      (assoc-in [:outcome-lessons a s]
+                (math/dirichlet-lessons (belief/outcome-row-alphas model a s)))))
 
 (defn- update-factored-rows [prep model a s]
   (reduce (fn [p m]
@@ -112,7 +126,9 @@
                   (assoc-in [:modality-outcome-likelihoods mid a s]
                             (vec (belief/modality-outcome-probs model mid a s)))
                   (assoc-in [:parameter-novelty mid a s]
-                            (math/modality-dirichlet-row-novelty model mid a s)))))
+                            (efe-model/modality-dirichlet-row-novelty model mid a s))
+                  (assoc-in [:outcome-lessons mid a s]
+                            (math/dirichlet-lessons (belief/modality-row-alphas model mid a s))))))
           prep (:modalities prep)))
 
 (defn update-prepared-cache
@@ -234,58 +250,81 @@
      :beam-width beam-width :prefs prefs :actions actions
      :cont-actions cont-actions :b b}))
 
+(defn- discount-after
+  "How much all that follows `step` counts: less, the longer the action takes."
+  ^double [ctx step]
+  (double (or (:duration-discount step) (:gamma ctx))))
+
+(defn- lesson-after
+  "What the next try teaches after `tries`, a number that need not be whole."
+  ^double [lessons ^double tries]
+  (let [k (long tries) more (- tries k)]
+    (+ (* (- 1.0 more) (double (nth lessons k 0.0)))
+       (* more (double (nth lessons (inc k) 0.0))))))
+
+(defn- left-to-learn
+  "`prep` with what `action` still teaches in every state, if it was tried there as
+  often as `tried` says."
+  [prep action tried]
+  (let [left (fn [lessons] (mapv lesson-after (get lessons action) tried))]
+    (cond-> (assoc-in prep [:transition-novelty action] (left (:transition-lessons prep)))
+      (= :factored (:mode prep))
+      (update :parameter-novelty
+              (fn [tables] (into {} (for [[id table] tables]
+                                      [id (assoc table action (left (get-in prep [:outcome-lessons id])))]))))
+      (not= :factored (:mode prep))
+      (assoc-in [:parameter-novelty action] (left (:outcome-lessons prep))))))
+
+(defn- tried-too
+  "`tried`, how often every action was likely taken in each state so far, with one
+  more try of `a` in `belief`."
+  [tried a belief]
+  (update tried a #(if % (mapv + % belief) belief)))
+
 (defn- beam-step-result [ctx path a step]
-  (let [eff (double (get-in step [:terms :total-efe]))]
-    (if (:duration? ctx)
-      (let [d (double (:discount path))]
-        {:state (:next-state-belief step)
-         :total (+ (double (:total path)) (* d eff))
-         :discount (* d (double (get-in step [:terms :duration-discount])))
-         :sequence (conj (:sequence path) a)
-         :steps (conj (:steps path) step)})
-      {:state (:next-state-belief step)
-       :total (+ (double (:total path))
-                 (* (double (:gamma-pow ctx)) eff))
-       :sequence (conj (:sequence path) a)
-       :steps (conj (:steps path) step)})))
+  (let [d (double (:discount path))]
+    {:state (:next-state-belief step)
+     :tried (tried-too (:tried path) a (:state path))
+     :total (+ (double (:total path))
+               (* d (double (get-in step [:terms :total-efe]))))
+     :discount (* d (discount-after ctx step))
+     :sequence (conj (:sequence path) a)
+     :steps (conj (:steps path) step)}))
 
 (defn- step-options [ctx depth]
-  (assoc (dissoc (:opts ctx) :intrinsic-bonus :root-action-durations)
+  (assoc (dissoc (:opts ctx) :intrinsic-bonus :root-costs :root-action-durations)
          :depth (long depth) :horizon (:horizon ctx) :gamma (:gamma ctx)))
 
-(defn- continuation-step [ctx action state depth]
+(defn- continuation-step [ctx action {:keys [state tried]} depth]
   (math/step-efe-prepared
-   (:prep ctx)
+   (cond-> (:prep ctx) (get tried action) (left-to-learn action (get tried action)))
    {:action action :state-belief state :preferences (:prefs ctx)
     :opts (step-options ctx depth)}))
 
-(defn- expand-beam [ctx beam depth gamma-pow]
+(defn- expand-beam [ctx beam depth]
   (vec
    (for [path beam a (:cont-actions ctx)
-         :let [step (continuation-step ctx a (:state path) (inc (long depth)))]]
-     (beam-step-result (assoc ctx :gamma-pow gamma-pow) path a step))))
-
-(defn- initial-beam [ctx b]
-  (if (:duration? ctx)
-    [{:state b :total 0.0 :sequence [] :steps []
-      :discount (double (:initial-discount ctx))}]
-    [{:state b :total 0.0 :sequence [] :steps []}]))
+         :let [step (continuation-step ctx a path (inc (long depth)))]]
+     (beam-step-result ctx path a step))))
 
 (defn- beam-best-continuation
   "Beam search for the minimum cumulative total-EFE continuation sequence
   over `remaining` option steps. Continuation options strip the root
-  :intrinsic-bonus and :root-action-durations; duration-aware mode discounts
-  each step by the accumulated per-action duration-discount product."
-  [ctx b remaining]
+  :intrinsic-bonus, :root-costs and :root-action-durations. Each step is
+  discounted by all those before it, but not by the root step, see
+  `build-candidate`. It teaches what is left to learn after those before it and
+  after what the root step `tried`."
+  [ctx b tried remaining]
   (if (<= (long remaining) 0)
     {:total 0.0 :sequence [] :steps [] :evaluated 0}
-    (loop [depth 0 beam (initial-beam ctx b) gamma-pow 1.0 evaluated 0]
+    (loop [depth 0
+           beam [{:state b :tried tried :total 0.0 :discount 1.0 :sequence [] :steps []}]
+           evaluated 0]
       (if (= (long depth) (long remaining))
         (best-beam-result beam evaluated)
-        (let [nodes (expand-beam ctx beam depth gamma-pow)
-              beam' (ordered-beam nodes (:beam-width ctx))]
-          (recur (inc (long depth)) beam'
-                 (* gamma-pow (double (:gamma ctx)))
+        (let [nodes (expand-beam ctx beam depth)]
+          (recur (inc (long depth))
+                 (ordered-beam nodes (:beam-width ctx))
                  (+ (long evaluated) (count nodes))))))))
 
 (defn- step-terms-projection [st]
@@ -294,23 +333,21 @@
                 :parameter-novelty :outcome-novelty :transition-novelty
                 :outcome-novelty-weight :transition-novelty-weight :cost :efe :total-efe
                 :expected-duration :duration-discount :duration-cost
-                :top-down :state-prior-scalar :anti-dwell]))
+                :top-down :state-prior-scalar :anti-dwell :map-term]))
 
-(defn- trace-entry [st dur?]
+(defn- trace-entry [st]
   (cond-> {:action (:action st) :terms (:terms st)
            :state-belief (:state-belief st)
            :next-state-belief (:next-state-belief st)
            :outcome-dist (:outcome-dist st)}
-    dur? (assoc :duration (:duration st)
-                :duration-discount (:duration-discount st))))
+    (:duration st) (assoc :duration (:duration st)
+                          :duration-discount (:duration-discount st))))
 
-(defn- build-candidate [ctx a step cont]
-  (let [dur? (:duration? ctx)
-        gamma (double (:gamma ctx))
-        stotal (double (get-in step [:terms :total-efe]))
-        ctotal (double (:total cont))
-        total (if dur? (+ stotal ctotal)
-                  (+ stotal (* gamma ctotal)))
+(defn- build-candidate
+  "`step` and the continuation `cont`, which is not discounted yet."
+  [ctx a step cont]
+  (let [stotal (double (get-in step [:terms :total-efe]))
+        total (+ stotal (* (discount-after ctx step) (double (:total cont))))
         all-steps (into [step] (:steps cont))
         sequence (into [a] (:sequence cont))]
     [a {:action a :efe total :score (- total)
@@ -323,7 +360,7 @@
         :step-methods (mapv #(:method %) all-steps)
         :rollout-depth (count sequence)
         :evaluated-steps (inc (long (:evaluated cont)))
-        :trace (mapv #(trace-entry % dur?) all-steps)}]))
+        :trace (mapv trace-entry all-steps)}]))
 
 (defn- chosen-candidate [ordered-scores]
   (reduce (fn [best entry]
@@ -356,27 +393,25 @@
 
 (defn- rollout-ctx [model opts setup]
   (assoc setup :prep (prepare-model model) :opts opts
-               :evaluated (volatile! 0)
-               :duration? (ext/duration-opts? opts)))
+               :evaluated (volatile! 0)))
 
 (defn- root-step [ctx a]
-  (let [opts (cond-> (assoc (:opts ctx) :depth 0
-                            :horizon (:horizon ctx) :gamma (:gamma ctx))
-               (contains? (:opts ctx) :root-action-durations)
-               (assoc :action-durations (:root-action-durations (:opts ctx))))]
-    (math/step-efe-prepared
-     (:prep ctx)
-     {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
-      :opts opts})))
+  (math/step-efe-prepared
+   (:prep ctx)
+   {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
+    :opts (math/root-options (assoc (:opts ctx) :depth 0
+                                    :horizon (:horizon ctx) :gamma (:gamma ctx))
+                             a)}))
 
 (defn- outlook-candidate
   "Score an action by what the map of the current frame says. It replaces the
   continuation of the state table, and also the first step if the map knows
-  where the action leads."
+  where the action leads. On the map every action takes one step, in what it
+  costs and in what follows it, so none is taken for longer here."
   [ctx a]
   (let [{:keys [here actions]} (:outlook (:opts ctx))
         {mapped :step ahead :ahead} (get actions a)
-        step (cond-> (root-step ctx a)
+        step (cond-> (root-step (update ctx :opts dissoc :root-action-durations) a)
                mapped (merge (select-keys mapped [:terms :outcome-dist :method :fallback?])))]
     (vswap! (:evaluated ctx) inc)
     (build-candidate ctx a step {:total (or ahead here) :steps [] :sequence [] :evaluated 0})))
@@ -386,28 +421,22 @@
         cont-ctx {:prep (:prep ctx)
                   :cont-actions (:cont-actions ctx)
                   :prefs (:prefs ctx) :opts (:opts ctx)
-                  :gamma (:gamma ctx) :beam-width (:beam-width ctx)
-                  :duration? (:duration? ctx)
-                  :initial-discount (if (:duration? ctx)
-                                      (:duration-discount step)
-                                      1.0)}
-        cont (beam-best-continuation cont-ctx (:next-state-belief step)
+                  :gamma (:gamma ctx) :beam-width (:beam-width ctx)}
+        cont (beam-best-continuation cont-ctx (:next-state-belief step) (tried-too {} a (:b ctx))
                                      (dec (long (:horizon ctx))))]
     (vswap! (:evaluated ctx) + (inc (long (:evaluated cont))))
     (build-candidate ctx a step cont)))
 
 (defn- swept-candidate [{:keys [plan] :as ctx} a]
   (let [{:keys [told ahead]} (sweep/after-action plan a)
+        worth (* (double (:iw (math/term-weights (:opts ctx)))) (double told))
         step (update (root-step ctx a) :terms
                      (fn [terms]
                        (-> terms
                            (assoc :recognition-gain told)
                            (update :info-gain + told)
-                           (update :efe - told)
-                           (update :total-efe - told))))
-        ;; the continuation is discounted by build-candidate, or beforehand if
-        ;; actions take different times
-        ahead (if (:duration? ctx) (* (double (:duration-discount step)) (double ahead)) ahead)]
+                           (update :efe - worth)
+                           (update :total-efe - worth))))]
     (vswap! (:evaluated ctx) inc)
     (build-candidate ctx a step {:total ahead :steps [] :sequence [] :evaluated 0})))
 
@@ -418,7 +447,7 @@
     plan))
 
 (defn- planner-of [ctx]
-  (cond (and (:outlook (:opts ctx)) (not (:duration? ctx))) :frame-efe-sweep
+  (cond (and (:outlook (:opts ctx)) (not (ext/duration-opts? (:opts ctx)))) :frame-efe-sweep
         (open-loop? (:opts ctx)) :recursive-efe-rollout
         :else :efe-sweep))
 
@@ -455,10 +484,12 @@
   least 2), :gamma, :preferences (legacy vector or factored modality->vector
   map), :modality-weights, :beta, :costs, :cost-weight, :risk-weight,
   :info-gain-weight, :parameter-novelty-weight, :intrinsic-weight,
-  :intrinsic-bonus (now only), :planning-temperature, :outlook (what the map of
-  the current frame says, from frame-plan/outlook), :state-prior with
-  :state-prior-precision, and optional :action-durations,
-  :duration-discount-mode, :duration-cost-mode, :duration-cost-weight.
+  :intrinsic-bonus (now only, but in an :outlook on every step),
+  :planning-temperature, :outlook (what the map of the current frame says, from
+  frame-plan/outlook), :state-prior with :state-prior-precision, and optional
+  :action-durations, :duration-discount-mode, :duration-cost-mode,
+  :duration-cost-weight. Now only: :root-costs, on top of :costs, and
+  :root-action-durations, before :action-durations.
 
   Planning on beliefs, see `efe-sweep`: :look-ahead, :recognition,
   :observation-mass, :observation-width.

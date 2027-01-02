@@ -18,17 +18,22 @@
 (defn- level-option-info [idx levels]
   (let [lvl (nth levels idx)
         cur (:current lvl)
+        confidence (:confidence lvl)
         opt (get-in lvl [:semimarkov :options (:option cur)])
         kind (or (:kind opt) (:kind cur))
         target (or (:target opt) (:target cur) (:basin cur))]
     (when (and (:basin cur) (#{:stay :reach} kind)
-               (or (= kind :stay) (some? target)))
+               (or (= kind :stay) (some? target))
+               (pos? (long (:alternatives confidence 0))))
       {:level idx :level-map lvl :basin (:basin cur) :kind kind
        :target target
-       :planning-uncertainty
-       (double (or (get-in lvl [:confidence :planning-uncertainty]) 0.0))})))
+       :planning-uncertainty (double (:planning-uncertainty confidence))})))
 
-(defn active-option [hierarchy]
+(defn active-option
+  "The option of the highest level that gives a goal, if there is one. Only the
+  best of several is a goal: one that was compared with nothing may be as bad as
+  any, so the level has nothing to say of where to go."
+  [hierarchy]
   (when hierarchy
     (let [levels (:levels hierarchy [])
           top (long (or (get-in hierarchy [:active :top-level]) 0))
@@ -59,16 +64,23 @@
              :pidx (hmodel/index-map parent-ids)}]
     (into {} (keep-indexed #(count-entry ctx %1 %2) child-ids))))
 
-(defn- pooled-portal-probs [ctx active]
+(defn- pooled-portal-probs
+  "Where the way out to the target is, if anything was recalled of that. An
+  agent that never went there itself has only this to go by, as far as it
+  trusts it."
+  [ctx active]
   (let [source (:basin active)
         target (:target active)
         model (get-in active [:level-map :semimarkov])
-        episodic (get-in ctx [:working-context :overlays :portals [source target]])]
+        context (:working-context ctx)
+        episodic (get-in (wc/trusted-overlays context) [:portals [source target]])]
     (when episodic
-      (let [param (sm/portal-probs model source target)
-            hot (reduce + 0.0 (vals param))]
-        (wc/hydrate-distribution
-         {:param-probs param :ep-probs episodic :n-hot hot})))))
+      (let [trust (wc/trust context)
+            {:keys [probs total]} (sm/portal-distribution model source target)
+            pooled (wc/hydrate-distribution
+                    {:param-probs probs :ep-probs episodic :n-hot total
+                     :weight-scale trust})]
+        (if (seq probs) pooled (update-vals pooled #(* trust (double %))))))))
 
 (defn- subgoal-potential [ctx inf cfg active model]
   (let [k (long (:level active))
@@ -120,37 +132,6 @@
                    acc))
                {} V)))
 
-(defn- empirical-row [am ^long i ctx]
-  (let [{:keys [S A active]} ctx
-        S (long S) A (long A)
-        counts (:transition-counts am)]
-    (reduce
-     (fn [m a]
-       (let [base (* (+ (* (long a) S) i) S)]
-         (reduce (fn [m2 j]
-                   (let [v (double (get counts (+ base j) 0.0))]
-                     (if (and (pos? v)
-                              (or (nil? active) (contains? active j)))
-                       (assoc m2 j (+ (get m2 j 0.0) v))
-                       m2)))
-                 m (range S))))
-     {} (range A))))
-
-(defn- transition-rows [am states]
-  (let [S (long (or (:states am) states))
-        A (long (or (:actions am) 1))
-        n (long states)
-        active (when (contains? am :active-state-indices)
-                 (set (map long (:active-state-indices am))))
-        ctx {:S S :A A :active active}]
-    (into {}
-          (for [i (range n)]
-            (let [row (empirical-row am i ctx)
-                  total (reduce + 0.0 (vals row))]
-              [i (if (pos? total)
-                   (into {} (for [[j v] row] [j (/ (double v) total)]))
-                   {i 1.0})])))))
-
 (defn- transition-evidence
   ([am state-ids state action]
    (transition-evidence am state-ids state action (hmodel/index-map state-ids)))
@@ -167,64 +148,52 @@
           :n-hot hot})
        {:param-probs {} :n-hot 0.0}))))
 
-(defn- episodic-transition-evidence [ctx state]
-  (reduce (fn [acc [[s _] row]]
-            (if (= s state)
-              (update acc :ep-probs #(merge-with + (or % {}) row))
-              acc))
-          {:ep-probs {} :present? false}
-          (get-in ctx [:working-context :overlays :transitions] {})))
-
 (defn transition-rows-with-context
-  "Normalized empirical transition rows with count-safe context pooling."
+  "Where each action leads to from each state, as {state [{next p} ..]}. What was
+  seen of it is pooled with what was recalled of the same, as far as the context is
+  trusted. An action that nothing is known of there leaves the state as it is.
+  What was recalled of places that have no state leads to `:unmapped`."
   [am state-ids ctx]
-  (let [actions (long (or (:actions am) 1))
-        index (hmodel/index-map state-ids)]
+  (let [index (hmodel/index-map state-ids)
+        context (:working-context ctx)
+        recalled (:transitions (wc/trusted-overlays context))
+        row (fn [state action]
+              (let [{:keys [n-hot] :as seen} (transition-evidence am state-ids state action index)]
+                (reduce-kv (fn [row next-state p]
+                             (update row (get index next-state :unmapped) (fnil + 0.0) p))
+                           {}
+                           (wc/hydrate-distribution
+                            (cond-> (assoc seen :ep-probs (get recalled [state action])
+                                           :weight-scale (wc/trust context))
+                              (zero? (double n-hot)) (assoc :param-probs {state 1.0}))))))]
     (into {}
-          (for [i (range (count state-ids))
-                :let [state (nth state-ids i)
-                      evidence (reduce (fn [acc action]
-                                         (let [e (transition-evidence am state-ids state action index)]
-                                           (-> acc
-                                               (update :param-probs
-                                                       #(merge-with + (or % {})
-                                                                    (:param-probs e)))
-                                               (update :n-hot + (:n-hot e)))))
-                                       {:param-probs {} :n-hot 0.0}
-                                       (range actions))
-                      episodic (episodic-transition-evidence ctx state)
-                      pooled (wc/hydrate-distribution
-                              (merge evidence episodic))
-                      row (into {}
-                                (keep (fn [[next-state p]]
-                                        (when-let [j (get index next-state)]
-                                          [j (double p)])))
-                                pooled)]]
-            [i (if (seq row) row {i 1.0})]))))
+          (for [[i state] (map-indexed vector state-ids)]
+            [i (mapv #(row state %) (range (long (or (:actions am) 1))))]))))
 
 (defn- risk-penalty [risk]
   (let [observations (max 1.0 (double (:observations risk 0.0)))]
     (+ (/ (double (:failures risk 0.0)) observations)
        (/ (double (:damage risk 0.0)) observations))))
 
-(defn- context-hot-evidence [ctx state]
+(defn- context-hot-evidence [ctx state action]
   (let [model (hmodel/action-model-of ctx)
         registry (get-in ctx [:grounding :registry])]
     (if-not model
       0.0
       (let [state-ids (mapv (fn [i] (grounding/slot-name registry i))
                             (range (long (:states model))))]
-        (reduce + 0.0
-                (for [action (range (long (:actions model)))]
-                  (:n-hot (transition-evidence model state-ids state action))))))))
+        (:n-hot (transition-evidence model state-ids state action))))))
 
 (defn context-efe-options
-  "Duration and risk terms for one external state/action row."
+  "Duration and risk terms for one external state/action row, as far as what
+  was recalled of them is trusted."
   [ctx state action]
-  (let [overlays (get-in ctx [:working-context :overlays])
+  (let [context (:working-context ctx)
+        overlays (wc/trusted-overlays context)
         duration (get-in overlays [:durations [state action]])
         risk (get-in overlays [:risks [state action]])
-        w (wc/context-weight (context-hot-evidence ctx state) 1.0)]
+        w (* (wc/trust context)
+             (wc/context-weight (context-hot-evidence ctx state action) 1.0))]
     (cond-> {}
       duration (assoc :action-durations
                       {action {:mean (+ 1.0 (* w (- (double (:mean duration)) 1.0)))}})
@@ -232,7 +201,7 @@
 
 (defn- context-action-options [ctx]
   (let [state (hmodel/observation-state-id ctx)
-        overlays (get-in ctx [:working-context :overlays])
+        overlays (wc/trusted-overlays (:working-context ctx))
         actions (distinct (for [table [:durations :risks]
                                 [[s action] _] (get overlays table {})
                                 :when (= s state)]

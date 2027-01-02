@@ -6,6 +6,7 @@
             [holon.agent.efe :as efe]
             [holon.agent.habitual :as habitual]
             [holon.numeric :as numeric]
+            [holon.region.decision :as region-decision]
             [holon.rng :as rng]
             [holon.sensorimotor :as sm]))
 
@@ -28,16 +29,6 @@
   {:head head
    :selection (efe/select-action action-model opts)})
 
-(defn- selection-confidence [selection visits]
-  (let [scores (vals (:scores selection))
-        ordered (vec (sort > (map double scores)))
-        best (double (or (first ordered) 0.0))
-        second (double (or (second ordered) best))
-        margin (Math/abs (- best second))
-        m (/ margin (+ 1.0 margin))
-        v (long visits)]
-    (* m (/ (double v) (+ 1.0 (double v))))))
-
 (defn apply-efe
   "Update a decision head with an EFE selection: stores the full rollout under
   :efe (scored candidates, traces, selected action), advances visits and
@@ -57,7 +48,7 @@
           nv (if (= (count ov) action-count)
                target-values
                ov)
-          conf (selection-confidence selection visits)
+          conf (region-decision/head-confidence (vals scores) visits)
           base (if (= 8 (count head))
                  {:schema-version (:schema-version head)
                   :schema (:schema head)
@@ -149,7 +140,8 @@
                (:habitual props)
                (assoc :habitual (proposal-score-map :habitual (:habitual props)))
                (:arbiter props)
-               (assoc :arbiter (proposal-score-map :arbiter (:arbiter props)))
+               (assoc :arbiter (proposal-score-map
+                                :arbiter (fusion/arbiter-score-source (:arbiter props))))
                (:skill props)
                (assoc :skill (proposal-score-map :skill (:skill props))))
         scores (merge base (extra-slot-scores props))]
@@ -161,11 +153,13 @@
 (defn- proposal-actions [scores]
   (vec (sort (distinct (mapcat (fn [[_ m]] (when m (keys m))) scores)))))
 
-(defn- slot-distributions [scores actions temps]
+(defn- tempered
+  "The scores of each slot over its temperature. What is drawn goes by these, and
+  so does what is told of each slot."
+  [scores temps]
   (into {}
-        (for [[slot sm] scores]
-          [slot (temperature-distribution
-                 sm actions (proposal-temperature temps slot))])))
+        (for [[slot sm] scores :let [t (proposal-temperature temps slot)]]
+          [slot (when sm (update-vals sm #(/ (double %) t)))])))
 
 (defn- project-proposal-map [m scores]
   (let [extra (select-keys m (fusion/extra-slot-keys scores))
@@ -250,8 +244,8 @@
                :action-sdr (sm/encode-action-sdr action-space acts))))))
 
 (defn- log-linear-base
-  [{:keys [settings props actions scores dists pu temps] :as ctx}]
-  (let [logits (fusion/log-linear-logits ctx)
+  [{:keys [settings props actions scores tempered dists pu temps] :as ctx}]
+  (let [logits (fusion/log-linear-logits (assoc ctx :scores tempered))
         combined (temperature-distribution logits actions 1.0)
         mode (selection-mode props)
         [chosen rng] (choose-combined actions combined mode props)
@@ -272,13 +266,14 @@
         scores (proposal-scores efe-selection props)
         actions (proposal-actions scores)
         temps (:proposal-temperature props 1.0)
-        dists (slot-distributions scores actions temps)
+        tempered (tempered scores temps)
+        dists (update-vals tempered #(temperature-distribution % actions 1.0))
         pu (fusion/checked-number "planning uncertainty"
                                   (:planning-uncertainty props)
                                   (:uncertainty efe-selection 0.0)
                                   (fn [x] (and (<= 0.0 x) (<= x 1.0))))
         out (log-linear-base {:settings settings :props props :actions actions
-                              :scores scores :dists dists :pu pu :temps temps})]
+                              :scores scores :tempered tempered :dists dists :pu pu :temps temps})]
     (attach-action-space (:base out) actions (:chosen out)
                          (:action-space props))))
 
@@ -289,13 +284,15 @@
   explicit log-space keys: :log-habitual-weight, :log-habitual-warmup,
   :log-efe-precision, :log-efe-temperature,
   :log-arbiter-precision, :log-skill-weight, :log-prob-floor and
-  :log-extra-weights; EFE :scores (-total-efe, higher better) update the
+  :log-extra-weights; :proposal-temperature, one for all or {slot t}, divides
+  the scores of a slot before anything else is done with them; EFE :scores (-total-efe, higher better) update the
   habitual prior scaled by the EFE precision, with resulting
   KL(combined||habit) reported as :policy-complexity. All proposals are
   normalized first (bare maps/vectors, :scores/:means/:values/:probs);
-  arbiter and skill terms read those normalized maps, preferring arbiter
-  Thompson :scores over :means and weighting by absolute posterior precision
-  so overall precision scale is preserved. Supports :selection-mode :sample
+  arbiter and skill terms read those normalized maps, an arbiter's :means
+  before its Thompson :scores, and its lead over the average counts in units of
+  the spread the arbiter sees, which is never less than the one it began with.
+  Supports :selection-mode :sample
   with :rng-state/:seed or :rng, and attaches shared :action-vector/:action-sdr
   when :action-space matches the candidate count."
   [efe-selection props]
@@ -357,15 +354,17 @@
 (defn decide
   "Closed-loop decision step over one shared action space. Runs recursive EFE
   planning on `:action-model`, optional fast habitual actor proposal over
-  `:phi` (joint HTM/region/drive SDR), optional Bayesian arbiter selection
+  `:phi` (the features the habit goes by), optional Bayesian arbiter selection
   over `:arbiter-features`, and optional generic `:extra-proposals` slots,
   then combines real scored candidates through the log-linear policy
   posterior (`:combine` merged with EFE :uncertainty; habitual-step is
-  forwarded for warmup). A precomputed normalized :arbiter-proposal is used
-  directly and :arbiter-state is forwarded without reselection. Returns
-  {:head head' :efe selection :habitual proposal-or-nil :arbiter arb'
-  :arbiter-proposal proposal-or-nil :selection combined :action chosen};
-  the updated decision head stores the EFE rollout and updated option values."
+  forwarded for warmup). The arbiter counts by how much surer it is than its
+  prior, as in `inference-policy/policy-posterior`. A precomputed normalized
+  :arbiter-proposal is used directly and :arbiter-state is forwarded without
+  reselection. Returns {:head head' :efe selection :habitual proposal-or-nil
+  :arbiter arb' :arbiter-proposal proposal-or-nil :selection combined
+  :action chosen}; the updated decision head stores the EFE rollout and updated
+  option values."
   [{:keys [head action-model efe-opts habitual phi arbiter
            arbiter-state arbiter-proposal skill skill-proposal combine t] :as opts}]
   (when-not (map? opts)

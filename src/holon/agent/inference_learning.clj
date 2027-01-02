@@ -24,7 +24,8 @@
 (defn- sync-model-counts [model counts prior]
   (let [lg (inf/coupling-log-G (assoc model :sizes (:sizes model))
                                counts prior)]
-    (inf/make-model (assoc model :coupling-counts counts :log-G lg))))
+    (inf/make-model (assoc model :coupling-counts counts :log-G lg
+                           :coupling-prior prior))))
 
 (defn- source-rows [counts]
   (if (map? counts)
@@ -36,8 +37,8 @@
 (defn seed-counts
   "Initialize or seam sparse coupling counts from a metastable partition.
   Options: :partition (:micro->basin), :micros, :basins, :counts (child source
-  totals or target-count rows), :prior. Seeded counts are added to the existing
-  first-edge counts and log-G is resynchronized."
+  totals or target-count rows), :prior (default that of the model). Seeded
+  counts are added to the existing first-edge counts and log-G is resynchronized."
   [model {:keys [partition micros basins counts prior]}]
   (when-not (map? model)
     (invalid! "seed-counts requires an inference model" {}))
@@ -49,7 +50,8 @@
           merged (merge-with + (first counts-vec) seeded)
           updated (assoc counts-vec 0 merged)
           prior (im/validate-hyper-number "coupling-prior"
-                                          (or prior 1.0) pos?)]
+                                          (or prior (:coupling-prior model) 1.0)
+                                          pos?)]
       (sync-model-counts model updated prior))))
 
 (defn- validate-precision-sweeps [v]
@@ -64,7 +66,8 @@
                     [:sizes :G :log-G :precisions :pi0 :lambda
                      :min-pi :max-pi :step-size :backtrack-factor
                      :max-backtracks :max-sweeps :grad-tol
-                     :coupling-forget :coupling-prune]))))
+                     :coupling-forget :coupling-prune
+                     :coupling-prior :max-effective-count]))))
 
 (defn- seed-model [opts model]
   (if (contains? opts :partition)
@@ -95,31 +98,36 @@
               {:change-detector kind})))
 
 (defn- learner-config [opts]
-  (let [cdet (or (:change-detector opts) :auto)]
+  (let [raw-cd (:change-detector opts)
+        cdet (if (nil? raw-cd) :auto raw-cd)]
     (when-not (contains? change-detectors cdet)
       (invalid! "invalid change-detector" {:change-detector cdet}))
     {:dwell-innovation
      (im/validate-hyper-number "dwell-innovation"
                                (:dwell-innovation opts 0.25)
                                #(and (>= % 0.0) (<= % 1.0)))
-     :coupling-prior (im/validate-hyper-number "coupling-prior"
-                                               (:coupling-prior opts 1.0) pos?)
+     :coupling-prior (im/validate-hyper-number
+                      "coupling-prior"
+                      (:coupling-prior opts (get-in opts [:model :coupling-prior] 1.0))
+                      pos?)
      :precision-sweeps (validate-precision-sweeps (:precision-sweeps opts 1))
      :update-precisions? (if (contains? opts :update-precisions?)
-                           (boolean (:update-precisions? opts)) true)
+                           (boolean (:update-precisions? opts))
+                           true)
      :update-coupling? (if (contains? opts :update-coupling?)
-                         (boolean (:update-coupling? opts)) true)
+                         (boolean (:update-coupling? opts))
+                         true)
      :change-detector cdet}))
 
 (defn make-learner
   "Create an online inference learner. Options: :model (existing inference
   model) or model construction keys, :partition/:micros/:basins/:counts to seed
-  coupling counts, :coupling-prior (default 1.0), :dwell-innovation (h in
-  [0,1], default 0.25), :update-precisions? (default true), :precision-sweeps
-  (default 1), :change-detector (:auto default — automatically selects CUSUM,
-  Darkhovsky, or Stefanyuk from empirical stream tails/shape — or explicit
-  :cusum, :stefanyuk, :darkhovsky, :darkhovsky-scale, :darkhovsky-both),
-  :change-detector-opts, :coupling-forget override."
+  coupling counts, :coupling-prior (default that of the model, or 1.0),
+  :dwell-innovation (h in [0,1], default 0.25), :update-precisions? (default
+  true), :precision-sweeps (default 1), :change-detector (:auto default —
+  automatically selects CUSUM, Darkhovsky, or Stefanyuk from empirical stream
+  tails/shape — or explicit :cusum, :stefanyuk, :darkhovsky, :darkhovsky-scale,
+  :darkhovsky-both), :change-detector-opts, :coupling-forget override."
   [opts]
   (when-not (map? opts)
     (invalid! "make-learner expects a map" {:opts opts}))
@@ -156,7 +164,8 @@
       (when-not (and (number? r) (canon/finite-number? r))
         (invalid! "shock-residual must be finite" {:value r}))
       (calibration/cusum-step (:cusum learner) r))
-    (:cusum learner)))
+    ;; an alarm is of the step that raised it
+    (assoc (:cusum learner) :last-alarm nil)))
 
 (defn- next-change-detector [learner step]
   (when-let [det (:change-detector learner)]
@@ -235,7 +244,7 @@
     {:ft ft :cum cum :hist hist}))
 
 (defn- build-metrics
-  [{:keys [model result w ft cum hist cusum det safety sweep]}]
+  [{:keys [model result w cum hist cusum det safety sweep]}]
   (merge
    (cond-> {:innovation w
             :tree-free-energy (:free-energy result)
@@ -339,9 +348,8 @@
         new-counts (transfer-count-map counts-l transfer old-ps new-index)
         new-sizes (assoc sizes 1 (count new-ps))
         new-counts-vec [new-counts]
-        prior (im/validate-hyper-number "coupling-prior" 1.0 pos?)
         lg (inf/coupling-log-G (assoc model :sizes new-sizes)
-                               new-counts-vec prior)]
+                               new-counts-vec (:coupling-prior model 1.0))]
     (inf/make-model (assoc model :sizes new-sizes
                            :coupling-counts new-counts-vec :log-G lg))))
 

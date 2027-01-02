@@ -487,14 +487,20 @@
               :proximal {:grow? true :max-synapse-count 300 :new-synapse-count 12}}
         gen (fn [seed] (long-array (vec (rng/sample-indices (rng/make-rng seed) 256 20))))
         p0 (sp/make-sp opts)
-        [p1 _] (sp/step! p0 (gen 1) true)]
+        [p1 _] (sp/step! p0 (gen 1) true)
+        [p2 _] (sp/step! p1 (gen 2) true)]
     (is (thrown-with-msg? Exception #"stale connection handle"
                           (sp/step! p0 (gen 2) true))
         "learning through a stale SP handle throws instead of hanging")
-    (is (some? (first (sp/step! p1 (gen 2) true)))
-        "the returned handle keeps learning")
-    (is (some? (sp/active-columns p0 (gen 3)))
-        "inference reads through the old handle remain allowed")))
+    (doseq [[what f] {"which columns are active" #(sp/active-columns % (gen 3))
+                      "a step that learns nothing" #(sp/step! % (gen 3) false)
+                      "what a column is connected to" #(sp/column-receptive-field-size (:proximal-sg %) (:input-topography %) 0 0.2)
+                      "how far columns inhibit" #(sp/inhibition-radius (:proximal-sg %) (:column-topography %) (:input-topography %) 0.2)}]
+      (testing what
+        (is (thrown-with-msg? Exception #"stale connection handle" (f p0)) "is not read from arrays that were changed since")
+        (is (some? (f p2)))))
+    (is (thrown-with-msg? Exception #"stale connection handle" (sp/encode-sp p0))
+        "but it is not stored: its arrays are what came afterwards by now, and its numbers are not")))
 
 (defn- seg-perm-map [sp col]
   (let [sg (:proximal-sg sp)
@@ -796,3 +802,29 @@
         trained (reduce (fn [p i] (first (sp/step! p (if (even? i) input (long-array (range 20 40))) true)))
                         p (range 60))]
     (is (> (strength (sp/step! trained input false)) (* 1.5 before)))))
+
+(deftest a-pooler-that-learns-nothing-has-one-code-for-each-input-set
+  (let [code (partial sp/fixed-columns {:columns 1024 :active 40 :seed 5})
+        shared (fn [a b] (count (set/intersection (set (code a)) (set (code b)))))
+        r (rng/make-rng 3)
+        some-inputs (fn [n] (rng/sample-indices r 200 n))]
+    (is (= [] (code [])))
+    (doseq [n [1 2 3 7 10 39 40 41 150] :let [inputs (some-inputs n)]]
+      (testing (str n " inputs")
+        (is (= 40 (count (distinct (code inputs)))))
+        (is (= (sort (code inputs)) (code inputs)))
+        (is (every? #(< -1 % 1024) (code inputs)))
+        (is (= (code inputs) (code (reverse inputs)) (code (concat inputs inputs)) (code (long-array inputs)))
+            "whatever their order, and however often they are told")
+        (is (not= (code inputs) (sp/fixed-columns {:columns 1024 :active 40 :seed 6} inputs)))))
+    (testing "each input has as many columns as the others, whoever they are"
+      (doseq [[n least] [[2 18] [4 28] [10 34] [20 36]]
+              :let [[one & others :as inputs] (some-inputs (inc n)) before (vec (cons one (butlast others))) after (vec (rest inputs))]]
+        (is (<= least (shared before after) (+ 2 (- 40 (quot 40 n)))) (str "one of " n " is another"))))
+    (testing "of too many inputs the last ones by a drawn order have none"
+      (let [inputs (some-inputs 100) told (filter #(not= (code inputs) (code (remove #{%} inputs))) inputs)]
+        (is (= 40 (count told)))
+        (is (= (code told) (code inputs)))))
+    (testing "of so few columns so many can not be active"
+      (is (thrown? Exception (sp/fixed-columns {:columns 8 :active 9 :seed 5} [1])))
+      (is (thrown? Exception (sp/fixed-columns {:columns 8 :active 0 :seed 5} [1]))))))

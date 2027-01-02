@@ -5,6 +5,7 @@
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference-config :as config]
             [holon.agent.hierarchical-inference-observation :as hobs]
+            [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.agent.inference-perception :as ip]
@@ -18,10 +19,6 @@
 (def schema-version config/schema-version)
 (def defaults config/defaults)
 (def normalize-config config/normalize-config)
-
-(def ^:private model-opt-keys
-  [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
-   :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune])
 
 (defn observation-state-id
   "Best current observation state identifier from runtime ctx."
@@ -104,7 +101,9 @@
      :backtrack-factor 0.5 :max-backtracks (:backtracks l)
      :max-sweeps (:max-sweeps l) :grad-tol (:grad-tol l)
      :coupling-forget (:coupling-forget l)
-     :coupling-prune (:coupling-prune l)}))
+     :coupling-prune (:coupling-prune l)
+     :coupling-prior (:coupling-prior l)
+     :max-effective-count (:max-effective-count l)}))
 
 (defn- rotate-rows [rows]
   (if (> (count rows) 1)
@@ -229,29 +228,19 @@
       (let [n (double (:n node 0.0))]
         {:n n :counts capped :Z (em/baseline-Z model n capped)}))))
 
-(defn- emission-opts-from [model]
-  (select-keys model [:width :alpha0 :beta0 :forget :count-prune
-                      :support-threshold :pi-emit :kbar :prob-floor]))
-
 (defn- cap-emission [model max-bits]
   (let [states' (into {} (for [[sid node] (:states model)]
                            [sid (cap-emission-node model node max-bits)]))]
     (if (= states' (:states model))
       model
-      (em/make-model (merge (emission-opts-from model)
-                            {:states states'
-                             :observations (:observations model)})))))
+      (assoc model :states states'))))
 
 (defn- model-with-counts [model counts cfg]
   (let [prior (get-in cfg [:learner :coupling-prior] 1.0)
         lg (if (get-in cfg [:ablate :coupling?] true)
              (inf/coupling-log-G model counts prior)
              (uniform-log-G (:sizes model)))
-        m (inf/make-model
-           (merge (select-keys model model-opt-keys)
-                  {:sizes (:sizes model) :log-G lg
-                   :precisions (:precisions model)
-                   :coupling-counts counts}))]
+        m (inf/make-model (assoc model :log-G lg :coupling-counts counts))]
     (shuffle-coupling-model m cfg)))
 
 (defn cap-model [model cfg]
@@ -343,7 +332,7 @@
               (or old-pi0 1.0))
         m2 (cap-model (build-model sizes counts precs cfg pi0) cfg)]
     (-> learner
-        (assoc :model m2 :last-result nil)
+        (assoc :model m2)
         (assoc-in [:metrics :precision] (:precisions m2)))))
 
 (defn- transfer-level1 [learner old-c new-c]
@@ -363,21 +352,58 @@
                          :edge 0})
             m (:model l1)
             m2 (cap-model (model-with-counts m (:coupling-counts m) cfg) cfg)]
-        (-> l1 (assoc :model m2 :last-result nil)
+        (-> l1 (assoc :model m2)
             (assoc-in [:metrics :precision] (:precisions m2)))))))
 
 (defn- same-chain? [old-c new-c]
   (and (= (:ids old-c) (:ids new-c))
        (= (:partitions old-c) (:partitions new-c))))
 
-(defn- chain-synced [inf old-c new-c active]
+(defn marginal-vector [inf l]
+  (let [ms (:marginals (:last-result (:learner inf)))
+        ids (nth (:level-ids inf) l)
+        m (when (and (sequential? ms) (< (long l) (count ms))) (nth ms l))]
+    (when (and (sequential? m) (= (count m) (count ids))) (mapv double m))))
+
+(defn beliefs
+  "What was inferred last, as {level {id mass}}: of the states at level 0, of
+  the basins above."
+  [inf]
+  (into {}
+        (keep (fn [l]
+                (when-let [m (marginal-vector inf l)]
+                  [l (zipmap (nth (:level-ids inf) l) m)])))
+        (range (count (:level-ids inf)))))
+
+(defn- marginals-over
+  "What was inferred last, over the IDs of the levels in `new-c`. Nothing is
+  believed in a level that is new."
+  [inf new-c registry]
+  (let [known (beliefs inf)
+        live-id #(grounding/canonical-id registry %)
+        belief-at (fn [level]
+                    (if (zero? (long level))
+                      (reduce (fn [m [id mass]] (update m (live-id id) (fnil + 0.0) mass))
+                              {} (get known 0))
+                      (transfer/transfer-belief
+                       known level {:old-parts (:partitions inf)
+                                    :new-parts (:partitions new-c)
+                                    :live-id live-id})))]
+    (vec (map-indexed (fn [level ids]
+                        (let [belief (belief-at level)]
+                          (mapv #(get belief % 0.0) ids)))
+                      (:ids new-c)))))
+
+(defn- chain-synced [inf old-c new-c active registry]
   (if (same-chain? old-c new-c)
     (assoc inf :state-ids (first (:ids new-c))
            :active-state-indices active)
     (let [learner (:learner inf)
           learner' (or (transfer-level1 learner old-c new-c)
                        (rebuild-learner learner old-c new-c))]
-      (assoc inf :learner learner'
+      (assoc inf :learner (assoc learner' :last-result
+                                 (when (:last-result learner)
+                                   {:marginals (marginals-over inf new-c registry)}))
              :state-ids (first (:ids new-c))
              :active-state-indices active
              :level-ids (:ids new-c)
@@ -393,14 +419,8 @@
         old-c (old-chain inf)
         new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
         active (active-state-indices states am registry)
-        synced (chain-synced inf old-c new-c active)]
+        synced (chain-synced inf old-c new-c active registry)]
     synced))
-
-(defn marginal-vector [inf l]
-  (let [ms (:marginals (:last-result (:learner inf)))
-        ids (nth (:level-ids inf) l)
-        m (when (and (sequential? ms) (< (long l) (count ms))) (nth ms l))]
-    (when (and (sequential? m) (= (count m) (count ids))) (mapv double m))))
 
 (defn prev-q-map [inf l]
   (let [ids (nth (:level-ids inf) l)
@@ -449,7 +469,7 @@
                             (reduce max 0.0 (map double (vals counts))))]
     (/ (+ alpha (double (get counts j 0.0))) (+ alpha beta observations))))
 
-(defn- context-bit-delta [emission node ep n-hot j observed?]
+(defn- context-bit-delta [emission node ep {:keys [n-hot trust]} j observed?]
   (let [param (if node (em/bit-rate emission node j)
                   (/ (double (:alpha0 emission))
                      (+ (double (:alpha0 emission)) (double (:beta0 emission)))))
@@ -457,7 +477,7 @@
         pooled (wc/hydrate-distribution
                 {:param-probs {true param false (- 1.0 param)}
                  :ep-probs {true episodic false (- 1.0 episodic)}
-                 :n-hot n-hot})
+                 :n-hot n-hot :weight-scale trust})
         p (get pooled observed? 0.0)
         p0 (if observed? param (- 1.0 param))]
     (- (Math/log (max 1.0e-12 (double p)))
@@ -466,15 +486,16 @@
 (defn- state-context-delta [inf ctx state-ids i state-id bits]
   (let [emission (:emission inf)
         node (get-in emission [:states i])
-        ep (get-in ctx [:working-context :overlays :emissions state-id])
+        context (:working-context ctx)
+        ep (get-in (wc/trusted-overlays context) [:emissions state-id])
         observed (set bits)]
     (if-not ep
       0.0
-      (let [n-hot (double (:n node 0.0))
+      (let [weights {:n-hot (double (:n node 0.0)) :trust (wc/trust context)}
             candidates (distinct (concat (keys (:counts node))
                                          (keys (:cue-counts ep)) observed))]
         (reduce + 0.0
-                (map #(context-bit-delta emission node ep n-hot %
+                (map #(context-bit-delta emission node ep weights %
                                          (contains? observed %))
                      candidates))))))
 
@@ -515,6 +536,12 @@
         (mapv #(if (= (long %) (long idx)) hit miss) (range (count states))))
       (vec (repeat (count states) 0.0)))))
 
+(defn- followed?
+  "Whether the present follows upon something that was inferred. An episode
+  begins with the agent being put somewhere: no action and no time led there."
+  [inf]
+  (some? (:last-result (:learner inf))))
+
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
@@ -529,7 +556,7 @@
                     (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)
-        psi0 (if (and am action)
+        psi0 (if (and am action (followed? inf))
                (ip/level0-log-psi
                 (assoc base :action-model am :action action
                        :prev-q (prev-q-map inf 0)))
@@ -542,7 +569,7 @@
   (for [l (range 1 (count (:level-ids inf)))
         :let [sm-model (get-in ctx [:hierarchy :levels l :semimarkov])
               ids (nth (:level-ids inf) l)]]
-    (if (and sm-model (seq ids))
+    (if (and sm-model (seq ids) (followed? inf))
       (ip/semimarkov-log-prior
        {:semimarkov sm-model :states ids :prev-q (prev-q-map inf l)
         :active-option (get-in ctx [:hierarchy :levels l :current :option])

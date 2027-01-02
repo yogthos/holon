@@ -7,7 +7,8 @@
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-stage :as stage]
             [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.region.belief :as belief]))
 
 (defn- approx= [a b]
   (< (Math/abs (- (double a) (double b))) 1.0e-7))
@@ -138,6 +139,110 @@
         "stay is aligned by policy role across basins")
     (is (> (double (get-in candidate [:terms :info-gain])) 0.0)
         "different basin outcome rows produce relational state information gain")))
+
+(deftest a-belief-names-the-basins-it-is-about
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        plan (fn [belief]
+               (try (get-in (planner/select-option
+                             level (ctx [0.0 0.0 4.0] {:inferred-belief belief})
+                             (:config level))
+                            [:efe :state-belief])
+                    (catch Exception e (ex-message e))))]
+    (is (= [0.25 0.0 0.75] (plan {A 0.25 C 0.75})))
+    (is (= "inferred-belief must be a map by basin" (plan [0.25 0.0 0.75]))
+        "by position it would pass for one about any other three basins")
+    (is (= "inferred-belief key is not a level basin"
+           (plan {A 0.25 [:basin :gone] 0.75})))))
+
+;; Staying at A and at C was seen eight times each, always with the same outcome.
+;; With a prior of 1 the need is [9 1 1]/11 at A and [1 9 1]/11 at C, and the
+;; event [9 1]/10 and [1 9]/10. An agent that is at either with the same
+;; probability learns from an outcome what is left of the entropy of both
+;; together after that of each:
+;;   need   0.9347698979 - 0.6001660732 = 0.3346038247
+;; The need leaves 9 to 1 for one of them in 10 of 11 cases and 1 to 1 in the other
+;; one. So the event tells beyond it
+;;   10/11 * (0.4713934868 - 0.3250829734) + 1/11 * (0.6931471806 - 0.3250829734) = 0.1664699401
+
+(defn- staying [schema at-a at-c belief]
+  (let [cfg (base-cfg {:level-horizon 2})
+        level (-> (levels/make-relational-level 1 (three-basin-partition) {:config cfg :outcome-schema schema})
+                  (assoc :config cfg)
+                  (assoc-in [:current :basin] A)
+                  (seed #(-> % (obs-n A (sm/stay-option-id A) A at-a 8 1)
+                             (obs-n C (sm/stay-option-id C) C at-c 8 1))))
+        idx (.indexOf (vec (planner/available-option-ids level A)) (sm/stay-option-id A))]
+    (get-in (planner/select-option level (ctx nil {:inferred-belief belief}) cfg)
+            [:efe :candidate-scores (long idx)])))
+
+(def hunger
+  [{:id :energy :setpoint 1.0 :range [0.5 1.0] :weight 1.0 :exponent 1.0 :floor 0.1}])
+
+(deftest every-modality-tells-an-agent-where-it-may-be
+  (let [schema (grounding/make-outcome-schema hunger [:hit] {:factored? true :modality-weights {:event/hit 0.5}})
+        at-a {:need/energy 0 :event/hit 0}
+        at-c {:need/energy 1 :event/hit 1}
+        at (partial staying schema at-a at-c)
+        info #(get-in % [:terms :info-gain])
+        both (at {A 0.5 C 0.5})]
+    (testing "each what those before it have not told, whatever its weight"
+      (is (approx= 0.5010737648 (info both)) "0.3346038247 + 0.1664699401")
+      (is (approx= 0.3346038247 (get-in both [:terms :modality-terms :need/energy :info-gain])))
+      (is (approx= 0.1664699401 (get-in both [:terms :modality-terms :event/hit :info-gain]))))
+    (testing "and that counts in the score"
+      (is (approx= (- (/ (+ (:efe (at {A 1.0})) (:efe (at {C 1.0}))) 2.0) 0.5010737648)
+                   (:efe both))))
+    (testing "nothing is left to tell once the place is known"
+      (is (zero? (info (at {A 1.0})))))
+    (testing "as much as with a table of states"
+      (let [learn (fn [m s o] (nth (iterate #(belief/action-model-update % 0 s s o) m) 8))
+            table (-> (belief/make-action-model {:actions 1 :states 2 :outcome-schema schema :prior 1.0 :forget 1.0})
+                      (learn 0 at-a) (learn 1 at-c))
+            step (efe/rollout table {:state-belief [0.5 0.5] :horizon 2 :open-loop? true
+                                     :preferences {:need/energy [0.0 0.0 0.0] :event/hit [0.0 0.0]}})]
+        (is (approx= (info both) (get-in step [:candidate-scores 0 :terms :info-gain])))))
+    (testing "and as much as in a flat model, if there is one modality"
+      (let [belief {A 0.5 C 0.5}]
+        (is (approx= 0.3346038247 (info (staying (outcome-schema) 0 1 belief))))
+        (is (approx= 0.3346038247
+                     (info (staying (grounding/make-outcome-schema hunger [] {:factored? true})
+                                    {:need/energy 0} {:need/energy 1} belief))))))))
+
+(defn- candidate
+  "What `level` says of the option `oid` at A, with `more` in the context."
+  [level oid more]
+  (get-in (planner/select-option level (ctx [0.0 0.0 4.0] more) (:config level))
+          [:efe :candidate-scores (long (.indexOf (vec (planner/available-option-ids level A)) oid))]))
+
+(deftest what-is-reached-from-several-basins-tells-which-it-was
+  ;; To B it goes from A and from C, and what it pays differs.
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        to-b (sm/reach-option-id A B)
+        either (candidate level to-b {:inferred-belief {A 0.5 C 0.5}})
+        from-a (candidate level to-b {:inferred-belief {A 1.0}})]
+    (is (= {A 0.5 C 0.5} (:basin-weights either)))
+    (is (= {A 1.0} (:basin-weights from-a)))
+    (is (zero? (get-in from-a [:terms :info-gain])))
+    (is (< 0.1 (get-in either [:terms :info-gain])))))
+
+(deftest an-option-never-tried-draws-only-an-agent-that-learns
+  (let [level (make-level {:level-horizon 2 :option-exploration-weight 1.0})
+        to-b (sm/reach-option-id A B)]
+    (doseq [belief [nil {:inferred-belief {A 0.5 C 0.5}}]
+            :let [bonus #(get-in (candidate level to-b (merge belief %)) [:terms :intrinsic-bonus])]]
+      (is (= 1.0 (bonus {})))
+      (is (= 1.0 (bonus {:config {:learn? true}})))
+      (is (= 0.0 (bonus {:config {:learn? false}}))))))
+
+(deftest a-step-that-rests-on-nothing-tells-nothing-about-the-basin
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        stay #(candidate % (sm/stay-option-id A) {:inferred-belief {A 0.5 C 0.5}})
+        known (stay level)
+        unknown (stay (assoc-in level [:semimarkov :observations] 0))]
+    (is (= [false true] (map :fallback? [known unknown])))
+    (is (pos? (get-in known [:terms :info-gain])))
+    (is (zero? (get-in unknown [:terms :info-gain])))
+    (is (approx= (:efe unknown) (+ (:efe known) (get-in known [:terms :info-gain]))))))
 
 (deftest planner-multihop-planning-uses-actual-continuation-options
   (let [level (seed-multihop (make-level {:level-horizon 3}))
@@ -292,6 +397,43 @@
     (is (pos? (long (get-in row-bc [:duration :observations]))))
     (is (= (set (keys (:state-options model))) #{A B C})
         "all basins expose their own local options")))
+
+;; What one option shows in one basin was never seen, all else is as good as known. All
+;; three outcomes being as likely, that teaches ln 3 - 5/6 = 0.2652789553 nats. After
+;; one more the next has the chances 1/2, 1/4 and 1/4 and teaches 1.0397207708 - 5/6 =
+;; 0.2063874375, and after two of them it is
+;; (0.9502705392 + 1.0549201679) / 2 - 5/6 = 0.1692620202.
+(deftest what-is-left-to-learn-of-an-option-gets-less-with-every-try
+  (doseq [[where here there] [["to and fro between two rooms" [:basin :a] [:basin :b]]
+                              ["adding one, from even numbers to odd ones and back" [:numbers :even] [:numbers :odd]]]
+          :let [there-and-back (sm/reach-option-id here there)
+                again (sm/stay-option-id here)]
+          [oid leads-to horizon learned] [[there-and-back there 2 0.2652789553]
+                                          [there-and-back there 3 0.4716663928]
+                                          [again here 2 0.4716663928]
+                                          [again here 3 0.6409284131]]
+          :let [cfg (base-cfg {:level-horizon horizon :level-gamma 1.0})
+                level (levels/make-relational-level
+                       1 (singleton-partition [:x :y] [here there] {here #{there} there #{here}})
+                       {:config cfg :outcome-schema (outcome-schema)})
+                known (fn [m [state option next]]
+                        (-> m (assoc-in [:transition-counts [state option]] {next 1.0e9})
+                            (assoc-in [:outcome-counts [state option]] {0 1.0e9 1 1.0e9 2 1.0e9})))
+                level (-> (assoc level :config cfg :current (assoc (:current level) :basin here))
+                          (seed (fn [m]
+                                  (-> (reduce known m [[here again here] [here there-and-back there]
+                                                       [there (sm/stay-option-id there) there]
+                                                       [there (sm/reach-option-id there here) here]])
+                                      (assoc-in [:transition-counts [here oid]] {leads-to 1.0e9})
+                                      (update :outcome-counts dissoc [here oid])
+                                      (assoc :observations 1000)))))
+                idx (.indexOf (vec (planner/available-option-ids level here)) oid)
+                {:keys [efe trace]} (get-in (planner/select-option level (ctx [0.0 0.0 0.0] {}) cfg)
+                                            [:efe :candidate-scores (long idx)])]]
+    (testing (str where ", " horizon " steps")
+      (is (< (Math/abs (- (- (* horizon (Math/log 3.0)) learned) efe)) 1.0e-6))
+      (is (< (Math/abs (- learned (reduce + (map #(get-in % [:terms :parameter-novelty]) trace)))) 1.0e-6)
+          "and the trace shows it where it is counted"))))
 
 (deftest planner-single-basin-horizon-parity-with-efe
   (let [part (singleton-partition [:a] [A] {})

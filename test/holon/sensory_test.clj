@@ -384,6 +384,29 @@
                                                                  (:sensory obs) space))})]
           (is (= :act (:id (first (:groups (:policy agent)))))))))))
 
+(deftest what-is-covered-is-not-what-is-empty
+  (doseq [[domain [here [covered empty]]] {"rooms" [{:lamp [1] :floor [0 3] :sound []} [:floor :sound]]
+                                           "algebra" [{:sign [1] :digits [2 4] :rest []} [:digits :rest]]}]
+    (testing domain
+      (let [eye {:id :eye :observe (fn [_ hidden]
+                                     {:blocks (into {} (for [[id bits] here]
+                                                         [id (cond-> {:modality :seen :width 5 :sdr bits}
+                                                               (= id hidden) (assoc :sdr [] :visible? false))]))})}
+            hidden (fn [obs] (into {} (for [[id block] (:blocks obs) :when (contains? block :visible?)] [id (:visible? block)])))
+            [shut one] (sensory/observe (sensory/open eye) covered)
+            [_ other] (sensory/observe shut nil)
+            [_ fused] (sensory/pipeline-observe (sensory/make-pipeline [[:eye eye] [:other eye]]) {:eye covered :other empty})]
+        (is (= {covered false} (hidden one) (hidden (sensory/validate-observation one))))
+        (is (= {} (hidden other)) "nothing is said of what can be seen, also if nothing is there")
+        (is (= {(keyword "eye" (name covered)) false (keyword "other" (name empty)) false}
+               (hidden fused) (hidden (sensory/fuse-context fused {}))))
+        (is (= {covered false :when false} (hidden (sensory/fuse-context one {:blocks {:when {:width 2 :sdr [] :visible? false}}})))
+            "nor of what is around it"))))
+  (testing "whether something is covered is said by true or false"
+    (is (= {:a true} (update-vals (:blocks (sensory/canonical-observation {:blocks {:a {:modality :m :width 2 :sdr [1] :visible? true}}} :s 0)) #(:visible? % true))))
+    (doseq [told [nil 0 :no]]
+      (is (thrown? Exception (sensory/canonical-observation {:blocks {:a {:modality :m :width 2 :sdr [] :visible? told}}} :s 0))))))
+
 (deftest synthetic-sensory-performance-smoke
   (let [cam (sensory/open (visual-spec {}))
         frame (vec (for [i (range 48)] (/ (mod i 17) 16.0)))

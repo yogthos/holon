@@ -9,6 +9,9 @@ alias, and the benchmark tests run with `-A:bench-test`.
 jolt -A:bench -m holon.bench.perf      # in-repo performance microbench
 jolt -A:bench -m holon.bench.lattice   # 7.5k-node lattice scale bench
 jolt -A:bench -m holon.bench.lm        # real-text byte LM baseline
+jolt -A:bench -m holon.bench.gla-gpu   # paired native/phase-1 GPU GLA timings
+JOLT_GPU=metal jolt -A:bench -m holon.bench.gla-gpu
+JOLT_GPU=vulkan jolt -A:bench -m holon.bench.gla-gpu
 jolt -A:bench -m holon.bench.perception # hierarchical perception benchmark
 jolt -A:bench -m holon.bench.control    # control-channel / policy-loop benchmark
 jolt -A:bench -m holon.bench.inference-learning # online learning / shock / growth benchmark
@@ -51,6 +54,13 @@ Contents:
 multi-channel Hawkes worlds and an online bigram baseline; `holon.bench.sequences`
 is the high-order noisy sequence stream from `sequence_simulations.py`;
 `holon.bench.lm` is the byte-level LM runner.
+
+`holon.bench.gla-gpu` prints EDN rows for forward, backward, train-step, and
+four-step training at combined FFN+SWA `T=48` and `T=256`. With no `JOLT_GPU`
+setting it runs native only. `--workload combined-t48`, `--warmup N`, `--runs N`,
+`--multi-steps N`, and `--no-interleave` override the defaults. Cold first-use
+and warmed minimum/median timings include public synchronization, all phase-1
+CPU/GPU transfers, buffer allocation, and result materialization.
 
 ## Real-text LM runs
 

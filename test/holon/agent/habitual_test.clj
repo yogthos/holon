@@ -300,6 +300,9 @@
                  (habitual/restore (assoc snap :weights {0 {0.5 1.0}}))))
     (is (thrown? Exception (habitual/restore (assoc snap :traces "bad"))))
     (is (thrown? Exception (habitual/restore (assoc snap :weights "bad"))))
+    (is (thrown? Exception
+                 (habitual/restore (assoc snap :choice-weights {0 {0.5 1.0}}))))
+    (is (= h (habitual/restore (dissoc snap :choice-weights))) "as older code left it")
     (is (thrown? Exception (habitual/restore (assoc snap :actions 0))))
     (is (thrown? Exception (habitual/restore (assoc snap :schema-version 99))))
     (is (thrown? Exception
@@ -339,6 +342,110 @@
     (is (= learned (habitual/restore (habitual/snapshot learned))))))
 
 
+(deftest what-is-learned-does-not-depend-on-how-many-features-a-place-has
+  (let [values (fn [from to]
+                 (let [here (vec (range from)) there (vec (range 1000 (+ 1000 to)))
+                       walk (fn [m]
+                              (-> m
+                                  (habitual/learn here 0 0.0 there false)
+                                  (habitual/learn there 0 0.4 [] true)))]
+                   (for [m (take 60 (rest (iterate walk (habitual/make-habitual
+                                                         {:actions 2 :n-inputs 2000 :eta 0.2}))))
+                         place [here there]]
+                     (first (habitual/action-values m place)))))
+        near? (fn [xs ys] (every? #(< (Math/abs (double %)) 1.0e-9) (map - xs ys)))]
+    (is (near? (values 45 45) (values 325 45)) "a place of many features before one of few")
+    (is (near? (values 45 45) (values 45 325)) "and the other way round")
+    (is (every? #(<= 0.0 % 0.4) (values 325 45)) "nothing is worth more than what is gained")))
+
+(deftest what-gains-nothing-is-not-valued-more-and-more
+  ;; the cells of a place are all active if it comes as a surprise, and one in
+  ;; each column if it was predicted
+  (let [surprise (vec (range 320)) predicted (vec (range 0 320 8))
+        round (fn [m]
+                (-> m
+                    (habitual/learn surprise 0 0.0 predicted false)
+                    (habitual/learn predicted 1 0.0 surprise false)))
+        start (habitual/learn (habitual/make-habitual {:actions 2 :n-inputs 320 :eta 0.2})
+                              surprise 0 0.4 [] true)
+        values (fn [m] (mapcat #(habitual/action-values m %) [surprise predicted]))
+        most (apply max (values start))]
+    (doseq [[n m] (map-indexed vector (take 40 (iterate round start)))]
+      (is (every? #(<= (Math/abs (double %)) (+ most 1.0e-9)) (values m)) (str "round " n)))))
+
+(deftest a-trace-that-adds-up-makes-nothing-from-nothing-either
+  (let [surprise (vec (range 320))
+        places (into [surprise] (map #(vec (range % 320 8))) (range 8))
+        start (habitual/learn (habitual/make-habitual
+                               {:actions 2 :n-inputs 320 :eta 0.2
+                                :trace-update-mode :accumulate :trace-max nil})
+                              surprise 0 0.4 [] true)
+        most (fn [h] (apply max (map #(Math/abs (double (first (habitual/action-values h %))))
+                                     places)))
+        end (reduce (fn [h [from to]] (habitual/learn h from 0 0.0 to false))
+                    start (take 90 (partition 2 1 (cycle places))))]
+    (is (< (most end) (most start)))))
+
+(deftest how-long-a-place-counts-does-not-depend-on-how-many-features-it-has
+  (let [wide (vec (range 200)) narrow [900] after [901]
+        start (fn [opts] (habitual/make-habitual
+                          (merge {:actions 2 :n-inputs 1000 :eta 0.5} opts)))
+        pass (fn [h place] (habitual/learn h place 0 0.0 after false))
+        gain (fn [h place]
+               (first (habitual/action-values (habitual/learn h after 0 1.0 [] true) place)))]
+    (testing "a trace is dropped when it is old"
+      (doseq [place [wide narrow]]
+        (is (< (Math/abs (- 0.405 (gain (pass (start {:trace-prune 0.01}) place) place)))
+               1.0e-9)
+            (str (count place) " features"))))
+    (testing "and the oldest goes first if there are too many"
+      (let [h (pass (reduce pass (start {:trace-cap 205}) (map vector (range 910 920))) wide)]
+        (is (= (into (set wide) (range 915 920)) (set (keys (get-in h [:traces 0])))))))
+    (testing "a place in a snapshot of older code, without shares, does not get too much"
+      (let [h (habitual/restore (dissoc (habitual/snapshot (pass (start {}) wide))
+                                        :trace-shares))]
+        (is (< 0.4 (gain h wide) 0.405))))))
+
+(deftest a-habit-learns-by-names-as-it-does-by-indices
+  ;; what has no index in the joint SDR, as a place, stands for itself
+  (let [here [[:thing 0] [1.0 2.0]] there [[:thing 0] [1.0 3.0]]
+        start (habitual/make-habitual {:actions 2 :n-inputs 4 :eta 0.5 :gamma 0.5 :lambda 0.5})
+        walk (fn [h a b]
+               (-> h
+                   (habitual/learn [a] 0 0.0 [b] false)
+                   (habitual/learn [b] 1 1.0 [] true)))
+        by-index (nth (iterate #(walk % 0 1) start) 3)
+        by-name (nth (iterate #(walk % here there) start) 3)
+        named {0 here 1 there}]
+    (testing "the same is learned"
+      (is (= (update-vals (:weights by-index) #(update-keys % named)) (:weights by-name)))
+      (is (= (habitual/action-values by-index [1]) (habitual/action-values by-name [there])))
+      (is (pos? (double (first (habitual/action-values by-name [here]))))
+          "a place gets its share of what comes later"))
+    (testing "and of no other place"
+      (is (= [0.0 0.0] (habitual/action-values by-name [[[:thing 1] [1.0 2.0]]])
+             (habitual/action-values by-name [0]))))
+    (testing "both can be learned by in turn"
+      (let [mixed (walk start 3 here)]
+        (is (= {0 #{3} 1 #{here}} (update-vals (:weights mixed) (comp set keys))))
+        (is (= [there] (:phi (habitual/propose mixed [there]))))
+        (is (= #{3 here} (set (:phi (habitual/propose mixed [here 3 here])))) "each counts once")))
+    (testing "it is kept and taken up again"
+      (is (= by-name (habitual/restore (habitual/snapshot by-name)))))
+    (testing "what was planned well becomes a habit there"
+      (let [selection {:action-probs {0 0.1 1 0.9} :margin 0.8 :uncertainty 0.0}
+            distilled (habitual/distill start [here] selection {:rate 0.5})]
+        (is (= 1 (:action (habitual/propose distilled [here]))))
+        (is (= 0 (:action (habitual/propose distilled [there]))))))
+    (testing "the smallest traces go first, whatever they are of"
+      (let [h (reduce (fn [h f] (habitual/learn h [f] 0 0.0 [f] false))
+                      (assoc start :trace-cap 2 :trace-prune 0.0) [here 2 there])]
+        (is (= #{2 there} (set (keys (get-in h [:traces 0])))))))
+    (testing "an index is still checked"
+      (is (thrown? Exception (habitual/learn start [here 4] 0 1.0 [] true)))
+      (is (thrown? Exception (habitual/propose start [-1 here])))
+      (is (thrown? Exception (habitual/restore (assoc start :weights {0 {here :much}})))))))
+
 (deftest habitual-trace-cut-modes-preserve-or-soften-off-policy-traces
   (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 1.0
                                       :lambda 1.0 :eta 1.0})
@@ -366,13 +473,51 @@
                                  {:trace-cut-mode :soft :trace-cut-decay 0.0})))))
 
 
+(deftest what-was-chosen-does-not-change-what-an-action-is-worth
+  ;; the first action leads from one place to the other, and there to the food
+  (doseq [[domain [porch kitchen]] {"rooms" [:porch :kitchen] "algebra" [3 6]}]
+    (testing domain
+      (let [start (habitual/make-habitual {:actions 2 :n-inputs 10 :eta 0.2})
+            walk #(-> %
+                      (habitual/learn [porch] 0 0.0 [kitchen] false)
+                      (habitual/learn [kitchen] 0 1.0 [] true))
+            chose (fn [h action place]
+                    (habitual/distill h [place] {:action-probs {action 0.9 (- 1 action) 0.1} :margin 0.8 :uncertainty 0.0}
+                                      {:rate 0.15}))
+            fed (nth (iterate walk start) 60)
+            sure (nth (iterate #(reduce (fn [h place] (chose h 0 place)) (walk %) [porch kitchen]) start) 60)
+            chance (fn [h place] (get-in (habitual/propose h [place]) [:probs 0]))]
+        (is (= (:weights fed) (:weights sure)) "that is told by the food alone")
+        (is (< (Math/abs (double (:last-td sure))) 0.01) "and is as it was expected in the end")
+        (doseq [place [porch kitchen]]
+          (is (< 0.5 (chance fed place) (chance sure place)) "both speak for doing it again")
+          (is (< (Math/abs (- 0.1 (chance (nth (iterate #(chose % 1 place) fed) 600) place))) 0.01)
+              "until it proposes what was chosen, whatever the food says"))
+        (is (= sure (habitual/restore (habitual/snapshot sure))))))))
+
+(deftest a-step-that-teaches-nothing-is-not-counted
+  ;; How long a habit was trained says how much it has a say
+  (doseq [[where here there] [["rooms" [:kitchen] [:hall]] ["algebra" [6] [3]]]
+          :let [fresh (habitual/make-habitual {:actions 2 :n-inputs 8 :lambda 0.9})
+                sure {:action-probs [0.9 0.1] :margin 1.0 :uncertainty 0.0}
+                distilled #(habitual/distill % [] sure {:rate 0.5})]]
+    (testing where
+      (is (= fresh (distilled fresh)) "no name for the place, so no habit there")
+      (is (= 0 (:step (habitual/learn fresh [] 0 1.0 there false))) "nor is any earlier step there to be rewarded")
+      (let [once (habitual/learn fresh here 0 0.0 there false)
+            later (habitual/learn once [] 1 1.0 there false)]
+        (is (= 1 (:step once)))
+        (is (= 2 (:step later)) "it counts if it tells of an earlier one")
+        (is (not= (:weights once) (:weights later)))
+        (is (= later (distilled later)))))))
+
 (deftest ex-post-distillation-rejects-confident-damaging-choices
   (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 1})
         trajectory {:provenance :realized :kind :option-terminated
                     :phi [0] :target-probs {0 0.95 1 0.05}
                     :margin 0.9 :uncertainty 0.0
                     :expected-utility 0.5 :realized-utility -1.0
-                    :reward -1.0 :drive-reduction 0.0 :log-score-lift 0.0
+                    :reward -1.0 :drive-reduction 0.0
                     :damage 1.0 :failure? true :shock? false}
         rejected (consolidation/distill-trajectory h0 trajectory {})
         accepted (consolidation/distill-trajectory
@@ -381,7 +526,17 @@
                   {})]
     (is (= h0 rejected))
     (is (= 1 (long (:distill-step accepted))))
-    (is (not= (:weights h0) (:weights accepted)))))
+    (is (not= (:choice-weights h0) (:choice-weights accepted)))
+    (is (= h0 (consolidation/distill-trajectory
+               h0 (assoc trajectory :target-probs {} :expected-utility -2.0 :realized-utility 1.0
+                         :reward 1.0 :damage 0.0 :failure? false)
+               {:min-confidence 0.0 :min-margin 0.0}))
+        "nothing was chosen")
+    (is (= h0 (consolidation/distill-trajectory
+               h0 (assoc trajectory :expected-utility 0.0 :realized-utility 0.0
+                         :reward 0.0 :damage 0.0 :failure? false :log-score-lift 1.0)
+               {}))
+        "that memory foretold it well does not make it a success")))
 
 
 (deftest positive-macro-trajectory-consolidates-realized-steps
@@ -390,10 +545,10 @@
                {:phi [0] :target-probs {0 0.9 1 0.1}
                 :margin 0.8 :uncertainty 0.0
                 :expected-utility 0.0 :realized-utility reward
-                :reward reward :drive-reduction reward :log-score-lift 0.0
+                :reward reward :drive-reduction reward
                 :damage 0.0 :failure? false :shock? false})
         trajectory {:provenance :realized :kind :option-terminated
                     :steps [(step 0.2) (step 0.1)]}
         result (consolidation/distill-trajectory h0 trajectory {})]
     (is (= 2 (long (:distill-step result))))
-    (is (not= (:weights h0) (:weights result)))))
+    (is (not= (:choice-weights h0) (:choice-weights result)))))

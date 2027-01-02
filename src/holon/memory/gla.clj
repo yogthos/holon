@@ -28,6 +28,8 @@
   the sequence given); the state is constant-size, independent of length.
   This is the gradient glue of the proposal, not the main learner."
   (:require [holon.arrays :as arrays]
+            [holon.memory.gla.backend :as backend]
+            [holon.memory.gla.layout :as layout]
             [holon.memory.gla.tied :as tied]
             [holon.rng :as rng]
             [holon.spiking :as spk]
@@ -105,12 +107,15 @@
   :gate-mode (:independent default; :tied uses k as write gate and 1-k as
   forget gate without Wg/bg/Wr/br), :tied-gate-activation (:sigmoid default
   or :relu for the tied k gate), :swa-sinks (0 default disables; 1-4 learnable
-  always-attendable SWA sink key/value slots, requires swa-window > 0)."
+  always-attendable SWA sink key/value slots, requires swa-window > 0), and
+  :backend (:native default or :gpu, with reported native fallback when GPU
+  capabilities are unavailable)."
   [{:keys [vocab d-in d-k d-v seed conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation gate-mode tied-gate-activation swa-sinks]
+           branch-norm qk-activation gate-mode tied-gate-activation swa-sinks
+           backend]
     :or {vocab 8 d-in 8 d-k 6 d-v 4 seed 42 conv-kernel 3 d-ff 0 swa-window 0
          qk-activation :none gate-mode :independent
-         tied-gate-activation :sigmoid swa-sinks 0}}]
+         tied-gate-activation :sigmoid swa-sinks 0 backend :native}}]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long d-ff)
         W (long swa-window)
@@ -177,14 +182,15 @@
                      (and bnorm? (pos? W)) (assoc :norm-swa-g (ones dv))
                      (pos? ns) (assoc :swa-sink-k (zeros (* ns dswa))
                                       :swa-sink-v (zeros (* ns dv))))]
-        {:vocab V :d-in di :d-k dk :d-v dv :conv-kernel K :d-ff dff
-         :swa-window W :d-swa dswa :swa-sinks ns :branch-norm bnorm?
-         :qk-activation qk-activation :gate-mode gate-mode
-         :tied-gate-activation tied-gate-activation :params params
-         :opt (into {} (for [k (keys params)]
-                         [k {:m (zeros (alength ^doubles (get params k)))
-                             :v (zeros (alength ^doubles (get params k)))}]))
-         :step 0}))))
+        (backend/resolve-backend
+         {:vocab V :d-in di :d-k dk :d-v dv :conv-kernel K :d-ff dff
+          :swa-window W :d-swa dswa :swa-sinks ns :branch-norm bnorm?
+          :qk-activation qk-activation :gate-mode gate-mode
+          :tied-gate-activation tied-gate-activation :params params
+          :opt (into {} (for [k (keys params)]
+                          [k {:m (zeros (alength ^doubles (get params k)))
+                              :v (zeros (alength ^doubles (get params k)))}]))
+          :step 0 :backend backend})))))
 
 (defn- sigmoid ^double [^double x]
   (if (>= x 0.0)
@@ -372,111 +378,18 @@
                    (+ s (* (aget rctx (+ sbase (+ nwin si))) sv))))
           (aset rctx (+ 2 l) s))))))
 
-(def ^:private base-param-keys
-  [:E :conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br :rms-g :Wo :bo])
-
-(def ^:private ffn-param-keys
-  [:Wup :bup :Wgate :bgate :Wdown :bdown])
-
-(def ^:private swa-param-keys
-  [:Wqa :Wka :Wva :b_lag])
+(def ^:private base-buf-keys layout/base-buf-keys)
+(def ^:private buf-keys layout/buf-keys)
 
 (defn- param-keys-for [^long dff ^long W bnorm? ^long ns]
-  (cond-> base-param-keys
-    (pos? dff) (into ffn-param-keys)
-    (pos? W) (into swa-param-keys)
-    bnorm? (into [:norm-gla-g])
-    (and bnorm? (pos? W)) (into [:norm-swa-g])
-    (pos? ns) (into [:swa-sink-k :swa-sink-v])))
-
-(def ^:private base-buf-keys
-  [:emb :e :q :k :v :z :g :zg :sil :S :rgate :o-pre :o-gated :o :rms :logits :probs])
-
-(def ^:private swa-buf-keys
-  [:q-swa :k-swa :v-swa])
-
-(def ^:private buf-keys
-  (into base-buf-keys swa-buf-keys))
+  (layout/param-keys-for dff W bnorm? ns))
 
 (defn- param-size ^long
   [k ^long V ^long di ^long dk ^long dv ^long K ^long dff ^long dswa ^long W ^long ns]
-  (case k
-    :E (* V di)
-    :conv-k (* di K)
-    :conv-b di
-    :Wq (* dk di)
-    :Wk (* dk di)
-    :Wv (* dv di)
-    :Wg (* dk di)
-    :bg dk
-    :Wz (* dv di)
-    :bz dv
-    :Wr (* dv di)
-    :br dv
-    :rms-g dv
-    :Wo (* V dv)
-    :bo V
-    :Wup (* dff dv)
-    :bup dff
-    :Wgate (* dff dv)
-    :bgate dff
-    :Wdown (* dv dff)
-    :bdown dv
-    :Wqa (* dswa di)
-    :Wka (* dswa di)
-    :Wva (* dv di)
-    :b_lag W
-    :norm-gla-g dv
-    :norm-swa-g dv
-    :swa-sink-k (* ns dswa)
-    :swa-sink-v (* ns dv)))
-
-(defn- param-layout [V di dk dv K dff dswa W bnorm? ns]
-  (loop [ks (param-keys-for dff W bnorm? ns) offs {} off 0]
-    (if (seq ks)
-      (let [k (first ks)
-            sz (param-size k V di dk dv K dff dswa W ns)]
-        (recur (next ks) (assoc offs k off) (+ off sz)))
-      [offs off])))
-
-(defn- buf-size ^long
-  [k ^long V ^long di ^long dk ^long dv ^long T ^long W ^long dswa]
-  (case k
-    :emb (* T di)
-    :e (* T di)
-    :q (* T dk)
-    :k (* T dk)
-    :v (* T dv)
-    :z (* T dk)
-    :g (* T dk)
-    :zg (* T dv)
-    :sil (* T dv)
-    :S (* T dk dv)
-    :rgate (* T dv)
-    :o-pre (* T dv)
-    :o-gated (* T dv)
-    :o (* T dv)
-    :rms T
-    :logits (* T V)
-    :probs (* T V)
-    :q-swa (* T (if (> W 0) dswa 0))
-    :k-swa (* T (if (> W 0) dswa 0))
-    :v-swa (* T (if (> W 0) dv 0))))
+  (layout/param-size k V di dk dv K dff dswa W ns))
 
 (defn- buf-layout [V di dk dv T W dswa]
-  (loop [ks buf-keys offs {} off 0]
-    (if (seq ks)
-      (let [k (first ks)
-            sz (buf-size k V di dk dv T W dswa)]
-        (recur (next ks) (assoc offs k off) (+ off sz)))
-      [offs off])))
-
-(defn- pack-params ^doubles [offsets total params]
-  (let [a (double-array total)]
-    (doseq [k (keys offsets)]
-      (let [^doubles src (get params k)]
-        (System/arraycopy src 0 a (long (get offsets k)) (alength src))))
-    a))
+  (layout/buf-layout V di dk dv T W dswa))
 
 (defn- forward-region
   "Flat-buffer GLA forward over tokens. Reads packed parameters P and writes
@@ -736,17 +649,8 @@
     (validate-tokens! toks V)
     toks))
 
-(defn- packed-params
-  "Pack a model's parameter arrays into the flat native layout."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm swa-sinks params]}]
-  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        dff (long (or d-ff 0))
-        W (long (or swa-window 0))
-        dswa (long (or d-swa dv))
-        ns (long (or swa-sinks 0))
-        [poffs ptotal] (param-layout V di dk dv K dff dswa W (boolean branch-norm) ns)]
-    [poffs ptotal (pack-params poffs ptotal params)]))
+(defn- packed-params [model]
+  (layout/packed-params model))
 
 (defn- make-targets ^longs [^longs toks ^long T]
   (let [a (long-array T)]
@@ -830,18 +734,24 @@
 
 (defn- forward-flat-packed
   "Validate/coerce tokens and run the flat forward with packed params P."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation swa-sinks]} tokens
-   ^doubles P poffs ^long ptotal]
-  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        dff (long (or d-ff 0))
-        W (long (or swa-window 0))
-        dswa (long (or d-swa dv))
-        bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
-        qkmode (qk-mode qk-activation)
-        toks (as-tokens tokens V)]
-    (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
-                         toks P poffs ptotal)))
+  ([model tokens ^doubles P poffs ^long ptotal]
+   (forward-flat-packed model tokens P poffs ptotal true))
+  ([{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+            branch-norm qk-activation swa-sinks] :as model} tokens
+    ^doubles P poffs ^long ptotal materialize-activations?]
+   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
+         dff (long (or d-ff 0))
+         W (long (or swa-window 0))
+         dswa (long (or d-swa dv))
+         bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
+         qkmode (qk-mode qk-activation)
+         toks (as-tokens tokens V)]
+     (if (= :gpu (:backend model))
+       ((requiring-resolve 'holon.memory.gla.gpu/forward-flat-buffer)
+        V di dk dv K dff W dswa bnorm qkmode
+        toks P poffs ptotal materialize-activations?)
+       (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
+                            toks P poffs ptotal)))))
 
 (defn- flat-metrics [flat]
   (let [^longs stats (:stats flat)
@@ -901,20 +811,15 @@
   "Forward pass over a token sequence. Returns {:cache :loss :n-pred
   :final-state} where :loss is the sum of next-token cross-entropies
   (t -> t+1) over the sequence."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation swa-sinks params] :as model} tokens]
+  [{:keys [vocab d-in d-k d-v swa-window d-swa] :as model} tokens]
   (if (tied-model? model)
     (pure-call :forward model tokens)
-    (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        dff (long (or d-ff 0))
+    (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v)
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
-        bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
-        qkmode (qk-mode qk-activation)
-        toks (as-tokens tokens V)
         [poffs ptotal P] (packed-params model)
-        flat (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
-                                  toks P poffs ptotal)
+        flat (forward-flat-packed model tokens P poffs ptotal)
+        ^longs toks (:toks flat)
         ^doubles B (:B flat)
         boffs (:boffs flat)
         T (long (:T flat))
@@ -2220,9 +2125,12 @@
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         [poffs ptotal P] (packed-params model)
         G (zeros ptotal)
-        rms-g (:rms-g params)]
-    (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
-                    toks tgts P B rms-g G)
+        rms-g (:rms-g params)
+        backward-fn (if (= :gpu (:backend model))
+                      (requiring-resolve 'holon.memory.gla.gpu/backward-into!)
+                      backward-into!)]
+    (backward-fn V di dk dv K dff W dswa bnorm qkmode T inv-n
+                 toks tgts P B rms-g G)
     (let [grads (transient {})]
       (doseq [k (param-keys-for dff W bnorm? ns)]
         (let [sz (param-size k V di dk dv K dff dswa W ns)
@@ -2255,17 +2163,27 @@
               (aset p i (* p1 lrwd))
               (aset p i p1))))))))
 
+(def ^:private adam-defaults
+  {:lr 0.05 :beta1 0.9 :beta2 0.999 :eps 1e-8 :weight-decay 0.0})
+
+(defn- adam-config [opts]
+  (merge adam-defaults opts))
+
+(def ^:private adam-decay-keys
+  #{:E :conv-k :Wq :Wk :Wv :Wg :Wz :Wr :Wo :Wup :Wgate :Wdown
+    :Wqa :Wka :Wva :swa-sink-k :swa-sink-v})
+
+(defn- adam-decay? [k]
+  (contains? adam-decay-keys k))
+
 (defn- adam-step!
-  [{:keys [params opt d-ff swa-window branch-norm swa-sinks] :as model} grads poffs
-   {:keys [lr beta1 beta2 eps weight-decay]
-    :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
-  (let [t (inc (long (:step model)))
+  [{:keys [params opt d-ff swa-window branch-norm swa-sinks] :as model} grads poffs opts]
+  (let [{:keys [lr beta1 beta2 eps weight-decay]} (adam-config opts)
+        t (inc (long (:step model)))
         b1 (double beta1) b2 (double beta2)
         b1t (- 1.0 (Math/pow b1 t))
         b2t (- 1.0 (Math/pow b2 t))
         lr (double lr) wd (double weight-decay) eps (double eps)
-        decay-keys #{:E :conv-k :Wq :Wk :Wv :Wg :Wz :Wr :Wo :Wup :Wgate :Wdown
-                     :Wqa :Wka :Wva :swa-sink-k :swa-sink-v}
         flat? (instance? double-array-class grads)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
@@ -2278,7 +2196,7 @@
             ^doubles m (get-in opt [k :m])
             ^doubles v (get-in opt [k :v])]
         (adam-kernel! (alength p) lr b1 b2 b1t b2t eps wd
-                      (contains? decay-keys k) goff p gr m v)))
+                      (adam-decay? k) goff p gr m v)))
     (assoc model :step t)))
 
 (defn train-step!
@@ -2287,29 +2205,45 @@
   ([model tokens] (train-step! model tokens {}))
   ([model tokens opts]
    (if (tied-model? model)
-    (pure-call :train-step! model tokens opts)
-    (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-                 branch-norm qk-activation swa-sinks params]} model
-         V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-         dff (long (or d-ff 0))
-         W (long (or swa-window 0))
-         dswa (long (or d-swa dv))
-         bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
-         qkmode (qk-mode qk-activation)
-         [poffs ptotal P] (packed-params model)
-         flat (forward-flat-packed model tokens P poffs ptotal)
-         ^longs toks (:toks flat)
-         ^longs tgts (:targets flat)
-         ^doubles B (:B flat)
-         T (long (:T flat))
-         inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
-         G (zeros ptotal)
-         _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
-                           toks tgts P B ^doubles (:rms-g params) G)
-         model (adam-step! model G poffs opts)
-         m (flat-metrics flat)]
-     {:model model :loss (:loss m) :accuracy (:accuracy m)})))
+     (pure-call :train-step! model tokens opts)
+     (if (= :gpu (:backend model))
+       ((requiring-resolve 'holon.memory.gla.gpu/train-step!) model tokens opts)
+       (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+                    branch-norm qk-activation swa-sinks params]} model
+             V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
+             dff (long (or d-ff 0))
+             W (long (or swa-window 0))
+             dswa (long (or d-swa dv))
+             bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
+             qkmode (qk-mode qk-activation)
+             [poffs ptotal P] (packed-params model)
+             flat (forward-flat-packed model tokens P poffs ptotal)
+             ^longs toks (:toks flat)
+             ^longs tgts (:targets flat)
+             ^doubles B (:B flat)
+             T (long (:T flat))
+             inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
+             G (zeros ptotal)
+             _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
+                               toks tgts P B ^doubles (:rms-g params) G)
+             model (adam-step! model G poffs opts)
+             m (flat-metrics flat)]
+         {:model model :loss (:loss m) :accuracy (:accuracy m)}))))
 )
+
+(defn- forward-flat-collection-packed
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation swa-sinks]}
+   sequences ^doubles P poffs ^long ptotal]
+  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
+        dff (long (or d-ff 0))
+        W (long (or swa-window 0))
+        dswa (long (or d-swa dv))
+        bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
+        qkmode (qk-mode qk-activation)
+        toks (mapv #(as-tokens % V) sequences)]
+    ((requiring-resolve 'holon.memory.gla.gpu/forward-flat-collection)
+     V di dk dv K dff W dswa bnorm qkmode toks P poffs ptotal)))
 
 (defn evaluate
   "Mean loss and next-token accuracy over a collection of token sequences."
@@ -2317,12 +2251,15 @@
   (if (tied-model? model)
     (tied/evaluate model sequences)
     (let [[poffs ptotal P] (packed-params model)
-        res (mapv (fn [seq]
-                    (flat-metrics (forward-flat-packed model seq P poffs ptotal)))
-                  sequences)
-        total-n (reduce + (map :n res))
-        total-loss (reduce + (map (fn [r] (* (:loss r) (:n r))) res))
-        total-correct (reduce + (map :correct res))]
+          res (if (= :gpu (:backend model))
+                (mapv flat-metrics
+                      (forward-flat-collection-packed model sequences P poffs ptotal))
+                (mapv (fn [seq]
+                        (flat-metrics (forward-flat-packed model seq P poffs ptotal)))
+                      sequences))
+          total-n (reduce + (map :n res))
+          total-loss (reduce + (map (fn [r] (* (:loss r) (:n r))) res))
+          total-correct (reduce + (map :correct res))]
     {:loss (if (pos? total-n) (/ (double total-loss) (double total-n)) 0.0)
      :accuracy (if (pos? total-n) (/ (double total-correct) (double total-n)) 0.0)}))
 )
@@ -2387,9 +2324,9 @@
   "Evaluate next-token loss and accuracy over one whole token sequence in a
   single forward pass, carrying the recurrent state across every token with
   no chunk resets. Returns {:n :loss :accuracy :bpb}."
-  [{:keys [vocab] :as model} tokens]
+  [model tokens]
   (if (tied-model? model)
     (tied/score-stream model tokens)
     (let [[poffs ptotal P] (packed-params model)
-          m (flat-metrics (forward-flat-packed model tokens P poffs ptotal))]
+          m (flat-metrics (forward-flat-packed model tokens P poffs ptotal false))]
       (assoc m :bpb (/ (:loss m) (Math/log 2.0))))))

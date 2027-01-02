@@ -438,3 +438,302 @@ threads reused across calls; idle threads kept 60s):
   matching workers 1 bit-for-bit, and unwrapped chunk exception propagation.
 - Full engine suite: 272 tests / 19,109 assertions green; bnm-compat 11 tests / 175
   assertions green (forecast outputs unchanged); bench test suite green.
+
+
+## Phase-1 GLA GPU train-step comparison (Task 9)
+
+Runtime `v0.8.37-346-gc35ce6365`; device Apple M1 Max for both Metal and
+hardware Vulkan. Workloads use vocab 256, d-in 24, d-k/d-v 16, d-ff 32,
+SWA window 32, model seed 1, token seed 3, and T=48 or T=256. Multi-step is
+four public train calls. The commands were run serially with no other
+benchmark load:
+
+```sh
+JOLT_GPU=metal jolt -A:bench -m holon.bench.gla-gpu --warmup 4 --runs 15
+JOLT_GPU=vulkan jolt -A:bench -m holon.bench.gla-gpu --warmup 4 --runs 15
+```
+
+All times are microseconds. `N cold` and `G cold` are the first public call
+for that operation; warmed min/median use interleaved native/GPU iterations.
+The GPU rows are phase-1 `:gpu-boundary` calls, including parameter and
+optimizer upload, buffer allocation, dispatch, public synchronization, CPU
+download, and result materialization. Speedup is native time / GPU time.
+
+### Historical 49-dispatch Metal
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 369176 | 696220 | 927 | 952 | 4774 | 6275 | 0.194x | 0.152x |
+| 48 | backward | 925496 | 35351 | 3919 | 4067 | 8887 | 9395 | 0.441x | 0.433x |
+| 48 | train-step | 5075 | 8529 | 4687 | 4868 | 7560 | 8007 | 0.620x | 0.608x |
+| 48 | multi-step | 19487 | 38914 | 19175 | 19618 | 33658 | 37252 | 0.570x | 0.527x |
+| 256 | forward | 359335 | 12689 | 5112 | 5358 | 7994 | 9559 | 0.639x | 0.561x |
+| 256 | backward | 920578 | 27107 | 27399 | 27813 | 18096 | 21677 | 1.514x | 1.283x |
+| 256 | train-step | 32183 | 17793 | 31817 | 32377 | 13614 | 17008 | **2.337x** | **1.904x** |
+| 256 | multi-step | 130665 | 67974 | 128606 | 129678 | 54121 | 59250 | 2.376x | 2.189x |
+
+Metal passes the 1.20x release gate on combined T=256 train-step in both
+minimum and median. T=48 remains native-faster.
+
+### Historical 49-dispatch hardware Vulkan
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 356677 | 705142 | 915 | 932 | 6271 | 6579 | 0.146x | 0.142x |
+| 48 | backward | 861155 | 53730 | 3916 | 3958 | 15629 | 16164 | 0.251x | 0.245x |
+| 48 | train-step | 4903 | 18773 | 4752 | 4826 | 15620 | 15931 | 0.304x | 0.303x |
+| 48 | multi-step | 19681 | 64342 | 18671 | 19051 | 62681 | 63909 | 0.298x | 0.298x |
+| 256 | forward | 347989 | 17028 | 5096 | 5197 | 10455 | 11385 | 0.487x | 0.456x |
+| 256 | backward | 882107 | 39159 | 27176 | 27467 | 28954 | 32055 | 0.939x | 0.857x |
+| 256 | train-step | 33198 | 31344 | 31451 | 32533 | 26853 | 27191 | **1.171x** | **1.196x** |
+| 256 | multi-step | 132456 | 117434 | 128902 | 129552 | 112777 | 115926 | 1.143x | 1.118x |
+
+Vulkan does not satisfy the 1.20x gate on this final full run. Repeated
+isolated T=256 comparisons crossed 1.20x in some runs and fell below it in
+others, so release readiness is not claimed and the Vulkan gate remains open.
+The measured Apple M1 Max Vulkan device is hardware, not a software fallback.
+
+### Historical 49-dispatch boundary cost profiles
+
+These are separately instrumented warmed train-step calls from the same final
+benchmark. Recording rows measure host command construction; submission/wait
+includes GPU execution and synchronization. Download is read overhead after
+excluding submission/wait (timer resolution rounds it to zero here). These
+profiles are diagnostic and are not added to the warmed timings.
+
+| Backend | T | Dispatches | Pack | Buffer alloc + upload | Forward record | Backward record | Submit + wait | Download | CPU materialization |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Metal | 48 | 49 | 52 | 862 | 566 | 1385 | 3885 | 0 | 320 |
+| Metal | 256 | 49 | 49 | 2308 | 606 | 1091 | 7034 | 0 | 315 |
+| Vulkan | 48 | 49 | 44 | 1186 | 553 | 1095 | 11507 | 0 | 301 |
+| Vulkan | 256 | 49 | 49 | 3268 | 666 | 1240 | 20870 | 0 | 303 |
+
+Optimizations retained at that stage included whole-train dispatch batching, packed forward
+and backward scratch buffers, one packed Adam kernel with a decay mask,
+parallel recurrent state/readout and reverse-partial reductions, fused
+projection and bias work, and reuse of forward FFN/SWA scratch during full
+train. Custom output, FFN-backward, packed-state, and embedding/convolution
+rewrites were measured and discarded when they regressed. Native implementation
+files were not changed; paired native times stayed within observed run noise.
+
+Correctness for these measurements: Metal and Vulkan each pass the complete
+`holon.memory.gla-gpu-test` suite (19 tests, 142340 assertions) and the GLA
+benchmark schema/batching suite (5 tests, 610 assertions). The schema includes
+`gpu-batching-does-not-change-results`, which compares batched and immediate
+submission and verifies submission errors propagate without a native retry.
+
+
+### Follow-up dispatch-reduction experiment
+
+The next experiment targeted the 49 operations in the original profile. Four
+safe fusions reduced it to 45: final RMS reciprocal, SiLU/SWA copy, and three
+FFN bias reductions collapsed into one kernel. Combining base+SWA weight and
+input gradients then reduced it to 43. These preserved public operation order,
+CPU results, and packed owner/view discipline. Separate SWA-lag and
+convolution-bias fusions were rejected by Jolt's alias checks; a combined
+three-axis base+SWA projection kernel hit the native region's local-loop
+analysis limit and was discarded.
+
+The full original benchmark was run after each measured stage with
+`--warmup 4 --runs 15`. Metal/Vulkan train-step results at T=256:
+
+| Dispatches | Metal min / median | Vulkan min / median | Gate result |
+|---:|---:|---:|---|
+| 45 | 2.364x / 1.859x | 1.189x / 1.194x | Vulkan misses both |
+| 43 | 2.451x / 1.829x | 1.191x / 1.206x | Vulkan minimum still below 1.20x |
+
+The final 43-dispatch Vulkan profile was native 31451/32165 us and GPU
+26415/26678 us (minimum/median). Its instrumented submit+wait was 20750 us.
+Median exceeds 1.20x, but the release rule requires both minimum and median,
+so the gate remains open. No isolated passing run is used to claim success.
+The final native focused suite passed 50 tests / 3879 assertions and each GPU
+suite passed 19 tests / 142340 assertions.
+
+
+### Additional bias-fusion experiment (discarded)
+
+A subsequent attempt combined output bias with the FFN bias kernel, reducing
+43 to 42 dispatches while preserving the required final `bias-grad!` failure
+injection path. It passed the full Metal and Vulkan GPU suites but regressed
+the full T=256 benchmark: Metal 2.063x/1.723x and Vulkan 1.140x/1.106x
+(minimum/median). The larger output-vocabulary grid cost more than the saved
+submission. The change was reverted completely. The retained implementation
+remains the 43-dispatch version at Vulkan 1.191x/1.206x; its minimum gate is
+still unmet. A separate 29-buffer projection combination was also rejected by
+Jolt's duplicate-output alias rule and was not retained.
+
+
+### Host conversion/materialization investigation
+
+The host cost center was measured separately. A double-to-float parameter array
+conversion costs 111 us (15760 elements); a 4096-element float-to-double
+conversion costs 31 us, and per-call overhead for small parameter arrays is
+below timer resolution. Jolt native regions and `defnative` reject `^floats`
+parameters, so a safe native-region conversion cannot be added for the GPU's
+float arrays. The existing typed Clojure conversion loops were retained; no
+pointer bit-casts or public ownership changes were introduced.
+
+A full benchmark after this investigation passed Metal T=256 at 2.381x/1.823x
+and missed Vulkan at 1.184x/1.163x (minimum/median). The implementation is
+unchanged from the retained 43-dispatch version. The Vulkan gate remains open.
+
+
+### Structural timestep-fusion experiment (blocked)
+
+A 26-buffer `post-forward!` kernel was implemented to compute recurrent readout,
+full SWA scoring/value accumulation, residual/gate, complete FFN, RMSNorm, and
+the reciprocal in one operation per timestep. It used grouped parameters to
+stay within function and kernel buffer limits and was enabled only for the
+combined FFN+SWA, non-branch-normalized architecture. A score-width naming
+collision was fixed, after which the four-token correctness test did not
+complete native-region compilation after more than seven minutes. The process
+was stopped and the experiment was reverted. No valid correctness or timing
+result was available. The retained 43-dispatch implementation and its open
+Vulkan minimum gate are unchanged.
+
+
+### Retained 43-dispatch full benchmark rows
+
+These are the complete retained-run rows from `task-9-metal-dispatch.edn` and
+`task-9-vulkan-dispatch.edn`, using the same command, workloads, and timing
+conventions shown above. The earlier 49-dispatch tables are historical, not the
+retained implementation. All values are microseconds; speedup is native/GPU.
+
+#### Retained Metal
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 366465 | 797870 | 916 | 970 | 4934 | 7032 | 0.186x | 0.138x |
+| 48 | backward | 909436 | 34296 | 3934 | 4055 | 8430 | 8993 | 0.467x | 0.451x |
+| 48 | train-step | 5068 | 9806 | 4805 | 4936 | 7601 | 8047 | 0.632x | 0.613x |
+| 48 | multi-step | 19662 | 37588 | 19083 | 19405 | 33807 | 37243 | 0.564x | 0.521x |
+| 256 | forward | 353670 | 12096 | 5196 | 5365 | 7941 | 9436 | 0.654x | 0.569x |
+| 256 | backward | 926079 | 20337 | 27466 | 27751 | 19080 | 21756 | 1.440x | 1.276x |
+| 256 | train-step | 32522 | 18586 | 31973 | 32496 | 13047 | 17767 | **2.451x** | **1.829x** |
+| 256 | multi-step | 129059 | 60113 | 128387 | 129492 | 53356 | 59180 | 2.406x | 2.188x |
+
+The retained Metal implementation passes the 1.20x gate on combined T=256
+train-step in both minimum and median.
+
+#### Retained hardware Vulkan
+
+| T | Operation | N cold | G cold | N min | N median | G min | G median | Min speedup | Median speedup |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 | forward | 358740 | 803261 | 906 | 935 | 6091 | 6550 | 0.149x | 0.143x |
+| 48 | backward | 863966 | 56219 | 3874 | 3947 | 14898 | 15692 | 0.260x | 0.252x |
+| 48 | train-step | 4946 | 17869 | 4739 | 4901 | 15473 | 15931 | 0.306x | 0.308x |
+| 48 | multi-step | 19125 | 62888 | 18846 | 19196 | 62239 | 63189 | 0.303x | 0.304x |
+| 256 | forward | 346725 | 18064 | 5095 | 5311 | 10322 | 10830 | 0.494x | 0.490x |
+| 256 | backward | 877877 | 36846 | 27291 | 27647 | 27607 | 30530 | 0.989x | 0.906x |
+| 256 | train-step | 32583 | 26582 | 31451 | 32165 | 26415 | 26678 | **1.191x** | **1.206x** |
+| 256 | multi-step | 127919 | 110899 | 126330 | 127917 | 109640 | 112127 | 1.152x | 1.141x |
+
+The retained Vulkan best-effort result still misses the minimum 1.20x gate,
+even though median exceeds it. The gate remains open.
+
+#### Retained 43-dispatch boundary cost profile
+
+| Backend | T | Dispatches | Pack | Buffer alloc + upload | Forward record | Backward record | Submit + wait | Download | CPU materialization |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Metal | 48 | 43 | 47 | 888 | 586 | 1080 | 3961 | 0 | 314 |
+| Metal | 256 | 43 | 51 | 2273 | 602 | 1054 | 7350 | 0 | 624 |
+| Vulkan | 48 | 43 | 50 | 1174 | 560 | 1081 | 11293 | 0 | 310 |
+| Vulkan | 256 | 43 | 48 | 2772 | 601 | 1353 | 20750 | 0 | 314 |
+
+
+## GPU-resident GLA training sessions (Task 10)
+
+`holon.memory.gla.gpu.session` provides an explicitly closeable session for
+repeated training and evaluation. Opening uploads model and Adam state and
+allocates reusable model, activation, gradient, token, and scratch buffers.
+Inside a GPU session those buffers are authoritative: edits to the old CPU model
+arrays are intentionally invisible until `sync-in!`. `materialize` returns an
+independent snapshot with the usual double-array `:params` and `:opt` structure.
+Larger token sequences grow the operation arenas without changing model state.
+`close!` and `java.io.Closeable.close` are idempotent, `with-open` releases all
+owners on exceptional exits, and closed sessions reject work. A native fallback
+session owns an isolated CPU snapshot and implements the same API. GPU execution
+errors propagate without a native retry.
+
+```clojure
+(require '[holon.memory.gla.gpu.session :as session])
+
+(with-open [s (session/open model {:max-seq-len 256})]
+  (session/train-step! s tokens {:lr 0.01 :weight-decay 0.01})
+  (session/evaluate s [tokens])
+  (session/sync-in! s model)       ; only when external CPU edits are intended
+  (session/materialize s))         ; current independent CPU snapshot
+```
+
+The benchmark backend `:gpu-resident` adds resident rows for `:train-step` and
+`:multi-step` alongside the native and phase-1 `:gpu-boundary` rows. Use
+`--resident` with `holon.bench.gla-gpu`. Warm resident samples include token
+upload, dispatch, synchronization, and metric download. Session open, parameter
+and optimizer materialization, and `sync-in!` are reported separately as
+`:open-us`, `:synchronization {:materialize-us ... :sync-in-us ...}`; they are
+not hidden inside the steady-state train timings. `:phase1-speedup` and
+`:phase1-median-speedup` compare directly with phase 1.
+
+### Resident-session measurements
+
+The public session API is retained because resident execution provides an
+additional benefit over phase 1. Measurements use `--resident --warmup 4 --runs
+15`, with session open, materialization, and sync-in reported separately.
+
+| Backend | Workload | Phase-1 min / median (us) | Resident min / median (us) | Phase-1 min / median speedup |
+|---|---|---:|---:|---:|
+| Metal | T=48 train-step | 8929 / 11276 | 6370 / 7519 | 1.402x / 1.500x |
+| Metal | T=256 train-step | 14126 / 15782 | 10263 / 12040 | 1.376x / 1.311x |
+| Metal | T=48 multi-step | 37816 / 40957 | 28678 / 31384 | 1.319x / 1.305x |
+| Metal | T=256 multi-step | 60788 / 64960 | 42961 / 48121 | 1.415x / 1.350x |
+
+Metal synchronization timings were sub-millisecond to roughly 1 ms for
+materialization and sync-in; session open is reported separately in each row.
+The native baseline remained between about 5.3 ms and 6.9 ms at T=48 and 33.0 ms
+and 40.9 ms at T=256 for the train-step operation.
+
+An isolated Vulkan T=48 train-step completed with phase-1 time 16546 us and
+resident time 14236 us, a 1.162x improvement. Vulkan is best effort: its T=256
+comparison repeatedly stalled in MoltenVK `vkWaitForFences` and was stopped,
+with a later isolated run showing the same driver issue rather than useful
+performance evidence. The T=256 Vulkan result is therefore not used to justify
+the API. The session tests themselves pass with 2851 assertions on each backend,
+including idempotent close, exceptional cleanup, capacity growth, and no native
+retry after execution errors.
+
+## Built GPU binary verification (Task 11)
+
+`test/fixtures/gla_gpu_app` builds a closed-world smoke binary with local Holon
+source paths. The first build exposed closed-world omission of `jolt.gpu`,
+matrix, and backprop namespaces. Making those APIs explicit build roots retained
+GPU support; `jolt build --jit` was not needed because the statically known
+regions compile to C.
+
+The binary runs base and combined train steps and a resident session, checks
+native/GPU loss and accuracy within `1e-4 + 5e-3*abs(native)`, reports the
+requested/actual backend and device, and exits nonzero on unexpected fallback or
+non-double model arrays. Both commands completed successfully:
+
+```sh
+HOLON_GPU_TEST=1 JOLT_GPU=metal ./target/gla-gpu-smoke
+HOLON_GPU_TEST=1 JOLT_GPU=vulkan ./target/gla-gpu-smoke
+```
+
+Metal and Vulkan both reported base loss `1.6094269752502441`, combined loss
+`1.8572200536727905`, accuracy `0.0`, and resident loss `1.8572200536727905`.
+The reported device was Apple M1 Max on each backend. Generated binaries are
+removed after recording the verification results.
+
+### Performance variability during built-binary verification
+
+The original Task 9 retained full run remains the accepted Metal gate result:
+2.451x minimum and 1.829x median. During Task 11's later repeated benchmark,
+Metal T=256 train-step produced 1.297x minimum / 0.024x median in one full run
+and 1.391x minimum / 0.040x median in another. These later medians are affected
+by large submit/wait outliers and do not satisfy the gate. Vulkan produced
+1.134x minimum / 1.143x median in the later comparison.
+
+The user accepted the earlier gate evidence with the current variability
+documented explicitly. No new performance claim is made from the anomalous
+later runs. Built-binary correctness, mutant probes, and all GPU session tests
+pass on both backends.

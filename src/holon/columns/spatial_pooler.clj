@@ -7,7 +7,8 @@
   and inhibition are plain array loops.
 
   State is a map of mutable primitive arrays (like connections): after
-  `step!` only the returned pooler state is valid. An output SDR is the
+  a learning `step!` only the returned pooler state is valid, and an older one
+  is refused, also by what only reads. An output SDR is the
   sorted long-array of active column ids under :active-columns in the info
   map. Params default to comportex's spatial-pooling defaults; `:input-size`
   (or :input-dimensions, product) is required because the standalone pooler
@@ -380,6 +381,7 @@
   "Span of connected presynaptic input bits on column `col`'s proximal
   segment in input topography coordinates."
   [conn input-topo col pcon]
+  (conn/check-conn! conn)
   (let [^longs sh (:seg-head conn)
         ^longs sp (:syn-pre conn)
         ^longs sn (:syn-next conn)
@@ -418,11 +420,6 @@
     (max 1 (long (Math/round (double cols-radius))))))
 
 ;; --- initial feed-forward synapses (comportex uniform-ff-synapses) ----------
-
-(defn- focus-index [frac width]
-  (if (<= width (inc (* 2 frac)))
-    (quot width 2)
-    (int (+ frac (* frac (- width (* 2 frac)))))))
 
 (defn- ff-focus
   [col-topo input-topo ncols col ^long radius]
@@ -619,17 +616,17 @@
 
 (defn active-columns
   "Activate `sp` on `active-bits` (SDR / collection of input bit ids);
-  returns [active-columns-sorted-long-array info] without learning."
+  returns [active-columns-sorted-long-array info] without learning. A pooler
+  that was learned on since is refused, as its arrays are of a later one."
   [sp active-bits]
   (let [params (:params sp)
         ncols (long (:n-columns sp))
-        n-inputs (long (:n-inputs sp))
         input (if (instance? long-array-class active-bits)
                 active-bits
                 (sdr/sdr active-bits))
         pcon (double (get-in params [:proximal :perm-connected]))
         stim (long (get-in params [:proximal :stimulus-threshold]))
-        conn (:proximal-sg sp)
+        conn (conn/check-conn! (:proximal-sg sp))
         act (conn/activity conn input pcon)
         ^longs con (:connected act)
         ^doubles boosts (:boosts sp)
@@ -930,6 +927,44 @@
                   sp)]
          [sp (assoc info :active-columns active)])))))
 
+;; --- a pooler that learns nothing -----------------------------------------------------------
+
+(defn- next-free
+  "The next column in an `order` that is not `on` yet."
+  [order ^long columns on]
+  (let [column (rng/next-int! order columns)]
+    (if (on column) (recur order columns on) column)))
+
+(defn fixed-columns
+  "The active columns, sorted, for a collection of `inputs`. The pooler learns
+  nothing: `:active` of so many `:columns` are on as soon as there is one input,
+  none without. An input set has the same columns whenever it comes, and two that
+  share inputs share as much of their columns.
+
+  So it keeps the likeness of what comes in, and that is all. It is not adaptive
+  and not homeostatic: it does not learn what is alike, and an input that tells
+  more than the others has no more columns than they. What is noise and what
+  belongs together is left to who reads the codes.
+
+  Each input has an order of its own of all columns, drawn from the `:seed`. They
+  take turns, and each time one takes its next column that is still free, until
+  there are enough. Who goes first is drawn too. If there are more inputs than
+  `:active`, those that would go last have no column."
+  [{:keys [columns active seed]} inputs]
+  (when-not (<= 1 (long active) (long columns))
+    (throw (ex-info "so many columns can not be active" {:active active :columns columns})))
+  (let [columns (long columns) start (rng/next-long! (rng/make-rng seed))
+        in-turn (->> (distinct inputs)
+                     (map #(rng/make-rng (unchecked-add start (long %))))
+                     (map (fn [order] [(rng/next-long! order) order]))
+                     (sort-by first)
+                     (mapv second))]
+    (loop [on #{} turn 0]
+      (if (or (empty? in-turn) (= (count on) (long active)))
+        (vec (sort on))
+        (let [order (nth in-turn (mod turn (count in-turn)))]
+          (recur (conj on (next-free order columns on)) (inc turn)))))))
+
 ;; --- checkpoint -----------------------------------------------------------------------------
 
 (def checkpoint-version 1)
@@ -946,9 +981,10 @@
 (defn- ckey [k] (keyword (str "conn-" (name k))))
 
 (defn encode-sp
-  "A pooler state as {:meta <EDN map> :data <bytes>} for checkpointing."
+  "A pooler state as {:meta <EDN map> :data <bytes>} for checkpointing. One
+  that was learned on since is refused: its arrays are what came of it."
   [sp]
-  (let [conn (:proximal-sg sp)
+  (let [conn (conn/check-conn! (:proximal-sg sp))
         arrays (merge {:boosts (:boosts sp)
                        :active-duty-cycles (:active-duty-cycles sp)
                        :overlap-duty-cycles (:overlap-duty-cycles sp)

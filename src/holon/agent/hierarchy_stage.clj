@@ -9,6 +9,7 @@
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-portal :as portal]
+            [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.metastable :as metastable]))
 
@@ -109,12 +110,14 @@
 
 (defn- selected-level [level sel cfg]
   (let [margin (double (:margin sel))
+        alternatives (dec (count (get-in sel [:efe :scores])))
         visits (inc (long (get-in level [:confidence :visits] 0)))
         conf (planner/confidence-factor margin visits cfg)]
     (-> level
+        (assoc-in [:confidence :alternatives] alternatives)
         (assoc-in [:confidence :efe-margin] margin)
         (assoc-in [:confidence :planning-uncertainty]
-                  (double (:uncertainty sel)))
+                  (if (pos? alternatives) (double (:uncertainty sel)) 1.0))
         (assoc-in [:confidence :visits] visits)
         (assoc-in [:confidence :efe-confidence] conf)
         (assoc-in [:cache :efe] (:efe sel))
@@ -129,12 +132,22 @@
     (when (and td (seq (:V td)))
       {:td td :idx (planner/basin-index-map level)})))
 
+(defn- level-belief
+  "What was inferred of the place at this level, over the basins that it has
+  now. Without :inferred-partitions it is about those already."
+  [coord level-index {:keys [inferred-beliefs inferred-partitions]}]
+  (if inferred-partitions
+    (let [registry (get-in coord [:levels 0 :registry])]
+      (transfer/transfer-belief
+       inferred-beliefs level-index
+       {:old-parts inferred-partitions
+        :new-parts (map :basin-map (:levels coord))
+        :live-id #(grounding/canonical-id registry %)}))
+    (get inferred-beliefs level-index)))
+
 (defn- merge-parent-opts [ctx coord level-index level]
-  (let [ctx' (cond
-               (contains? (:inferred-beliefs ctx) level-index)
-               (assoc ctx :inferred-belief (get (:inferred-beliefs ctx) level-index))
-               (contains? ctx :inferred-belief) ctx
-               :else ctx)]
+  (let [belief (level-belief coord level-index ctx)
+        ctx' (cond-> ctx (seq belief) (assoc :inferred-belief belief))]
     (or (when-let [p (parent-context coord level-index level)]
           (when-let [po (planner/project-for-level
                          (:td p)
@@ -314,13 +327,22 @@
          (some? (:option cur))
          (pos? (- (long tick) start)))))
 
+(defn- bubble-interrupt
+  "The visit of the level above goes on, with what was gathered below."
+  [coord idx summary]
+  (let [above (inc (long idx))]
+    (cond-> coord
+      (some? (get-in coord [:levels above :current :basin]))
+      (update-in [:levels above] accum-summary summary))))
+
 (defn- check-interrupts [coord ctx]
   (let [tick (long (:tick ctx))
         [coord1 affected]
         (reduce (fn [[c acc] idx]
                   (if-let [r (and (interruptible-level? c idx tick)
                                   (interrupts/interrupt-one c idx ctx))]
-                    [(:coord r) (conj acc (:level-index r))]
+                    [(bubble-interrupt (:coord r) idx (get-in c [:levels idx :current :accum]))
+                     (conj acc (:level-index r))]
                     [c acc]))
                 [coord []] (range 1 (count (:levels coord))))]
     (reduce (fn [c idx]
@@ -471,7 +493,8 @@
                  (assoc-in [:episode :just-reset?] false)
                  (set-level0-micro data))
           chain (fresh-chain c0 fresh)
-          c1 (set-fresh-current c0 chain tick)]
+          ;; an option begins when the step before the first of its own is over
+          c1 (set-fresh-current c0 chain (dec tick))]
       (hv/validate-header (select-fresh-levels c1 chain data)))))
 
 (defn- terminal-spec [{:keys [coord idx level cur data]}]
@@ -514,13 +537,14 @@
                     (assoc-in [:levels idx] (model-updated-level lvl0 spec res))
                     (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
                     (levels/record-event (terminal-event (:current lvl0) spec res)
-                                         (:ctx spec)))
+                                         data))
          :next-basin (:next-basin spec)
          :summary (get-in lvl0 [:current :accum])}))))
 
 (defn- terminal-episode-step [coord data]
   (let [tick (long (:tick data))
-        c1 (assoc-in coord [:clock :tick] tick)
+        c1 (-> (assoc-in coord [:clock :tick] tick)
+               (levels/note-beginnings data))
         next-id0 (or (:next-state-id data) (:prev-state-id data))
         c2 (loop [c c1 idx 1 next-id next-id0 summary nil]
              (if (>= (long idx) (count (:levels c1)))
@@ -534,17 +558,20 @@
 
 (defn- step-pipeline [coord data]
   (let [tick (long (:tick data))
+        learn? (:learn? data true)
         c0 (-> coord
                (assoc-in [:clock :tick] tick)
                (consolidation/record-residual data)
                (interrupts/update-shock data))
-        c1 (update-partitioner c0 (:prev-state-id data) (:next-state-id data))
+        c1 (cond-> c0
+             learn? (update-partitioner (:prev-state-id data) (:next-state-id data)))
         part (get-in c1 [:consolidation :partitioner])
         c2 (if (:partition part) (sync-level-from-partition c1 part) c1)
-        c3 (update-level0 c2 data)
+        c3 (-> (update-level0 c2 data)
+               (levels/note-beginnings data))
         c4 (if (>= (count (:levels c3)) 2) (process-level1 c3 data) c3)
         c5 (check-interrupts c4 data)
-        c6 (consolidation/maybe-consolidate c5 data)]
+        c6 (cond-> c5 learn? (consolidation/maybe-consolidate data))]
     (-> c6
         (bump-dormant-ticks tick)
         (update-topdown-refresh data))))
@@ -552,7 +579,9 @@
 (defn step
   "Advance coordinator one primitive runtime tick from step-data. Higher
   levels are touched only when a lower boundary crossing bubbles upward, an
-  interrupt fires, or slow consolidation is due."
+  interrupt fires, or slow consolidation is due. With :learn? false in the
+  step-data no level is divided anew, as the agent goes on in the basins that
+  it is in."
   [coord step-data]
   (hv/validate-header coord)
   (let [tick (inc (long (get-in coord [:clock :tick] 0)))

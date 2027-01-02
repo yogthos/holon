@@ -31,15 +31,15 @@ properties, ablation ordering and bootstrap contrasts.
   reach alike, while the reach escape floor preserves escape reach under high
   drive when hard gates are clear.
 - **Soft q and option rollout:** `hierarchy_option_planning/option-rollout`
-  accepts optional `:inferred-belief` (map or vector over level basins) and
+  accepts optional `:inferred-belief` (a map from level basin to mass) and
   weights expected option scores across inferred basins; one-hot belief is
   bit-compatible with legacy rollout, and `efe/rollout` accepts soft
   `:state-belief` with `:state-prior`/`:state-prior-precision` from
   `efe-goal-opts` plus anti-dwell/sojourn options.
 - **Unified policy posterior (`holon.agent.inference-policy`):** one
   `decision_fusion` log-linear step combines habitual warmup prior, EFE,
-  arbiter raw precision relative to `prior-var` (Thompson `:scores` preferred,
-  never mean-normalized), spread-scaled skill scores and counterfactual
+  the lead of an arbiter's `:means` over the spread it sees, spread-scaled skill
+  scores and counterfactual
   temporal-memory scores (`score-action-sdrs`, pred-denominator). Confident
   posteriors distill into habitual weights; `tm-close` sends the chosen action
   SDR and apical prediction to `tm/depolarize-step`.

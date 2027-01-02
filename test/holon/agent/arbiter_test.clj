@@ -27,6 +27,7 @@
   (testing "invalid options rejected"
     (is (thrown? Exception (arb/make-arbiter {:feature-width 0})))
     (is (thrown? Exception (arb/make-arbiter {:feature-width 4 :prior-var -0.1})))
+    (is (thrown? Exception (arb/make-arbiter {:feature-width 4 :prior-var 0.0})))
     (is (thrown? Exception (arb/make-arbiter {:feature-width 4 :sigma2 0.0})))
     (is (thrown? Exception (arb/make-arbiter {:feature-width 4 :forget 0.0})))
     (is (thrown? Exception (arb/make-arbiter {:feature-width 4 :forget 1.1})))
@@ -75,17 +76,18 @@
                     sc (get-in i1 [:scores id])
                     sd (Math/sqrt (max pv 1e-12))]]
         (is (<= (Math/abs (- sc m)) (+ (* 1.0 sd 8.0) 1e-9))))))
-  (testing "zero prior variance is deterministic for zero tau and single candidate"
-    (let [a (-> (arb/make-arbiter {:feature-width 2 :prior-var 0.0
+  (testing "selection is deterministic for zero tau and single candidate"
+    (let [a (-> (arb/make-arbiter {:feature-width 2 :prior-var 0.04
                                    :tau 0.0 :seed 1 :explore :thompson})
                 (arb/add-candidate 0)
                 (arb/add-candidate 1))
           [_ info] (arb/select a {0 [0] 1 [1]})
-          b (-> (arb/make-arbiter {:feature-width 2 :prior-var 0.0
+          b (-> (arb/make-arbiter {:feature-width 2 :prior-var 0.04
                                    :explore :thompson :seed 99})
                 (arb/add-candidate 7))]
       (is (= 0 (:chosen info)))
-      (is (= {0 0.0 1 0.0} (:sds info)))
+      (is (= {0 0.2 1 0.2} (:sds info)))
+      (is (= {0 0.0 1 0.0} (:scores info)))
       (is (= 7 (:chosen (second (arb/select b {7 [0]})))))))
   (testing "Thompson exploration visits equal candidates both ways"
     (let [a (-> (arb/make-arbiter {:feature-width 2 :prior-var 0.01
@@ -475,7 +477,7 @@
                            :forget 0.5 :explore :thompson :seed 4}]
            ["no-forget" {:feature-width 32 :prior-var 0.04 :sigma2 0.02
                          :forget 1.0 :explore :greedy}]
-           ["zero-prior" {:feature-width 8 :prior-var 0.0 :sigma2 0.02
+           ["tiny-prior" {:feature-width 8 :prior-var 1.0e-300 :sigma2 0.02
                           :forget 0.9 :explore :greedy}]
            ["tiny-forget" {:feature-width 16 :prior-var 0.01 :sigma2 0.02
                            :forget 1e-6 :explore :greedy}]

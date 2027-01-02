@@ -111,7 +111,8 @@
               (merge {:config (:config coord)
                       :outcome-schema
                       (get-in coord [:levels 0 :outcome-schema])
-                      :registry (get-in coord [:consolidation :registry])}
+                      :registry (get-in coord [:consolidation :registry])
+                      :since (get-in coord [:clock :tick] 0)}
                      opts))]
      (validate-coordinator
       (-> coord
