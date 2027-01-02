@@ -1,6 +1,7 @@
 (ns holon.bench.test-runner
   (:require [clojure.test :as t]
             [holon.bench.learning-test]
+            [holon.bench.gla-gpu-test]
             [holon.bench.lm-test]
             [holon.bench.spatial-eval-test]
             [holon.bench.spatial-e6-test]
@@ -22,6 +23,7 @@
 
 (def test-namespaces
   '[holon.bench.learning-test
+    holon.bench.gla-gpu-test
     holon.bench.lm-test
     holon.bench.spatial-eval-test
     holon.bench.spatial-e6-test
