@@ -37,18 +37,20 @@
     out))
 
 (defn- read-metrics [^long T loss-buf stats-buf]
-  (let [float-losses (gpu/read loss-buf)
-        stat-values (gpu/read stats-buf)
-        loss (reduce + 0.0 (map double float-losses))
-        correct (loop [t 0 acc 0]
-                  (if (< t T)
-                    (recur (inc t) (+ acc (aget stat-values (* 2 t))))
-                    acc))
-        n (loop [t 0 acc 0]
-            (if (< t T)
-              (recur (inc t) (+ acc (aget stat-values (inc (* 2 t)))))
-              acc))]
-    {:loss loss :stats (long-array [correct n]) :n-pred (max 0 (dec T))}))
+  (if (zero? T)
+    {:loss 0.0 :stats (long-array [0 0]) :n-pred 0}
+    (let [float-losses (gpu/read loss-buf)
+          stat-values (gpu/read stats-buf)
+          loss (reduce + 0.0 (map double float-losses))
+          correct (loop [t 0 acc 0]
+                    (if (< t T)
+                      (recur (inc t) (+ acc (aget stat-values (* 2 t))))
+                      acc))
+          n (loop [t 0 acc 0]
+              (if (< t T)
+                (recur (inc t) (+ acc (aget stat-values (inc (* 2 t)))))
+                acc))]
+      {:loss loss :stats (long-array [correct n]) :n-pred (max 0 (dec T))})))
 
 (defn forward-scratch-specs [^long T ^long dv ^long dff ^long W]
   (let [ffn-size (* T (max 1 dff))]
@@ -80,70 +82,70 @@
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa ^long T
    ^long bnorm ^long qkmode
    token-buf target-buf pbuf bbuf loss-buf stats-buf poffs boffs scratch]
-  (let [pview (fn [k shape] (buffer-view pbuf (long (get poffs k)) shape))
-        bview (fn [k shape] (buffer-view bbuf (long (get boffs k)) shape))
-        branch-norm? (= 1 (bit-and bnorm 1))
-        ns (bit-shift-right bnorm 1)
-        E (pview :E [V di])
-        conv-k (pview :conv-k [di K])
-        conv-b (pview :conv-b [di])
-        Wq (pview :Wq [dk di])
-        Wk (pview :Wk [dk di])
-        Wv (pview :Wv [dv di])
-        Wg (pview :Wg [dk di])
-        bg (pview :bg [dk])
-        Wz (pview :Wz [dv di])
-        bz (pview :bz [dv])
-        Wr (pview :Wr [dv di])
-        br (pview :br [dv])
-        rms-g (pview :rms-g [dv])
-        Wo (pview :Wo [V dv])
-        bo (pview :bo [V])
-        Wup (when (pos? dff) (pview :Wup [dff dv]))
-        bup (when (pos? dff) (pview :bup [dff]))
-        Wgate (when (pos? dff) (pview :Wgate [dff dv]))
-        bgate (when (pos? dff) (pview :bgate [dff]))
-        Wdown (when (pos? dff) (pview :Wdown [dv dff]))
-        bdown (when (pos? dff) (pview :bdown [dv]))
-        norm-gla-g (when branch-norm? (pview :norm-gla-g [dv]))
-        Wqa (when (pos? W) (pview :Wqa [dswa di]))
-        Wka (when (pos? W) (pview :Wka [dswa di]))
-        Wva (when (pos? W) (pview :Wva [dv di]))
-        b-lag (when (pos? W) (pview :b_lag [W]))
-        norm-swa-g (when (and branch-norm? (pos? W)) (pview :norm-swa-g [dv]))
-        sink-k (when (pos? W) (if (pos? ns) (pview :swa-sink-k [(* ns dswa)]) b-lag))
-        sink-v (when (pos? W) (if (pos? ns) (pview :swa-sink-v [(* ns dv)]) b-lag))
-        emb (bview :emb [T di])
-        e (bview :e [T di])
-        q (bview :q [T dk])
-        k (bview :k [T dk])
-        v (bview :v [T dv])
-        z (bview :z [T dk])
-        g (bview :g [T dk])
-        zg (bview :zg [T dv])
-        sil (bview :sil [T dv])
-        S (bview :S [T dk dv])
-        rgate (bview :rgate [T dv])
-        o-pre (bview :o-pre [T dv])
-        o-gated (bview :o-gated [T dv])
-        o (bview :o [T dv])
-        rms (bview :rms [T])
-        logits (bview :logits [T V])
-        probs (bview :probs [T V])
-        q-swa (when (pos? W) (bview :q-swa [T dswa]))
-        k-swa (when (pos? W) (bview :k-swa [T dswa]))
-        v-swa (when (pos? W) (bview :v-swa [T dv]))
-        ffn-up (gpu/reshape (:ffn-up scratch) T (max 1 dff))
-        ffn-gate (gpu/reshape (:ffn-gate scratch) T (max 1 dff))
-        ffn-h (gpu/reshape (:ffn-h scratch) T (max 1 dff))
-        ffn-o (gpu/reshape (:ffn-o scratch) T dv)
-        lin-raw (gpu/reshape (:lin-raw scratch) T dv)
-        branch-rms (gpu/reshape (:branch-rms scratch) T)
-        swa-scores (gpu/reshape (:swa-scores scratch) T (if (pos? W) (+ W 4) 1))
-        swa-raw (gpu/reshape (:swa-raw scratch) T dv)
-        swa-norm (gpu/reshape (:swa-norm scratch) T dv)
-        swa-rms (gpu/reshape (:swa-rms scratch) T)]
-    (when (pos? T)
+  (when (pos? T)
+    (let [pview (fn [k shape] (buffer-view pbuf (long (get poffs k)) shape))
+          bview (fn [k shape] (buffer-view bbuf (long (get boffs k)) shape))
+          branch-norm? (= 1 (bit-and bnorm 1))
+          ns (bit-shift-right bnorm 1)
+          E (pview :E [V di])
+          conv-k (pview :conv-k [di K])
+          conv-b (pview :conv-b [di])
+          Wq (pview :Wq [dk di])
+          Wk (pview :Wk [dk di])
+          Wv (pview :Wv [dv di])
+          Wg (pview :Wg [dk di])
+          bg (pview :bg [dk])
+          Wz (pview :Wz [dv di])
+          bz (pview :bz [dv])
+          Wr (pview :Wr [dv di])
+          br (pview :br [dv])
+          rms-g (pview :rms-g [dv])
+          Wo (pview :Wo [V dv])
+          bo (pview :bo [V])
+          Wup (when (pos? dff) (pview :Wup [dff dv]))
+          bup (when (pos? dff) (pview :bup [dff]))
+          Wgate (when (pos? dff) (pview :Wgate [dff dv]))
+          bgate (when (pos? dff) (pview :bgate [dff]))
+          Wdown (when (pos? dff) (pview :Wdown [dv dff]))
+          bdown (when (pos? dff) (pview :bdown [dv]))
+          norm-gla-g (when branch-norm? (pview :norm-gla-g [dv]))
+          Wqa (when (pos? W) (pview :Wqa [dswa di]))
+          Wka (when (pos? W) (pview :Wka [dswa di]))
+          Wva (when (pos? W) (pview :Wva [dv di]))
+          b-lag (when (pos? W) (pview :b_lag [W]))
+          norm-swa-g (when (and branch-norm? (pos? W)) (pview :norm-swa-g [dv]))
+          sink-k (when (pos? W) (if (pos? ns) (pview :swa-sink-k [(* ns dswa)]) b-lag))
+          sink-v (when (pos? W) (if (pos? ns) (pview :swa-sink-v [(* ns dv)]) b-lag))
+          emb (bview :emb [T di])
+          e (bview :e [T di])
+          q (bview :q [T dk])
+          k (bview :k [T dk])
+          v (bview :v [T dv])
+          z (bview :z [T dk])
+          g (bview :g [T dk])
+          zg (bview :zg [T dv])
+          sil (bview :sil [T dv])
+          S (bview :S [T dk dv])
+          rgate (bview :rgate [T dv])
+          o-pre (bview :o-pre [T dv])
+          o-gated (bview :o-gated [T dv])
+          o (bview :o [T dv])
+          rms (bview :rms [T])
+          logits (bview :logits [T V])
+          probs (bview :probs [T V])
+          q-swa (when (pos? W) (bview :q-swa [T dswa]))
+          k-swa (when (pos? W) (bview :k-swa [T dswa]))
+          v-swa (when (pos? W) (bview :v-swa [T dv]))
+          ffn-up (gpu/reshape (:ffn-up scratch) T (max 1 dff))
+          ffn-gate (gpu/reshape (:ffn-gate scratch) T (max 1 dff))
+          ffn-h (gpu/reshape (:ffn-h scratch) T (max 1 dff))
+          ffn-o (gpu/reshape (:ffn-o scratch) T dv)
+          lin-raw (gpu/reshape (:lin-raw scratch) T dv)
+          branch-rms (gpu/reshape (:branch-rms scratch) T)
+          swa-scores (gpu/reshape (:swa-scores scratch) T (if (pos? W) (+ W 4) 1))
+          swa-raw (gpu/reshape (:swa-raw scratch) T dv)
+          swa-norm (gpu/reshape (:swa-norm scratch) T dv)
+          swa-rms (gpu/reshape (:swa-rms scratch) T)]
       (gpu/batch
         (kernels/causal-conv! token-buf E conv-k conv-b emb e)
         (kernels/projection-forward! e Wq Wk Wv Wg Wz Wr bg bz br
@@ -214,21 +216,29 @@
 (defn forward-flat-buffer
   "Run independent-gate GLA forward in float32 GPU buffers and materialize
   the ordinary flat double-array result at the public boundary."
-  [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^long bnorm ^long qkmode ^longs toks ^doubles P poffs ^long ptotal]
-  (with-open [pbuf (gpu/buffer :float (float-array P))]
-    (forward-flat-buffer-with-param-buffer
-      V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal)))
+  ([^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
+    ^long bnorm ^long qkmode ^longs toks ^doubles P poffs ^long ptotal]
+   (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
+                        toks P poffs ptotal true))
+  ([^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
+    ^long bnorm ^long qkmode ^longs toks ^doubles P poffs ^long ptotal
+    materialize-activations?]
+   (with-open [pbuf (gpu/buffer :float (float-array P))]
+     (forward-flat-buffer-with-param-buffer
+       V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal
+       materialize-activations?))))
 
 (defn forward-flat-collection
   "Run validated token sequences with one packed-parameter upload."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
    ^long bnorm ^long qkmode token-seqs ^doubles P poffs ^long ptotal]
-  (with-open [pbuf (gpu/buffer :float (float-array P))]
-    (mapv (fn [toks]
-            (forward-flat-buffer-with-param-buffer
-              V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal false))
-          token-seqs)))
+  (if (empty? token-seqs)
+    []
+    (with-open [pbuf (gpu/buffer :float (float-array P))]
+      (mapv (fn [toks]
+              (forward-flat-buffer-with-param-buffer
+                V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal false))
+            token-seqs))))
 
 (defn backward-scratch-specs
   [^long V ^long di ^long dk ^long dv ^long T ^long dff ^long W ^long dswa]
@@ -245,7 +255,6 @@
      [:dz (* T dk)]
      [:dr (* T dv)]
      [:d-e (* T di)]
-     [:rinv T]
      [:dS0 (* dk dv)]
      [:recurrent-partials (* 5 T dk dv)]
      [:d-ffn-h ffn-size]
@@ -271,120 +280,120 @@
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa ^long T
    ^long bnorm ^long qkmode ^double inv-n
    token-buf target-buf pbuf bbuf gbuf poffs boffs scratch]
-  (let [pview (fn [k shape] (buffer-view pbuf (long (get poffs k)) shape))
-        bview (fn [k shape] (buffer-view bbuf (long (get boffs k)) shape))
-        gview (fn [k shape] (buffer-view gbuf (long (get poffs k)) shape))
-        branch-norm? (= 1 (bit-and bnorm 1))
-        ns (bit-shift-right bnorm 1)
-        E (pview :E [V di])
-        conv-k (pview :conv-k [di K])
-        Wq (pview :Wq [dk di])
-        Wk (pview :Wk [dk di])
-        Wv (pview :Wv [dv di])
-        Wg (pview :Wg [dk di])
-        Wz (pview :Wz [dv di])
-        Wr (pview :Wr [dv di])
-        rms-gain (pview :rms-g [dv])
-        Wo (pview :Wo [V dv])
-        Wup (when (pos? dff) (pview :Wup [dff dv]))
-        bup (when (pos? dff) (pview :bup [dff]))
-        Wgate (when (pos? dff) (pview :Wgate [dff dv]))
-        bgate (when (pos? dff) (pview :bgate [dff]))
-        Wdown (when (pos? dff) (pview :Wdown [dv dff]))
-        bdown (when (pos? dff) (pview :bdown [dv]))
-        norm-gla-g (when branch-norm? (pview :norm-gla-g [dv]))
-        Wqa (when (pos? W) (pview :Wqa [dswa di]))
-        Wka (when (pos? W) (pview :Wka [dswa di]))
-        Wva (when (pos? W) (pview :Wva [dv di]))
-        b-lag (when (pos? W) (pview :b_lag [W]))
-        norm-swa-g (when (and branch-norm? (pos? W)) (pview :norm-swa-g [dv]))
-        sink-k (when (pos? W) (if (pos? ns) (pview :swa-sink-k [(* ns dswa)]) b-lag))
-        sink-v (when (pos? W) (if (pos? ns) (pview :swa-sink-v [(* ns dv)]) b-lag))
-        e (bview :e [T di])
-        q (bview :q [T dk])
-        k (bview :k [T dk])
-        v (bview :v [T dv])
-        g (bview :g [T dk])
-        zg (bview :zg [T dv])
-        sil (bview :sil [T dv])
-        S (bview :S [T dk dv])
-        rgate (bview :rgate [T dv])
-        o-pre (bview :o-pre [T dv])
-        o-gated (bview :o-gated [T dv])
-        o (bview :o [T dv])
-        rms (bview :rms [T])
-        probs (bview :probs [T V])
-        q-swa (when (pos? W) (bview :q-swa [T dswa]))
-        k-swa (when (pos? W) (bview :k-swa [T dswa]))
-        v-swa (when (pos? W) (bview :v-swa [T dv]))
-        gE (gview :E [V di])
-        gConvK (gview :conv-k [di K])
-        gConvB (gview :conv-b [di])
-        gWq (gview :Wq [dk di])
-        gWk (gview :Wk [dk di])
-        gWv (gview :Wv [dv di])
-        gWg (gview :Wg [dk di])
-        gBg (gview :bg [dk])
-        gWz (gview :Wz [dv di])
-        gBz (gview :bz [dv])
-        gWr (gview :Wr [dv di])
-        gBr (gview :br [dv])
-        gRms (gview :rms-g [dv])
-        gWo (gview :Wo [V dv])
-        gBo (gview :bo [V])
-        gWup (when (pos? dff) (gview :Wup [dff dv]))
-        gBup (when (pos? dff) (gview :bup [dff]))
-        gWgate (when (pos? dff) (gview :Wgate [dff dv]))
-        gBgate (when (pos? dff) (gview :bgate [dff]))
-        gWdown (when (pos? dff) (gview :Wdown [dv dff]))
-        gBdown (when (pos? dff) (gview :bdown [dv]))
-        gNormGla (when branch-norm? (gview :norm-gla-g [dv]))
-        gWqa (when (pos? W) (gview :Wqa [dswa di]))
-        gWka (when (pos? W) (gview :Wka [dswa di]))
-        gWva (when (pos? W) (gview :Wva [dv di]))
-        gBLag (when (pos? W) (gview :b_lag [W]))
-        gNormSwa (when (and branch-norm? (pos? W)) (gview :norm-swa-g [dv]))
-        gSinkK (when (and (pos? W) (pos? ns)) (gview :swa-sink-k [ns dswa]))
-        gSinkV (when (and (pos? W) (pos? ns)) (gview :swa-sink-v [ns dv]))
-        dlogits (gpu/reshape (:dlogits scratch) T V)
-        d-o (gpu/reshape (:d-o scratch) T dv)
-        d-o-gated (gpu/reshape (:d-o-gated scratch) T dv)
-        d-o-pre (gpu/reshape (:d-o-pre scratch) T dv)
-        d-zg (gpu/reshape (:d-zg scratch) T dv)
-        dq (gpu/reshape (:dq scratch) T dk)
-        d-k (gpu/reshape (:dk scratch) T dk)
-        d-v (gpu/reshape (:dv scratch) T dv)
-        d-z (gpu/reshape (:dz scratch) T dk)
-        d-r (gpu/reshape (:dr scratch) T dv)
-        d-e (gpu/reshape (:d-e scratch) T di)
-        rinv (gpu/reshape (:rinv scratch) T)
-        dS0 (gpu/reshape (:dS0 scratch) dk dv)
-        rpview (fn [n] (buffer-view (:recurrent-partials scratch) (* n T dk dv) [T dk dv]))
-        dq-partials (rpview 0)
-        dk-partials (rpview 1)
-        dz-partials (rpview 2)
-        dv-partials (rpview 3)
-        dr-partials (rpview 4)
-        ffn-up (gpu/reshape (:ffn-up scratch) T (max 1 dff))
-        ffn-gate (gpu/reshape (:ffn-gate scratch) T (max 1 dff))
-        ffn-h (gpu/reshape (:ffn-h scratch) T (max 1 dff))
-        ffn-o (gpu/reshape (:ffn-o scratch) T dv)
-        lin-raw (gpu/reshape (:lin-raw scratch) T dv)
-        branch-rms (gpu/reshape (:branch-rms scratch) T)
-        d-ffn-h (gpu/reshape (:d-ffn-h scratch) T (max 1 dff))
-        d-ffn-up (gpu/reshape (:d-ffn-up scratch) T (max 1 dff))
-        d-ffn-gate (gpu/reshape (:d-ffn-gate scratch) T (max 1 dff))
-        swa-scores (gpu/reshape (:swa-scores scratch) T (if (pos? W) (+ W 4) 1))
-        swa-raw (gpu/reshape (:swa-raw scratch) T dv)
-        swa-norm (gpu/reshape (:swa-norm scratch) T dv)
-        swa-rms (gpu/reshape (:swa-rms scratch) T)
-        d-swa (gpu/reshape (:d-swa scratch) T dv)
-        dq-swa (gpu/reshape (:d-q-swa scratch) T (if (pos? W) dswa 1))
-        dk-swa (gpu/reshape (:d-k-swa scratch) T (if (pos? W) dswa 1))
-        dv-swa (gpu/reshape (:d-v-swa scratch) T dv)
-        d-swa-scores (gpu/reshape (:d-swa-scores scratch) T (if (pos? W) (+ W 4) 1))]
-    (matrix/fill! 0.0 gbuf)
-    (when (pos? T)
+  (matrix/fill! 0.0 gbuf)
+  (when (pos? T)
+    (let [pview (fn [k shape] (buffer-view pbuf (long (get poffs k)) shape))
+          bview (fn [k shape] (buffer-view bbuf (long (get boffs k)) shape))
+          gview (fn [k shape] (buffer-view gbuf (long (get poffs k)) shape))
+          branch-norm? (= 1 (bit-and bnorm 1))
+          ns (bit-shift-right bnorm 1)
+          E (pview :E [V di])
+          conv-k (pview :conv-k [di K])
+          Wq (pview :Wq [dk di])
+          Wk (pview :Wk [dk di])
+          Wv (pview :Wv [dv di])
+          Wg (pview :Wg [dk di])
+          Wz (pview :Wz [dv di])
+          Wr (pview :Wr [dv di])
+          rms-gain (pview :rms-g [dv])
+          Wo (pview :Wo [V dv])
+          Wup (when (pos? dff) (pview :Wup [dff dv]))
+          bup (when (pos? dff) (pview :bup [dff]))
+          Wgate (when (pos? dff) (pview :Wgate [dff dv]))
+          bgate (when (pos? dff) (pview :bgate [dff]))
+          Wdown (when (pos? dff) (pview :Wdown [dv dff]))
+          bdown (when (pos? dff) (pview :bdown [dv]))
+          norm-gla-g (when branch-norm? (pview :norm-gla-g [dv]))
+          Wqa (when (pos? W) (pview :Wqa [dswa di]))
+          Wka (when (pos? W) (pview :Wka [dswa di]))
+          Wva (when (pos? W) (pview :Wva [dv di]))
+          b-lag (when (pos? W) (pview :b_lag [W]))
+          norm-swa-g (when (and branch-norm? (pos? W)) (pview :norm-swa-g [dv]))
+          sink-k (when (pos? W) (if (pos? ns) (pview :swa-sink-k [(* ns dswa)]) b-lag))
+          sink-v (when (pos? W) (if (pos? ns) (pview :swa-sink-v [(* ns dv)]) b-lag))
+          e (bview :e [T di])
+          q (bview :q [T dk])
+          k (bview :k [T dk])
+          v (bview :v [T dv])
+          g (bview :g [T dk])
+          zg (bview :zg [T dv])
+          sil (bview :sil [T dv])
+          S (bview :S [T dk dv])
+          rgate (bview :rgate [T dv])
+          o-pre (bview :o-pre [T dv])
+          o-gated (bview :o-gated [T dv])
+          o (bview :o [T dv])
+          rms (bview :rms [T])
+          probs (bview :probs [T V])
+          q-swa (when (pos? W) (bview :q-swa [T dswa]))
+          k-swa (when (pos? W) (bview :k-swa [T dswa]))
+          v-swa (when (pos? W) (bview :v-swa [T dv]))
+          gE (gview :E [V di])
+          gConvK (gview :conv-k [di K])
+          gConvB (gview :conv-b [di])
+          gWq (gview :Wq [dk di])
+          gWk (gview :Wk [dk di])
+          gWv (gview :Wv [dv di])
+          gWg (gview :Wg [dk di])
+          gBg (gview :bg [dk])
+          gWz (gview :Wz [dv di])
+          gBz (gview :bz [dv])
+          gWr (gview :Wr [dv di])
+          gBr (gview :br [dv])
+          gRms (gview :rms-g [dv])
+          gWo (gview :Wo [V dv])
+          gBo (gview :bo [V])
+          gWup (when (pos? dff) (gview :Wup [dff dv]))
+          gBup (when (pos? dff) (gview :bup [dff]))
+          gWgate (when (pos? dff) (gview :Wgate [dff dv]))
+          gBgate (when (pos? dff) (gview :bgate [dff]))
+          gWdown (when (pos? dff) (gview :Wdown [dv dff]))
+          gBdown (when (pos? dff) (gview :bdown [dv]))
+          gNormGla (when branch-norm? (gview :norm-gla-g [dv]))
+          gWqa (when (pos? W) (gview :Wqa [dswa di]))
+          gWka (when (pos? W) (gview :Wka [dswa di]))
+          gWva (when (pos? W) (gview :Wva [dv di]))
+          gBLag (when (pos? W) (gview :b_lag [W]))
+          gNormSwa (when (and branch-norm? (pos? W)) (gview :norm-swa-g [dv]))
+          gSinkK (when (and (pos? W) (pos? ns)) (gview :swa-sink-k [ns dswa]))
+          gSinkV (when (and (pos? W) (pos? ns)) (gview :swa-sink-v [ns dv]))
+          dlogits (gpu/reshape (:dlogits scratch) T V)
+          d-o (gpu/reshape (:d-o scratch) T dv)
+          d-o-gated (gpu/reshape (:d-o-gated scratch) T dv)
+          d-o-pre (gpu/reshape (:d-o-pre scratch) T dv)
+          d-zg (gpu/reshape (:d-zg scratch) T dv)
+          dq (gpu/reshape (:dq scratch) T dk)
+          d-k (gpu/reshape (:dk scratch) T dk)
+          d-v (gpu/reshape (:dv scratch) T dv)
+          d-z (gpu/reshape (:dz scratch) T dk)
+          d-r (gpu/reshape (:dr scratch) T dv)
+          d-e (gpu/reshape (:d-e scratch) T di)
+          rinv (gpu/reshape (:rinv scratch) T)
+          dS0 (gpu/reshape (:dS0 scratch) dk dv)
+          rpview (fn [n] (buffer-view (:recurrent-partials scratch) (* n T dk dv) [T dk dv]))
+          dq-partials (rpview 0)
+          dk-partials (rpview 1)
+          dz-partials (rpview 2)
+          dv-partials (rpview 3)
+          dr-partials (rpview 4)
+          ffn-up (gpu/reshape (:ffn-up scratch) T (max 1 dff))
+          ffn-gate (gpu/reshape (:ffn-gate scratch) T (max 1 dff))
+          ffn-h (gpu/reshape (:ffn-h scratch) T (max 1 dff))
+          ffn-o (gpu/reshape (:ffn-o scratch) T dv)
+          lin-raw (gpu/reshape (:lin-raw scratch) T dv)
+          branch-rms (gpu/reshape (:branch-rms scratch) T)
+          d-ffn-h (gpu/reshape (:d-ffn-h scratch) T (max 1 dff))
+          d-ffn-up (gpu/reshape (:d-ffn-up scratch) T (max 1 dff))
+          d-ffn-gate (gpu/reshape (:d-ffn-gate scratch) T (max 1 dff))
+          swa-scores (gpu/reshape (:swa-scores scratch) T (if (pos? W) (+ W 4) 1))
+          swa-raw (gpu/reshape (:swa-raw scratch) T dv)
+          swa-norm (gpu/reshape (:swa-norm scratch) T dv)
+          swa-rms (gpu/reshape (:swa-rms scratch) T)
+          d-swa (gpu/reshape (:d-swa scratch) T dv)
+          dq-swa (gpu/reshape (:d-q-swa scratch) T (if (pos? W) dswa 1))
+          dk-swa (gpu/reshape (:d-k-swa scratch) T (if (pos? W) dswa 1))
+          dv-swa (gpu/reshape (:d-v-swa scratch) T dv)
+          d-swa-scores (gpu/reshape (:d-swa-scores scratch) T (if (pos? W) (+ W 4) 1))]
       (gpu/batch
         (kernels/softmax-backward! probs target-buf dlogits inv-n)
         (backprop/matmul-grad-a! dlogits (gpu/trans Wo) d-o)
@@ -393,15 +402,12 @@
         (when (:recompute-scratch? scratch)
           (run-ffn-forward! dff Wup bup Wgate bgate Wdown bdown
                             o-gated ffn-up ffn-gate ffn-h ffn-o)
-          (when (pos? W)
+          (when (and (pos? W) branch-norm?)
             (kernels/swa-forward! q-swa k-swa v-swa b-lag sink-k sink-v
                                   swa-scores swa-raw W ns)
-            (when branch-norm?
-              (kernels/rmsnorm! swa-raw norm-swa-g swa-rms swa-norm)))
+            (kernels/rmsnorm! swa-raw norm-swa-g swa-rms swa-norm))
           (when branch-norm?
-            (dotimes [t T]
-              (kernels/linear-readout! (gpu/row q t) (gpu/row S t)
-                                       (gpu/row lin-raw t)))
+            (kernels/recurrent-readout! q S lin-raw)
             (kernels/rmsnorm! lin-raw norm-gla-g branch-rms d-o-pre)))
         (when (and (pos? W) (:recompute-scratch? scratch))
           (kernels/swa-backward-scores! q-swa k-swa b-lag sink-k swa-scores W ns))
@@ -476,30 +482,27 @@
   buffer, accumulating the packed float32 GPU gradient into the double array G."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
    ^long bnorm ^long qkmode ^long T ^double inv-n
-   ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles rms-g ^doubles G]
-  (let [[poffs ptotal] (layout/param-layout V di dk dv K dff dswa W
-                                             (= 1 (bit-and bnorm 1))
-                                             (bit-shift-right bnorm 1))
-        [boffs _] (layout/buf-layout V di dk dv T W dswa)]
-    (with-open [pbuf (gpu/buffer :float (float-array P))
-                bbuf (gpu/buffer :float (float-array B))
-                token-buf (gpu/buffer :long toks)
-                target-buf (gpu/buffer :long tgts)
-                gbuf (gpu/buffer :float (float-array ptotal))]
-      (call-with-backward-scratch
-        V di dk dv T dff W dswa
-        (fn [scratch]
-          (run-backward! V di dk dv K dff W dswa T bnorm qkmode inv-n
-                         token-buf target-buf pbuf bbuf gbuf poffs boffs (assoc scratch :recompute-scratch? true))
-          (let [float-G (gpu/read gbuf)]
-            (dotimes [i ptotal]
-              (aset G i (+ (aget G i) (double (aget float-G i)))))
-            G))))))
-
-(defn- packed-opt [opt state poffs ^long ptotal]
-  (layout/pack-params
-    poffs ptotal
-    (into {} (map (fn [k] [k (get-in opt [k state])]) (keys poffs)))))
+   ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles _rms-g ^doubles G]
+  (if (zero? T)
+    G
+    (let [[poffs ptotal] (layout/param-layout V di dk dv K dff dswa W
+                                               (= 1 (bit-and bnorm 1))
+                                               (bit-shift-right bnorm 1))
+          [boffs _] (layout/buf-layout V di dk dv T W dswa)]
+      (with-open [pbuf (gpu/buffer :float (float-array P))
+                  bbuf (gpu/buffer :float (float-array B))
+                  token-buf (gpu/buffer :long toks)
+                  target-buf (gpu/buffer :long tgts)
+                  gbuf (gpu/buffer :float (float-array ptotal))]
+        (call-with-backward-scratch
+          V di dk dv T dff W dswa
+          (fn [scratch]
+            (run-backward! V di dk dv K dff W dswa T bnorm qkmode inv-n
+                           token-buf target-buf pbuf bbuf gbuf poffs boffs (assoc scratch :recompute-scratch? true))
+            (let [float-G (gpu/read gbuf)]
+              (dotimes [i ptotal]
+                (aset G i (+ (aget G i) (double (aget float-G i)))))
+              G)))))))
 
 (defn- copy-floats! [^floats source ^long offset ^doubles target]
   (dotimes [i (alength target)]
@@ -539,8 +542,8 @@
                  :relu 1
                  :sigmoid 2)
         [poffs ptotal P] (layout/packed-params model)
-        M (packed-opt opt :m poffs ptotal)
-        V-state (packed-opt opt :v poffs ptotal)
+        M (layout/packed-opt opt :m poffs ptotal)
+        V-state (layout/packed-opt opt :v poffs ptotal)
         toks ((requiring-resolve 'holon.memory.gla/as-tokens) tokens V)
         T (alength toks)
         targets (long-array T)

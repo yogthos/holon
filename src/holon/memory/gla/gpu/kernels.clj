@@ -16,15 +16,6 @@
                          acc)))
               acc)))))
 
-(defn linear-readout! [q S o-pre]
-  (gpu/kernel [^floats [q dk] ^floats [S dk dv]
-               ^floats [o-pre dv]] [l dv]
-    (aset o-pre l
-          (loop [j 0 acc 0.0]
-            (if (< j dk)
-              (recur (inc j) (+ acc (* (aget q j) (aget S j l))))
-              acc)))))
-
 (defn recurrent-forward! [k v g rgate S]
   (gpu/kernel [^floats [k T dk] ^floats [v T dv]
                ^floats [g T dk] ^floats [rgate T dv]
@@ -32,7 +23,7 @@
     (loop [t 0]
       (when (< t T)
         (aset S t j l
-              (+ (* (* (aget g t j) (aget rgate t l))
+              (+ (* (aget g t j) (aget rgate t l)
                     (if (> t 0) (aget S (dec t) j l) 0.0))
                  (* (aget k t j) (aget v t l))))
         (recur (inc t))))))
@@ -69,15 +60,21 @@
                         (recur (inc i) (+ acc (* (aget e t i) (aget Wg j i))))
                         acc)))
               qv (cond (= qkmode 1) (Math/max 0.0 aq)
-                       (= qkmode 2) (/ 1.0 (+ 1.0 (Math/exp (- aq))))
+                       (= qkmode 2) (if (>= aq 0.0)
+                                      (/ 1.0 (+ 1.0 (Math/exp (- aq))))
+                                      (let [ea (Math/exp aq)] (/ ea (+ 1.0 ea))))
                        :else aq)
               kv (cond (= qkmode 1) (Math/max 0.0 ak)
-                       (= qkmode 2) (/ 1.0 (+ 1.0 (Math/exp (- ak))))
+                       (= qkmode 2) (if (>= ak 0.0)
+                                      (/ 1.0 (+ 1.0 (Math/exp (- ak))))
+                                      (let [ea (Math/exp ak)] (/ ea (+ 1.0 ea))))
                        :else ak)]
           (aset q t j qv)
           (aset k t j kv)
           (aset z t j az)
-          (aset g t j (/ 1.0 (+ 1.0 (Math/exp (- az))))))
+          (aset g t j (if (>= az 0.0)
+                        (/ 1.0 (+ 1.0 (Math/exp (- az))))
+                        (let [ea (Math/exp az)] (/ ea (+ 1.0 ea))))))
         (recur (inc j))))
     (loop [l 0]
       (when (< l dv)
@@ -95,11 +92,15 @@
                       (if (< i di)
                         (recur (inc i) (+ acc (* (aget e t i) (aget Wr l i))))
                         acc)))
-              sg (/ 1.0 (+ 1.0 (Math/exp (- zl))))]
+              sg (if (>= zl 0.0)
+                   (/ 1.0 (+ 1.0 (Math/exp (- zl))))
+                   (let [ea (Math/exp zl)] (/ ea (+ 1.0 ea))))]
           (aset v t l av)
           (aset zg t l zl)
           (aset sil t l (* zl sg))
-          (aset rgate t l (/ 1.0 (+ 1.0 (Math/exp (- rl))))))
+          (aset rgate t l (if (>= rl 0.0)
+                            (/ 1.0 (+ 1.0 (Math/exp (- rl))))
+                            (let [ea (Math/exp rl)] (/ ea (+ 1.0 ea))))))
         (recur (inc l))))))
 
 (defn swa-projection-forward! [e Wqa Wka Wva q-swa k-swa v-swa]
@@ -134,7 +135,9 @@
                ^floats [h T dff]] [t T i dff]
     (let [u (+ (aget up t i) (aget bup i))
           g (+ (aget gate t i) (aget bgate i))
-          sg (/ 1.0 (+ 1.0 (Math/exp (- g))))]
+          sg (if (>= g 0.0)
+               (/ 1.0 (+ 1.0 (Math/exp (- g))))
+               (let [ea (Math/exp g)] (/ ea (+ 1.0 ea))))]
       (aset up t i u)
       (aset gate t i g)
       (aset h t i (* u g sg)))))
@@ -207,11 +210,13 @@
         (recur (inc c))))
     (let [mx (loop [i 0 m (aget logits t 0)]
                (if (< i V)
-                 (recur (inc i) (Math/max m (aget logits t i)))
+                 (let [v (aget logits t i)]
+                   (recur (inc i) (if (> v m) v m)))
                  m))
           total (loop [i 0 s 0.0]
                   (if (< i V)
-                    (let [e (Math/exp (- (aget logits t i) mx))]
+                    (let [z (- (aget logits t i) mx)
+                          e (if (= z z) (Math/exp z) z)]
                       (aset probs t i e)
                       (recur (inc i) (+ s e)))
                     s))
@@ -225,9 +230,11 @@
                    bi))
           target (aget targets t)]
       (if (>= target 0)
-        (let [p (aget probs t target)
-              clamped (Math/max p 1.0e-30)]
-          (aset losses t (- 0.0 (Math/log clamped)))
+        (let [p (aget probs t target)]
+          (aset losses t
+                (if (= p p)
+                  (- 0.0 (Math/log (if (> p 1.0e-30) p 1.0e-30)))
+                  p))
           (aset stats t 0 (if (= best target) 1 0))
           (aset stats t 1 1))
         (do
@@ -256,7 +263,9 @@
                ^floats [d-zg T dv]] [t T l dv]
     (let [dy (aget d-o-gated t l)
           z (aget zg t l)
-          sg (/ 1.0 (+ 1.0 (Math/exp (- z))))]
+          sg (if (>= z 0.0)
+               (/ 1.0 (+ 1.0 (Math/exp (- z))))
+               (let [ea (Math/exp z)] (/ ea (+ 1.0 ea))))]
       (aset d-o-pre t l (* dy (aget sil t l)))
       (aset d-zg t l (* dy (aget o-pre t l) sg
                         (+ 1.0 (* z (- 1.0 sg))))))))
@@ -267,7 +276,9 @@
                ^floats [d-zg T dv] ^floats [d-swa T dv]] [t T l dv]
     (let [dy (aget d-o-gated t l)
           z (aget zg t l)
-          sg (/ 1.0 (+ 1.0 (Math/exp (- z))))
+          sg (if (>= z 0.0)
+               (/ 1.0 (+ 1.0 (Math/exp (- z))))
+               (let [ea (Math/exp z)] (/ ea (+ 1.0 ea))))
           dp (* dy (aget sil t l))]
       (aset d-o-pre t l dp)
       (aset d-swa t l dp)
@@ -278,7 +289,9 @@
   (gpu/kernel [^floats [up T dff] ^floats [gate T dff] ^floats [dh T dff]
                ^floats [dup T dff] ^floats [dg T dff]] [t T i dff]
     (let [u (aget up t i) g (aget gate t i) dy (aget dh t i)
-          sg (/ 1.0 (+ 1.0 (Math/exp (- g))))]
+          sg (if (>= g 0.0)
+               (/ 1.0 (+ 1.0 (Math/exp (- g))))
+               (let [ea (Math/exp g)] (/ ea (+ 1.0 ea))))]
       (aset dup t i (* dy g sg))
       (aset dg t i (* dy u sg (+ 1.0 (* g (- 1.0 sg))))))))
 
@@ -411,45 +424,6 @@
               (loop [t (dec T) acc 0.0]
                 (if (>= t 0)
                   (recur (dec t) (+ acc (* (aget e t i) (aget d-r t j))))
-                  acc)))))))
-
-(defn swa-input-backward! [Wqa Wka Wva dq-swa dk-swa dv-swa d-e]
-  (gpu/kernel [^floats [Wqa dswa di] ^floats [Wka dswa di] ^floats [Wva dv di]
-               ^floats [dq-swa T dswa] ^floats [dk-swa T dswa]
-               ^floats [dv-swa T dv] ^floats [d-e T di]] [t T i di]
-    (let [ak (loop [j 0 acc 0.0]
-               (if (< j dswa)
-                 (recur (inc j)
-                        (+ acc (* (aget dq-swa t j) (aget Wqa j i))
-                           (* (aget dk-swa t j) (aget Wka j i))))
-                 acc))
-          av (loop [l 0 acc 0.0]
-               (if (< l dv)
-                 (recur (inc l) (+ acc (* (aget dv-swa t l) (aget Wva l i))))
-                 acc))]
-      (aset d-e t i (+ ak av)))))
-
-(defn swa-weight-backward! [e dq-swa dk-swa dv-swa gWqa gWka gWva]
-  (let [n (max (second (gpu/shape dq-swa)) (second (gpu/shape dv-swa)))]
-    (gpu/kernel [^floats [e T di] ^floats [dq-swa T dswa] ^floats [dk-swa T dswa]
-                 ^floats [dv-swa T dv] ^floats [gWqa dswa di] ^floats [gWka dswa di]
-                 ^floats [gWva dv di] ^long n] [j n i di]
-      (when (< j dswa)
-        (aset gWqa j i
-              (loop [t (dec T) acc 0.0]
-                (if (>= t 0)
-                  (recur (dec t) (+ acc (* (aget e t i) (aget dq-swa t j))))
-                  acc)))
-        (aset gWka j i
-              (loop [t (dec T) acc 0.0]
-                (if (>= t 0)
-                  (recur (dec t) (+ acc (* (aget e t i) (aget dk-swa t j))))
-                  acc))))
-      (when (< j dv)
-        (aset gWva j i
-              (loop [t (dec T) acc 0.0]
-                (if (>= t 0)
-                  (recur (dec t) (+ acc (* (aget e t i) (aget dv-swa t j))))
                   acc)))))))
 
 (defn swa-base-weight-backward!
@@ -837,7 +811,3 @@
               (let [nwin (min W (inc t))]
                 (recur (inc t) (+ acc (* (aget scores t (+ nwin s)) (aget d-swa t l)))))
               acc)))))
-
-(defn copy! [src dst]
-  (gpu/kernel [^floats [src T n] ^floats [dst T n]] [t T i n]
-    (aset dst t i (aget src t i))))

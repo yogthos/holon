@@ -155,37 +155,30 @@
     (filter #(= name (:name %)) mutants)
     mutants))
 
-(defn run-gpu-probe []
+(defn- run-probe [{:keys [reload! mutate-fn path]}]
   (try
-    (do
-      (load-file gpu-kernels-src)
-      (load-file gpu-src)
-      (let [base (report "unmodified" (stats (trained) toks))]
-        (cons base
-              (doall
-                (for [m (selected-mutants)]
-                  (do
-                    (load-file gpu-kernels-src)
-                    (load-file gpu-src)
-                    (spit gpu-mut-path (mutate-gpu-source m))
-                    (load-file gpu-mut-path)
-                    (report (:name m) (stats (trained) toks))))))))
-    (finally
-      (load-file gpu-kernels-src)
-      (load-file gpu-src))))
-
-(defn run-native-probe []
-  (try
+    (reload!)
     (let [base (report "unmodified" (stats (trained) toks))]
       (cons base
             (doall
               (for [m (selected-mutants)]
                 (do
-                  (spit mut-path (mutate-source m))
-                  (load-file mut-path)
+                  (reload!)
+                  (spit path (mutate-fn m))
+                  (load-file path)
                   (report (:name m) (stats (trained) toks)))))))
     (finally
-      (load-file repo-src))))
+      (reload!))))
+
+(defn run-gpu-probe []
+  (run-probe {:reload! (fn [] (load-file gpu-kernels-src) (load-file gpu-src))
+              :mutate-fn mutate-gpu-source
+              :path gpu-mut-path}))
+
+(defn run-native-probe []
+  (run-probe {:reload! (fn [] (load-file repo-src))
+              :mutate-fn mutate-source
+              :path mut-path}))
 
 (defn sensitivity-main []
   (let [results (if gpu? (run-gpu-probe) (run-native-probe))

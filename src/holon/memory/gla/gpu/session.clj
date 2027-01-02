@@ -78,6 +78,30 @@
                            [k (into {} (map (fn [[state a]] [state (copy-doubles a)]) states))]))
                     (:opt model))))
 
+(defn- arch-signature [model]
+  (let [dv (long (:d-v model))]
+    {:vocab (long (:vocab model))
+     :d-in (long (:d-in model))
+     :d-k (long (:d-k model))
+     :d-v dv
+     :conv-kernel (long (:conv-kernel model))
+     :d-ff (long (or (:d-ff model) 0))
+     :swa-window (long (or (:swa-window model) 0))
+     :d-swa (long (or (:d-swa model) dv))
+     :branch-norm (boolean (:branch-norm model))
+     :qk-activation (or (:qk-activation model) :none)
+     :swa-sinks (long (or (:swa-sinks model) 0))
+     :gate-mode (or (:gate-mode model) :independent)
+     :tied-gate-activation (or (:tied-gate-activation model) :sigmoid)}))
+
+(defn- validate-sync-architecture! [expected-model incoming-model]
+  (let [expected (arch-signature expected-model)
+        actual (arch-signature incoming-model)]
+    (when-not (= expected actual)
+      (throw (ex-info "sync-in! model architecture differs from session"
+                      {:session expected
+                       :model actual})))))
+
 (defn- model-config [model]
   (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
                 branch-norm qk-activation swa-sinks]} model
@@ -98,12 +122,7 @@
         [poffs ptotal] (layout/param-layout V di dk dv K dff dswa W
                                              (boolean branch-norm) ns)]
     {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
-     :bnorm bnorm :qkmode qkmode :poffs poffs :ptotal ptotal}))
-
-(defn- packed-opt [opt state poffs ptotal]
-  (layout/pack-params
-    poffs ptotal
-    (into {} (map (fn [k] [k (get-in opt [k state])]) (keys poffs)))))
+     :ns ns :bnorm bnorm :qkmode qkmode :poffs poffs :ptotal ptotal}))
 
 (defn- allocate-operations [{:keys [V di dk dv dff W dswa] :as _config} capacity own!]
   (let [[_ btotal] (layout/buf-layout V di dk dv capacity W dswa)
@@ -121,8 +140,8 @@
   (let [config (model-config model)
         {:keys [poffs ptotal]} config
         P (layout/pack-params poffs ptotal (:params model))
-        M (packed-opt (:opt model) :m poffs ptotal)
-        V-state (packed-opt (:opt model) :v poffs ptotal)
+        M (layout/packed-opt (:opt model) :m poffs ptotal)
+        V-state (layout/packed-opt (:opt model) :v poffs ptotal)
         decay? (requiring-resolve 'holon.memory.gla/adam-decay?)
         decay-mask (long-array ptotal)
         owners (atom [])
@@ -143,7 +162,7 @@
         (Session. {:kind :gpu
                    :closed (atom false)
                    :failed (atom false)
-                   :model (atom model)
+                   :model (atom (dissoc model :params :opt))
                    :config config
                    :persistent persistent
                    :operations (atom operations)}))
@@ -193,18 +212,20 @@
             grown (try
                     (allocate-operations (:config state) required own!)
                     (catch Throwable error
-                      (reset! (:closed state) true)
-                      (close-preserving-error!
-                        error
-                        (concat persistent-owners old-owners (reverse @owners)))))]
+                      (when (compare-and-set! (:closed state) false true)
+                        (close-preserving-error!
+                          error
+                          (concat persistent-owners old-owners (reverse @owners))))
+                      (throw error)))]
         (reset! (:operations state) grown)
         (try
           (close-buffers! old-owners)
           (catch Throwable error
-            (reset! (:closed state) true)
-            (close-preserving-error!
-              error
-              (concat persistent-owners (reverse @owners)))))))))
+            (when (compare-and-set! (:closed state) false true)
+              (close-preserving-error!
+                error
+                (concat persistent-owners (reverse @owners))))
+            (throw error)))))))
 
 (defn- operation-sizes [{:keys [V di dk dv dff W dswa]} capacity]
   (let [[_ btotal] (layout/buf-layout V di dk dv capacity W dswa)
@@ -214,10 +235,9 @@
      (long ((gp :scratch-size) fspecs))
      (long ((gp :scratch-size) bspecs))]))
 
-(defn- gpu-call-resources [state tokens]
+(defn- gpu-call-resources [state ^longs toks]
   (let [config (:config state)
         {:keys [V di dk dv dff W dswa poffs]} config
-        toks ((requiring-resolve 'holon.memory.gla/as-tokens) tokens V)
         T (alength toks)
         _ (grow-gpu! state T)
         operations @(:operations state)
@@ -247,14 +267,15 @@
                  :boffs boffs :btotal btotal :poffs poffs
                  :scratch (merge forward backward)}}))
 
-(defn- train-config [config model opts]
+(defn- train-config [config model T opts]
   (let [t (inc (long (:step model)))
         {:keys [lr beta1 beta2 eps weight-decay]}
         ((requiring-resolve 'holon.memory.gla/adam-config) opts)
         b1 (double beta1)
         b2 (double beta2)]
     (assoc config
-           :inv-n (/ 1.0 (double (max 1 (dec (long (:T config))))))
+           :T (long T)
+           :inv-n (/ 1.0 (double (max 1 (dec (long T)))))
            :lr (double lr)
            :b1 b1
            :b2 b2
@@ -269,44 +290,41 @@
     {:loss (if (pos? n) (/ (double loss) (double n)) 0.0)
      :accuracy (if (pos? n) (/ (double correct) (double n)) 0.0)}))
 
-(defn- gpu-train! [session state tokens opts]
-  (let [{:keys [config resources]} (gpu-call-resources state tokens)
-        operations @(:operations state)
-        float-owner (:float-owner operations)
-        pbuf (get-in state [:persistent :pbuf])
-        bbuf ((gp :buffer-view) float-owner 0 [(:btotal resources)])
-        gbuf (get-in state [:persistent :gbuf])
-        model @(:model state)
-        t (inc (long (:step model)))
-        metrics ((gp :train-step-buffers!)
-                 (train-config config model opts)
-                 (merge resources
-                        {:pbuf pbuf :bbuf bbuf :gbuf gbuf
-                         :mbuf (get-in state [:persistent :mbuf])
-                         :vbuf (get-in state [:persistent :vbuf])
-                         :decay-buf (get-in state [:persistent :decay-buf])}))]
+(defn- gpu-train! [session state ^longs toks step-config]
+  (let [T (alength toks)
+        persistent (:persistent state)
+        resources (if (zero? T)
+                    (assoc persistent :poffs (:poffs (:config state)))
+                    (let [{:keys [resources]} (gpu-call-resources state toks)
+                          float-owner (:float-owner @(:operations state))
+                          bbuf ((gp :buffer-view) float-owner 0 [(:btotal resources)])]
+                      (merge resources persistent {:bbuf bbuf})))
+        t (inc (long (:step @(:model state))))
+        metrics ((gp :train-step-buffers!) step-config resources)]
     (swap! (:model state) assoc :step t)
     (merge {:session session} (normalized-metrics metrics))))
 
-(defn- gpu-evaluate [state sequences]
-  (loop [sequences (seq sequences)
+(defn- gpu-evaluate [state validated-seqs]
+  (loop [sequences (seq validated-seqs)
          total-loss 0.0
          total-n 0
          total-correct 0]
-    (if-let [tokens (first sequences)]
-      (let [{:keys [config resources]} (gpu-call-resources state tokens)
-            operations @(:operations state)
-            pbuf (get-in state [:persistent :pbuf])
-            bbuf ((gp :buffer-view) (:float-owner operations) 0 [(:btotal resources)])
-            {:keys [loss stats]} ((gp :forward-buffers!)
-                                  config
-                                  (merge resources {:pbuf pbuf :bbuf bbuf}))
-            n (aget ^longs stats 1)
-            correct (aget ^longs stats 0)]
-        (recur (next sequences)
-               (+ total-loss (double loss))
-               (+ total-n n)
-               (+ total-correct correct)))
+    (if-let [^longs toks (first sequences)]
+      (if (zero? (alength toks))
+        (recur (next sequences) total-loss total-n total-correct)
+        (let [{:keys [config resources]} (gpu-call-resources state toks)
+              operations @(:operations state)
+              pbuf (get-in state [:persistent :pbuf])
+              bbuf ((gp :buffer-view) (:float-owner operations) 0 [(:btotal resources)])
+              {:keys [loss stats]} ((gp :forward-buffers!)
+                                    config
+                                    (merge resources {:pbuf pbuf :bbuf bbuf}))
+              n (aget ^longs stats 1)
+              correct (aget ^longs stats 0)]
+          (recur (next sequences)
+                 (+ total-loss (double loss))
+                 (+ total-n n)
+                 (+ total-correct correct))))
       {:loss (if (pos? total-n) (/ total-loss (double total-n)) 0.0)
        :accuracy (if (pos? total-n) (/ (double total-correct) (double total-n)) 0.0)})))
 
@@ -316,7 +334,10 @@
   ([session tokens opts]
    (let [state (state-of session)]
      (if (= :gpu (:kind state))
-       (invoke-gpu state #(gpu-train! session state tokens opts))
+       (let [config (:config state)
+             toks ((requiring-resolve 'holon.memory.gla/as-tokens) tokens (:V config))
+             step-config (train-config config @(:model state) (alength toks) opts)]
+         (invoke-gpu state #(gpu-train! session state toks step-config)))
        (let [model @(:model state)
              result (gla/train-step! model tokens opts)
              capacity (max (:capacity @(:operations state)) (count tokens))]
@@ -327,7 +348,10 @@
 (defn evaluate [session sequences]
   (let [state (state-of session)]
     (if (= :gpu (:kind state))
-      (invoke-gpu state #(gpu-evaluate state sequences))
+      (let [V (:V (:config state))
+            as-tokens (requiring-resolve 'holon.memory.gla/as-tokens)
+            validated (mapv #(as-tokens % V) sequences)]
+        (invoke-gpu state #(gpu-evaluate state validated)))
       (let [result (gla/evaluate @(:model state) sequences)
             capacity (reduce max 0 (map count sequences))]
         (swap! (:operations state) update :capacity max capacity)
@@ -336,28 +360,23 @@
 (defn sync-in!
   "Replace resident state from the model's current CPU arrays."
   [session model]
-  (let [state (state-of session)]
+  (let [state (state-of session)
+        current @(:model state)
+        backend-keys (select-keys current [:backend :requested-backend :backend-info])]
+    (validate-sync-architecture! current model)
     (if (= :native (:kind state))
-      (reset! (:model state) (copy-model model))
-      (invoke-gpu state
-        (fn []
-          (let [config (model-config model)
-                expected (:config state)]
-            (when-not (= (select-keys expected [:V :di :dk :dv :K :dff :W :dswa
-                                                :bnorm :qkmode :poffs :ptotal])
-                         (select-keys config [:V :di :dk :dv :K :dff :W :dswa
-                                              :bnorm :qkmode :poffs :ptotal]))
-              (throw (ex-info "sync-in! model architecture differs from session"
-                              {:session (select-keys expected [:V :di :dk :dv :K :dff :W :dswa])
-                               :model (select-keys config [:V :di :dk :dv :K :dff :W :dswa])})))
-            (let [{:keys [poffs ptotal]} config
-                  P (layout/pack-params poffs ptotal (:params model))
-                  M (packed-opt (:opt model) :m poffs ptotal)
-                  V-state (packed-opt (:opt model) :v poffs ptotal)]
-              ((gp :write!) (get-in state [:persistent :pbuf]) (float-array P))
-              ((gp :write!) (get-in state [:persistent :mbuf]) (float-array M))
-              ((gp :write!) (get-in state [:persistent :vbuf]) (float-array V-state))
-              (reset! (:model state) model))))))
+      (reset! (:model state) (merge (copy-model model) backend-keys))
+      (let [{:keys [poffs ptotal]} (:config state)
+            P (float-array (layout/pack-params poffs ptotal (:params model)))
+            M (float-array (layout/packed-opt (:opt model) :m poffs ptotal))
+            V-state (float-array (layout/packed-opt (:opt model) :v poffs ptotal))]
+        (invoke-gpu state
+          (fn []
+            ((gp :write!) (get-in state [:persistent :pbuf]) P)
+            ((gp :write!) (get-in state [:persistent :mbuf]) M)
+            ((gp :write!) (get-in state [:persistent :vbuf]) V-state)
+            (reset! (:model state)
+                    (merge (dissoc model :params :opt) backend-keys))))))
     session))
 
 (defn- floats-to-doubles [^floats source offset ^long n]
@@ -368,19 +387,18 @@
 
 (defn- gpu-materialize [state]
   (let [model @(:model state)
-        {:keys [poffs]} (:config state)
+        {:keys [V di dk dv K dff W dswa ns poffs]} (:config state)
         P ((gp :read) (get-in state [:persistent :pbuf]))
         M ((gp :read) (get-in state [:persistent :mbuf]))
         V-state ((gp :read) (get-in state [:persistent :vbuf]))
         params (into {}
                      (map (fn [k]
-                            (let [^doubles current (get-in model [:params k])]
-                              [k (floats-to-doubles P (get poffs k) (alength current))])))
+                            (let [n (layout/param-size k V di dk dv K dff dswa W ns)]
+                              [k (floats-to-doubles P (get poffs k) n)])))
                      (keys poffs))
         opt (into {}
                   (map (fn [k]
-                         (let [^doubles current (get-in model [:params k])
-                               n (alength current)]
+                         (let [n (layout/param-size k V di dk dv K dff dswa W ns)]
                            [k {:m (floats-to-doubles M (get poffs k) n)
                                :v (floats-to-doubles V-state (get poffs k) n)}])))
                   (keys poffs))]

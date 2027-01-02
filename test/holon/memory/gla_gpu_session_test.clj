@@ -284,7 +284,6 @@
   (when (test-utils/require-gpu!)
     (let [model (gpu-model)
           read-var (requiring-resolve 'jolt.gpu/read)
-          original-read @read-var
           calls (atom 0)]
       (with-open [s (session/open model {:max-seq-len (count tokens)})]
         (with-redefs-fn
@@ -382,3 +381,105 @@
                               (catch IllegalStateException e e))]
           (is (some? work-error) "failed growth cleanup must reject further work"))
         (is (nil? (session/close! s)))))))
+
+(deftest native-sync-in-validates-architecture-and-preserves-backend
+  (let [fallback (assoc (gla/init-model (assoc model-spec :backend :native))
+                        :requested-backend :gpu
+                        :backend-info {:reason :no-device})
+        wrong-vocab (gla/init-model (assoc model-spec :vocab 7 :backend :native))
+        gpu-tagged (assoc (gla/init-model (assoc model-spec :backend :native))
+                          :backend :gpu
+                          :requested-backend :gpu
+                          :backend-info {:available? true :device {:backend :metal}})]
+    (with-open [s (session/open fallback {:max-seq-len 4})]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"architecture differs"
+                            (session/sync-in! s wrong-vocab)))
+      (is (= :native (:actual-backend (session/backend-info s)))
+          "failed sync-in! validation must not close the session")
+      (session/sync-in! s gpu-tagged)
+      (is (= :native (:actual-backend (session/backend-info s))))
+      (is (= :gpu (:requested-backend (session/backend-info s))))
+      (is (= :no-device (:reason (session/backend-info s))))
+      (let [snapshot (session/materialize s)]
+        (is (= :native (:backend snapshot)))
+        (is (= :gpu (:requested-backend snapshot)))
+        (is (= {:reason :no-device} (:backend-info snapshot))))
+      (is (number? (:loss (session/train-step! s tokens train-opts)))))))
+
+(defn- fake-gpu-stub []
+  (let [store (atom {})
+        next-id (atom 0)
+        make-buf (fn [kind init]
+                   (let [id (swap! next-id inc)
+                         data (cond
+                                (integer? init) (if (= kind :float)
+                                                  (float-array (long init))
+                                                  (long-array (long init)))
+                                :else init)
+                         buf (reify java.io.Closeable
+                               (close [_] (swap! store assoc-in [id :closed?] true)))]
+                     (swap! store assoc id {:kind kind :data data :closed? false :buf buf})
+                     {:id id :buf buf :kind kind}))
+        fake-api
+        {:buffer (fn [kind init]
+                   (let [{:keys [buf id]} (make-buf kind init)]
+                     (reify java.io.Closeable
+                       (close [_] (.close ^java.io.Closeable buf))
+                       clojure.lang.IDeref
+                       (deref [_] id))))
+         :write! (fn [buf values]
+                   (let [id (if (map? buf) (:id buf) @buf)]
+                     (swap! store assoc-in [id :data] values)))
+         :read (fn [buf]
+                 (let [id (if (map? buf) (:id buf) @buf)]
+                   (get-in @store [id :data])))
+         :buffer-view (fn [owner offset shape]
+                        {:id @owner :offset offset :shape shape})
+         :packed-scratch-views (fn [owner base specs]
+                                 (into {} (map (fn [[k n]] [k {:id @owner :base base :n n}]) specs)))
+         :scratch-size (fn [specs] (reduce + 0 (map second specs)))
+         :forward-scratch-specs (fn [T dv dff W] [[:f (* T (+ dv dff W 1))]])
+         :backward-scratch-specs (fn [_V _di dk dv T _dff _W _dswa]
+                                   [[:dS0 (* dk dv)] [:b (* T dv)]])
+         :forward-buffers! (fn [{:keys [T]} _]
+                             {:loss 0.0 :stats (long-array [0 (max 0 (dec T))]) :n-pred (max 0 (dec T))})
+         :train-step-buffers! (fn [{:keys [T]} _]
+                                {:loss 0.0 :stats (long-array [0 (max 0 (dec T))]) :n-pred (max 0 (dec T))})}]
+    {:store store
+     :gp (fn [k] (get fake-api k))}))
+
+(deftest gpu-session-validation-errors-do-not-brick-session-and-empty-seq-works
+  (let [{:keys [gp]} (fake-gpu-stub)
+        gpu-like (assoc (gla/init-model (assoc model-spec :backend :native))
+                        :backend :gpu
+                        :requested-backend :gpu
+                        :backend-info {:available? true
+                                       :device {:backend :metal :name "Fake GPU"}})
+        native-same (gla/init-model (assoc model-spec :backend :native))
+        wrong-arch (gla/init-model (assoc model-spec :d-ff 0 :backend :native))]
+    (with-redefs-fn {#'holon.memory.gla.gpu.session/gp gp}
+      (fn []
+        (with-open [s (session/open gpu-like)]
+          (is (= 0 (:max-seq-len (session/backend-info s))))
+          (is (= {:loss 0.0 :accuracy 0.0} (session/evaluate s [[]])))
+          (let [res (session/train-step! s [] train-opts)]
+            (is (identical? s (:session res)))
+            (is (= 0.0 (:loss res)))
+            (is (= 1 (:step (session/materialize s)))))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"token id out of range"
+                                (session/train-step! s [-1 0] train-opts)))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"token id out of range"
+                                (session/evaluate s [tokens [99 0]])))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"architecture differs"
+                                (session/sync-in! s wrong-arch)))
+          (is (= :gpu (:actual-backend (session/backend-info s)))
+              "input validation failures must leave GPU session alive")
+          (session/sync-in! s native-same)
+          (let [info (session/backend-info s)
+                snap (session/materialize s)]
+            (is (= :gpu (:requested-backend info)))
+            (is (= :gpu (:actual-backend info)))
+            (is (= {:backend :metal :name "Fake GPU"} (:device info)))
+            (is (= :gpu (:backend snap)))
+            (is (= {:backend :metal :name "Fake GPU"} (get-in snap [:backend-info :device])))))))))

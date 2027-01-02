@@ -20,13 +20,17 @@
 
 (defn- architecture-supported?
   [{:keys [d-ff swa-window branch-norm swa-sinks qk-activation gate-mode]}]
-  (and (= :independent (or gate-mode :independent))
-       (contains? #{:none :relu :sigmoid} (or qk-activation :none))
-       (every? supported-architecture-keys
-               (layout/param-keys-for (long (or d-ff 0))
-                                      (long (or swa-window 0))
-                                      (boolean branch-norm)
-                                      (long (or swa-sinks 0))))))
+  (let [dff (long (or d-ff 0))
+        W (long (or swa-window 0))
+        ns (long (or swa-sinks 0))]
+    (and (= :independent (or gate-mode :independent))
+         (contains? #{:none :relu :sigmoid} (or qk-activation :none))
+         (<= 0 dff)
+         (<= 0 W)
+         (<= 0 ns 4)
+         (or (zero? ns) (pos? W))
+         (every? supported-architecture-keys
+                 (layout/param-keys-for dff W (boolean branch-norm) ns)))))
 
 (defn capabilities
   "Report GPU runtime, device, and architecture support for a GLA model."

@@ -127,8 +127,6 @@
           original-batch @batch-var
           run-items-var (requiring-resolve 'jolt.gpu/run-items!)
           original-run-items @run-items-var
-          native-forward @#'holon.memory.gla/forward-flat-buffer
-          native-backward @#'holon.memory.gla/backward-into!
           native-calls (atom 0)
           tripwire (fn [& args]
                      (swap! native-calls inc)
@@ -152,12 +150,33 @@
                                        (apply original-run-items args)))}
                     #(try
                        (gla/train-step! model [1 2 0 4] {:lr 0.03 :weight-decay 0.01})
-                       (catch Throwable error error)))))]
-      (let [batched (run :batched)
-            immediate (run :immediate)
-            failure (run :submission-error)]
-        (assert-train-models-close immediate batched)
-        (is (= "injected submission failure" (ex-message failure)))
-        (is (= :submission-error (:submission (ex-data failure))))
-        (is (zero? @native-calls)
-            "different GPU submission groupings and failures must not invoke native train helpers")))))
+                       (catch Throwable error error)))))
+          batched (run :batched)
+          immediate (run :immediate)
+          failure (run :submission-error)]
+      (assert-train-models-close immediate batched)
+      (is (= "injected submission failure" (ex-message failure)))
+      (is (= :submission-error (:submission (ex-data failure))))
+      (is (zero? @native-calls)
+          "different GPU submission groupings and failures must not invoke native train helpers"))))
+
+(deftest comparison-isolates-models-across-operations-and-validates-multi-steps
+  (is (thrown? IllegalArgumentException
+               (bench/run-comparison {:backend :native :workload test-workload
+                                      :operations [:multi-step] :warmup 0 :runs 1
+                                      :multi-steps 0})))
+  (let [seen-params (atom [])
+        orig @#'gla/train-step!]
+    (with-redefs-fn
+      {#'gla/train-step!
+       (fn [model tokens opts]
+         (swap! seen-params conj [(:step model) (aget ^doubles (get-in model [:params :E]) 0)])
+         (orig model tokens opts))}
+      #(bench/run-comparison {:backend :native :workload test-workload
+                              :operations [:train-step :multi-step]
+                              :warmup 0 :runs 1 :multi-steps 1}))
+    (let [[[step0 e0] _ [step-multi0 e-multi0]] @seen-params]
+      (is (= 0 step0))
+      (is (= 0 step-multi0))
+      (is (= e0 e-multi0)
+          "multi-step must start from a fresh model, not arrays mutated by :train-step"))))

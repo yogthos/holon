@@ -388,14 +388,8 @@
   [k ^long V ^long di ^long dk ^long dv ^long K ^long dff ^long dswa ^long W ^long ns]
   (layout/param-size k V di dk dv K dff dswa W ns))
 
-(defn- param-layout [V di dk dv K dff dswa W bnorm? ns]
-  (layout/param-layout V di dk dv K dff dswa W bnorm? ns))
-
 (defn- buf-layout [V di dk dv T W dswa]
   (layout/buf-layout V di dk dv T W dswa))
-
-(defn- pack-params ^doubles [offsets total params]
-  (layout/pack-params offsets total params))
 
 (defn- forward-region
   "Flat-buffer GLA forward over tokens. Reads packed parameters P and writes
@@ -740,21 +734,24 @@
 
 (defn- forward-flat-packed
   "Validate/coerce tokens and run the flat forward with packed params P."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation swa-sinks] :as model} tokens
-   ^doubles P poffs ^long ptotal]
-  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        dff (long (or d-ff 0))
-        W (long (or swa-window 0))
-        dswa (long (or d-swa dv))
-        bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
-        qkmode (qk-mode qk-activation)
-        toks (as-tokens tokens V)
-        forward-fn (if (= :gpu (:backend model))
-                     (requiring-resolve 'holon.memory.gla.gpu/forward-flat-buffer)
-                     forward-flat-buffer)]
-    (forward-fn V di dk dv K dff W dswa bnorm qkmode
-                toks P poffs ptotal)))
+  ([model tokens ^doubles P poffs ^long ptotal]
+   (forward-flat-packed model tokens P poffs ptotal true))
+  ([{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+            branch-norm qk-activation swa-sinks] :as model} tokens
+    ^doubles P poffs ^long ptotal materialize-activations?]
+   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
+         dff (long (or d-ff 0))
+         W (long (or swa-window 0))
+         dswa (long (or d-swa dv))
+         bnorm (bnorm-flags branch-norm (long (or swa-sinks 0)))
+         qkmode (qk-mode qk-activation)
+         toks (as-tokens tokens V)]
+     (if (= :gpu (:backend model))
+       ((requiring-resolve 'holon.memory.gla.gpu/forward-flat-buffer)
+        V di dk dv K dff W dswa bnorm qkmode
+        toks P poffs ptotal materialize-activations?)
+       (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
+                            toks P poffs ptotal)))))
 
 (defn- flat-metrics [flat]
   (let [^longs stats (:stats flat)
@@ -2327,9 +2324,9 @@
   "Evaluate next-token loss and accuracy over one whole token sequence in a
   single forward pass, carrying the recurrent state across every token with
   no chunk resets. Returns {:n :loss :accuracy :bpb}."
-  [{:keys [vocab] :as model} tokens]
+  [model tokens]
   (if (tied-model? model)
     (tied/score-stream model tokens)
     (let [[poffs ptotal P] (packed-params model)
-          m (flat-metrics (forward-flat-packed model tokens P poffs ptotal))]
+          m (flat-metrics (forward-flat-packed model tokens P poffs ptotal false))]
       (assoc m :bpb (/ (:loss m) (Math/log 2.0))))))

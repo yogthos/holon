@@ -124,3 +124,28 @@
         "native evaluation must release each flat result before starting the next sequence")
     (is (= 2.0 (:loss result)))
     (is (= (/ 3.0 7.0) (:accuracy result)))))
+
+(deftest gpu-support-rejects-out-of-range-swa-and-negative-dims
+  (let [arch-ok? @(requiring-resolve 'holon.memory.gla.gpu-support/architecture-supported?)]
+    (is (true? (arch-ok? base-model)))
+    (is (true? (arch-ok? (assoc base-model :d-ff 4 :swa-window 2 :swa-sinks 4 :branch-norm true))))
+    (is (false? (arch-ok? (assoc base-model :gate-mode :tied))))
+    (is (false? (arch-ok? (assoc base-model :swa-window 2 :swa-sinks 5))))
+    (is (false? (arch-ok? (assoc base-model :swa-window 2 :swa-sinks -1))))
+    (is (false? (arch-ok? (assoc base-model :swa-window 0 :swa-sinks 1))))
+    (is (false? (arch-ok? (assoc base-model :d-ff -1))))
+    (is (false? (arch-ok? (assoc base-model :swa-window -1))))))
+
+(deftest score-stream-requests-metrics-only-forward
+  (let [model (gla/init-model (assoc base-model :backend :native))
+        seen (atom nil)
+        orig @#'holon.memory.gla/forward-flat-packed]
+    (with-redefs-fn
+      {#'holon.memory.gla/forward-flat-packed
+       (fn [& args]
+         (reset! seen (count args))
+         (is (false? (nth args 5)))
+         (apply orig args))}
+      #(let [res (gla/score-stream model [1 2 0 4])]
+         (is (= 6 @seen))
+         (is (= 3 (:n res)))))))

@@ -1,5 +1,6 @@
 (ns holon.memory.gla-gpu-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
             [holon.memory.gla :as gla]
             [holon.memory.gla-gpu-test-utils :as test-utils]))
 
@@ -771,16 +772,16 @@
         (let [invalidate (fn [fwd]
                            (update fwd :cache
                                    (fn [cache]
-                                     (assoc cache 0 (assoc (first cache) k invalid)))))]
-          (let [native-error (error-summary
-                               #(gla/backward native-model
-                                              (invalidate (into {} (gla/forward native-model tokens)))))
-                gpu-error (error-summary
-                            #(gla/backward gpu-model
-                                           (invalidate (into {} (gla/forward gpu-model tokens)))))]
-            (is (some? native-error) (str "native backward did not reject invalid " k))
-            (is (= native-error gpu-error)
-                (str "backward " k " validation mismatch"))))))))
+                                     (assoc cache 0 (assoc (first cache) k invalid)))))
+              native-error (error-summary
+                             #(gla/backward native-model
+                                            (invalidate (into {} (gla/forward native-model tokens)))))
+              gpu-error (error-summary
+                          #(gla/backward gpu-model
+                                         (invalidate (into {} (gla/forward gpu-model tokens)))))]
+          (is (some? native-error) (str "native backward did not reject invalid " k))
+          (is (= native-error gpu-error)
+              (str "backward " k " validation mismatch")))))))
 
 (deftest gpu-copied-forward-maps-reconstruct-cpu-buffers
   (when (test-utils/require-gpu!)
@@ -861,6 +862,19 @@
                                  (swap! reads conj (alength values))
                                  values))}
                    #(gla/evaluate gpu-model [tokens [2 4 1]]))]
-      (assert-train-result-close "activation-read-evaluate" actual expected)
+      (doseq [k [:loss :accuracy]]
+        (test-utils/assert-close (str "activation-read-evaluate." (name k))
+                                 (get actual k) (get expected k) 1e-4 1e-4))
       (is (every? #{2 3 4 6 8} @reads)
           (str "evaluation must read only loss/statistics, not full activations: " @reads)))))
+
+(deftest gpu-forward-and-backward-scratch-specs-are-disjoint
+  (when (test-utils/require-gpu!)
+    (let [forward-specs ((requiring-resolve 'holon.memory.gla.gpu/forward-scratch-specs)
+                         4 2 4 2)
+          backward-specs ((requiring-resolve 'holon.memory.gla.gpu/backward-scratch-specs)
+                          5 4 3 2 4 4 2 3)
+          forward-keys (set (map first forward-specs))
+          backward-keys (set (map first backward-specs))]
+      (is (empty? (set/intersection forward-keys backward-keys))
+          "forward and backward scratch arenas must not collide on buffer keys"))))

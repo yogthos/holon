@@ -106,6 +106,13 @@
         (System/arraycopy src 0 a (long (get offsets k)) (alength src))))
     a))
 
+(defn packed-opt
+  "Pack one Adam state (:m or :v) across all parameters in layout order."
+  ^doubles [opt state poffs total]
+  (pack-params
+    poffs total
+    (into {} (map (fn [k] [k (get-in opt [k state])]) (keys poffs)))))
+
 (defn packed-params
   "Pack a model's parameter arrays into the flat native layout."
   [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
