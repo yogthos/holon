@@ -1,4 +1,7 @@
-{:jolt/min-version "0.8.35"
+{;; Optional GPU backend tested with Jolt source revision
+ ;; c35ce636530712751304573311c96f48b8de3802 (v0.8.37-346-gc35ce6365).
+ ;; Native-only users do not need that newer runtime.
+ :jolt/min-version "0.8.35"
 
  :paths ["src" "resources"]
 
