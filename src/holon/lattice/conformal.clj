@@ -156,11 +156,13 @@
   ([conf rows] (learn-conformal conf rows {}))
   ([conf rows opts]
    (reduce (fn [acc {:keys [level channel stratum q10 q90 actual]}]
-             (let [k [level channel stratum]
-                   st (or (get acc k)
-                          (make-conformal (merge {:mode :aci :alpha 0.2 :window 80 :log1p? true}
-                                                 opts)))]
-               (assoc acc k (conformal-observe st q10 q90 actual))))
+             (if (and (some? q10) (some? q90) (some? actual))
+               (let [k [level channel stratum]
+                     st (or (get acc k)
+                            (make-conformal (merge {:mode :aci :alpha 0.2 :window 80 :log1p? true}
+                                                   opts)))]
+                 (assoc acc k (conformal-observe st q10 q90 actual)))
+               acc))
            (or conf {})
            rows)))
 
@@ -174,9 +176,10 @@
 (defn- scaled-log-point ^double [{:keys [^double l50 slo shi ^double q-hat ^long n]} ^double lx ^long i]
   (let [d (- lx l50)]
     (cond
-      (neg? d) (if slo (+ l50 (* (double slo) d)) (- lx q-hat))
-      (pos? d) (if shi (+ l50 (* (double shi) d)) (+ lx q-hat))
-      :else (+ l50 (* 2.0 (- (/ (double i) (double (max 1 (dec n)))) 0.5) (max 0.0 q-hat))))))
+      (neg? d) (if slo (+ l50 (* (double slo) d)) (min l50 (- lx q-hat)))
+      (pos? d) (if shi (+ l50 (* (double shi) d)) (max l50 (+ lx q-hat)))
+      (= n 1) l50
+      :else (+ l50 (* 2.0 (- (/ (double i) (double (dec n))) 0.5) (max 0.0 q-hat))))))
 
 (defn- apply-conformal-scale! [^doubles out ^doubles xs ^double q-hat]
   (let [n (alength xs)

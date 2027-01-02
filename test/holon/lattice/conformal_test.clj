@@ -196,3 +196,15 @@
           (str "ACI coverage " a-cov " should be closer to 0.80 than built-in " b-cov))
       (is (< a-wk b-wk)
           (str "ACI Winkler " a-wk " should beat built-in " b-wk)))))
+
+(deftest widen-conformal-handles-singleton-and-degenerate-narrowing
+  (testing "singleton sample stays centered rather than shifting downward"
+    (let [w (conf/widen-conformal 0.5 (double-array [10.0]))]
+      (is (= 1 (alength w)))
+      (is (< (Math/abs (- (aget w 0) 10.0)) 1e-12))))
+  (testing "negative margin narrowing does not invert points across the median when one side is degenerate"
+    (let [xs (double-array [9.0 10.0 10.0 10.0 10.0 10.0 10.0 10.0 10.0 50.0])
+          w (conf/widen-conformal -0.5 xs)]
+      (is (<= (aget w 0) 10.0) "lower tail point must not cross above median when narrowing")))
+  (testing "learn-conformal skips incomplete rows without crashing"
+    (is (= {} (conf/learn-conformal {} [{:level :l :channel :c :stratum :s :q10 nil :q90 2.0 :actual 1.0}])))))

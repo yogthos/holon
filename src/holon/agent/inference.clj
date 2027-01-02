@@ -224,13 +224,14 @@
 (defn- row-log-variance ^double [qp lrow lgtrow]
   (let [ps (mapv #(Math/exp (double %)) lgtrow)
         e1 (weighted-log-dot ps lrow)
-        e2 (reduce + 0.0
-                   (map (fn [p lg]
-                          (if (or (<= (double p) 0.0) (not (im/finite-number? lg)))
-                            0.0
-                            (* (double p) (double lg) (double lg))))
-                        ps lrow))]
-    (* (double qp) (max 0.0 (- e2 (* e1 e1))))))
+        var-sum (reduce + 0.0
+                        (map (fn [p lg]
+                               (if (or (<= (double p) 0.0) (not (im/finite-number? lg)))
+                                 0.0
+                                 (let [d (- (double lg) e1)]
+                                   (* (double p) d d))))
+                             ps lrow))]
+    (* (double qp) (max 0.0 var-sum))))
 
 (defn- edge-fisher-curvature [ctx]
   (let [var-term (reduce + 0.0
@@ -256,15 +257,24 @@
   (reduce + 0.0
           (map (fn [pi ui vi]
                  (let [pi (double pi)]
+                   (when (neg? pi)
+                     (im/fail! "fisher-rao-inner simplex weights must be non-negative"
+                               {:p-i pi}))
                    (if (> pi 1e-15)
                      (/ (* (double ui) (double vi)) pi)
                      0.0)))
                p u v)))
 
 (defn- apply-kernel [K vec-x]
-  (mapv (fn [row]
-          (reduce + 0.0 (map #(* (double %1) (double %2)) row vec-x)))
-        K))
+  (let [cols (count vec-x)]
+    (when (empty? K)
+      (im/fail! "Markov kernel K must be non-empty" {:rows 0}))
+    (mapv (fn [row]
+            (when-not (= (count row) cols)
+              (im/fail! "Markov kernel K column count must match vector length"
+                        {:expected cols :got (count row)}))
+            (reduce + 0.0 (map #(* (double %1) (double %2)) row vec-x)))
+          K)))
 
 (defn fisher-rao-contraction
   "Chentsov (1972) information-loss diagnostic for a column-stochastic Markov
@@ -273,6 +283,9 @@
   {:before g_p(u,u) :after g_{Kp}(Ku,Ku) :ratio after/before}, where ratio <= 1
   (and ratio == 1 for sufficient embeddings)."
   [K p u]
+  (when-not (= (count p) (count u))
+    (im/fail! "fisher-rao-contraction p and u must have matching length"
+              {:p (count p) :u (count u)}))
   (let [kp (apply-kernel K p)
         ku (apply-kernel K u)
         before (fisher-rao-inner p u u)

@@ -275,3 +275,32 @@
                            shocks)))
                 [l shocks]))]
         (is (pos? shocks) "nonparametric detector raises shock and attenuates pi-control")))))
+
+(deftest change-detection-edge-cases-and-auto-knots-and-warmup-reset
+  (testing "window-stats and batch scans reject empty and non-finite inputs cleanly"
+    (is (thrown? Exception (chg/window-stats [])))
+    (is (thrown? Exception (chg/darkhovsky-scan [1.0 Double/NaN 2.0 3.0])))
+    (is (thrown? Exception (chg/stefanyuk-ratio [1.0 Double/POSITIVE_INFINITY] [1.0 2.0])))
+    (is (thrown? Exception (chg/make-darkhovsky-detector {:p-threshold 0.0})))
+    (is (thrown? Exception (chg/make-stefanyuk-detector {:alpha 0.0})))
+    (is (thrown? Exception (chg/make-auto-detector {:p-threshold 2.0}))))
+  (testing "auto detector resets warmup CUSUM on warmup exit and respects :knots"
+    (let [st0 (chg/make-auto-detector {:window 12 :stride 4 :knots 8 :warmup-cusum? true})
+          ;; Feed 23 shifted values during warmup so raw warmup CUSUM accumulates without alarming at step 23
+          st23 (reduce chg/auto-step st0 (concat (repeat 20 0.5) [1.2 1.2 1.2]))
+          st24 (chg/auto-step st23 0.5)]
+      (is (= :clean (:active-regime st24)))
+      (is (nil? (:last-alarm st24))
+          "exiting warmup into :clean must not carry over raw warmup CUSUM state"))
+    (let [seen-K (atom nil)
+          orig @#'chg/stefanyuk-disorder
+          st0 (chg/make-auto-detector {:window 12 :stride 1 :knots 7 :warmup-cusum? false})
+          r (rng/make-rng 992)
+          ref (repeatedly 12 #(* 0.1 (- (rng/next-double! r) 0.5)))
+          tst (repeatedly 12 #(if (< (rng/next-double! r) 0.5) -1.0 1.0))]
+      (with-redefs-fn {#'chg/stefanyuk-disorder
+                       (fn [a b opts]
+                         (reset! seen-K (:K opts))
+                         (orig a b opts))}
+        #(reduce chg/auto-step st0 (concat ref tst)))
+      (is (= 7 @seen-K) "auto-shape-step must pass :knots as :K to stefanyuk-disorder"))))

@@ -129,15 +129,25 @@
 (defn- sample-cov-entry ^double [centered ^long i ^long j ^double inv-m]
   (* inv-m (reduce + 0.0 (map #(* (aget ^doubles % i) (aget ^doubles % j)) centered))))
 
+(defn- validate-matrix [caller rows]
+  (when (empty? rows)
+    (throw (ex-info (str caller " requires non-empty input") {})))
+  (let [arrs (mapv as-doubles rows)
+        d (alength ^doubles (first arrs))]
+    (when-not (pos? d)
+      (throw (ex-info (str caller " requires positive row width") {:width d})))
+    (doseq [[^long idx ^doubles row] (map-indexed vector arrs)]
+      (when-not (= d (alength row))
+        (throw (ex-info (str caller " row width mismatch")
+                        {:index idx :expected d :got (alength row)}))))
+    [arrs d]))
+
 (defn fit-characteristic-components
   "Fit Farmer / Ivakhnenko Ch. 3 centered characteristic components (top-K
   principal eigenmodes of historical cycles of equal length N)."
   ([cycles] (fit-characteristic-components cycles 2))
   ([cycles K]
-   (when (empty? cycles)
-     (throw (ex-info "fit-characteristic-components requires non-empty cycles" {})))
-   (let [arrs (mapv as-doubles cycles)
-         N (alength ^doubles (first arrs))
+   (let [[arrs N] (validate-matrix "fit-characteristic-components" cycles)
          K (min N (max 1 (long K)))
          mu (cycle-mean arrs N)
          centered (centered-cycles arrs mu N)
@@ -172,21 +182,24 @@
   (^doubles [model prefix-obs] (combined-predict model prefix-obs {}))
   (^doubles [{:keys [^doubles mean components ^long length ^long k]} prefix-obs
              {:keys [reg non-negative?] :or {reg 0.25 non-negative? false}}]
-   (let [obs (as-doubles prefix-obs)
-         n (min length (alength obs))
-         dev (double-array n)
-         _ (dotimes [j n] (aset dev j (- (aget obs j) (aget mean j))))
-         [G rhs] (prefix-gram-and-rhs components dev n (double reg))
-         coeffs (solve-linear G rhs k)
-         out (double-array length)]
-     (dotimes [j length]
-       (let [delta (loop [m 0 s 0.0]
-                     (if (< m k)
-                       (recur (inc m) (+ s (* (aget coeffs m) (aget ^doubles (nth components m) j))))
-                       s))
-             v (+ (aget mean j) delta)]
-         (aset out j (if non-negative? (max 0.0 v) v))))
-     out)))
+   (let [reg (double reg)]
+     (when (neg? reg)
+       (throw (ex-info "combined-predict :reg must be non-negative" {:reg reg})))
+     (let [obs (as-doubles prefix-obs)
+           n (min length (alength obs))
+           dev (double-array n)
+           _ (dotimes [j n] (aset dev j (- (aget obs j) (aget mean j))))
+           [G rhs] (prefix-gram-and-rhs components dev n reg)
+           coeffs (solve-linear G rhs k)
+           out (double-array length)]
+       (dotimes [j length]
+         (let [delta (loop [m 0 s 0.0]
+                       (if (< m k)
+                         (recur (inc m) (+ s (* (aget coeffs m) (aget ^doubles (nth components m) j))))
+                         s))
+               v (+ (aget mean j) delta)]
+           (aset out j (if non-negative? (max 0.0 v) v))))
+       out))))
 
 ;; --- Ch. 4: Distinguished Disputes (D_p) & Resolving Power (R) --------------
 
@@ -203,11 +216,16 @@
     {:mean mu :var va}))
 
 (defn- class-stats [X Y ^long n-classes]
-  (let [arrs (mapv as-doubles X)
-        n-feat (alength ^doubles (first arrs))
-        by-c (group-by second (map vector arrs Y))]
-    {:n-feat n-feat
-     :stats (mapv #(class-mean-var (map first (get by-c %)) n-feat) (range n-classes))}))
+  (when-not (pos? n-classes)
+    (throw (ex-info "n-classes must be positive" {:n-classes n-classes})))
+  (let [[arrs n-feat] (validate-matrix "class-stats" X)
+        ys (vec Y)]
+    (when-not (= (count arrs) (count ys))
+      (throw (ex-info "X and Y must have matching lengths"
+                      {:x (count arrs) :y (count ys)})))
+    (let [by-c (group-by second (map vector arrs ys))]
+      {:n-feat n-feat
+       :stats (mapv #(class-mean-var (map first (get by-c %)) n-feat) (range n-classes))})))
 
 (defn- pair-separated? [s1 s2 ^long f ^double sep-thresh]
   (let [m1 (aget ^doubles (:mean s1) f)
@@ -339,20 +357,35 @@
   ([train val] (gmdh-fit train val {}))
   ([train val opts]
    (let [cfg (merge {:layers 3 :top-k 6 :lambda 1e-2 :min-improve 0.05} opts)
-         init {:curA {:X (mapv as-doubles (:X train)) :y (:y train)}
-               :curB {:X (mapv as-doubles (:X val)) :y (:y val)}
-               :layers []
-               :prev-best Double/POSITIVE_INFINITY}]
-     (loop [l 0 st init]
-       (if (>= l (long (:layers cfg)))
-         {:layers (:layers st) :best-rmse (:prev-best st)}
-         (if-let [st' (gmdh-advance st cfg l)]
-           (recur (inc l) st')
-           {:layers (:layers st) :best-rmse (:prev-best st)}))))))
+         [trX d-tr] (validate-matrix "gmdh-fit train" (:X train))
+         [vaX d-va] (validate-matrix "gmdh-fit val" (:X val))
+         trY (vec (:y train))
+         vaY (vec (:y val))]
+     (when-not (and (= d-tr d-va) (>= d-tr 2))
+       (throw (ex-info "gmdh-fit requires matching feature width >= 2"
+                       {:train-dim d-tr :val-dim d-va})))
+     (when-not (and (= (count trX) (count trY)) (= (count vaX) (count vaY)))
+       (throw (ex-info "gmdh-fit X and y lengths must match"
+                       {:train-x (count trX) :train-y (count trY)
+                        :val-x (count vaX) :val-y (count vaY)})))
+     (when-not (and (pos? (long (:top-k cfg))) (not (neg? (double (:lambda cfg)))))
+       (throw (ex-info "gmdh-fit requires positive :top-k and non-negative :lambda" cfg)))
+     (let [init {:curA {:X trX :y trY}
+                 :curB {:X vaX :y vaY}
+                 :layers []
+                 :prev-best Double/POSITIVE_INFINITY}]
+       (loop [l 0 st init]
+         (if (>= l (long (:layers cfg)))
+           {:layers (:layers st) :best-rmse (:prev-best st)}
+           (if-let [st' (gmdh-advance st cfg l)]
+             (recur (inc l) st')
+             {:layers (:layers st) :best-rmse (:prev-best st)})))))))
 
 (defn gmdh-predict
   "Predict scalar output for feature vector `x` from a fitted GMDH model."
   ^double [{:keys [layers]} x]
+  (when (empty? layers)
+    (throw (ex-info "gmdh-predict requires a fitted model with at least one layer" {})))
   (let [out (reduce (fn [^doubles row neurons]
                       (double-array (map (fn [{:keys [i j c]}]
                                            (eval-pair c (aget row (long i)) (aget row (long j))))
@@ -407,9 +440,13 @@
      (let [cfg (if (map? input) (merge opts input) (assoc opts :series input))
            xs (as-doubles (:series cfg))
            h (max 1 (long (:horizon cfg 1)))
-           a (double (:alpha cfg 0.25))
-           snr (trend-snr xs)]
-       (if (> snr 1.5)
-         {:method :brown :forecast (brown-forecast (reduce brown-step (make-brown-filter {:alpha a}) (vec xs)) h)
-          :trend-snr snr}
-         {:method :ema :forecast (single-ema-forecast xs a) :trend-snr snr})))))
+           a (double (:alpha cfg 0.25))]
+       (when (zero? (alength xs))
+         (throw (ex-info "auto-forecast requires a non-empty :series" {})))
+       (when-not (< 0.0 a 1.0)
+         (throw (ex-info "auto-forecast :alpha must be in (0, 1)" {:alpha a})))
+       (let [snr (trend-snr xs)]
+         (if (> snr 1.5)
+           {:method :brown :forecast (brown-forecast (reduce brown-step (make-brown-filter {:alpha a}) (vec xs)) h)
+            :trend-snr snr}
+           {:method :ema :forecast (single-ema-forecast xs a) :trend-snr snr}))))))

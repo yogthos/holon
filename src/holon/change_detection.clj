@@ -21,9 +21,16 @@
   (double v))
 
 (defn- as-doubles ^doubles [xs]
-  (if (instance? (Class/forName "[D") xs)
-    xs
-    (double-array (map double xs))))
+  (let [^doubles arr (if (instance? (Class/forName "[D") xs)
+                       xs
+                       (double-array (map double xs)))
+        n (alength arr)]
+    (dotimes [i n]
+      (let [v (aget arr i)]
+        (when-not (canon/finite-number? v)
+          (throw (ex-info "change-detection sample must contain only finite values"
+                          {:index i :value v})))))
+    arr))
 
 ;; --- E.22 Stefanyuk (1986) linear solver & density-ratio estimation ---------
 
@@ -241,15 +248,22 @@
   ([] (make-stefanyuk-detector {}))
   ([{:keys [window stride threshold K alpha eps r-floor]
      :or {window 50 stride 10 threshold 0.28 K 12 alpha 0.005 eps 1e-6 r-floor 1e-3}}]
-   {:type :stefanyuk
-    :window (max 4 (long window))
-    :stride (max 1 (long stride))
-    :threshold (double threshold)
-    :K (max 2 (long K))
-    :alpha (double alpha)
-    :eps (double eps)
-    :r-floor (double r-floor)
-    :buf [] :n 0 :disorder 0.0 :alarms [] :last-alarm nil}))
+   (let [th (check-finite! "stefanyuk :threshold" threshold)
+         a (check-finite! "stefanyuk :alpha" alpha)
+         e (check-finite! "stefanyuk :eps" eps)
+         rf (check-finite! "stefanyuk :r-floor" r-floor)]
+     (when (or (neg? th) (not (pos? a)) (not (pos? e)) (not (pos? rf)))
+       (throw (ex-info "stefanyuk detector hyperparameters must be valid"
+                       {:threshold th :alpha a :eps e :r-floor rf})))
+     {:type :stefanyuk
+      :window (max 4 (long window))
+      :stride (max 1 (long stride))
+      :threshold th
+      :K (max 2 (long K))
+      :alpha a
+      :eps e
+      :r-floor rf
+      :buf [] :n 0 :disorder 0.0 :alarms [] :last-alarm nil})))
 
 (defn- ring-push [buf x cap]
   (let [v (conj (vec buf) (double x))
@@ -368,12 +382,15 @@
      :or {window 100 stride 10 p-threshold 0.005 mode :location}}]
    (when-not (contains? #{:location :scale :both} mode)
      (throw (ex-info "darkhovsky :mode must be :location, :scale, or :both" {:mode mode})))
-   {:type :darkhovsky
-    :window (max 8 (long window))
-    :stride (max 1 (long stride))
-    :p-threshold (double p-threshold)
-    :mode mode
-    :buf [] :n 0 :tau nil :p-approx 1.0 :z-stat 0.0 :alarms [] :last-alarm nil}))
+   (let [pth (check-finite! "darkhovsky :p-threshold" p-threshold)]
+     (when-not (and (pos? pth) (<= pth 1.0))
+       (throw (ex-info "darkhovsky :p-threshold must be in (0, 1]" {:p-threshold p-threshold})))
+     {:type :darkhovsky
+      :window (max 8 (long window))
+      :stride (max 1 (long stride))
+      :p-threshold pth
+      :mode mode
+      :buf [] :n 0 :tau nil :p-approx 1.0 :z-stat 0.0 :alarms [] :last-alarm nil})))
 
 (defn- eval-darkhovsky-mode [mode ^doubles arr ^double p-th]
   (case mode
@@ -448,16 +465,19 @@
   bimodality coefficient (skew^2 + 1) / (kurt + 3)."
   [xs]
   (let [arr (as-doubles xs)
-        sorted (java.util.Arrays/copyOf arr (alength arr))
-        _ (java.util.Arrays/sort sorted)
-        med (sorted-median sorted)
-        [mad out-frac] (robust-mad-outliers arr med)
-        {:keys [^double m2 ^double m3 ^double m4]} (window-moments arr)
-        sd (Math/sqrt (max 1e-18 m2))
-        skew (/ m3 (max 1e-18 (* sd sd sd)))
-        kurt (- (/ m4 (max 1e-18 (* m2 m2))) 3.0)]
-    {:med med :mad mad :out-frac out-frac :kurt kurt
-     :sarle (/ (+ (* skew skew) 1.0) (max 1e-9 (+ kurt 3.0)))}))
+        n (alength arr)]
+    (when (zero? n)
+      (throw (ex-info "window-stats requires a non-empty sample" {:n 0})))
+    (let [sorted (java.util.Arrays/copyOf arr n)
+          _ (java.util.Arrays/sort sorted)
+          med (sorted-median sorted)
+          [mad out-frac] (robust-mad-outliers arr med)
+          {:keys [^double m2 ^double m3 ^double m4]} (window-moments arr)
+          sd (Math/sqrt (max 1e-18 m2))
+          skew (/ m3 (max 1e-18 (* sd sd sd)))
+          kurt (- (/ m4 (max 1e-18 (* m2 m2))) 3.0)]
+      {:med med :mad mad :out-frac out-frac :kurt kurt
+       :sarle (/ (+ (* skew skew) 1.0) (max 1e-9 (+ kurt 3.0)))})))
 
 (defn classify-stream
   "Classify a stream from reference window `ref` and optional test window `tst`
@@ -499,19 +519,27 @@
             cusum-k cusum-h]
      :or {window 50 stride 10 p-threshold 0.005 stef-threshold 0.24
           knots 12 alpha 0.002 warmup-cusum? true cusum-k 0.6 cusum-h 7.5}}]
-   {:type :auto
-    :window (max 12 (long window))
-    :stride (max 1 (long stride))
-    :p-threshold (double p-threshold)
-    :stef-threshold (double stef-threshold)
-    :knots (max 4 (long knots))
-    :alpha (double alpha)
-    :warmup-cusum? (boolean warmup-cusum?)
-    :cusum-k (double cusum-k)
-    :cusum-h (double cusum-h)
-    :buf [] :n 0 :cusum empty-cusum :heavy-ema 0.0
-    :ref-stats nil :active-regime :warmup :active-detector :warmup
-    :alarms [] :last-alarm nil}))
+   (let [pth (check-finite! "auto :p-threshold" p-threshold)
+         sth (check-finite! "auto :stef-threshold" stef-threshold)
+         a (check-finite! "auto :alpha" alpha)
+         ck (check-finite! "auto :cusum-k" cusum-k)
+         ch (check-finite! "auto :cusum-h" cusum-h)]
+     (when-not (and (pos? pth) (<= pth 1.0) (not (neg? sth)) (pos? a) (not (neg? ck)) (pos? ch))
+       (throw (ex-info "auto-detector hyperparameters must be valid"
+                       {:p-threshold pth :stef-threshold sth :alpha a :cusum-k ck :cusum-h ch})))
+     {:type :auto
+      :window (max 12 (long window))
+      :stride (max 1 (long stride))
+      :p-threshold pth
+      :stef-threshold sth
+      :knots (max 4 (long knots))
+      :alpha a
+      :warmup-cusum? (boolean warmup-cusum?)
+      :cusum-k ck
+      :cusum-h ch
+      :buf [] :n 0 :cusum empty-cusum :heavy-ema 0.0
+      :ref-stats nil :active-regime :warmup :active-detector :warmup
+      :alarms [] :last-alarm nil})))
 
 (defn- record-auto-alarm [st buf' n' {:keys [kind detector]}]
   (let [al (when kind {:event n' :kind kind :detector detector :regime (:active-regime st)})]
@@ -525,8 +553,10 @@
         {:keys [regime ref-stats]} (classify-stream ref tst)
         now-heavy? (= :heavy-tail regime)
         ema (+ (* 0.85 (double (:heavy-ema st))) (if now-heavy? 0.15 0.0))
-        regime' (if (or now-heavy? (> ema 0.06)) :heavy-tail regime)]
-    (assoc st :ref-stats ref-stats :heavy-ema ema :active-regime regime')))
+        regime' (if (or now-heavy? (> ema 0.06)) :heavy-tail regime)
+        reset-cusum? (= :warmup (:active-regime st))]
+    (cond-> (assoc st :ref-stats ref-stats :heavy-ema ema :active-regime regime')
+      reset-cusum? (assoc :cusum empty-cusum))))
 
 (defn- auto-warmup-step [st buf' n' ^double v]
   (if (:warmup-cusum? st)
@@ -548,7 +578,8 @@
       (record-auto-alarm st0 buf' n' {:kind nil :detector :stefanyuk})
       (let [w (long (:window st0))
             d (stefanyuk-disorder (double-array (subvec buf' 0 w))
-                                  (double-array (subvec buf' w (* 2 w))) st0)
+                                  (double-array (subvec buf' w (* 2 w)))
+                                  (assoc st0 :K (:knots st0)))
             fired? (>= d (double (:stef-threshold st0)))]
         (record-auto-alarm st0 buf' n' {:kind (when fired? :disorder) :detector :stefanyuk})))))
 
@@ -557,9 +588,11 @@
         z (/ (- (double v) (double (:med rs))) (double (:mad rs)))
         zc (max -3.5 (min 3.5 z))
         c' (pure-cusum-step (:cusum st) zc (double (:cusum-k st)) (double (:cusum-h st)))
-        sc? (and check-win? (<= (double (:p-approx (darkhovsky-scale-scan (double-array buf')))) 0.002))
-        kind (or (:last-alarm c') (when sc? :scale))
-        det (if sc? :darkhovsky-scale :cusum)]
+        scale-p (* 0.4 (double (:p-threshold st)))
+        sc? (and check-win? (<= (double (:p-approx (darkhovsky-scale-scan (double-array buf')))) scale-p))
+        c-alarm (:last-alarm c')
+        kind (or c-alarm (when sc? :scale))
+        det (if c-alarm :cusum (if sc? :darkhovsky-scale :cusum))]
     (record-auto-alarm (assoc st :cusum (if kind empty-cusum c')) buf' n' {:kind kind :detector det})))
 
 (defn auto-step

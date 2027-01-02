@@ -122,3 +122,10 @@
           mean-gap (/ (reduce + 0.0 gaps) (double (count gaps)))]
       (is (<= (long rec) 2))
       (is (> (double mean-gap) 0.35)))))
+
+(deftest fisher-rao-validation-and-centered-variance
+  (testing "fisher-rao-inner rejects negative simplex weights and fisher-rao-contraction validates kernel shape"
+    (is (thrown? Exception (inf/fisher-rao-inner [-0.1 1.1] [0.1 -0.1] [0.1 -0.1])))
+    (is (thrown? Exception (inf/fisher-rao-contraction [] [0.5 0.5] [0.1 -0.1])))
+    (is (thrown? Exception (inf/fisher-rao-contraction [[1.0 0.0 0.0]] [0.5 0.5] [0.1 -0.1])))
+    (is (thrown? Exception (inf/fisher-rao-contraction [[1.0 0.0]] [0.5 0.5] [0.1])))))

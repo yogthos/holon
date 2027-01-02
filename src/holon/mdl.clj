@@ -83,14 +83,14 @@
       (max 0.0 (/ (- (- (log-gamma (+ n half-k)) (log-gamma half-k)) sum-lg) ln2)))))
 
 (defn kt-redundancy-bound
-  "Asymptotic KT(1/2) worst-case redundancy over a K-ary alphabet at length n:
-    ((K - 1) / 2) * log2(n) + C_K."
+  "Asymptotic KT(1/2) worst-case redundancy (in bits) over a K-ary alphabet at
+  length n:
+    ((K - 1) / 2) * log2(n) + (0.5 * ln(pi) - ln Gamma(K / 2)) / ln 2."
   ^double [^long K ^long n]
   (when-not (and (pos? K) (pos? n))
     (throw (ex-info "K and n must be positive" {:K K :n n})))
   (let [dk (double K)
-        ck (- (/ (- (* 0.5 dk (Math/log Math/PI)) (log-gamma (* 0.5 dk))) ln2)
-              (* 0.5 (- dk 1.0) (/ (Math/log (* 2.0 Math/PI Math/E)) ln2)))]
+        ck (/ (- ln-sqrt-pi (log-gamma (* 0.5 dk))) ln2)]
     (+ (* 0.5 (- dk 1.0) (/ (Math/log (double n)) ln2)) ck)))
 
 (defn kt-split-gain
@@ -144,16 +144,19 @@
   ([symbols K] (kt-best-split symbols K {}))
   ([symbols K {:keys [min-segment overhead-bits min-gain]
                :or {min-segment 8 min-gain 0.0}}]
-   (let [syms (vec symbols)
-         n (count syms)
-         min-seg (max 1 (long min-segment))
-         overhead (double (or overhead-bits (if (pos? n) (/ (Math/log (double n)) ln2) 0.0)))]
-     (if (< n (* 2 min-seg))
-       {:split-index nil :raw-gain 0.0 :net-gain (- overhead) :overhead-bits overhead :split? false}
-       (let [[best-t best-raw] (scan-best-split syms (long K) min-seg)
-             net (- (double best-raw) overhead)]
-         {:split-index best-t :raw-gain best-raw :net-gain net
-          :overhead-bits overhead :split? (> net (double min-gain))})))))
+   (let [K (long K)]
+     (when-not (pos? K)
+       (throw (ex-info "alphabet size K must be positive" {:K K})))
+     (let [syms (vec symbols)
+           n (count syms)
+           min-seg (max 1 (long min-segment))
+           overhead (double (or overhead-bits (if (pos? n) (/ (Math/log (double n)) ln2) 0.0)))]
+       (if (< n (* 2 min-seg))
+         {:split-index nil :raw-gain 0.0 :net-gain (- overhead) :overhead-bits overhead :split? false}
+         (let [[best-t best-raw] (scan-best-split syms K min-seg)
+               net (- (double best-raw) overhead)]
+           {:split-index best-t :raw-gain best-raw :net-gain net
+            :overhead-bits overhead :split? (> net (double min-gain))}))))))
 
 (defn kt-mdl-should-grow?
   "True when splitting discrete `symbols` (alphabet size `K`) yields positive

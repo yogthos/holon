@@ -159,3 +159,12 @@
       (is (< posthoc-acc 0.45) (str "posthoc should fail on hard-threshold XOR, got " posthoc-acc))
       (is (> atan-acc 0.65) (str "Galushkin ATan should learn hard-threshold XOR, got " atan-acc))
       (is (> (- atan-acc posthoc-acc) 0.25)))))
+
+(deftest spiking-surrogate-validates-alpha-and-layer-dimensions
+  (is (thrown? Exception (spk/atan-surrogate 0.0 Double/POSITIVE_INFINITY)))
+  (is (thrown? Exception (spk/atan-surrogate 0.0 Double/NaN)))
+  (let [layer {:w (double-array [1.0 2.0]) :b (double-array [0.0]) :out-dim 1 :in-dim 2}]
+    (is (thrown? Exception (spk/spiking-layer-forward layer (double-array [1.0]))))
+    (is (thrown? Exception (spk/spiking-layer-backward layer (double-array [1.0 2.0])
+                                                       (double-array [0.0 0.0])
+                                                       (double-array [1.0]))))))

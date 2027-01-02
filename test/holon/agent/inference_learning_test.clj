@@ -481,3 +481,13 @@
         rebuilt ((var-get #'holon.agent.hierarchical-inference-model/rebuild-learner)
                  learner old-c new-c)]
     (is (= 2.5 (get-in rebuilt [:model :pi0])))))
+
+(deftest change-detector-rejects-false-and-clears-alarm-without-residual
+  (is (thrown? Exception (learn/make-learner {:model (two-level) :change-detector false})))
+  (let [l0 (learn/make-learner {:model (two-level) :update-precisions? false})
+        psi [[0.2 -0.2] [0.2 -0.2]]
+        s1 (learn/observe-step l0 {:log-psi psi :shock-residual 6.0})
+        s2 (learn/observe-step (:learner s1) {:log-psi psi})]
+    (is (true? (get-in s1 [:metrics :shock?])))
+    (is (false? (get-in s2 [:metrics :shock?]))
+        "auto change detector alarm must clear on subsequent step without shock-residual")))

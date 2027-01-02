@@ -84,3 +84,17 @@
         (is (false? (ctrl/should-grow? c0 {:symbols stat-syms :K 4})))
         (is (true? (ctrl/should-grow? c1 0.9)))
         (is (false? (ctrl/should-grow? c1 0.2)))))))
+
+(deftest kt-redundancy-bound-matches-worst-case-asymptotics-and-validates-K
+  (testing "kt-redundancy-bound matches corner KT redundancy (n, 0, ..., 0) accurately for K >= 1"
+    (is (< (Math/abs (mdl/kt-redundancy-bound 1 100)) 1e-12))
+    (doseq [K [2 4 12]]
+      (let [n 10000
+            corner (into [n] (repeat (dec K) 0))
+            actual (mdl/kt-codelength-bits corner)
+            bound (mdl/kt-redundancy-bound K n)]
+        (is (< (Math/abs (- actual bound)) 0.05)
+            (str "K=" K " actual=" actual " bound=" bound)))))
+  (testing "kt-best-split rejects non-positive K even on short sequences"
+    (is (thrown? Exception (mdl/kt-best-split [0 1] 0)))
+    (is (thrown? Exception (mdl/kt-best-split [0 1] -2)))))

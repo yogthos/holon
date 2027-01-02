@@ -1,6 +1,5 @@
 (ns holon.online-pca-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.agent.graph :as graph]
             [holon.online-pca :as pca]
             [holon.rng :as rng]))
 
@@ -111,3 +110,23 @@
       (is (> ov 0.98) (str "auto Krasulina should match exact Jacobi subspace: " ov))
       (is (> jac-ms (* 4.0 kras-ms))
           (str "expected >4x speedup at d=48: jacobi=" jac-ms "ms krasulina=" kras-ms "ms")))))
+
+(deftest krasulina-validates-shapes-and-preserves-orthonormality-under-degeneracy
+  (testing "empty, zero-width, and mismatched dimensions are rejected cleanly"
+    (is (thrown? Exception (pca/krasulina-fit [])))
+    (is (thrown? Exception (pca/krasulina-fit [[]])))
+    (is (thrown? Exception (pca/krasulina-fit [[1.0 2.0] [1.0]])))
+    (is (thrown? Exception (pca/principal-components [[]])))
+    (is (thrown? Exception (pca/make-krasulina {:dim 4 :tracking-rate 1.5})))
+    (let [st (pca/make-krasulina {:dim 3 :k 2})]
+      (is (thrown? Exception (pca/krasulina-step st [1.0 2.0])))
+      (is (thrown? Exception (pca/krasulina-project st [1.0 2.0 3.0 4.0])))))
+  (testing "gram-schmidt recovers orthonormal basis even from zeroed/duplicate component"
+    (let [st0 (pca/make-krasulina {:dim 4 :k 2 :seed 5})
+          degenerate (assoc st0 :components [(double-array [1.0 0.0 0.0 0.0])
+                                             (double-array [1.0 0.0 0.0 0.0])])
+          st1 (pca/krasulina-step degenerate [0.0 0.0 0.0 0.0])
+          [w0 w1] (:components st1)]
+      (is (< (Math/abs (- 1.0 (dot w0 w0))) 1e-9))
+      (is (< (Math/abs (- 1.0 (dot w1 w1))) 1e-9))
+      (is (< (Math/abs (dot w0 w1)) 1e-9)))))

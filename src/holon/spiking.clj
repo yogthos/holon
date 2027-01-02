@@ -306,8 +306,8 @@
   Default alpha = 2.0 gives B = pi and derivative 1 / (1 + (pi * u)^2)."
   (^double [^double u] (atan-surrogate u 2.0))
   (^double [^double u ^double alpha]
-   (when-not (pos? alpha)
-     (throw (ex-info "atan-surrogate alpha must be positive" {:alpha alpha})))
+   (when-not (and (pos? alpha) (Double/isFinite alpha))
+     (throw (ex-info "atan-surrogate alpha must be finite and positive" {:alpha alpha})))
    (let [b (* 0.5 Math/PI alpha)
          bu (* b u)]
      (/ (* 0.5 alpha) (+ 1.0 (* bu bu))))))
@@ -318,6 +318,12 @@
   `layer` is {:w double-array :b double-array :out-dim long :in-dim long}.
   Returns {:pre double-array :spikes double-array}."
   [{:keys [^doubles w ^doubles b ^long out-dim ^long in-dim]} ^doubles x]
+  (when-not (and (= (alength x) in-dim)
+                 (= (alength b) out-dim)
+                 (= (alength w) (* out-dim in-dim)))
+    (throw (ex-info "spiking-layer-forward dimension mismatch"
+                    {:in-dim in-dim :out-dim out-dim
+                     :x (alength x) :b (alength b) :w (alength w)})))
   (let [pre (double-array out-dim)
         spikes (double-array out-dim)]
     (dotimes [j out-dim]
@@ -336,6 +342,14 @@
   Returns {:d-w double-array :d-b double-array :d-x double-array :d-pre double-array}."
   [{:keys [^doubles w ^long out-dim ^long in-dim alpha] :or {alpha 2.0}}
    ^doubles x ^doubles pre ^doubles d-spikes]
+  (when-not (and (= (alength x) in-dim)
+                 (= (alength pre) out-dim)
+                 (= (alength d-spikes) out-dim)
+                 (= (alength w) (* out-dim in-dim)))
+    (throw (ex-info "spiking-layer-backward dimension mismatch"
+                    {:in-dim in-dim :out-dim out-dim
+                     :x (alength x) :pre (alength pre)
+                     :d-spikes (alength d-spikes) :w (alength w)})))
   (let [d-pre (double-array out-dim)
         d-w (double-array (* out-dim in-dim))
         d-b (double-array out-dim)

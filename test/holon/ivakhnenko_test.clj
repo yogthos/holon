@@ -159,3 +159,13 @@
       (is (> (double (:forecast r-brown)) 30.0))
       (is (= :ema (:method r-ema)))
       (is (< (Math/abs (- (double (:forecast r-ema)) 5.0)) 2.0)))))
+
+(deftest ivakhnenko-input-validation-guards-against-empty-and-degenerate-inputs
+  (is (thrown? Exception (iv/auto-forecast [])))
+  (is (thrown? Exception (iv/auto-forecast {:series [1.0 2.0] :alpha 1.5})))
+  (is (thrown? Exception (iv/fit-characteristic-components [[]])))
+  (is (thrown? Exception (iv/fit-characteristic-components [[1.0 2.0] [1.0]])))
+  (is (thrown? Exception (iv/gmdh-fit {:X [[1.0]] :y [1.0]} {:X [[1.0]] :y [1.0]})))
+  (is (thrown? Exception (iv/gmdh-predict {:layers []} [1.0 2.0])))
+  (is (thrown? Exception (iv/distinguished-disputes [] [] 2)))
+  (is (thrown? Exception (iv/distinguished-disputes [[1.0 2.0]] [0 1] 2))))
