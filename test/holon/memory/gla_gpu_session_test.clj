@@ -125,6 +125,7 @@
 
 (deftest native-fallback-session-has-same-contract
   (let [model (assoc (gla/init-model (assoc model-spec :backend :native))
+                     :requested-backend :gpu
                      :backend-info {:requested-backend :gpu :actual-backend :native
                                     :reason :test-fallback})
         sequences [tokens [2 4 1]]]
@@ -265,3 +266,119 @@
              (:phase1-speedup resident)))
       (is (= (bench/speedup (:median-us boundary) (:median-us resident))
              (:phase1-median-speedup resident))))))
+
+
+(deftest resident-empty-after-nonempty-does-not-reuse-gradients
+  (when (test-utils/require-gpu!)
+    (let [model (gpu-model)]
+      (with-open [s (session/open model {:max-seq-len (count tokens)})]
+        (session/train-step! s tokens train-opts)
+        (let [before-empty (session/materialize s)
+              actual (session/train-step! s [] train-opts)
+              expected-result (gla/train-step! before-empty [] train-opts)]
+          (assert-metrics-close "resident-empty-after-nonempty" actual expected-result)
+          (assert-model-close "resident-empty-after-nonempty"
+                              (session/materialize s) (:model expected-result)))))))
+
+(deftest resident-post-adam-read-failure-is-terminal
+  (when (test-utils/require-gpu!)
+    (let [model (gpu-model)
+          read-var (requiring-resolve 'jolt.gpu/read)
+          original-read @read-var
+          calls (atom 0)]
+      (with-open [s (session/open model {:max-seq-len (count tokens)})]
+        (with-redefs-fn
+          {read-var (fn [buffer]
+                      (swap! calls inc)
+                      (throw (ex-info "injected post-Adam metric read failure"
+                                      {:post-adam true :buffer buffer})))}
+          #(try
+             (session/train-step! s tokens train-opts)
+             nil
+             (catch Throwable error error)))
+        (is (pos? @calls))
+        (doseq [operation [#(session/train-step! s tokens train-opts)
+                           #(session/materialize s)
+                           #(session/evaluate s [tokens])
+                           #(session/backend-info s)]]
+          (let [error (try (operation) nil (catch IllegalStateException e e))]
+            (is (some? error) "failed resident session must reject further work")))
+        (is (nil? (session/close! s)))))))
+
+(deftest resident-sync-in-upload-failure-is-terminal
+  (when (test-utils/require-gpu!)
+    (let [model (gpu-model)
+          write-var (requiring-resolve 'jolt.gpu/write!)
+          original-write @write-var
+          writes (atom 0)
+          s (session/open model {:max-seq-len (count tokens)})
+          failure (with-redefs-fn
+                    {write-var (fn [buffer values]
+                                (if (= 2 (swap! writes inc))
+                                  (throw (ex-info "injected sync-in upload failure"
+                                                  {:partial-upload true}))
+                                  (original-write buffer values)))}
+                    #(try
+                       (session/sync-in! s model)
+                       nil
+                       (catch Throwable error error)))]
+      (is (some? failure))
+      (is (= "injected sync-in upload failure" (ex-message failure)))
+      (is (= 2 @writes) "the first upload completes before the injected failure")
+      (let [error (try (session/materialize s) nil (catch IllegalStateException e e))]
+        (is (some? error) "failed sync-in must reject materialization"))
+      (session/close! s))))
+
+(deftest fallback-session-reports-requested-backend
+  (let [model (assoc (gla/init-model (assoc model-spec :backend :native))
+                     :requested-backend :gpu
+                     :backend-info {:reason :no-device})]
+    (with-open [s (session/open model {:max-seq-len 1})]
+      (is (= :gpu (:requested-backend (session/backend-info s))))
+      (is (= :native (:actual-backend (session/backend-info s)))))))
+
+(deftest close-failure-releases-all-owners-and-closes-session
+  (when (test-utils/require-gpu!)
+    (let [closed (atom 0)
+          failing (proxy [java.io.Closeable] []
+                    (close [] (throw (ex-info "injected close failure" {}))))
+          model (gpu-model)
+          s (session/open model {:max-seq-len 1})
+          other (proxy [java.io.Closeable] []
+                  (close [] (swap! closed inc)))
+          error (try
+                  ((resolve 'holon.memory.gla.gpu.session/close-buffers!)
+                   [failing other])
+                  nil
+                  (catch Throwable error error))]
+      (is (some? error) "close failure must be reported")
+      (is (= 1 @closed) "all owners must be attempted after one close fails")
+      (session/close! s)
+      (let [work-error (try (session/train-step! s tokens train-opts)
+                            nil
+                            (catch IllegalStateException e e))]
+        (is (some? work-error) "closed session rejects work after cleanup failure")))))
+
+(deftest growth-close-failure-closes-session
+  (when (test-utils/require-gpu!)
+    (let [model (gpu-model)
+          s (session/open model {:max-seq-len 1})
+          closed (atom [])
+          failing (proxy [java.io.Closeable] []
+                    (close []
+                      (swap! closed conj :float)
+                      (throw (ex-info "injected growth close failure" {}))))
+          other (proxy [java.io.Closeable] []
+                  (close [] (swap! closed conj :long)))]
+      (reset! (:operations (.-state ^holon.memory.gla.gpu.session.Session s))
+              {:capacity 1 :float-owner failing :long-owner other})
+      (let [error (try (session/train-step! s tokens train-opts)
+                       nil
+                       (catch Throwable error error))]
+        (is (some? error) "growth close failure must be reported")
+        (is (= "injected growth close failure" (ex-message error)))
+        (is (= [:float :long] @closed) "growth must attempt every replaced owner")
+        (let [work-error (try (session/materialize s) nil
+                              (catch IllegalStateException e e))]
+          (is (some? work-error) "failed growth cleanup must reject further work"))
+        (is (nil? (session/close! s)))))))

@@ -20,13 +20,40 @@
 (defn- gp [k]
   (get @gpu-api k))
 
+(defn- close-buffers! [buffers]
+  (let [errors (atom [])]
+    (doseq [buffer buffers]
+      (try
+        (.close ^java.io.Closeable buffer)
+        (catch Throwable error
+          (swap! errors conj error))))
+    (when-let [error (first @errors)]
+      (throw error))))
+
+(defn- close-preserving-error! [error buffers]
+  (try
+    (close-buffers! buffers)
+    (catch Throwable _))
+  (throw error))
+
 (defn- close-state! [state]
   (when (compare-and-set! (:closed state) false true)
     (when (= :gpu (:kind state))
-      (doseq [buffer (concat (vals (:persistent state))
-                             ((juxt :float-owner :long-owner) @(:operations state)))]
-        (.close ^java.io.Closeable buffer))))
+      (close-buffers!
+        (concat (vals (:persistent state))
+                ((juxt :float-owner :long-owner) @(:operations state))))))
   nil)
+
+(defn- fail! [state error]
+  (when (= :gpu (:kind state))
+    (reset! (:failed state) true))
+  error)
+
+(defn- invoke-gpu [state f]
+  (try
+    (f)
+    (catch Throwable error
+      (throw (fail! state error)))))
 
 (deftype Session [state]
   java.io.Closeable
@@ -34,7 +61,7 @@
 
 (defn- state-of [session]
   (let [state (.-state ^Session session)]
-    (when @(:closed state)
+    (when (or @(:closed state) @(:failed state))
       (throw (IllegalStateException. "GLA training session is closed")))
     state))
 
@@ -115,18 +142,18 @@
             operations (allocate-operations config capacity own!)]
         (Session. {:kind :gpu
                    :closed (atom false)
+                   :failed (atom false)
                    :model (atom model)
                    :config config
                    :persistent persistent
                    :operations (atom operations)}))
       (catch Throwable error
-        (doseq [buffer (reverse @owners)]
-          (.close ^java.io.Closeable buffer))
-        (throw error)))))
+        (close-preserving-error! error (reverse @owners))))))
 
 (defn- open-native [model capacity]
   (Session. {:kind :native
              :closed (atom false)
+             :failed (atom false)
              :model (atom (copy-model model))
              :operations (atom {:capacity capacity})}))
 
@@ -150,7 +177,8 @@
   (let [state (state-of session)
         model @(:model state)
         info (merge (:backend-info model)
-                    {:requested-backend (or (:requested-backend (:backend-info model))
+                    {:requested-backend (or (:requested-backend model)
+                                            (:requested-backend (:backend-info model))
                                             (:backend model))
                      :actual-backend (:kind state)})]
     (assoc info :max-seq-len (:capacity @(:operations state)))))
@@ -159,17 +187,24 @@
   (let [operations @(:operations state)]
     (when (> required (:capacity operations))
       (let [owners (atom [])
-            own! (fn [buffer] (swap! owners conj buffer) buffer)]
+            own! (fn [buffer] (swap! owners conj buffer) buffer)
+            old-owners [(:float-owner operations) (:long-owner operations)]
+            persistent-owners (vals (:persistent state))
+            grown (try
+                    (allocate-operations (:config state) required own!)
+                    (catch Throwable error
+                      (reset! (:closed state) true)
+                      (close-preserving-error!
+                        error
+                        (concat persistent-owners old-owners (reverse @owners)))))]
+        (reset! (:operations state) grown)
         (try
-          (let [grown (allocate-operations (:config state) required own!)
-                old operations]
-            (reset! (:operations state) grown)
-            (.close ^java.io.Closeable (:float-owner old))
-            (.close ^java.io.Closeable (:long-owner old)))
+          (close-buffers! old-owners)
           (catch Throwable error
-            (doseq [buffer (reverse @owners)]
-              (.close ^java.io.Closeable buffer))
-            (throw error)))))))
+            (reset! (:closed state) true)
+            (close-preserving-error!
+              error
+              (concat persistent-owners (reverse @owners)))))))))
 
 (defn- operation-sizes [{:keys [V di dk dv dff W dswa]} capacity]
   (let [[_ btotal] (layout/buf-layout V di dk dv capacity W dswa)
@@ -281,7 +316,7 @@
   ([session tokens opts]
    (let [state (state-of session)]
      (if (= :gpu (:kind state))
-       (gpu-train! session state tokens opts)
+       (invoke-gpu state #(gpu-train! session state tokens opts))
        (let [model @(:model state)
              result (gla/train-step! model tokens opts)
              capacity (max (:capacity @(:operations state)) (count tokens))]
@@ -292,7 +327,7 @@
 (defn evaluate [session sequences]
   (let [state (state-of session)]
     (if (= :gpu (:kind state))
-      (gpu-evaluate state sequences)
+      (invoke-gpu state #(gpu-evaluate state sequences))
       (let [result (gla/evaluate @(:model state) sequences)
             capacity (reduce max 0 (map count sequences))]
         (swap! (:operations state) update :capacity max capacity)
@@ -304,23 +339,25 @@
   (let [state (state-of session)]
     (if (= :native (:kind state))
       (reset! (:model state) (copy-model model))
-      (let [config (model-config model)
-            expected (:config state)]
-        (when-not (= (select-keys expected [:V :di :dk :dv :K :dff :W :dswa
-                                            :bnorm :qkmode :poffs :ptotal])
-                     (select-keys config [:V :di :dk :dv :K :dff :W :dswa
-                                          :bnorm :qkmode :poffs :ptotal]))
-          (throw (ex-info "sync-in! model architecture differs from session"
-                          {:session (select-keys expected [:V :di :dk :dv :K :dff :W :dswa])
-                           :model (select-keys config [:V :di :dk :dv :K :dff :W :dswa])})))
-        (let [{:keys [poffs ptotal]} config
-              P (layout/pack-params poffs ptotal (:params model))
-              M (packed-opt (:opt model) :m poffs ptotal)
-              V-state (packed-opt (:opt model) :v poffs ptotal)]
-          ((gp :write!) (get-in state [:persistent :pbuf]) (float-array P))
-          ((gp :write!) (get-in state [:persistent :mbuf]) (float-array M))
-          ((gp :write!) (get-in state [:persistent :vbuf]) (float-array V-state))
-          (reset! (:model state) model))))
+      (invoke-gpu state
+        (fn []
+          (let [config (model-config model)
+                expected (:config state)]
+            (when-not (= (select-keys expected [:V :di :dk :dv :K :dff :W :dswa
+                                                :bnorm :qkmode :poffs :ptotal])
+                         (select-keys config [:V :di :dk :dv :K :dff :W :dswa
+                                              :bnorm :qkmode :poffs :ptotal]))
+              (throw (ex-info "sync-in! model architecture differs from session"
+                              {:session (select-keys expected [:V :di :dk :dv :K :dff :W :dswa])
+                               :model (select-keys config [:V :di :dk :dv :K :dff :W :dswa])})))
+            (let [{:keys [poffs ptotal]} config
+                  P (layout/pack-params poffs ptotal (:params model))
+                  M (packed-opt (:opt model) :m poffs ptotal)
+                  V-state (packed-opt (:opt model) :v poffs ptotal)]
+              ((gp :write!) (get-in state [:persistent :pbuf]) (float-array P))
+              ((gp :write!) (get-in state [:persistent :mbuf]) (float-array M))
+              ((gp :write!) (get-in state [:persistent :vbuf]) (float-array V-state))
+              (reset! (:model state) model))))))
     session))
 
 (defn- floats-to-doubles [^floats source offset ^long n]
@@ -354,5 +391,5 @@
   [session]
   (let [state (state-of session)]
     (if (= :gpu (:kind state))
-      (gpu-materialize state)
+      (invoke-gpu state #(gpu-materialize state))
       (copy-model @(:model state)))))

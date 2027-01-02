@@ -177,35 +177,39 @@
   (read-metrics T loss-buf stats-buf))
 
 (defn- forward-flat-buffer-with-param-buffer
-  [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^long bnorm ^long qkmode ^longs toks pbuf poffs ^long ptotal]
-  (let [T (alength toks)
-        [boffs btotal] (layout/buf-layout V di dk dv T W dswa)
-        targets (long-array T)]
-    (dotimes [t T]
-      (aset targets t (if (< (inc t) T) (aget toks (inc t)) -1)))
-    (with-open [token-buf (gpu/buffer :long toks)
-                target-buf (gpu/buffer :long targets)
-                bbuf (gpu/buffer :float btotal)
-                loss-buf (gpu/buffer :float T)
-                stats-buf (gpu/buffer :long T 2)]
-      (call-with-forward-scratch
-        T dv dff W
-        (fn [scratch]
-          (merge
-            (forward-buffers!
-              {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
-               :T T :bnorm bnorm :qkmode qkmode}
-              {:token-buf token-buf :target-buf target-buf :pbuf pbuf :bbuf bbuf
-               :loss-buf loss-buf :stats-buf stats-buf :poffs poffs :boffs boffs
-               :scratch scratch})
-            {:B (double-array-from-floats (gpu/read bbuf))
-             :toks toks
-             :targets targets
-             :T T
-             :boffs boffs
-             :poffs poffs
-             :ptotal ptotal}))))))
+  ([^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
+    ^long bnorm ^long qkmode ^longs toks pbuf poffs ^long ptotal]
+   (forward-flat-buffer-with-param-buffer
+     V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal true))
+  ([^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
+    ^long bnorm ^long qkmode ^longs toks pbuf poffs ^long ptotal materialize-activations?]
+   (let [T (alength toks)
+         [boffs btotal] (layout/buf-layout V di dk dv T W dswa)
+         targets (long-array T)]
+     (dotimes [t T]
+       (aset targets t (if (< (inc t) T) (aget toks (inc t)) -1)))
+     (with-open [token-buf (gpu/buffer :long toks)
+                 target-buf (gpu/buffer :long targets)
+                 bbuf (gpu/buffer :float btotal)
+                 loss-buf (gpu/buffer :float T)
+                 stats-buf (gpu/buffer :long T 2)]
+       (call-with-forward-scratch
+         T dv dff W
+         (fn [scratch]
+           (cond->
+             (forward-buffers!
+               {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
+                :T T :bnorm bnorm :qkmode qkmode}
+               {:token-buf token-buf :target-buf target-buf :pbuf pbuf :bbuf bbuf
+                :loss-buf loss-buf :stats-buf stats-buf :poffs poffs :boffs boffs
+                :scratch scratch})
+             materialize-activations? (assoc :B (double-array-from-floats (gpu/read bbuf)))
+             true (assoc :toks toks
+                         :targets targets
+                         :T T
+                         :boffs boffs
+                         :poffs poffs
+                         :ptotal ptotal))))))))
 
 (defn forward-flat-buffer
   "Run independent-gate GLA forward in float32 GPU buffers and materialize
@@ -223,7 +227,7 @@
   (with-open [pbuf (gpu/buffer :float (float-array P))]
     (mapv (fn [toks]
             (forward-flat-buffer-with-param-buffer
-              V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal))
+              V di dk dv K dff W dswa bnorm qkmode toks pbuf poffs ptotal false))
           token-seqs)))
 
 (defn backward-scratch-specs
@@ -379,6 +383,7 @@
         dk-swa (gpu/reshape (:d-k-swa scratch) T (if (pos? W) dswa 1))
         dv-swa (gpu/reshape (:d-v-swa scratch) T dv)
         d-swa-scores (gpu/reshape (:d-swa-scores scratch) T (if (pos? W) (+ W 4) 1))]
+    (matrix/fill! 0.0 gbuf)
     (when (pos? T)
       (gpu/batch
         (kernels/softmax-backward! probs target-buf dlogits inv-n)

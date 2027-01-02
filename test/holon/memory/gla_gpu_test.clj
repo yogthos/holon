@@ -846,3 +846,21 @@
             second-result (gla/train-step! other-gpu-model tokens {:lr 0.03})]
         (is (= (cpu-value first-result) (cpu-value second-result))
             "identical initial models must train deterministically on one backend/device")))))
+
+
+(deftest evaluate-does-not-download-activation-buffer
+  (when (test-utils/require-gpu!)
+    (let [[_ gpu-model] (test-utils/native-gpu-models model-spec)
+          read-var (requiring-resolve 'jolt.gpu/read)
+          original-read @read-var
+          reads (atom [])
+          expected (gla/evaluate (gla/init-model model-spec) [tokens [2 4 1]])
+          actual (with-redefs-fn
+                   {read-var (fn [buffer]
+                               (let [values (original-read buffer)]
+                                 (swap! reads conj (alength values))
+                                 values))}
+                   #(gla/evaluate gpu-model [tokens [2 4 1]]))]
+      (assert-train-result-close "activation-read-evaluate" actual expected)
+      (is (every? #{2 3 4 6 8} @reads)
+          (str "evaluation must read only loss/statistics, not full activations: " @reads)))))
