@@ -93,6 +93,8 @@
       2 (min 3 (inc (long state)))
       (long state))))
 
+(def ^:private start {:state-id 0 :step-in-episode 0 :last-reward 0.0})
+
 (defn- domain-step [domain env action-ctx]
   (let [state (long (:state-id env))
         action (long (:action action-ctx 0))
@@ -102,11 +104,10 @@
         step-in (inc (long (:step-in-episode env 0)))
         terminal? (or goal? (>= step-in 4))
         energy (energy-for next-state)
-        env' (if terminal?
-               {:state-id 0 :step-in-episode 0 :last-reward reward}
-               (assoc env :state-id next-state :step-in-episode step-in
-                      :last-reward reward))]
-    {:env env' :reward reward :terminal? terminal?
+        env' (assoc env :state-id next-state :step-in-episode step-in
+                    :last-reward reward)]
+    {:env (if terminal? start env') :reward reward :terminal? terminal?
+     :final-observation (when terminal? (domain-observe domain env'))
      :need-values {:energy energy}
      :need-deltas {:energy (- energy (energy-for state))}
      :events (if goal? #{:goal} #{})
@@ -115,7 +116,7 @@
                   :outcome (if goal? 1 0) :reward reward}}))
 
 (defn- domain-env [domain]
-  {:initial {:state-id 0 :step-in-episode 0 :last-reward 0.0}
+  {:initial start
    :observe (fn [env] (domain-observe domain env))
    :step (fn [env action-ctx] (domain-step domain env action-ctx))})
 

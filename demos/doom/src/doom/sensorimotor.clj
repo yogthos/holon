@@ -181,8 +181,8 @@
                                        (mapv (fn [o base]
                                                (+ (double base)
                                                   (if (= :count (:type m))
-                                                    (* (double (or (:count o 0))) eu)
-                                                    (if (zero? (long (or (:value o 0)))) 0.0 eu))))
+                                                    (* (double (:count o 0)) eu)
+                                                    (if (zero? (long (:value o 0))) 0.0 eu))))
                                              (:outcomes m) u))
                               (mapv double u))]]
             [mid (log-softmax utils beta)]))))
@@ -448,10 +448,6 @@
   (cond-> cfg
     (:efe-opts model) (update :efe-opts merge (:efe-opts model))
     (:combine model) (update :combine merge (:combine model))
-    (:habitual-trace-cut model)
-    (assoc :habitual-trace-cut (:habitual-trace-cut model))
-    (:habitual-trace-cut-decay model)
-    (assoc :habitual-trace-cut-decay (:habitual-trace-cut-decay model))
     (:preferences model)
     (assoc :preferences-fn (utility-preferences-fn (:preferences model)))))
 

@@ -2,16 +2,19 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arb]
             [holon.agent.env :as env]
+            [holon.agent.features :as features]
             [holon.agent.loop :as loop]
             [holon.agent.q :as q]
             [holon.agent.state :as state]
             [holon.columns.checkpoint]
             [holon.columns.connections :as conn]
+            [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.lattice.model :as lat]
             [holon.memory.gla :as gla]
             [holon.region.state :as rst]
+            [holon.rng :as rng]
             [holon.sdr :as sdr]
             [holon.telemetry :as tel]
             [holon.telemetry.report :as report]))
@@ -169,7 +172,8 @@
       (is (= :spatial-pooler (:kind snap)))
       (is (= 16 (get-in snap [:config :columns])))
       (is (= 4 (get-in snap [:config :target-active-columns])))
-      (is (zero? (get-in snap [:utilization :never-active])))
+      (is (= (- 16 (count (distinct (mapcat :active-columns recs))))
+             (get-in snap [:utilization :never-active])))
       ;; initial active duty is activation-level and decays with steps
       (is (> (get-in snap [:active-duty :stats :mean]) 0.0))
       (is (= snap2 (tel/spatial-pooler-snapshot p1)))
@@ -184,6 +188,36 @@
       (is (= 3 (:distinct-patterns agg)))
       (is (approx? 0.0 (:pattern-collision-rate agg) 1e-12))
       (is (> (:pattern-entropy agg) 0.0)))))
+
+(deftest columns-that-were-never-active-are-counted
+  (let [r (rng/make-rng 3)
+        inputs (vec (repeatedly 60 #(sdr/sdr (rng/sample-indices r 128 16))))
+        ;; [never active, as the snapshot says, its indicators] before and after each step
+        life (fn [proximal]
+               (let [look (fn [p seen]
+                            (let [snap (tel/spatial-pooler-snapshot p)]
+                              [(- 64 (count seen)) (:utilization snap)
+                               (:spatial-pooler (tel/capacity-indicators {:spatial-pooler snap}))]))
+                     p0 (sp/make-sp {:column-dimensions [64] :input-size 128 :activation-level 0.1
+                                     :random-seed 3 :proximal (merge {:stimulus-threshold 2} proximal)})]
+                 (peek (reduce (fn [[p seen looks] input]
+                                 (let [[p info] (sp/step! p input true)
+                                       seen (into seen (:active-columns info))]
+                                   [p seen (conj looks (look p seen))]))
+                               [p0 #{} [(look p0 #{})]] inputs))))
+        looks (life {})
+        never (mapv first looks)]
+    (is (= [64 58] (take 2 never)))
+    (is (< 0 (peek never) 32))
+    (is (= never (mapv (comp :never-active second) looks)))
+    (is (= (mapv #(/ % 64.0) never) (mapv (comp :never-active-rate second) looks)))
+    (testing "they are unused headroom, as long as they are at least half of the columns"
+      (is (= never (mapv (comp :dead-columns peek) looks)))
+      (is (= (mapv #(<= 32 %) never) (mapv (comp :over-capacity? peek) looks))))
+    (testing "a pooler that does not count how often a column was active cannot tell"
+      (let [[_ utilization indicators] (peek (life {:settle-wins nil}))]
+        (is (= [nil nil] ((juxt :never-active :never-active-rate) utilization)))
+        (is (false? (:over-capacity? indicators)))))))
 
 (deftest agent-policy-value-q-attention-arbiter-snapshots
   (let [a0 (small-agent)
@@ -895,3 +929,73 @@
       (is (= :pressure (get-in dpress [:capacity :status])))
       (is (approx? 1.0 (get-in dpress [:capacity :pressure-rate]) 1e-12))
       (is (approx? 0.0 (get-in dpress [:capacity :headroom-rate]) 1e-12)))))
+
+(defn- two-senses
+  "Sight was used, and its columns have at least 32 synapses. Touch has fewer
+  and was never used."
+  [synapse-cap]
+  (let [views (mapv #(sdr/sdr (range % (+ (long %) 16))) [0 16 32 48])]
+    (reduce (fn [poolers view] (first (regions/step! poolers view true)))
+            (regions/make-regions
+             (features/make-space [{:id :field :width 64 :modality :sight}
+                                   {:id :level :width 10 :modality :touch}])
+             {:columns 64 :active 8
+              :pooler {:ff-potential-radius 1.0 :ff-init-frac 0.5 :duty-cycle-period 10
+                       :proximal {:stimulus-threshold 1 :max-synapse-count synapse-cap}}})
+            (take 40 (cycle views)))))
+
+(deftest capacity-indicators-tell-the-poolers-of-the-senses-apart
+  (let [indicators (fn [pooler] (:spatial-pooler (tel/capacity-indicators
+                                                  {:spatial-pooler (tel/spatial-pooler-snapshot pooler)})))
+        full (two-senses 16)
+        alone (into {} (map (juxt :modality (comp indicators :pooler))) (:senses full))
+        {:keys [senses] :as together} (indicators full)
+        flags [:under-capacity? :over-capacity? :saturated?]]
+    (testing "each sense has the indicators of its own pooler"
+      (is (= #{:sight :touch} (set (keys alone))))
+      (is (= alone senses))
+      (is (= [true false] (mapv #(:saturated? (senses %)) [:sight :touch])))
+      (is (< 0 (long (:stalled-columns (senses :sight))) (long (:stalled-columns (senses :touch))))))
+    (testing "together the counts are sums, and a flag that any sense has is set"
+      (is (= (apply merge-with + (map #(apply dissoc % flags) (vals alone)))
+             (apply dissoc together :senses flags)))
+      (is (every? true? (map together [:under-capacity? :saturated?]))))
+    (testing "a sense under pressure is not healthy, whatever the others are"
+      (let [snaps (fn [pooler] {:spatial-pooler (tel/spatial-pooler-snapshot pooler)})
+            pressed (tel/health-assessment (snaps full))]
+        (is (= [false [:spatial-under-capacity]] ((juxt :healthy? :reasons) pressed)))
+        (is (= [true false] (mapv #(get-in pressed [:indicators :spatial-pooler :senses % :under-capacity?])
+                                  [:sight :touch])))
+        (is (true? (:healthy? (tel/health-assessment (snaps (two-senses 300))))))
+        (is (= :saturated (:status (tel/capacity-diagnostics (repeat 3 {:snapshots (snaps full)}) {}))))))))
+
+(deftest report-shows-the-pooler-of-each-sense
+  (let [snaps {:spatial-pooler (tel/spatial-pooler-snapshot (two-senses 16))}
+        html (report/html-report {:title "t" :runs [{:label "r" :snapshots snaps
+                                                     :indicators (tel/capacity-indicators snaps)}]})
+        shown? (fn [text] (clojure.string/includes? html text))
+        bars (fn [title]
+               (let [chart (first (clojure.string/split
+                                   (or (second (clojure.string/split html (re-pattern (str ">" title "</text>")))) "")
+                                   #"</svg>"))]
+                 (mapv (comp parse-double second) (re-seq #"height=\"([0-9.]+)\" fill=\"#3b82f6\"" chart))))]
+    (doseq [[sense {:keys [active-duty]}] (get-in snaps [:spatial-pooler :senses])
+            :let [counts (get-in active-duty [:histogram :counts])]]
+      (is (some pos? counts))
+      (is (= (map pos? counts) (map pos? (bars (str "r: active-duty distribution, " (name sense)))))))
+    (is (shown? "sight true / true, touch false / true"))
+    (is (shown? "<td>sight 32 cols, touch 32 cols</td>"))
+    (is (shown? (str "<td>" (clojure.string/replace
+                             (pr-str {:config (update-vals (get-in snaps [:spatial-pooler :senses]) :config)})
+                             "\"" "&quot;")
+                     "</td>")))))
+
+(deftest report-shows-the-configuration-of-a-run-without-a-pooler
+  (let [config {:columns 64 :cells-per-column 8}
+        row (fn [run] (second (re-find #"Size / configuration.*?<td>r</td><td>(.*?)</td>"
+                                       (report/html-report {:title "t" :runs [(assoc run :label "r")]}))))]
+    (is (= (pr-str {:config config}) (row {:snapshots {:temporal-memory {:config config}}})))
+    (is (= (pr-str {:config {:columns 9}}) (row {:snapshots {:spatial-pooler {:config {:columns 9}}
+                                                             :temporal-memory {:config config}}})))
+    (is (= (pr-str {:cells 4}) (row {:config {:cells 4} :snapshots {:temporal-memory {:config config}}})))
+    (is (= "{}" (row {})))))

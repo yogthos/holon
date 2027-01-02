@@ -1041,10 +1041,6 @@
          (assoc-in [:channel-calibration ck-key] ckal'))
      (:last-z ckal')]))
 
-(defn- entity-active-column [state ident]
-  (or (get-in state [:columns ident :id])
-      (get-in state [:atom->col ident])))
-
 (defn phase-prepare
   "Prepare one committed event: validate input, process observations/pending,
   due scheduler skipping co-observed evictions, bounded touch-pairs, lazy

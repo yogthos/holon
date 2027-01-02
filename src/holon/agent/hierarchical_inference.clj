@@ -10,7 +10,8 @@
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
-            [holon.agent.state-discovery :as state-discovery]))
+            [holon.agent.state-discovery :as state-discovery]
+            [holon.agent.working-context :as wc]))
 
 (set! *unchecked-math* true)
 
@@ -78,23 +79,12 @@
                         :precision (:precisions capped))]))))
 
 (defn- run-learner [synced ctx log-psi active]
-  (let [cfg (:config synced)
-        model0 (get-in synced [:learner :model])
-        pi-base (active-level-pi active model0)]
-    (if (:skip-learning? ctx)
-      (let [result0 (inf/tree-bp model0 log-psi)]
-        {:result0 result0
-         :capped (caps-post {:learner (:learner synced) :result result0
-                             :log-psi log-psi :metrics (:last-metrics synced)
-                             :cfg cfg})})
-      (let [data (step-data synced ctx active
-                            {:log-psi log-psi :pi-base pi-base})
-            out (learn/observe-step (:learner synced) data)
-            result0 (:result out)]
-        {:result0 result0
-         :capped (caps-post {:learner (:learner out) :result result0
-                             :log-psi log-psi :metrics (:metrics out)
-                             :cfg cfg})}))))
+  (let [model (get-in synced [:learner :model])
+        data (step-data synced ctx active
+                        {:log-psi log-psi :pi-base (active-level-pi active model)})
+        {:keys [learner result metrics]} (learn/observe-step (:learner synced) data)]
+    (caps-post {:learner learner :result result :log-psi log-psi
+                :metrics metrics :cfg (:config synced)})))
 
 (defn- final-metrics [metrics model result novelty]
   (assoc metrics :tree-free-energy (:free-energy result)
@@ -119,22 +109,25 @@
 (declare discover-alias)
 
 (defn- complete-step
-  [{:keys [synced cfg bits active learner1 result metrics0 ctx]}]
+  [{:keys [synced cfg bits active learner1 result believed metrics0 ctx]}]
   (let [nov (hmodel/novelty-mass synced cfg bits)
         metrics (final-metrics metrics0 (:model learner1) result nov)
-        emission (if (:skip-learning? ctx)
-                   (:emission synced)
-                   (hmodel/update-emission synced cfg bits result))
-        belief (mapv double (first (:marginals result)))
-        decision (hcontrol/build-decision
-                  {:ctx ctx :inf synced :active active
-                   :state-belief belief :metrics metrics})
+        emission (hmodel/update-emission synced cfg bits result)
+        decide (fn [ctx result]
+                 (hcontrol/build-decision
+                  {:ctx ctx :inf synced :active active :metrics metrics
+                   :state-belief (mapv double (first (:marginals result)))}))
+        decision (decide ctx believed)
+        unaided (if (identical? result believed)
+                  decision
+                  (decide (wc/without-recall ctx) result))
         state0 (assemble-state {:synced synced :learner learner1
                                 :emission emission :metrics metrics
                                 :decision decision :ctx ctx})
         attn (hcontrol/attention-maps state0 ctx)
         state (discover-alias (assoc state0 :last-attention attn) ctx)]
-    {:state state :decision decision :metrics metrics :attention attn}))
+    {:state state :decision decision :unaided unaided :metrics metrics :attention attn
+     :free-energy (:free-energy believed)}))
 
 (defn- discover-alias [inf-state ctx]
   (let [packet (:observation-packet ctx)
@@ -153,37 +146,54 @@
           proposal (assoc :alias-proposal proposal)))
       inf-state)))
 
+(defn- with-recall
+  "The result of the inference if what was recalled counts as well. `learner` has
+  learned from what was sensed."
+  [synced learner ctx bits]
+  (let [cfg (:config synced)
+        log-psi (hmodel/build-log-psi synced cfg ctx bits)]
+    (second (apply-bp-ablation learner (inf/tree-bp (:model learner) log-psi) log-psi cfg))))
+
 (defn step
   "Run one hierarchical-inference observation/update step before the runtime
   decision. Returns {:state updated-state :decision control-overrides
-  :metrics step-metrics}."
+  :unaided those if nothing had been recalled
+  :metrics step-metrics :free-energy that of the belief of the decision}. The
+  models learn from what was sensed, and the next step follows upon that. What
+  was recalled counts for the decision only."
   [inf ctx]
   (let [synced (hmodel/sync-state inf ctx)
         cfg (:config synced)
         bits (or (get-in ctx [:observation-packet :emission-bits])
                  (hmodel/observe-bits synced ctx))
-        log-psi (hmodel/build-log-psi synced cfg ctx bits)
+        log-psi (hmodel/build-log-psi synced cfg (wc/without-recall ctx) bits)
         active (hcontrol/active-option (:hierarchy ctx))
-        {:keys [capped]} (run-learner synced ctx log-psi active)
-        [learner1a result1 metrics0] capped
-        [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)]
+        [learner1a result1 metrics0] (run-learner synced ctx log-psi active)
+        [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)
+        believed (if (seq (wc/trusted-overlays (:working-context ctx)))
+                   (with-recall synced learner1 ctx bits)
+                   result)]
     (complete-step {:synced synced :cfg cfg :bits bits :active active
-                    :learner1 learner1 :result result :metrics0 metrics0
-                    :ctx ctx})))
+                    :learner1 learner1 :result result :believed believed
+                    :metrics0 metrics0 :ctx ctx})))
 
 (defn post-step
   "Record environment shock/damage signals from the completed transition for
-  the next inference step (cleared at terminal episode boundaries)."
-  [inf env-result terminal?]
-  (if (nil? inf)
-    nil
-    (let [sig {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
-               :shock-residual (:shock-residual env-result)
-               :damage (double (or (:damage env-result) 0.0))
-               :drive-residual (:drive-residual env-result)
-               :critic-residual (:critic-residual env-result)
-               :td-residual (:td-residual env-result)}]
-      (assoc inf :pending-signals (when-not terminal? sig)))))
+  the next inference step. When the episode has ended nothing follows upon it:
+  what was signalled, observed and believed last is forgotten."
+  [inf env-result ended?]
+  (cond
+    (nil? inf) nil
+    ended? (-> (assoc inf :pending-signals nil :last-observed-state nil)
+               (assoc-in [:learner :last-result] nil))
+    :else
+    (assoc inf :pending-signals
+           {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
+            :shock-residual (:shock-residual env-result)
+            :damage (double (or (:damage env-result) 0.0))
+            :drive-residual (:drive-residual env-result)
+            :critic-residual (:critic-residual env-result)
+            :td-residual (:td-residual env-result)})))
 
 (defn- telemetry-core [m model]
   (let [pis (vec (or (:precision m) (:precisions model) []))]

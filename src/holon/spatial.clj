@@ -906,16 +906,6 @@
     (bmu-scan-native proto f off m d)
     (bmu-scan-interpreted proto f off m d)))
 
-(defn- matvec ^doubles [^doubles m ^long d ^doubles v]
-  (let [out (double-array d)]
-    (dotimes [i d]
-      (let [s (loop [j 0 acc 0.0]
-                (if (< j d)
-                  (recur (inc j) (+ acc (* (aget m (+ (* i d) j)) (aget v j))))
-                  acc))]
-        (aset out i s)))
-    out))
-
 (defn- norm-row-matvec ^doubles [rows n ^doubles v]
   (let [out (double-array n)]
     (dotimes [i n]
@@ -941,8 +931,11 @@
         (aset w i (- (aget w i) (* p (aget u i)))))))
   w)
 
-(defn- spectral-vector ^doubles [rows n start orth iters]
-  (loop [v start iter 0]
+(defn- spectral-vector
+  "Power iteration from `start` for the leading direction that is orthogonal to
+  all in `orth`. It is zero if those leave none."
+  ^doubles [rows n start orth iters]
+  (loop [v (if (< (count orth) (long n)) start (double-array n)) iter 0]
     (if (< iter (long iters))
       (let [w (norm-row-matvec rows n v)
             _ (orth-against! w orth n)
@@ -1097,9 +1090,10 @@
       false)))
 
 (defn- spectral-right-eigenvectors
-  "Top three non-trivial right eigenvectors of Ahat = D^-1 A via symmetric
-  normalized adjacency S = D^-1/2 A D^-1/2, shifted power iteration on
-  (I+S)/2 with deterministic seeded starts and deflation."
+  "Top three non-trivial right eigenvectors of Ahat = D^-1 A, or all if there
+  are less than four nodes, via symmetric normalized adjacency
+  S = D^-1/2 A D^-1/2, shifted power iteration on (I+S)/2 with deterministic
+  seeded starts and deflation."
   [A]
   (let [n (long (:n A))
         {:keys [sqrtd row-ptr cols vals]} (symmetric-normalized-csr A)
@@ -1113,7 +1107,7 @@
     (if (< n 2)
       []
       (loop [k 0 prev []]
-        (if (< k 3)
+        (if (< k (min 3 (dec n)))
           (let [start (double-array n)]
             (dotimes [i n]
               (aset start i
@@ -1557,6 +1551,35 @@
               dists (bfs-index-dists-full neighbors ca M)]
           (aget dists cb))
         (hop-distance a b)))))
+
+(def ^:private finest-layout-resolution
+  "The finest that `choose-resolution` gives."
+  5)
+
+(defn- hops-in
+  "How many hops each cell of a `table` is from `cell`, as a function of the
+  cell. It gives nil where no way leads to."
+  [{:keys [cell-index neighbors]} cell]
+  (let [hops ^longs (bfs-index-dists-full neighbors (long (get cell-index cell)) (count neighbors))]
+    (fn [other]
+      (when-let [i (get cell-index other)]
+        (let [n (aget hops (long i))]
+          (when-not (neg? n) n))))))
+
+(defn hops-from
+  "How many hops each cell is from `cell`, as a function of the cell: the
+  `hop-distance`, but one search answers for all cells. It goes over the table
+  of their resolution. Finer cells than a layout has are too many for a table,
+  and are searched for one by one."
+  [cell]
+  (let [cell (long cell)
+        L (long (cell-resolution cell))
+        hops (delay (if (<= L finest-layout-resolution)
+                      (hops-in (get-resolution-tables L) cell)
+                      #(hop-distance cell %)))]
+    (fn [other]
+      (let [other (long other)]
+        (if (= cell other) 0 (@hops other))))))
 
 ;; --- persistence --------------------------------------------------------------
 

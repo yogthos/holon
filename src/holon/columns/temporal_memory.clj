@@ -144,8 +144,9 @@
   ([] (sequence-memory {}))
   ([opts] (init-tm :sequence opts)))
 
-(defn- check-gen!
-  "One array read: reject a TM handle invalidated by a mutating call."
+(defn check-gen!
+  "One array read: reject a TM handle invalidated by a mutating call. The TM
+  if it is still good."
   [tm]
   (when-let [^longs c (:gen-cell tm)]
     (when (zero? (aget c 0))
@@ -233,9 +234,6 @@
                     (do (aset out k v) (recur (inc i) (inc k)))))
                 (java.util.Arrays/copyOf out (int k))))))))
     (sorted-unique-longs xs)))
-
-(defn- col-of [tm cell]
-  (quot (long cell) (long (get-in tm [:params :cells-per-column]))))
 
 (defn- param
   ([tm k] (get-in tm [:params k]))
@@ -1101,6 +1099,7 @@
   makes, without learning. Columns with no matching segment give nothing.
   Call on a memory that has just been activated without learning."
   ^longs [tm]
+  (check-gen! tm)
   (let [cpc (long (param tm :cells-per-column))
         ^longs correct (as-arr (:predicted-active-cells tm))
         ^longs active-cols (long-array (sort (distinct (map #(quot (long %) cpc) (:active-cells tm)))))
@@ -1228,25 +1227,42 @@
          tm (depolarize-cells tm basal-in apical-in learn?)]
      (activate-cells tm active-columns basal-in apical-in basal-growth apical-growth learn?))))
 
+(def ^:private learning-rates
+  "What says how far a permanence goes in one step, and where it begins."
+  [:initial-permanence :permanence-increment :permanence-decrement
+   :basal-predicted-segment-decrement :apical-predicted-segment-decrement])
+
+(defn- weighed
+  "The memory with learning rates that are only so much of its own."
+  [tm weight]
+  (when-not (and (number? weight) (< 0.0 (double weight)) (<= (double weight) 1.0))
+    (throw (ex-info "TM :weight has to be above zero and one at most" {:weight weight})))
+  (if (== 1.0 (double weight))
+    tm
+    (update tm :params #(reduce (fn [params k] (update params k * weight)) % learning-rates))))
+
 (defn compute-pair-action
   "Action-conditioned pair-memory step. `args` map keys: :active-columns,
   :basal-input, :apical-input (optional), :action-sdr (bits in the configured
   :action-input-size range), :basal-growth/:apical-growth (optional), :learn?
-  (default true). Action bits are appended to the basal input/growth context
-  at :sensory-basal-input-size so (basal_context, action) predicts the active
-  columns/next state using the shared action-space efference-copy SDR."
+  (default true), :weight (default 1.0). Action bits are appended to the basal
+  input/growth context at :sensory-basal-input-size so (basal_context, action)
+  predicts the active columns/next state using the shared action-space
+  efference-copy SDR. The :weight says how sure the context is: a step learns
+  and punishes that much of what it does at 1.0. It changes no prediction."
   [tm args]
   (check-gen! tm)
   (let [{:keys [active-columns basal-input apical-input basal-growth apical-growth
-                action-sdr learn?]
-         :or {basal-input [] apical-input [] learn? true}} args
+                action-sdr learn? weight]
+         :or {basal-input [] apical-input [] learn? true weight 1.0}} args
         act (normalize-action-input tm action-sdr)
         basal (merge-basal-context tm basal-input act)
         apical-in (as-arr apical-input)
         bg (when (some? basal-growth)
              (merge-basal-context tm basal-growth act))
         ag (when (some? apical-growth) apical-growth)]
-    (compute-pair tm active-columns basal apical-in bg ag learn?)))
+    (assoc (compute-pair (weighed tm weight) active-columns basal apical-in bg ag learn?)
+           :params (:params tm))))
 
 (defn- basal-context-pair [tm action-bits]
   [(merge-basal-context tm (:active-cells tm) action-bits)
@@ -1362,10 +1378,10 @@
 (defn get-matching-apical-segments [tm] (:matching-apical-segments tm))
 
 (defn get-basal-predicted-cells [tm]
-  (conn/map-segments-to-cells (:basal tm) (:active-basal-segments tm)))
+  (conn/map-segments-to-cells (:basal (check-gen! tm)) (:active-basal-segments tm)))
 
 (defn get-apical-predicted-cells [tm]
-  (conn/map-segments-to-cells (:apical tm) (:active-apical-segments tm)))
+  (conn/map-segments-to-cells (:apical (check-gen! tm)) (:active-apical-segments tm)))
 
 (defn get-next-basal-predicted-cells [tm] (get-basal-predicted-cells tm))
 (defn get-next-apical-predicted-cells [tm] (get-apical-predicted-cells tm))

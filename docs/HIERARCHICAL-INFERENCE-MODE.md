@@ -43,7 +43,10 @@ On each decision tick:
    conjugate region channel predictive probabilities (previous runtime region
    channel nodes, discrete outcomes only). Level `l>=1` `log psi_l` uses exact
    `inference-perception/semimarkov-log-prior` Gamma-Poisson sojourn hazards
-   and Dirichlet exit rows from the hierarchy level semi-Markov model.
+   and Dirichlet exit rows from the hierarchy level semi-Markov model. An
+   episode begins with the agent being put somewhere, so its first inference
+   has none of these priors: `post-step` drops the last marginals when the
+   episode has ended.
 2. **Inference (`inference-learning/observe-step`)** — exact single-pass tree
    BP over the level chain, sparse coupling counts `N_l` updated from pairwise
    joints with innovation weighting/forgetting and resynchronized `log G_l`,
@@ -53,7 +56,9 @@ On each decision tick:
    responsibilities with forgetting/pruning and caps; novelty mass comes from
    the pre-update emission likelihoods with a virtual novelty state.
 4. **Control channel** — active hierarchy option gives `G_l(c|p)` from
-   learned coupling counts and partition membership; `V0` from
+   learned coupling counts and partition membership. It is that of the highest
+   level that chose among several options: one that nothing was compared with is
+   no goal, and without a goal the decision has no state prior. `V0` from
    `inference-control/subgoal-seed`, diffused over action-model empirical
    transition rows with bounded Bellman-max backup; `Pi_ctrl` from
    `control-precision` (per-level `Pi_l`, planning uncertainty, floor/drive/
@@ -107,10 +112,14 @@ model and a single precision-weighted policy posterior:
 - **Control channel.** The active hierarchy option defines `G_l(c|p)` and a
   subgoal seed `V0` (stay uses `G_l`; reach blends target prior and empirical
   portal exit probabilities). `V0` diffuses backward with bounded Bellman-max
-  backup over action-model transition rows. Control precision is
+  backup over action-model transition rows, by the best action of each state:
+  `V_{k+1}(s) = max(V0(s), decay * max_a sum_t P(t|s,a) V_k(t))`. Control precision is
   `Pi_ctrl = Pi_l (1-u_plan) g_safe`, where `g_safe` combines shock attenuation,
   negative-recovery-velocity penalty, and the canonical
   `goals/attenuate-top-down-precision` drive/floor/urgency/surprise/escape gate.
+  `u_plan` says how much better the best option is than the second best. With
+  one option there is no second and nothing is known of that, so the level gives
+  no goal and the next one below that had a choice does.
   The resulting sparse state prior and precision enter EFE.
 - **Decision/policy posterior.** EFE supplies scored actions (`-total-efe`,
   higher better) over recursive rollout with anti-dwell/settle and risk terms.
@@ -121,10 +130,27 @@ model and a single precision-weighted policy posterior:
   `:policy-complexity`. Canonical sampling uses persistent `:action-rng-state`;
   explicit `:selection-mode :argmax` remains an evaluation option.
 - **Episodic working context.** Optional retrieval runs after scope and before
-  hierarchical inference. Host-owned stores never enter snapshots. Bounded
+  hierarchical inference. What it recalls counts as far as it is trusted
+  (`:weight-scale`, from 0 to 1), once in each place: in the view of the action
+  model that the temporal prior and the planner use, and in the emissions, ways
+  out, transition rows, durations and risks that the inference pools itself.
+  Without any trust all is as if nothing had been recalled. It counts for what
+  is decided only: the inference learns from what was sensed, and its next step
+  follows upon that.
+  What is recalled of a place without a state goes to the states of the action
+  model that are not used yet, which stand for all that is unknown. A model with
+  every state in use has none. Then that part is shared out by the learned row
+  (`transition-view-row`): a careful fallback that is not complete, as the row no
+  longer says that part of it is open. Phase 0 leaves that as it is. An open mass
+  that is kept at any capacity needs an entry of its own in the row, which is for
+  the engine on frames and places.
+  Host-owned stores never enter snapshots. Bounded
   pure-EDN working entries hydrate normalized predictive overlays, which are
   weighted by pre-update expert log score and evicted on TTL/regime changes
-  without leaving stale overlay state.
+  without leaving stale overlay state. When they made a prediction worse, the
+  next step is inferred twice from the same beliefs, with and without them, and
+  the pass with the lower free energy is kept. The other one leaves nothing
+  behind, and there is never more than one such rerun in a step.
 - **Preserved control/safety/approximation modules** are separated from the
   removed ad hoc seams by `docs/CUTOVER-CLEANUP-MAP.md`: canonical safety gate,
   Bellman portal/control diffusion, anti-dwell/settle/sojourn shaping, risk
@@ -177,9 +203,11 @@ jolt -A:bench -m holon.bench.hierarchical-inference
 ```
 
 The current runner writes canonical
-`bench/results/hierarchical-inference-single-path/summary.edn` (latency fields
-are host-specific; deterministic fields are verified by
-`bench/test/holon/bench/hierarchical_inference_test.clj`). Default protocol:
+`bench/results/hierarchical-inference-single-path/summary.edn`. Latency fields
+are host-specific. All others repeat from run to run, which
+`bench/test/holon/bench/hierarchical_inference_test.clj` verifies on a smaller
+sweep. No test compares the recorded values with what the code gives now: record
+them again after a change of behavior. Default protocol:
 held-out seeds `[11 12 13 14 15]`, two episodes/seed, deterministic pure-Jolt
 scenarios `:basic`, `:health_gathering`, `:defend_the_center`,
 `:wide_multiroom` and `:multi_room_sparse`. **These are offline Doom-shaped
@@ -193,34 +221,42 @@ remain runnable.
 
 Recorded canonical artifact:
 `bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
-`de809ba0c28ede869f2cf635e0d6e6122817acb539c3425090b9297f45df368d`;
-latency fields are host-specific). Mean reward / success rate:
+`b0c3dacbc7f49ebdbc7692c27fb704a1b41e2fb7f4da95b55c9900419dfd1da3`), written by
+the command above. All numbers of this section are read from it. Mean reward /
+success rate:
 
 | Scenario | hierarchical | frozen | random | no-habit-prior | shuffled-goal |
 |---|---:|---:|---:|---:|---:|
-| basic | 0.044 / 0.60 | 0.044 / 0.60 | -0.050 / 0.50 | 0.044 / 0.60 | 0.044 / 0.60 |
-| health_gathering | 2.350 / 0.50 | 2.350 / 0.50 | 1.840 / 1.00 | -0.200 / 0.00 | 2.350 / 0.50 |
-| defend_the_center | 0.599 / 0.20 | 0.599 / 0.20 | -0.610 / 0.30 | -0.812 / 0.10 | 0.599 / 0.20 |
-| wide_multiroom | 0.898 / 1.00 | 0.898 / 1.00 | 0.228 / 0.40 | 0.542 / 0.70 | 0.906 / 1.00 |
-| multi_room_sparse | 0.464 / 0.60 | 0.464 / 0.60 | -0.028 / 0.20 | 0.464 / 0.60 | 0.464 / 0.60 |
+| basic | 0.965 / 1.00 | 0.965 / 1.00 | 0.588 / 0.70 | 0.965 / 1.00 | 0.965 / 1.00 |
+| health_gathering | 0.990 / 1.00 | 0.990 / 1.00 | 0.950 / 1.00 | 0.990 / 1.00 | 0.990 / 1.00 |
+| defend_the_center | 0.977 / 1.00 | 0.977 / 1.00 | 0.715 / 0.90 | 0.977 / 1.00 | 0.977 / 1.00 |
+| wide_multiroom | 0.930 / 1.00 | 0.930 / 1.00 | -0.090 / 0.10 | 0.930 / 1.00 | 0.702 / 0.80 |
+| multi_room_sparse | 0.956 / 1.00 | 0.956 / 1.00 | 0.232 / 0.40 | 0.956 / 1.00 | 0.956 / 1.00 |
 
 Paired-seed hierarchical minus random-exploration contrasts: basic
-`+0.094 [-0.144, 0.332]`, health_gathering `+0.510 [0.510, 0.510]`,
-defend_the_center `+1.209 [-0.303, 3.930]`, wide_multiroom
-`+0.670 [0.196, 1.144]`, multi_room_sparse `+0.492 [-0.008, 0.992]`.
-The `no-habit-prior` ablation is the largest consistent driver (health
-`+2.550`, defend `+1.411`, wide `+0.356`); most other short-horizon ablations
-tie the full arm, and `zero-Pi`/`shuffled-goal` differ only on wide_multiroom
-(`-0.008 [-0.016, 0.000]`). All capacity-cap checks (`coupling-entries`,
-`emission-bits`, `outer-sweeps`) are true; hierarchical mean step latency is
-2.80-6.33 ms across scenarios, within the 25 ms budget and within ~1.2x of
-the frozen-inference baseline.
+`+0.377 [0.019, 0.833]`, health_gathering `+0.040 [0.022, 0.054]`,
+defend_the_center `+0.262 [0.065, 0.470]`, wide_multiroom
+`+1.020 [0.800, 1.130]`, multi_room_sparse `+0.724 [0.360, 1.080]`.
+On wide_multiroom `shuffled-goal` is behind the full arm
+(`+0.228 [0.000, 0.456]`): with a wrong goal two of the ten episodes do not get
+there. All other ablations get the same reward as the full arm from every seed,
+`zero-Pi` too: the right goal does no good in these scenarios. All capacity-cap
+checks (`coupling-entries`, `emission-bits`, `outer-sweeps`) are true.
+Hierarchical mean step latency is 3.49-9.90 ms across scenarios, within the
+25 ms budget, and 3.86-6.52 ms with frozen inference, on a machine that was busy
+with other work. The highest is that of basic with the full arm, which runs first
+and includes the warm-up of the process.
 
 ### Limitations
 
 - All benchmark scenarios are deterministic offline pure-Jolt stand-ins shaped
   like Doom/multi-room tasks; no ViZDoom simulator runs or external sidecar
   validation are claimed here.
+- The five seeds are not five independent runs. All arms but
+  `:random-exploration` get at most two different rewards from them on basic and
+  wide_multiroom, and one on health_gathering, as the seed does little more there
+  than set the start of an episode. The intervals count each seed as a run of its
+  own and are narrower than that warrants.
 - Short horizons make several mechanism ablations tie the full arm; the
   multi-level chain and F-growth routing are exercised by focused unit tests
   rather than long-horizon benchmark separation.
@@ -230,11 +266,14 @@ the frozen-inference baseline.
 - `:inference-gain?`, `:tm-motor-proposal?`, `:hierarchical-inference
   :ablate` and habitual-distillation rate thresholds remain opt-in controls;
   default behavior is the ablation-free single path. The `holon-qdz.10`
-  retirement ablation (`bench/results/retirement-ablation/summary.edn`) kept
-  the habit prior, arbiter and skill proposals (each beats removal) and kept
-  TD habitual learning ahead of opt-in posterior distillation; runtime
-  distillation now targets the unified policy posterior. Curiosity/credit and
-  TM/scope/lattice factors are explicitly justified retained streams; see
+  retirement ablation (`bench/results/retirement-ablation/summary.edn`) retires
+  no loop, but says little of what each is worth: only wide_multiroom tells the
+  arms apart by more than 0.02. There the habit prior helped, and the skill with
+  two of the five seeds, and neither the arbiter nor posterior distillation
+  beside TD learning made more than 0.02 of a difference.
+  Distillation alone was not measured.
+  Runtime distillation targets the unified policy posterior. Curiosity/credit
+  and TM/scope/lattice factors are explicitly justified retained streams; see
   [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 
 ### Frozen pre-cutover Stage 4/5a evidence
@@ -251,7 +290,8 @@ the legacy modes. See
 protocol, gate decision `:promote`, contrasts and limitations.
 
 Pre-cutover Stage 4 recorded mean reward / success rate
-(`bench/results/hierarchical-inference/summary.edn`, historical):
+(`bench/results/hierarchical-inference/summary.edn`, historical; the scenarios
+have been rebuilt since, so do not compare it with the table above):
 
 | Scenario | hierarchical | legacy-hierarchy | legacy-noskill | frozen-hierarchical | random-control |
 |---|---:|---:|---:|---:|---:|
@@ -285,7 +325,10 @@ pressure/saturation flags and latency stayed within the 25 ms budget.
   by responsibility so unvisited rows persist; free-energy spawn residuals are
   calibrated as excess over a running baseline; control diffusion uses sparse
   empirical transition rows; hierarchy option planning receives inferred `q_l`
-  and skips legacy parent top-down state-prior merging when present.
+  by basin ID, together with the top-down prior of the parent. If the partition
+  has changed since the inference, each microstate takes its part of the mass
+  along to the basin it is in now. The next inference of the episode starts from
+  it in the same way.
 - **Boundaries:** runtime forwards `:factored?`/`:modality-weights` when
   building a default outcome schema; hierarchy and semimarkov explicitly reject
   factored schemas that only support flat outcome indices; lattice store format

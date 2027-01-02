@@ -203,25 +203,28 @@
         (is (not= (:node i1) (:node i2)))
         (dotimes [b 64]
           (is (= (if (< b 8) 1.0 0.0) (aget new-fine b))))))
-    (testing "scale-preserving growth clones and rescales without changing old scopes"
+    (testing "scale-preserving growth clones without changing old scopes"
       (let [alpha (growth/split-scale 1 1 1)
             [r2 i2] (srt/force-grow! r1 a {:growth-mode :scale-preserving})
             new-fine ^doubles (last (:centroids (:fine (:scope r2))))
             new-coarse ^doubles (last (:centroids (:coarse (:scope r2))))
-            node (lat/node (:model r2) (:node i2))]
+            node (lat/node (:model r2) (:node i2))
+            old-state #(vec ^doubles (:obs (lat/node (:model %) (:node i1))))]
         (is (= :scale-preserving (:growth-mode i2)))
         (is (approx= alpha (:split-alpha i2)))
-        (is (= (:path i1) (:path (scope/preview-scope (:scope r2) a)))
-            "existing assignment path is preserved pre/post split")
+        (is (= (:path i2) (:path (scope/preview-scope (:scope r2) a)))
+            "the pattern goes to the scopes that were grown for it")
         (is (= old-fine (vec ^doubles (first (:centroids (:fine (:scope r2)))))))
         (is (= old-coarse (vec ^doubles (first (:centroids (:coarse (:scope r2)))))))
-        (dotimes [b 64]
-          (is (approx= (* alpha (double (nth old-fine b))) (aget new-fine b)))
-          (is (approx= (* alpha (double (nth old-coarse b))) (aget new-coarse b))))
-        (is (= old-obs (vec ^doubles (:obs (lat/node (:model r2) (:node i1)))))
+        (is (= old-fine (vec new-fine)))
+        (is (= old-coarse (vec new-coarse)))
+        (is (= old-obs (old-state r2))
             "existing lattice node state is untouched")
         (is (= [true true] (:created i2)))
-        (is (some? node))))
+        (is (some? node))
+        (let [[r3 i3] (srt/observe! r2 a obs)]
+          (is (= (:node i2) (:node i3)))
+          (is (= old-obs (old-state r3)) "the next observation goes to the new node"))))
     (testing "invalid growth mode is rejected"
       (is (thrown? Exception (srt/force-grow! r1 a {:growth-mode :bad})))
       (is (thrown? Exception
@@ -232,25 +235,33 @@
                      :growth-mode :bad}))))))
 
 (deftest unified-scale-preserving-growth-smoke
-  (let [controller (ctl/make-controller {:surprise-threshold 0.0 :growth-streak 2
-                                         :growth-budget 1 :max-sweeps 1
-                                         :uncertainty-weight 0.0 :cost-weight 0.0})
-        u0 (unified/make-unified
-            {:hybrid-opts {:vocab 6 :seed 61 :controller controller}
-             :scope-opts {:n 64 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
-             :lattice-cfg {:channels 1}
-             :growth-mode :scale-preserving})
-        _ (is (= :scale-preserving (:growth-mode u0)))
-        [u1 i1] (unified/step! u0 0 true)
-        old-fine (vec ^doubles (first (:centroids (:fine (get-in u1 [:runtime :scope])))))
-        _ (is (false? (:growth? i1)))
-        [u2 i2] (unified/step! u1 1 true)
-        new-fine ^doubles (last (:centroids (:fine (get-in u2 [:runtime :scope]))))
-        alpha (growth/split-scale 1 1 1)]
-    (is (true? (:growth? i2)))
-    (is (= 1 (long (:growths (get-in u2 [:controller])))))
-    (is (approx= alpha 0.7937005259840998))
-    (is (= old-fine (vec ^doubles (first (:centroids (:fine (get-in u2 [:runtime :scope])))))))
-    (dotimes [b 64]
-      (is (approx= (* alpha (double (nth old-fine b))) (aget new-fine b))))
-    (is (Double/isFinite (double (:loss i2))))))
+  (doseq [[what token] [["a token that has a scope" 0]
+                        ["a token that shares nothing with the only scope" 1]]]
+    (testing what
+      (let [controller (ctl/make-controller {:surprise-threshold 0.0 :growth-streak 2
+                                             :growth-budget 1 :max-sweeps 1
+                                             :uncertainty-weight 0.0 :cost-weight 0.0})
+            u0 (unified/make-unified
+                {:hybrid-opts {:vocab 6 :seed 61 :controller controller}
+                 :scope-opts {:n 64 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+                 :lattice-cfg {:channels 1}
+                 :growth-mode :scale-preserving})
+            _ (is (= :scale-preserving (:growth-mode u0)))
+            [u1 i1] (unified/step! u0 0 true)
+            old-fine (vec ^doubles (first (:centroids (:fine (get-in u1 [:runtime :scope])))))
+            _ (is (false? (:growth? i1)))
+            [u2 i2] (unified/step! u1 token true)
+            new-fine (vec ^doubles (last (:centroids (:fine (get-in u2 [:runtime :scope])))))
+            alpha (growth/split-scale 1 1 1)
+            bits (set (nth (get-in u0 [:hybrid :symbols]) token))
+            [_ i3] (unified/step! u2 token true)]
+        (is (true? (:growth? i2)))
+        (is (= 1 (long (:growths (get-in u2 [:controller])))))
+        (is (approx= alpha 0.7937005259840998))
+        (is (= (when (zero? token) alpha) (get-in i2 [:scope :split-alpha]))
+            "only a scope that knows the token is split")
+        (is (= old-fine (vec ^doubles (first (:centroids (:fine (get-in u2 [:runtime :scope])))))))
+        (is (= (mapv #(if (bits %) 1.0 0.0) (range 64)) new-fine))
+        (is (= (get-in i2 [:scope :path]) (get-in i3 [:scope :path]))
+            "the token goes to the scopes that were grown for it")
+        (is (Double/isFinite (double (:loss i2))))))))

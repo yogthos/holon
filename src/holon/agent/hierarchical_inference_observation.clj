@@ -153,10 +153,13 @@
         feats (or (:features ctx) (:spatial-columns ctx) [])]
     (filterv #(and (integer? %) (<= o (long %) (dec (+ o w)))) feats)))
 
-(defn- attention-belief [inf ctx]
-  (vec (or (:state-belief (:last-decision inf))
+(defn- attention-belief
+  "What was inferred from what was sensed. How surprising that is, is learned
+  from, so what was recalled for the decision does not count."
+  [inf ctx]
+  (vec (or (first (get-in inf [:learner :last-result :marginals]))
+           (:state-belief (:last-decision inf))
            (get-in ctx [:inference-decision :state-belief])
-           (first (get-in inf [:learner :last-result :marginals]))
            [])))
 
 (defn- attention-active [inf]

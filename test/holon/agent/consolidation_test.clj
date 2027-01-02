@@ -13,7 +13,7 @@
   {:provenance :realized :tick i :active-columns [(mod i 8)]
    :action 0 :outcome 1 :expected-utility 0.5 :realized-utility 1.0
    :phi [(mod i 8)] :target-probs {0 0.75 1 0.25}
-   :macro-apical-bits [0] :surprise 0.1 :log-score-lift 0.2
+   :macro-apical-bits [0] :surprise 0.1
    :drive-reduction 0.3 :failure? false :shock? false})
 
 (deftest only-realized-trajectories-enter-bounded-queues
@@ -32,7 +32,7 @@
     (let [entry (last (:pending state))]
       (is (set/subset? #{:active-columns :action :outcome :expected-utility
                          :realized-utility :phi :target-probs :macro-apical-bits
-                         :surprise :log-score-lift :drive-reduction :failure? :shock?
+                         :surprise :drive-reduction :failure? :shock?
                          :consolidated-count :priors-consolidated?}
                        (set (keys entry)))))))
 
@@ -262,6 +262,38 @@
     (is (= {:n 4 :mean 4.5} (select-keys (get-in st [:wing-statistics [:global :reach]])
                                          [:n :mean])))))
 
+(deftest consolidation-with-nothing-pending-changes-nothing
+  (let [action-model #(belief/make-action-model
+                       {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
+        state (:state (consolidation/consolidate!
+                       {:state (reduce consolidation/enqueue-realized!
+                                       (consolidation/make-state {:enabled? true})
+                                       (map wing-trajectory (range 100 106)))
+                        :action-model (action-model) :replay-fn (fn [tm _ _] tm)}))
+        ;; models that do not know yet what was saved, and precisions that wait
+        before {:state (reduce consolidation/record-pi0-sample! state (repeat 6 2.0))
+                :tm :tm :habitual (habitual/make-habitual {:n-inputs 8 :actions 2})
+                :action-model (action-model)
+                :semimarkov (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
+                :inference-model (inf/make-model {:sizes [1 1] :G [[[1.0]]]
+                                                  :coupling-counts [{}] :pi0 4.0})
+                :replay-fn (fn [tm _ _] tm)}]
+    (is (empty? (:pending state)))
+    (is (= [6 105 1] [(count (:baseline state)) (:last-quiet-tick state)
+                      (get-in state [:counters :consolidations])])
+        "there is something to lose")
+    (doseq [options [{} {:replay? false} {:shock? false :keep-activity? true}]
+            :let [before (merge before options)
+                  after (consolidation/consolidate! before)]]
+      (is (= before after) (pr-str options))
+      (is (identical? (:action-model before) (:action-model after))
+          "nor is what was prepared from the model thrown away, which = does not see"))
+    (testing "a shock is not a save: what it makes doubtful goes, waiting or not"
+      (let [after (consolidation/consolidate! (assoc before :shock? true :regime-epoch 1))]
+        (is (= 2.0 (get-in after [:inference-model :pi0])))
+        (is (empty? (get-in after [:state :prior-evidence])))
+        (is (= (:counters state) (get-in after [:state :counters])))))))
+
 (deftest shock-sweep-rejects-stale-evidence-and-discounts-affected-models
   (let [action-model (belief/action-model-update
                       (belief/make-action-model
@@ -273,6 +305,11 @@
                        (sm/observe-option :a stay :a 1 2))
         inference (inf/make-model
                    {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}] :pi0 4.0})
+        hab (-> (habitual/make-habitual {:actions 2 :n-inputs 8})
+                (assoc :weights {0 {0 1.2} 1 {0 -0.4}}
+                       :choice-weights {0 {0 0.8} 1 {0 -0.6}}
+                       :traces {0 {0 0.5}}
+                       :trace-shares {0 {0 1.0}}))
         state (reduce consolidation/enqueue-realized!
                       (consolidation/make-state {:enabled? true})
                       [(wing-trajectory 0)
@@ -280,7 +317,7 @@
         state (assoc state :priors-consolidated? true)
         result (consolidation/consolidate!
                 {:state state :action-model action-model :semimarkov semimarkov
-                 :inference-model inference :shock? true :regime-epoch 1
+                 :inference-model inference :habitual hab :shock? true :regime-epoch 1
                  :replay-fn (fn [tm _ _] tm)})]
     (is (empty? (get-in result [:state :pending])))
     (is (empty? (get-in result [:state :baseline])))
@@ -290,8 +327,61 @@
     (is (= 0.5 (get-in result [:action-model :transition-counts 0])))
     (is (= 0.5 (get-in result [:action-model :outcome-counts 1])))
     (is (= 0.5 (get-in result [:semimarkov :transition-counts [:a stay] :a])))
-    (is (= 0.5 (get-in result [:semimarkov :outcome-counts [:a stay] 1])))))
+    (is (= 0.5 (get-in result [:semimarkov :outcome-counts [:a stay] 1])))
+    (is (= {0 {0 0.6} 1 {0 -0.2}} (get-in result [:habitual :weights])))
+    (is (= {0 {0 0.4} 1 {0 -0.3}} (get-in result [:habitual :choice-weights])))
+    (is (empty? (get-in result [:habitual :traces])))
+    (is (empty? (get-in result [:habitual :trace-shares])))))
 
+
+(deftest a-shock-is-asked-of-each-step-that-waits
+  ;; The steps of a way wait in one trajectory, and what that says of itself is
+  ;; so of the last of them. Each step is in a state of its own here.
+  (let [states (range 5)
+        models {:action-model (reduce #(belief/action-model-update %1 0 %2 %2 0)
+                                      (belief/make-action-model
+                                       {:actions 1 :states 5 :outcomes 2 :prior 1.0 :forget 1.0}) states)
+                :semimarkov (reduce #(-> (sm/set-local-options %1 %2 [])
+                                         (sm/observe-option %2 (sm/stay-option-id %2) %2 0 2))
+                                    (sm/make-model {:outcomes 2 :states (vec states) :forget 1.0}) states)}
+        in-one (fn [steps] [(assoc (peek steps) :steps steps)])
+        ticks (fn [t] (mapv :tick (or (:steps t) [t])))
+        shock (fn [epoch saved waiting]
+                (let [add (partial reduce consolidation/enqueue-realized!)
+                      {:keys [state action-model semimarkov]}
+                      (consolidation/consolidate!
+                       (assoc models :shock? true :regime-epoch epoch
+                              :state (-> (consolidation/make-state {:enabled? true})
+                                         (add saved) (consolidation/mark-consolidated! 0) (add waiting))))]
+                  {:left (concat (:baseline state) (:pending state))
+                   :doubted (for [counts [#(get-in action-model [:transition-counts (* 6 %)])
+                                          #(get-in semimarkov [:transition-counts [% (sm/stay-option-id %)] %])]]
+                              (set (filter #(= 0.5 (counts %)) states)))}))]
+    (doseq [[what epoch saved waiting doubted left]
+            [["in the wing with the shock" 0 [] [[:a 0] [:a 0] [:a 0 :shock]] #{0 1 2} []]
+             ["not in others" 0 [] [[:a 0] [:b 0] [:c 0 :shock]] #{2} [[0 1]]]
+             ["what is left did not follow each other" 0 []
+              [[:a 0] [:b 0] [:a 0] [:b 0] [:a 0 :shock]] #{0 2 4} [[1] [3]]]
+             ["without wings all from before the regime" 1 [] [[nil 0] [nil 0] [nil 1 :shock]] #{0 1} [[2]]]
+             ["but not in one" 1 [] [[:a 0] [:b 1 :shock]] #{1} [[0]]]
+             ["also if the agent went on after the shock" 0 [] [[:a 0] [:a 0 :shock] [:b 0]] #{0 1} [[2]]]
+             ["and of what was saved" 0 [[:a 0] [:b 0] [:c 0]] [[:a 0] [:a 0 :shock]] #{0 3 4} [[1 2]]]
+             ["a shock that was saved is over" 0 [[:a 0 :shock] [:a 0]] [[:b 0 :shock]] #{2} [[0 1]]]]
+            :let [step (fn [i [wing epoch shock?]]
+                         (assoc (realized i) :wing wing :regime-epoch epoch :shock? (some? shock?)
+                                :state-index i :next-state-index i :state-id i :next-state-id i))
+                  steps (vec (map-indexed step (concat saved waiting)))
+                  [saved waiting] (split-at (count saved) steps)
+                  bundled (shock epoch (when (seq saved) (in-one (vec saved))) (in-one (vec waiting)))
+                  single (shock epoch saved waiting)]]
+      (testing what
+        (is (= [doubted doubted] (:doubted bundled)))
+        (is (= left (map ticks (:left bundled))))
+        (is (= (:doubted single) (:doubted bundled)) "as if each waited by itself")
+        (is (= (mapcat ticks (:left single)) (mapcat ticks (:left bundled))))
+        (is (= (count left) (count (set (map :trajectory-id (:left bundled))))) "each piece is a trajectory")
+        (is (= (map (comp steps peek) left) (map #(select-keys % (keys (steps 0))) (:left bundled)))
+            "and says of itself what is so of its last step")))))
 
 (deftest realized-durations-feed-wing-pooled-semimarkov-starts
   (let [state (reduce consolidation/enqueue-realized!
@@ -326,7 +416,7 @@
 
 (deftest failures-are-remembered-but-do-not-become-habits
   (let [bad (assoc (wing-trajectory 0) :damage 1.0 :failure? true :reward -1.0
-                   :realized-utility -1.0 :drive-reduction 0.0 :log-score-lift 0.0
+                   :realized-utility -1.0 :drive-reduction 0.0
                    :outcome 2)
         model (belief/make-action-model
                {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
@@ -374,7 +464,7 @@
 (deftest replay-uses-historical-baseline-buffer
   (let [trajectory (fn [id salience]
                      {:trajectory-id id :provenance :realized
-                      :surprise salience :log-score-lift salience
+                      :surprise salience
                       :drive-reduction salience
                       :steps [{:active-columns [0] :action-sdr [0]
                                :macro-apical-bits [0]}]})

@@ -4,11 +4,16 @@
   eligibility traces (Q(lambda)), deterministic greedy proposal, and Bayesian
   arbiter proposal. `joint-sdr` composes block SDRs using the shared
   holon.sensorimotor feature-space descriptor so HTM/region/drive blocks share
-  one indexed SDR. `learn` applies normalized trace-enabled TD updates bounded
-  by trace-cap/prune; all state is plain EDN-safe maps/vectors."
+  one indexed SDR. A feature is an index of that SDR, or the name of something
+  that has none, as a place: any value but a number. `learn` applies normalized
+  trace-enabled TD updates bounded by trace-cap/prune; all state is plain
+  EDN-safe maps/vectors.
+
+  What an action is worth is learned in `:weights`, from reward alone. What the
+  agent chose when it was sure is learned in `:choice-weights`, by `distill`. A
+  proposal goes by the sum of both."
   (:require [clojure.edn :as edn]
             [holon.agent.arbiter :as arbiter]
-            [holon.agent.q :as q]
             [holon.numeric :as numeric]
             [holon.sdr :as sdr]))
 
@@ -83,7 +88,9 @@
      :trace-max tmax
      :rng-state (long seed)
      :weights {}
+     :choice-weights {}
      :traces {}
+     :trace-shares {}
      :step 0}))
 
 (defn joint-sdr
@@ -108,27 +115,30 @@
                          {:error :invalid-habitual :block bid :bit bit :width width})))
        (+ off (long bit))))))
 
-(defn- check-phi [habitual phi]
+(defn- check-phi
+  "The features of `phi`, each of them once."
+  [habitual phi]
   (let [n (long (:n-inputs habitual))
-        p (if (sdr/sdr? phi) phi (sdr/sdr phi))]
+        names (when-not (sdr/sdr? phi) (distinct (remove number? phi)))
+        p (if (sdr/sdr? phi) phi (sdr/sdr (filter number? phi)))]
     (when-not (every? #(and (>= (long %) 0) (< (long %) n)) p)
       (throw (ex-info "habitual feature index out of range"
                       {:error :invalid-habitual :feature-width n})))
-    p))
+    (if (seq names) (into (vec names) p) p)))
 
 (defn- sparse-action-value [weights phi action]
   (let [row (get weights (long action) {})]
-    (reduce + 0.0 (map (fn [f] (double (get row (long f) 0.0))) phi))))
-
-(defn- action-value [habitual phi action]
-  (sparse-action-value (:weights habitual) phi action))
+    (reduce + 0.0 (map (fn [f] (double (get row f 0.0))) phi))))
 
 (defn action-values
-  "Read-only vector of Q values for every action on sparse features `phi`."
+  "Read-only vector of what speaks for every action on sparse features `phi`:
+  its Q value, and on top what the choices that were made there add."
   [habitual phi]
   (let [phi (check-phi habitual phi)
         A (long (:actions habitual))]
-    (mapv #(action-value habitual phi %) (range A))))
+    (mapv #(+ (double (sparse-action-value (:weights habitual) phi %))
+              (double (sparse-action-value (:choice-weights habitual) phi %)))
+          (range A))))
 
 (defn- policy-probs [habitual vals]
   (let [A (long (:actions habitual))
@@ -184,10 +194,12 @@
                     {:error :invalid-habitual :action action :value row})))
   (reduce
    (fn [r [f v]]
-     (let [f (check-sparse-index!
-              [f n-inputs] kind "feature"
-              {:error :invalid-habitual :action action
-               :feature f :n-inputs n-inputs})]
+     (let [f (if (number? f)
+               (check-sparse-index!
+                [f n-inputs] kind "feature"
+                {:error :invalid-habitual :action action
+                 :feature f :n-inputs n-inputs})
+               f)]
        (when-not (finite-number? v)
          (throw (ex-info (str "habitual " kind " entry invalid")
                          {:error :invalid-habitual :action action
@@ -223,7 +235,10 @@
     (let [A (long A) n (long n)]
       (assoc habitual
              :weights (normalize-sparse-map (:weights habitual) A n "weight")
-             :traces (normalize-sparse-map (:traces habitual) A n "trace")))))
+             :choice-weights (normalize-sparse-map (:choice-weights habitual) A n "choice")
+             :traces (normalize-sparse-map (:traces habitual) A n "trace")
+             :trace-shares (normalize-sparse-map (:trace-shares habitual) A n
+                                                 "trace share")))))
 
 (defn snapshot
   "Validated EDN-safe deep snapshot of habitual learner state."
@@ -258,24 +273,44 @@
     (if (some? max) (min (double max) nv) nv)))
 
 (defn- add-sparse-active-traces [traces phi selected settings]
-  (let [active (q/distinct-features phi)
-        m (alength active)]
-    (loop [tr traces i 0]
-      (if (< i m)
-        (let [f (long (aget active i))
-              row (get tr selected {})
-              nv (next-trace-value (get row f 0.0) settings)]
-          (recur (assoc tr selected (assoc row f nv))
-                 (inc i)))
-        tr))))
+  (reduce (fn [tr f]
+            (let [row (get tr selected {})]
+              (assoc tr selected (assoc row f (next-trace-value (get row f 0.0) settings)))))
+          traces phi))
 
-(defn- apply-row-weight-delta [weights a row ^double step]
+(defn- add-shares
+  "The features that are active together share one in all of every step they are
+  in, however many they are, so that an error found later moves the value of
+  each place by the same part. A trace that adds up has the mean of its shares."
+  [shares traces phi selected mode]
+  (let [share (/ 1.0 (max 1.0 (double (count phi))))
+        before (when (= mode :accumulate) (get traces selected))]
+    (assoc shares selected
+           (reduce (fn [row f]
+                     (let [n (double (get before f 0.0))]
+                       (assoc row f (/ (+ (* n (double (get row f share))) share)
+                                       (+ n 1.0)))))
+                   (get shares selected {}) phi))))
+
+(defn- shares-in [shares traces]
+  (into {} (map (fn [[a row]] [a (select-keys (get shares a) (keys row))])) traces))
+
+(defn without-traces
+  "`habitual` where what follows says nothing about what was done before."
+  [habitual]
+  (assoc habitual :traces {} :trace-shares {}))
+
+(defn- apply-row-weight-delta
+  "Each feature of `row` gets its share of `step`. Those without one, as in a
+  trace of older code, are taken as active together."
+  [weights a row shares ^double step]
   (let [a (long a)
         old-row (get weights a {})
+        even (/ 1.0 (max 1.0 (double (count row))))
         new-row (reduce (fn [r [f v]]
-                          (let [f (long f)
-                                nv (+ (double (get r f 0.0))
-                                      (* step (double v)))]
+                          (let [nv (+ (double (get r f 0.0))
+                                      (* step (double v)
+                                         (double (get shares f even))))]
                             (if (>= (Math/abs nv) 1.0e-15)
                               (assoc r f nv)
                               (dissoc r f))))
@@ -284,19 +319,20 @@
       (assoc weights a new-row)
       (dissoc weights a))))
 
-(defn- apply-sparse-weight-delta [weights traces ^double step]
+(defn- apply-sparse-weight-delta [weights traces shares ^double step]
   (reduce (fn [w [a row]]
-            (apply-row-weight-delta w a row step))
+            (apply-row-weight-delta w a row (get shares a) step))
           (or weights {})
           (or traces {})))
 
-(defn- cap-and-prune-traces [traces ^long cap ^double prune ^long n-inputs]
+(defn- cap-and-prune-traces [traces ^long cap ^double prune]
   (let [entries (vec (for [[a row] traces [f v] row]
-                       [(long a) (long f) (double v)]))
+                       [(long a) f (double v)]))
+        ;; equal ones are kept by action first, then by index, then by name
         capped (if (> (count entries) cap)
                  (vec (take cap (sort-by (fn [[a f v]]
-                                           [(- (Math/abs v))
-                                            (+ (* a n-inputs) f)])
+                                           [(- (Math/abs v)) a (if (number? f) f Long/MAX_VALUE)
+                                            (if (number? f) "" (pr-str f))])
                                          entries)))
                  entries)]
     (reduce (fn [m [a f v]]
@@ -357,14 +393,14 @@
   Updates touch only traced weight entries in O(|traces|) with inline
   zero-pruning and share untouched rows; full sparse-map validation/coercion
   happens at validate/snapshot/restore boundaries, trace-cap/prune stay
-  bounded and snapshot/restore stays EDN-safe."
+  bounded and snapshot/restore stays EDN-safe. A step counts as one if it taught
+  something: with nothing active, now or before, it did not."
   ([habitual phi action reward next-phi done?]
    (learn habitual phi action reward next-phi done? nil))
   ([habitual phi action reward next-phi done? opts]
    (let [phi (check-phi habitual phi)
          next-phi (check-phi habitual next-phi)
          A (long (:actions habitual))
-         n (long (:n-inputs habitual))
          opts (or opts {})
          selected (validate-learn-args habitual action opts)
          _ (when-not (finite-number? reward)
@@ -372,9 +408,6 @@
                              {:error :invalid-habitual :reward reward})))
          gamma (double (:gamma habitual))
          eta (* (double (:eta habitual)) (double (get opts :eta-scale 1.0)))
-         norm (max 1.0 (double (count phi)))
-         eta-eff (if (== norm 1.0) eta (/ eta norm))
-         t (inc (long (:step habitual)))
          weights (sparse-map (:weights habitual) "weight")
          traces-in (sparse-map (:traces habitual) "trace")
          decay (* gamma (double (:lambda habitual 0.9)))
@@ -393,13 +426,16 @@
                               (select-keys opts [:trace-update-mode :trace-max])))
          with-active (add-sparse-active-traces
                       base-traces phi selected {:mode tmode :max tmax})
-         step (* eta-eff td)
-         weights' (apply-sparse-weight-delta weights with-active step)
-         traces' (if done? {} (cap-and-prune-traces with-active cap prune n))]
+         shares (add-shares (sparse-map (:trace-shares habitual) "trace share")
+                            base-traces phi selected tmode)
+         step (* eta td)
+         weights' (apply-sparse-weight-delta weights with-active shares step)
+         traces' (if done? {} (cap-and-prune-traces with-active cap prune))]
      (-> habitual
          (assoc :weights weights'
                 :traces traces'
-                :step t
+                :trace-shares (shares-in shares traces')
+                :step (cond-> (long (:step habitual)) (seq with-active) inc)
                 :last-td td
                 :last-q-delta td
                 :last-v-delta td)
@@ -418,22 +454,23 @@
 (defn arbiter-proposal
   "Select a proposal from an existing Bayesian arbiter over sparse features
   `features-by-id` (action ids must be numeric action indices), preserving
-  posterior means, variances, sds and precisions."
+  posterior means, variances, sds and precisions. The vote is by the means, so
+  nothing is drawn, whatever `:explore` says, and `arb` stays as it is."
   [arb features-by-id]
-  (let [[arb' info] (arbiter/select arb features-by-id)
+  (let [[_ info] (arbiter/select (assoc arb :explore :greedy) features-by-id)
         chosen (:chosen info)]
     (when-not (integer? chosen)
       (throw (ex-info "arbiter action ids must be integer action indices"
                       {:error :invalid-habitual :chosen chosen})))
-    [arb' {:action (long chosen)
-           :chosen (long chosen)
-           :scores (convert-id-map (:scores info) double)
-           :means (convert-id-map (:means info) double)
-           :vars (convert-id-map (:vars info) double)
-           :sds (convert-id-map (:sds info) double)
-           :precisions (convert-id-map (:precisions info) double)
-           :feature-counts (convert-id-map (:feature-counts info) long)
-           :prior-var (double (:prior-var arb 0.01))}]))
+    [arb {:action (long chosen)
+          :chosen (long chosen)
+          :scores (convert-id-map (:scores info) double)
+          :means (convert-id-map (:means info) double)
+          :vars (convert-id-map (:vars info) double)
+          :sds (convert-id-map (:sds info) double)
+          :precisions (convert-id-map (:precisions info) double)
+          :feature-counts (convert-id-map (:feature-counts info) long)
+          :prior-var (double (:prior-var arb 0.01))}]))
 
 
 (defn- distill-options [opts]
@@ -473,15 +510,12 @@
        (<= (double (or (:uncertainty selection) 0.0)) (:max-uncertainty opt))))
 
 (defn- distill-row [weights a delta {:keys [phi max-delta]}]
-  (let [active (mapv long (distinct phi))
-        norm (max 1.0 (double (count active)))
-        clipped (max (- (double max-delta))
-                     (min (double max-delta) (double delta)))
-        per-feature (/ clipped norm)]
+  (let [clipped (max (- (double max-delta))
+                     (min (double max-delta) (double delta)))]
     (if (< (Math/abs clipped) 1.0e-15)
       weights
       (apply-row-weight-delta
-       weights a (zipmap active (repeat 1.0)) per-feature))))
+       weights a (zipmap phi (repeat 1.0)) nil clipped))))
 
 (defn- distill-weights [habitual {:keys [probs target phi rate max-delta]}]
   (reduce (fn [w a]
@@ -489,7 +523,7 @@
                            (- (double (nth target a))
                               (double (get probs a 0.0))))]
               (distill-row w a delta {:phi phi :max-delta max-delta})))
-          (or (:weights habitual) {})
+          (or (:choice-weights habitual) {})
           (range (long (:actions habitual)))))
 
 (defn- distill-update [habitual {:keys [phi selection opt target]}]
@@ -499,7 +533,7 @@
                  habitual {:probs probs :target target :phi phi
                            :rate (:rate opt) :max-delta (:max-delta opt)})]
     (assoc habitual
-           :weights weights
+           :choice-weights weights
            :distill-step (inc (long (or (:distill-step habitual) 0)))
            :last-distill {:confidence (double (apply max target))
                           :margin (double (or (:margin selection) 0.0))
@@ -509,18 +543,19 @@
   "Pure clipped policy distillation toward a confident unified policy posterior.
   `selection` supplies :action-probs (or :probs), :margin and :uncertainty;
   opts: :rate (default 0.0 no-op), :min-confidence, :min-margin,
-  :max-uncertainty gates, :max-delta per-update clip. Sparse weights update
-  by rate * (target_a - policy_a) clipped to max-delta total per action and
-  divided by max(1, count distinct active features in `phi`) per active
+  :max-uncertainty gates, :max-delta per-update clip. Sparse `:choice-weights`
+  update by rate * (target_a - policy_a) clipped to max-delta total per action
+  and divided by max(1, count distinct active features in `phi`) per active
   feature, matching `learn` feature-count normalization; untouched rows are
-  shared and EDN-safe habitual state is returned."
+  shared and EDN-safe habitual state is returned. What an action is worth is
+  not touched. Where nothing is active there is nothing to learn."
   [habitual phi selection opts]
   (let [opt (distill-options opts)
         target (when (pos? (:rate opt))
                  (normalize-target (or (:action-probs selection)
                                        (:probs selection))
                                    (long (:actions habitual))))]
-    (if (and (pos? (:rate opt)) (distill-gate opt selection target))
+    (if (and (seq phi) (pos? (:rate opt)) (distill-gate opt selection target))
       (distill-update habitual {:phi phi :selection selection
                                 :opt opt :target target})
       habitual)))

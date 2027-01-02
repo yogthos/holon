@@ -1,11 +1,12 @@
 (ns holon.agent.inference-policy
   "Unified log-linear policy posterior over one decision_fusion step:
-  habitual warmup prior, EFE likelihood, arbiter raw precision relative to
-  prior-var (Thompson scores preferred, never mean-normalized), calibrated
+  habitual warmup prior, EFE likelihood, the lead of an arbiter's posterior means
+  in units of the spread it sees, calibrated
   skill evidence and counterfactual TM scores with pred denominator. Confident
   posteriors can be distilled into habitual weights; the selected action and
   apical prediction are sent back to TM to close the motor error loop."
   (:require [holon.agent.decision :as decision]
+            [holon.agent.decision-fusion :as fusion]
             [holon.agent.habitual :as habitual]
             [holon.canonical :as canon]
             [holon.columns.temporal-memory :as tm]))
@@ -52,51 +53,23 @@
     (map? (:probs proposal)) (:probs proposal)
     :else proposal))
 
-(defn- arbiter-feature-count [a proposal]
-  (let [fc (:feature-counts proposal)
-        raw (cond
-              (map? fc) (get fc a)
-              (number? (:feature-count proposal)) (:feature-count proposal)
-              :else 1)
-        k (when (and (number? raw) (>= (double raw) 1.0)) (long raw))]
-    (or k 1)))
-
-(defn- arbiter-relative-precision [a proposal prior-var]
-  (let [precs (:precisions proposal)
-        vars (:vars proposal)
-        k (double (arbiter-feature-count a proposal))
-        prior-total-var (* k (double prior-var))
-        eps 1.0e-12]
-    (cond
-      (and (map? precs) (contains? precs a))
-      (* (nonneg :arbiter-precision (get precs a))
-         (+ prior-total-var eps))
-      (and (map? vars) (number? (get vars a)))
-      (/ (+ prior-total-var eps)
-         (+ (nonneg :arbiter-variance (get vars a)) eps))
-      :else 1.0)))
-
-(defn- relative-precisions [proposal actions prior-var]
-  (into {}
-        (for [a actions]
-          [a (arbiter-relative-precision a proposal prior-var)])))
-
 (defn arbiter-term-proposal
-  "Normalize an arbiter proposal/state into a fusion proposal: prefer Thompson
-  `:scores` over `:means`/:values/:probs; compute raw precision relative to
-  the candidate's prior total precision over its active feature count (summed
+  "Normalize an arbiter proposal/state into a fusion proposal: prefer posterior
+  `:means` over Thompson `:scores`/:values/:probs; compute raw precision relative
+  to the candidate's prior total precision over its active feature count (summed
   feature variances are normalized by k*prior-var, never divided by the
   action mean or double-counting prior-var)."
   ([proposal] (arbiter-term-proposal proposal (or (:prior-var proposal) 0.01)))
   ([proposal prior-var]
    (when-not (map? proposal)
      (invalid! "arbiter proposal must be a map" {:arbiter proposal}))
-   (let [scores (score-map :arbiter (proposal-raw-scores proposal))
-         prior-var (nonneg :prior-var (or prior-var (:prior-var proposal) 0.01))
-         rel (relative-precisions proposal (keys scores) prior-var)]
-     {:scores scores :precisions rel :prior-var prior-var
-      :source (if (map? (:scores proposal)) :thompson :mean-or-raw)
-      :normalized? true})))
+   (let [scores (score-map :arbiter (fusion/arbiter-score-source proposal))
+         prior-var (or prior-var (:prior-var proposal) 0.01)
+         rel (fusion/relative-precisions proposal (keys scores) prior-var)]
+     (merge {:scores scores :precisions rel :prior-var prior-var
+             :source (if (map? (:means proposal)) :means :raw)
+             :normalized? true}
+            (select-keys proposal [:feature-count :feature-counts])))))
 
 (defn skill-term-proposal
   "Normalize a skill proposal without multiplying scores by their own spread."

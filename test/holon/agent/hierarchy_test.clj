@@ -1,6 +1,7 @@
 (ns holon.agent.hierarchy-test
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
+            [holon.agent.efe :as efe]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as hg]
@@ -9,7 +10,8 @@
             [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.region.belief :as belief]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1.0e-8))
 
@@ -305,7 +307,7 @@
   (let [[c0 _ a-bid b-bid] (attached)
         ;; Stronger parent precision isolates top-down bias from equal
         ;; per-option evidence novelty in this short fixture.
-        c (assoc-in c0 [:config :top-down :base-precision] 4.0)
+        c (assoc-in c0 [:config :top-down :base-precision] 8.0)
         c1 (h/attach-partition c (super-partition a-bid b-bid)
                                {:current-micro a-bid :config (:config c)})
         r1 (h/step c1 (step-data :a1 :a1 0.0 {} []))
@@ -475,3 +477,34 @@
         "explicit :max-basin-ids remains a hard cumulative bound")
     (is (thrown? Exception
                  (grounding/ensure-state (:registry lvl2) :basin-c)))))
+
+(deftest a-recalled-duration-holds-for-the-action-taken-now
+  ;; Actions cost 1 and 3, and nothing else matters. The first is remembered to
+  ;; take 3 steps here: 3 * 1 now, and 0.5 ^ 3 of the two steps after it, which
+  ;; come to 1 + 0.5 * 1. The other one is 3 + 0.5 * 1.5.
+  (let [model (belief/make-action-model {:actions 2 :states 1 :outcomes 1 :prior 1.0 :forget 1.0})
+        opts (hr/decision-efe-opts {} {:inference-decision {:action-durations {0 {:mean 3.0}}}}
+                                   {:state 0 :preferences [0.0] :horizon 3 :gamma 0.5 :costs [1.0 3.0]})
+        {:keys [efes chosen]} (efe/rollout model opts)]
+    (is (approx= 3.1875 (efes 0)))
+    (is (approx= 3.75 (efes 1)))
+    (is (= 0 chosen))))
+
+(deftest a-recalled-risk-is-that-of-the-action-taken-now
+  ;; Actions cost 1 and 3 on each of three steps, and nothing else matters. The
+  ;; first one is remembered to have gone wrong here, which is 1 more. Elsewhere
+  ;; and later it is as before, so two later steps come to 1 + 0.5 * 1 = 1.5.
+  (let [model (belief/make-action-model {:actions 2 :states 1 :outcomes 1 :prior 1.0 :forget 1.0})
+        plan (fn [costs opts]
+               (efe/rollout model (hr/decision-efe-opts
+                                   {} {:inference-decision {:costs {0 1.0}}}
+                                   (merge {:state 0 :preferences [0.0] :horizon 3 :gamma 0.5 :costs costs} opts))))]
+    (doseq [open-loop? [false true]
+            :let [efes (fn [costs] (:efes (plan costs {:open-loop? open-loop?})))]]
+      (testing "2 + 0.5 * 1.5 and 3 + 0.5 * 1.5"
+        (doseq [costs [[1.0 3.0] {0 1.0 1 3.0}]]
+          (is (= {0 2.75 1 3.75} (efes costs)))))
+      (testing "if all cost 1 so does the other one: 2 + 0.5 * 1.5 and 1 + 0.5 * 1.5"
+        (is (= {0 2.75 1 1.75} (efes 1.0))))
+      (testing "without other costs nothing is left for later"
+        (is (= {0 1.0 1 0.0} (efes nil)))))))

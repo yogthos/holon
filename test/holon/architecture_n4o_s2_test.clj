@@ -156,8 +156,8 @@
       (is (= 0 (:action equal-prec)))
       (is (> (get-in skewed [:scores 0])
              (get-in equal-prec [:scores 0])))
-      (is (= 0 (:action high-prec-lower-mean))
-          "precision-weighted arbiter trusts the high-precision estimate"))))
+      (is (= 1 (:action high-prec-lower-mean))
+          "to be surer of the lower mean does not make it the higher one"))))
 
 (deftest log-linear-normalizes-bare-arbiter-and-skill-proposals
   (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
@@ -183,19 +183,19 @@
             (str "log-linear skill " label " proposal should not zero out"))
         (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))))
 
-(deftest log-linear-arbiter-uses-thompson-scores-and-absolute-precision
+(deftest log-linear-arbiter-uses-means-and-absolute-precision
   (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
         props (ll-props {:habitual nil :log-efe-precision 0.0
                          :log-arbiter-precision 1.0
                          :log-skill-weight 0.0})]
-    (testing "Thompson :scores take precedence over posterior :means"
+    (testing "posterior :means take precedence over Thompson :scores"
       (let [res (decision/combine-proposals
                  efe (assoc props :arbiter
                             {:means {0 2.0 1 0.0}
                              :scores {0 0.0 1 1.0}
                              :precisions {0 1.0 1 1.0}}))]
-        (is (= 1 (:action res)))
-        (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))
+        (is (= 0 (:action res)))
+        (is (> (get-in res [:scores 0]) (get-in res [:scores 1])))))
     (testing "overall arbiter precision scale affects influence"
       (let [gap (fn [prec]
                   (let [res (decision/combine-proposals
@@ -287,8 +287,8 @@
                   h0 phi (distill-selection 0.05 0.95 2.0 0.5) opts)
         clipped (habitual/distill
                  h0 phi high (assoc opts :max-delta 0.03))]
-    (is (= {} (:weights h0))
-        "distill is pure and does not mutate its input")
+    (is (= {} (:weights h0) (:choice-weights h0) (:weights h1))
+        "distill is pure and does not mutate its input, nor what an action is worth")
     (is (= h0 h-zero)
         "zero rate returns habitual state unchanged")
     (is (= h0 low-conf))
@@ -297,13 +297,13 @@
     (is (= 1 (long (:distill-step h1))))
     (is (= 0 (long (:step h1)))
         "distillation does not advance TD step")
-    (is (> (double (get-in h1 [:weights 1 0])) 0.0))
-    (is (< (double (get-in h1 [:weights 0 0])) 0.0))
+    (is (> (double (get-in h1 [:choice-weights 1 0])) 0.0))
+    (is (< (double (get-in h1 [:choice-weights 0 0])) 0.0))
     (is (<= (reduce max 0.0 (map #(Math/abs (double %))
-                                  (vals (get (:weights h1) 1 {}))))
+                                  (vals (get (:choice-weights h1) 1 {}))))
             (+ 0.1 1.0e-12)))
     (is (<= (reduce max 0.0 (map #(Math/abs (double %))
-                                  (vals (get (:weights clipped) 1 {}))))
+                                  (vals (get (:choice-weights clipped) 1 {}))))
             (+ 0.03 1.0e-12))
         "per-update delta is clipped to max-delta")
     (is (> (get-in (habitual/propose h1 phi) [:probs 1]) 0.5)
@@ -330,7 +330,7 @@
     (is (approx= -0.1 (- (nth q-wide 0) (nth q0 0))))
     (is (<= (reduce max 0.0
                     (map #(Math/abs (double %))
-                         (vals (get-in wide [:weights 1] {}))))
+                         (vals (get-in wide [:choice-weights 1] {}))))
             (+ (/ 0.1 50.0) 1.0e-12))
         "per-feature weight delta is divided by 50 active features")
     (let [probs-single (:probs (habitual/propose single single-phi))
@@ -387,7 +387,9 @@
           "posterior distillation runs when its confidence gates are relaxed explicitly")
       (is (zero? (long (or (get-in off [:habitual :distill-step]) 0)))
           "distill can be disabled explicitly")
-      (is (not= (:weights (:habitual r0)) (:weights (:habitual off))))))
+      (is (not= (:choice-weights (:habitual r0)) (:choice-weights (:habitual off))))
+      (is (= (:weights (:habitual r0)) (:weights (:habitual off)))
+          "what an action is worth is learned from reward alone")))
   (testing "distill active changes habitual weights and tracks step"
     (let [base (update (synthetic-opts) :env
                        (fn [env]
@@ -418,6 +420,7 @@
     (let [base (synthetic-opts)
           r0 (rt/make-runtime (update base :config merge {:learn? false}))
           r2 (rt/step (rt/step r0))]
-      (is (= (:weights (:habitual r0)) (:weights (:habitual r2))))
+      (is (= (select-keys (:habitual r0) [:weights :choice-weights])
+             (select-keys (:habitual r2) [:weights :choice-weights])))
       (is (= (get-in r0 [:inference :emission])
              (get-in r2 [:inference :emission]))))))

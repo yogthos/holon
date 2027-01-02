@@ -15,8 +15,8 @@
   active clones reproduces the pre-split output exactly.
 
   Wiring: scope/runtime force-grow! (through unified :growth-mode
-  :scale-preserving) splits a discovered centroid by cloning the nearest
-  centroid and rescaling it with split-scale; default :fresh growth is
+  :scale-preserving) splits a discovered centroid by cloning the one that knows
+  the pattern, and reports split-scale with it; default :fresh growth is
   unchanged. Readout, habitual Q head and GLA experts use the same pure helper
   semantics in tests; wiring those model copies to a runtime growth trigger is
   left to the consumer because those structures have no existing growth event.

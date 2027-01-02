@@ -130,7 +130,6 @@
                              (not (:failure? %)) (not (:shock? %))
                              (<= (double (:damage % 0.0)) 0.0)) steps)
         positive? (or (pos? (total :drive-reduction))
-                      (pos? (total :log-score-lift))
                       (pos? (total :reward))
                       (pos? (total :realized-utility)))]
     (and clean? positive?
@@ -420,28 +419,65 @@
                   (mapv update-edge pi0)
                   (update-edge pi0)))))))
 
-(defn- shock-affected? [shock-wings current-epoch trajectory]
-  (or (contains? shock-wings (:wing trajectory))
-      (and (nil? (:wing trajectory))
-           (< (long (:regime-epoch trajectory 0)) (long current-epoch)))))
+(defn- wing-of [step] (or (:wing step) :global))
 
-(defn- shock-sweep [components cfg]
+(defn- shock-affected? [shock-wings current-epoch step]
+  (or (and (:wing step) (contains? shock-wings (:wing step)))
+      (and (nil? (:wing step))
+           (< (long (:regime-epoch step 0)) (long current-epoch)))))
+
+(defn- without
+  "What is left of `trajectory` without the steps that are `affected?`, in pieces:
+  what came before such a step and what came after it did not follow each other."
+  [affected? trajectory]
+  (let [steps (trajectory-steps trajectory)]
+    (if (not-any? affected? steps)
+      [trajectory]
+      (map-indexed (fn [i piece]
+                     (assoc (last piece) :trajectory-id [(:trajectory-id trajectory) i]
+                            :steps (vec piece)))
+                   (remove (comp affected? first) (partition-by affected? steps))))))
+
+(defn- scale-habitual-weights [table factor]
+  (if (map? table)
+    (reduce-kv (fn [m a row]
+                 (assoc m a (reduce-kv (fn [rm f w] (assoc rm f (* (double w) (double factor)))) {} row)))
+               {} table)
+    {}))
+
+(defn- discount-habitual [habitual factor]
+  (when habitual
+    (-> habitual
+        (update :weights scale-habitual-weights factor)
+        (update :choice-weights scale-habitual-weights factor)
+        (assoc :traces {} :trace-shares {}))))
+
+(defn- shock-sweep
+  "Drops what is known of the wings with a shock, and of all steps without a wing from
+  before `:regime-epoch`. Each step is asked by itself: what a trajectory says of itself
+  is only so of the last one. What was made of the evidence goes with it."
+  [components cfg]
   (let [state (:state components)
         current-epoch (long (:regime-epoch components 0))
-        shock-wings (into #{} (keep #(when (:shock? %) (:wing %))) (:pending state))
+        steps (fn [trajectories] (mapcat trajectory-steps trajectories))
+        shock-wings (into #{} (comp (filter :shock?) (map wing-of)) (steps (:pending state)))
         affected? #(shock-affected? shock-wings current-epoch %)
-        removed (filter affected? (concat (:pending state) (:baseline state)))
+        removed (filter affected? (steps (concat (:pending state) (:baseline state))))
+        left (fn [trajectories] (vec (mapcat #(without affected? %) trajectories)))
+        doubtful (into shock-wings (map wing-of) removed)
+        of-other-wings (fn [wing-kinds] (into {} (remove (comp doubtful ffirst)) wing-kinds))
         state' (-> state
-                   (update :pending #(vec (remove affected? %)))
-                   (update :baseline #(vec (remove affected? %)))
+                   (update :pending left)
+                   (update :baseline left)
                    (assoc :pi0-samples [] :quiet-reason :shock
-                          :prior-evidence {} :seen-at {} :priors-consolidated? false))
+                          :prior-evidence {} :seen-at {} :priors-consolidated? false)
+                   (update :wing-statistics of-other-wings))
         factor (double (:shock-factor cfg))
         action-rows (distinct
-                     (keep (fn [trajectory]
-                             (when (and (integer? (:action trajectory))
-                                        (integer? (:state-index trajectory)))
-                               [(:action trajectory) (:state-index trajectory)]))
+                     (keep (fn [step]
+                             (when (and (integer? (:action step))
+                                        (integer? (:state-index step)))
+                               [(:action step) (:state-index step)]))
                            removed))
         semimarkov-states (distinct (keep :state-id removed))
         action-model (reduce (fn [model [action state]]
@@ -450,18 +486,29 @@
                                   model {:factor factor :action action :state state})
                                  model))
                              (:action-model components) action-rows)
+        action-model (if (:prior-table action-model)
+                       (belief/reset-prepared-cache (dissoc action-model :prior-table))
+                       action-model)
         semimarkov-model (reduce (fn [model state]
                                    (if model
                                      (semimarkov/shock-discount-state model state factor)
                                      model))
                                  (:semimarkov components) semimarkov-states)
+        semimarkov-model (cond-> semimarkov-model
+                           (get-in semimarkov-model [:group-duration-priors :priors])
+                           (update-in [:group-duration-priors :priors] #(reduce dissoc % doubtful)))
         inference-model (some-> (:inference-model components)
-                                (update :pi0 relax-pi0))]
-    (assoc components
-           :state state' :action-model action-model :semimarkov semimarkov-model
-           :inference-model inference-model)))
+                                (update :pi0 relax-pi0))
+        habitual-state (discount-habitual (:habitual components) factor)]
+    (cond-> (assoc components
+                   :state state' :action-model action-model :semimarkov semimarkov-model
+                   :inference-model inference-model)
+      (contains? components :habitual) (assoc :habitual habitual-state))))
 
 (defn consolidate!
+  "Save what is waiting into the models and the sequence memory. If nothing
+  waits, `components` come back as they were. A shock saves nothing: it drops
+  what it makes doubtful, waiting or saved before."
   [components]
   (let [state (:state components)
         cfg (merge defaults (:config state) (:options components))]
@@ -471,6 +518,9 @@
 
       (:shock? components)
       (shock-sweep components cfg)
+
+      (empty? (:pending state))
+      components
 
       :else
       (let [[action-model state] (consolidate-action-priors
@@ -486,7 +536,7 @@
                                        (distill-trajectory h trajectory cfg))
                                      (:habitual components) (:pending state)))
             replay-fn (or (:replay-fn components) tm/replay-trajectory)
-            replayed (if (and (seq (:pending state)) (not= false (:replay? components)))
+            replayed (if (not= false (:replay? components))
                        (update (replay-consolidation (:tm components) state replay-fn)
                                :tm #(cond-> %
                                       (:keep-activity? components)

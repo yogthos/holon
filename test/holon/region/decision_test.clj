@@ -47,6 +47,23 @@
         (is (every? #(not (contains? hn %))
                     [:proposals :efe :evc :policy :proposal-values :efe-terms]))))))
 
+(deftest confidence-is-the-lead-over-the-second-best-wherever-it-is-worked-out
+  ;; The best is 1.0 and the second best 0.9. A lead of 0.1 after one visit makes
+  ;; 0.1 / 1.1 * 1 / 2 = 1 / 22. How far behind the last one is does not matter.
+  (doseq [values [[0.9 0.0 1.0] [0.9 -7.0 1.0]]
+          :let [head (d/make-head {:option-values values})
+                fresh (d/make-head {:option-values [0.0 0.0 0.0]})]]
+    (is (approx= (/ 1.0 22.0) (:confidence (d/make-head {:option-values values :visits 1}))))
+    (is (approx= (/ 1.0 22.0) (:confidence (d/inert-advance head 1))))
+    (is (approx= (/ 1.0 22.0) (:confidence (d/observe-values fresh values 1 1.0))))
+    (is (approx= (/ 1.0 22.0) (:confidence (d/observe-option-value head 2 1.0 1))))
+    (is (approx= (/ 1.0 22.0)
+                 (:confidence (dec/apply-efe fresh {:scores (zipmap (range) values)} 1)))))
+  (testing "two that are equally good leave none"
+    (is (zero? (:confidence (d/make-head {:option-values [2.0 2.0 0.0] :visits 9}))))
+    (is (zero? (:confidence (dec/apply-efe (d/make-head {:option-values [0.0 0.0 0.0]})
+                                           {:scores {0 2.0 1 2.0 2 0.0}} 1))))))
+
 (deftest combine-heads-transfer-formulas-and-schema-guards
   (let [a (d/make-head {:option-values [1.0 0.0] :visits 10})
         b (d/make-head {:option-values [0.0 1.0] :visits 30})
@@ -338,6 +355,22 @@
     (is (> (get-in with-hab [:scores 0])
            (get-in only-efe [:scores 0]))
         "habitual proposal biases the log-linear posterior")))
+
+(deftest what-is-drawn-is-as-hot-as-it-is-told
+  ;; the ways out of a room and what may be done to a number, each proposed by one that knows only the other
+  (doseq [[domain liked other] [["rooms" [1.0 0.0 -1.0 0.5] [0.0 1.0 -0.5 0.0]] ["algebra" [0.2 -0.4 1.5] [-1.0 0.0 0.3]]]
+          slot [:efe :habitual :arbiter :skill :more] t [0.25 1.0 4.0]]
+    (testing (str domain " " slot " at " t)
+      (let [scored (fn [scores] {:scores (zipmap (range) scores)}) hot (fn [scores] (vec (vals (into (sorted-map) scores)))) softmax (fn [scores] (let [each (map #(Math/exp (double %)) scores) all (reduce + each)] (mapv #(/ % all) each)))
+            given (fn [scores temps] (dec/combine-proposals (when (= :efe slot) (scored scores)) (merge {:proposal-temperature temps :log-extra-weights {:more 1.0}} (case slot :efe {} :more {:extra-proposals {:more (scored scores)}} {slot (scored scores)}))))
+            near? (fn [a b] (every? true? (map #(< (abs (- (double %1) (double %2))) 1.0e-9) a b))) wanted (softmax (map #(/ (double %) t) liked)) told (given liked t)]
+        (is (near? wanted (hot (get-in told [:proposal-distributions slot]))))
+        (is (near? wanted (hot (:scores told))) "nobody else proposes anything")
+        (is (= (:scores told) (:scores (given liked {slot t}))) "each may have its own")
+        (is (= (zipmap (range) (map double liked)) (get-in told [:proposal-scores slot])) "what was proposed is told as it was")
+        (when-not (= :efe slot)
+          (let [both (dec/combine-proposals (scored other) (merge {:proposal-temperature {slot t} :log-extra-weights {:more 1.0}} (if (= :more slot) {:extra-proposals {:more (scored liked)}} {slot (scored liked)})))]
+            (is (near? (softmax (map #(+ (/ (double %1) t) (double %2)) liked other)) (hot (:scores both))) "and leaves the others as they are")))))))
 
 (deftest multi-slot-head-confidence-and-combine-heads
   (let [h-a (d/make-head {:option-values [0.0 0.0 2.0] :visits 10})

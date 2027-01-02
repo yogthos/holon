@@ -375,17 +375,24 @@
                     {:decay decay}))
     {:steps (long steps) :decay (double decay)}))
 
+(defn- ways
+  "The rows of a state: one for each action, or a single one."
+  [row]
+  (if (map? row) [row] (or (seq row) [{}])))
+
 (defn- potential-states [rows V]
   (canon/sort-canonical
-   (distinct (concat (keys rows) (keys V) (mapcat keys (vals rows))))))
+   (distinct (concat (keys rows) (keys V)))))
 
 (defn- potential-step [{:keys [rows base current states decay]}]
   (into {}
         (keep (fn [s]
-                (let [spread (reduce + 0.0
-                                     (for [[t p] (get rows s {})]
-                                       (* (double p)
-                                          (double (get current t 0.0)))))
+                (let [spread (apply max
+                                    (for [row (ways (get rows s {}))]
+                                      (reduce + 0.0
+                                              (for [[t p] row]
+                                                (* (double p)
+                                                   (double (get current t 0.0)))))))
                       val (max (double (get base s 0.0))
                                (* (double decay) spread))]
                   (when (not= 0.0 val) [s val]))))
@@ -403,8 +410,10 @@
   (default 0.85, in [0,1]): Bellman-style max backup
   V_{k+1}(s) = max(V(s), decay * sum_t P(t|s)V_k(t)), so potential stays
   bounded by max V and self-looping targets/portals cannot inflate
-  geometrically. steps=0 returns V unchanged; nonzero states are emitted
-  deterministically."
+  geometrically. A state may have several rows, [{next prob} ..], one for each
+  action. Then the best of them counts, so what else can be done there takes
+  nothing from the way that leads on. steps=0 returns V unchanged; nonzero states
+  are emitted deterministically."
   ([rows V] (diffuse-potential rows V {}))
   ([rows V opts]
    (let [{:keys [steps decay]} (diffusion-opts opts)]

@@ -66,7 +66,7 @@
   (check-round-trip (store/memory-store)))
 
 (deftest round-trip-file-store
-  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-tm-checkpoint.bin")]
+  (let [path (str (java.io.File/createTempFile "holon-tm-checkpoint" ".bin"))]
     (io/delete-file path true)
     (try
       (check-round-trip (store/file-store path))
@@ -86,6 +86,16 @@
         back (ck/load-tm s "tm-pair")]
     (is (= (state-summary m) (state-summary back)))
     (is (= (vec (:apical-potential-overlaps m)) (vec (:apical-potential-overlaps back))))))
+
+(deftest only-the-memory-that-learned-last-is-stored
+  (doseq [[what trained on] [["pair" trained-pair #(tm/compute-pair % [1 2 3 4 5 6] [1 2 3 4 5] [1 2 3 4 5] nil nil true)]
+                             ["sequence" trained-seq #(tm/compute % [1 2 3 4 5 6] nil nil true)]]]
+    (testing what
+      (let [before (trained) after (on before) store (store/memory-store)]
+        (is (thrown-with-msg? Exception #"stale TM handle" (ck/encode-tm before)) "its arrays are what came afterwards by now, and its numbers are not")
+        (is (thrown-with-msg? Exception #"stale TM handle" (ck/save-tm! store "tm-old" before)))
+        (is (nil? (ck/load-tm store "tm-old")) "nothing was written")
+        (is (= (state-summary after) (state-summary (let [{:keys [meta data]} (ck/encode-tm after)] (ck/decode-tm meta data)))))))))
 
 (deftest checkpoint-rejects-bad-versions-and-truncated-shapes
   (let [s (store/memory-store)

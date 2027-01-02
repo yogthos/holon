@@ -204,7 +204,9 @@ ahead or behind. The agent learns to turn its head first and then go.
 sensor-prefixed block/scalar ids (`:cam/tile-mean`, `:mic/energy`, ...),
 concatenated events tagged with `:sensor`, per-sensor metadata, combined
 modalities and modality masks. `pipeline-reset` and `pipeline-close` cover the
-whole pipeline lifecycle. `fuse-context` merges extra blocks/scalars/events
+whole pipeline lifecycle. The runtime resets its pipeline when an episode ends,
+after the final frame, so the state of an adapter lasts for one episode and
+timestamps may start over. `fuse-context` merges extra blocks/scalars/events
 (needs, phase, event context) without colliding block ids.
 
 To consume observations with existing engine APIs:

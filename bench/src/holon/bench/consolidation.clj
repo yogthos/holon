@@ -22,7 +22,7 @@
    :expected-utility 0.0 :realized-utility reward :reward reward
    :phi [state] :target-probs {action 0.95}
    :margin 0.9 :uncertainty 0.0 :drive-reduction (max 0.0 reward)
-   :log-score-lift 0.0 :damage damage :failure? (pos? damage) :shock? false})
+   :damage damage :failure? (pos? damage) :shock? false})
 
 (defn- safe-trajectories [action]
   (vec (for [state (range 6)]
@@ -107,7 +107,7 @@
                         :working-context (context/rebuild-overlay [event])
                         :episodic-store store))
       :ungated (let [result (consolidate trajectories)]
-                 (assoc-in result [:habitual :weights 1 5] 1.0))
+                 (assoc-in result [:habitual :choice-weights 1 5] 1.0))
       :shuffled-replay (consolidate (shuffle-actions trajectories)))))
 
 (defn- chosen-action [habitual-state]
@@ -133,7 +133,7 @@
                   (Math/log (max 1.0e-12 (outcome-prob action-model 0 outcome)))))
         trap-log-likelihood (Math/log (max 1.0e-12 (outcome-prob action-model 1 0)))
         log-loss (- (/ (+ safe-log-likelihood trap-log-likelihood) 7.0))]
-    {:trap-avoidance (if (and (seq (:weights habitual))
+    {:trap-avoidance (if (and (seq (:choice-weights habitual))
                               (zero? (chosen-action habitual))) 1.0 0.0)
      :log-loss log-loss :tm-accuracy (score-tm tm)
      :retention (if (= wing-b-before (belief/outcome-probs wing-b-model 0 0))
@@ -159,7 +159,7 @@
                  (consolidation/consolidate!
                   (assoc result :state (shuffle-state (flip-state)) :shock? false)))
         habitual-state (:habitual result)]
-    (if (and (seq (:weights habitual-state))
+    (if (and (seq (:choice-weights habitual-state))
              (= 2 (chosen-action habitual-state))) 1.0 0.0)))
 
 (defn- evaluate-seed [seed arm]

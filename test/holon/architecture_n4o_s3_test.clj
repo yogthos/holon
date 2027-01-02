@@ -62,6 +62,20 @@
         (is (apply < (drop 2 vals))
             "potential decreases monotonically with distance from the goal")))))
 
+(deftest of-several-rows-of-a-state-the-best-counts
+  (doseq [[where rows goal right]
+          [["a cellar, a hall and a garden with nothing to do in it"
+            {:cellar [{:cellar 1.0} {:hall 0.5 :cellar 0.5}] :hall [{:garden 1.0} {:cellar 1.0}] :garden []}
+            ;; .85 * .5 * .85 = .36125
+            :garden {:cellar 0.36125 :hall 0.85 :garden 1.0}]
+           ["halving a number or taking one from it, down to one"
+            {4 [{3 1.0} {2 1.0}] 3 [{2 1.0}] 2 {1 1.0} 1 []}
+            1 {4 0.7225 3 0.7225 2 0.85 1 1.0}]]
+          :let [worth (graph/diffuse-potential rows {goal 1.0} {:steps 2 :decay 0.85})]]
+    (is (= (set (keys right)) (set (keys worth))) where)
+    (doseq [[state x] right]
+      (is (approx= x (get worth state)) [where state]))))
+
 (deftest diffuse-potential-bellman-max-bounded-and-target-dominant
   (testing "self-looping portal cannot grow above target potential"
     (let [rows {:portal {:portal 1.0} :target {}}
@@ -202,6 +216,26 @@
    :need-deltas {} :events [] :action 0
    :drive-features {:needs {} :total-drive 0.0} :uncertainty 0.0
    :preferences [0.0 0.0 0.0]})
+
+(deftest a-way-counts-for-as-much-as-the-best-action-on-it
+  ;; One action always leads on, the other always stays, and staying was done more
+  ;; often. The way there is as sure as if there was nothing else to do.
+  (doseq [[where stays goes] [["rooms" 0 1] ["adding nothing or one, by two" 1 0]]
+          :let [steps (cycle (concat (repeat 3 [:a :a stays]) [[:a :b goes]] (repeat 3 [:b :b stays]) [[:b :a goes]]))
+                slot {:a 0 :b 1}
+                [coord] (reduce (fn [[coord model] [prev next action]]
+                                  (let [cell (+ (* 8 (+ (* 8 action) (slot prev))) (slot next))
+                                        model (update-in model [:transition-counts cell] (fnil inc 0.0))]
+                                    [(h/step coord (assoc (h-step-data prev next) :action action
+                                                          :action-model model
+                                                          :grounding {:registry (h-registry)}))
+                                     model]))
+                                [(h/attach-partition (h-coord {:portal-diffusion-steps 1 :portal-diffusion-decay 0.5 :portal-weight 0.0})
+                                                     (test-partition [:a :b] [A B] {A #{B} B #{A}}))
+                                 {:actions 2 :states 8 :transition-counts {}}]
+                                (take 24 steps))
+                potential (get-in coord [:levels 1 :cache :top-down :V])]]
+    (is (= [0.5 1.0] (sort (vals potential))) where)))
 
 (deftest level2-portal-diffusion-uses-child-basin-transitions
   (let [c0 (seeded-coord nil)

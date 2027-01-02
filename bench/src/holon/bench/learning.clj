@@ -30,7 +30,7 @@
   (:require [holon.agent.features :as features]
             [holon.agent.goals :as goals]
             [holon.agent.habitual :as habitual]
-            [holon.columns.frame-tracker :as frame-tracker]
+            [holon.columns.models :as models]
             [holon.columns.sensory-regions :as regions]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
@@ -241,8 +241,9 @@
   "Two rooms shaped like a T, met in turn. A step down from the junction is a
   sign that differs between them, all else on the way looks the same. The food
   is at the end of one arm: another one in each room, or with `:same?` the
-  same one in both, so that the sign is of no use."
-  [seed & {:keys [same?]}]
+  same one in both, so that the sign is of no use. With `:mixed?` the rooms come
+  in no order, else in turn, which tells as much as the sign."
+  [seed & {:keys [same? mixed?]}]
   (let [act (shuffled (+ 17 (long seed)) 4)
         arm 3
         side (if (even? (long seed)) 1 -1)
@@ -250,10 +251,13 @@
         room-places (into [[0 -1]] (for [x (range (- arm) (inc arm))] [x 0]))
         look (zipmap (concat [:sign-0 :sign-1 :empty] (remove #(= arm (abs (long (first %)))) (rest room-places)))
                      (shuffled (+ 23 (long seed)) 8))
-        starts (for [p room-places room [0 1] :when (not= p (food room))] [room p])]
+        starts (for [p room-places room [0 1] :when (not= p (food room))] [room p])
+        any (fn [n] (rng/next-int! (rng/make-rng (+ (* 1000003 (inc (long seed))) (long n))) 2))]
     {:actions 4 :max-steps 20
-     :start (fn [n] (nth starts (mod n (count starts))))
-     :start-unseen (fn [n] [(mod n 2) [0 0]])
+     :start (fn [n] (if mixed?
+                      (let [room (any n) of (filter #(= room (first %)) starts)] (nth of (mod (quot n 2) (count of))))
+                      (nth starts (mod n (count starts)))))
+     :start-unseen (fn [n] [(if mixed? (any n) (mod n 2)) [0 0]])
      :food food
      :picture (fn [[room p]]
                 (cond (= p (food room)) 8
@@ -421,8 +425,7 @@
       :habitual (habitual/make-habitual
                  {:actions actions :n-inputs (:n descriptor) :alpha 0.2 :eta 0.2
                   :gamma 0.9 :lambda 0.9 :epsilon 0.0})}
-       frames? (assoc :frame-tracker (frame-tracker/make-tracker
-                                      {:minicolumns (:n space) :seed (+ 7 (long seed))})))
+       frames? (assoc :frame-tracker models/nothing))
      :config {:context-split? true :learn? true :needs needs
               :grounding {:max-active model-states :threshold 0.05 :beta 1.0}
               :efe-opts {:horizon 3 :gamma 0.95 :beam-width 8
