@@ -305,6 +305,11 @@
                        (sm/observe-option :a stay :a 1 2))
         inference (inf/make-model
                    {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}] :pi0 4.0})
+        hab (-> (habitual/make-habitual {:actions 2 :n-inputs 8})
+                (assoc :weights {0 {0 1.2} 1 {0 -0.4}}
+                       :choice-weights {0 {0 0.8} 1 {0 -0.6}}
+                       :traces {0 {0 0.5}}
+                       :trace-shares {0 {0 1.0}}))
         state (reduce consolidation/enqueue-realized!
                       (consolidation/make-state {:enabled? true})
                       [(wing-trajectory 0)
@@ -312,7 +317,7 @@
         state (assoc state :priors-consolidated? true)
         result (consolidation/consolidate!
                 {:state state :action-model action-model :semimarkov semimarkov
-                 :inference-model inference :shock? true :regime-epoch 1
+                 :inference-model inference :habitual hab :shock? true :regime-epoch 1
                  :replay-fn (fn [tm _ _] tm)})]
     (is (empty? (get-in result [:state :pending])))
     (is (empty? (get-in result [:state :baseline])))
@@ -322,7 +327,11 @@
     (is (= 0.5 (get-in result [:action-model :transition-counts 0])))
     (is (= 0.5 (get-in result [:action-model :outcome-counts 1])))
     (is (= 0.5 (get-in result [:semimarkov :transition-counts [:a stay] :a])))
-    (is (= 0.5 (get-in result [:semimarkov :outcome-counts [:a stay] 1])))))
+    (is (= 0.5 (get-in result [:semimarkov :outcome-counts [:a stay] 1])))
+    (is (= {0 {0 0.6} 1 {0 -0.2}} (get-in result [:habitual :weights])))
+    (is (= {0 {0 0.4} 1 {0 -0.3}} (get-in result [:habitual :choice-weights])))
+    (is (empty? (get-in result [:habitual :traces])))
+    (is (empty? (get-in result [:habitual :trace-shares])))))
 
 
 (deftest a-shock-is-asked-of-each-step-that-waits

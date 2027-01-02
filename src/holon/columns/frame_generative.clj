@@ -195,42 +195,42 @@
                           (get-in rule [:guard :there]))]
       (cond-> rule (nil? of) (assoc-in [:guard :at] #{place})))))
 
+(defn- rules-given-with
+  "Shared cached rule-lookup path for `rules-given` and `effect-rules-given`."
+  [{:keys [together ties rules-cache] :as state} guess place signal {:keys [rules-fn cache-key-fn]}]
+  (let [asked? #(if signal (= signal %) (not (place/from? %)))]
+    (if (or (nil? rules-cache) (seq ties) (some? (:seen guess)))
+      (let [guess (merge guess (:seen guess))]
+        (vec (concat (rules-fn state guess place asked?)
+                     (for [[kind at done there by] (tied-by state guess) :when (and (= :does kind) (= at place) (asked? done))
+                           rule (rules-fn state guess there #{by})]
+                       (-> rule (assoc :signal done)
+                           (update :guard #(-> (dissoc % :shows) (assoc :at #{place}) (assoc-in [:there there] (:shows %))))
+                           (dissoc :of)
+                           (update :effects (partial mapv #(assoc % :target there))))))))
+      (let [k (cache-key-fn (first place) (when (together place) place) (get-in guess [:rows place]) (:usual guess))]
+        (if-let [e (find @rules-cache k)]
+          (val e)
+          (let [v (vec (rules-fn state guess place asked?))]
+            (vswap! rules-cache assoc k v)
+            v))))))
+
 (defn- effect-rules-given
   "Unweighted `:effects` rules for `ahead` (`:applied-rules`), matching `(filter :effects (rules-given ...))`."
-  [{:keys [together ties rules-cache] :as state} guess place signal]
-  (if (or (nil? rules-cache) (seq ties) (some? (:seen guess)))
-    (let [guess (merge guess (:seen guess)) asked? #(= signal %)]
-      (vec (concat (rules-there-effects state guess place asked?)
-                   (for [[kind at done there by] (tied-by state guess) :when (and (= :does kind) (= at place) (asked? done))
-                         rule (rules-there-effects state guess there #{by})]
-                     (-> rule (assoc :signal done) (update :guard #(-> (dissoc % :shows) (assoc :at #{place}) (assoc-in [:there there] (:shows %)))) (dissoc :of) (update :effects (partial mapv #(assoc % :target there))))))))
-    (let [[id] place t (together place) rows (get-in guess [:rows place])
-          uk (when (senses/several? state) (place/any-by-keys (:usual guess)))
-          k [::eff id (when t place) rows uk signal]]
-      (if-let [e (find @rules-cache k)]
-        (val e)
-        (let [v (vec (rules-there-effects state guess place #(= signal %)))]
-          (vswap! rules-cache assoc k v)
-          v)))))
+  [state guess place signal]
+  (rules-given-with state guess place signal
+                    {:rules-fn rules-there-effects
+                     :cache-key-fn (fn [id tp rows usual]
+                                     [::eff id tp rows (when (senses/several? state) (place/any-by-keys usual)) signal])}))
 
 (defn- rules-given
   "What the signals that are given at a place do by a guess, or one of them if it is named, as
   rules: there, and at other places. That asks for what is `:there`, and tells of no place but
   these two. It goes by what was `:seen`, and not by what is only supposed."
-  [{:keys [together ties rules-cache] :as state} guess place & [signal]]
-  (if (or (nil? rules-cache) (seq ties) (some? (:seen guess)))
-    (let [guess (merge guess (:seen guess)) asked? #(if signal (= signal %) (not (place/from? %)))]
-      (concat (rules-there state guess place asked?)
-              (for [[kind at done there by] (tied-by state guess) :when (and (= :does kind) (= at place) (asked? done)) rule (rules-there state guess there #{by})]
-                (-> rule (assoc :signal done) (update :guard #(-> (dissoc % :shows) (assoc :at #{place}) (assoc-in [:there there] (:shows %)))) (dissoc :of) (update :effects (partial mapv #(assoc % :target there)))))))
-    (let [[id] place t (together place) rows (get-in guess [:rows place])
-          k [id (when t place) rows (:usual guess) signal]]
-      (if-let [e (find @rules-cache k)]
-        (val e)
-        (let [asked? #(if signal (= signal %) (not (place/from? %)))
-              v (vec (rules-there state guess place asked?))]
-          (vswap! rules-cache assoc k v)
-          v)))))
+  [state guess place & [signal]]
+  (rules-given-with state guess place signal
+                    {:rules-fn rules-there
+                     :cache-key-fn (fn [id tp rows usual] [id tp rows usual signal])}))
 
 (defn- called-by "A rule with its places as others call them, and the `:rule-id`, which is all that it says." [rule called]
   (let [{:keys [signal guard effects to brings] :as rule} (cond-> rule (get-in rule [:guard :at]) (update-in [:guard :at] #(into #{} (map called) %)) (get-in rule [:guard :there]) (update-in [:guard :there] update-keys called) (:to rule) (update :to called)
@@ -516,6 +516,69 @@
                             s outs))
                nil rows)))
 
+(defn- make-reaches-fns [state guesses]
+  (let [tb-cache (volatile! {})
+        rc-cache (volatile! {})
+        tied-by-of (fn [k]
+                     (if-let [e (find @tb-cache k)]
+                       (val e)
+                       (let [v (vec (tied-by state (nth guesses k)))]
+                         (vswap! tb-cache assoc k v)
+                         v)))
+        reaches-map-of (fn [k]
+                         (if-let [e (find @rc-cache k)]
+                           (val e)
+                           (let [v (reduce (fn [m [as place done there by]] (assoc-in m [[as place done] there] by))
+                                           {} (tied-by-of k))]
+                             (vswap! rc-cache assoc k v)
+                             v)))
+        reaches-at (fn [k _afresh? g kind sig]
+                     (let [rm (reaches-map-of k)]
+                       (if (empty? rm) {} (or (get rm [kind [(:frame g) (:at g)] (topology/called (lies g) sig)]) {}))))]
+    {:tb tb-cache :rc rc-cache :tied-by-of tied-by-of :reaches-map-of reaches-map-of :reaches-at reaches-at}))
+
+(defn- make-k-info-fn [guesses usual-id-cache reaches-map-of]
+  (let [ki-cache (volatile! {})]
+    (fn [k]
+      (if-let [e (find @ki-cache k)]
+        (val e)
+        (let [g (nth guesses k)
+              u-uid (if usual-id-cache (place/usual-uid usual-id-cache (:usual g)) (:usual g))
+              [asks-by-at does-by-at]
+              (if-not reaches-map-of
+                [nil nil]
+                (let [rm (reaches-map-of k)]
+                  (if (empty? rm)
+                    [nil nil]
+                    (reduce-kv (fn [[am dm] [kind pl done] m]
+                                 (cond (= :asks kind) [(assoc-in (or am {}) [pl done] m) dm]
+                                       (= :does kind) [am (assoc-in (or dm {}) [pl done] m)]
+                                       :else [am dm]))
+                               [nil nil] rm))))
+              info {:base g :u-uid u-uid :asks-by-at asks-by-at :does-by-at does-by-at
+                    :met-c (volatile! {}) :glks-c (volatile! {}) :uh-c (volatile! {}) :told-c (volatile! {})}]
+          (vswap! ki-cache assoc k info)
+          info)))))
+
+(defn- make-effect-rules-fn [state guesses sev? reaches-map-of er-cache]
+  (let [together-fn (:together state)]
+    (fn [k at sig]
+      (let [g (nth guesses k)
+            g-eff (if (:seen g) (merge g (:seen g)) g)
+            t (when together-fn (together-fn at))
+            rows (get-in g-eff [:rows at])
+            uk (when sev? (place/any-by-keys (:usual g-eff)))
+            does-t (when reaches-map-of
+                     (when-let [rs (get (reaches-map-of k) [:does at sig])]
+                       (reduce-kv (fn [v there by] (conj v [there by (get-in g-eff [:rows there])])) [] rs)))
+            ek [(first at) (when t at) rows uk does-t sig]]
+        (if-let [e (find @er-cache ek)]
+          (val e)
+          (let [v (effect-rules-given state g at sig)]
+            (when (> (count @er-cache) 4096) (vreset! er-cache {}))
+            (vswap! er-cache assoc ek v)
+            v))))))
+
 (defn- ahead-ft-box
   "Gets or initializes the per-`guesses` cache box for `ahead`, hoisting helper fns across calls."
   [{:keys [guesses ties foretold-cache its-own usual-id-cache] :as state} sev?]
@@ -525,15 +588,10 @@
         c
         (let [no-ties? (empty? ties)
               nm-cache (volatile! {})
-              tb-cache (when-not no-ties? (volatile! {}))
-              rc-cache (when-not no-ties? (volatile! {}))
               lk-cache (volatile! {})
               er-cache (volatile! {})
-              st-cache (volatile! {})
-              l0-cache (volatile! {})
-              ki-cache (volatile! {})
+              {:keys [tb rc tied-by-of reaches-map-of reaches-at]} (when-not no-ties? (make-reaches-fns state guesses))
               known-fn (:known state)
-              together-fn (:together state)
               single-s0 (when (and (not sev?) (empty? its-own))
                           (let [po (:place-order-all state)]
                             (if (seq po) (nth po 0) (first (senses/of-place state)))))
@@ -545,88 +603,20 @@
                                (when (> (count @nm-cache) 8192) (vreset! nm-cache {}))
                                (vswap! nm-cache assoc nk v)
                                v))))
-              tied-by-of (when-not no-ties?
-                           (fn [k]
-                             (if-let [e (find @tb-cache k)]
-                               (val e)
-                               (let [v (vec (tied-by state (nth guesses k)))]
-                                 (vswap! tb-cache assoc k v)
-                                 v))))
-              reaches-map-of (when-not no-ties?
-                               (fn [k]
-                                 (if-let [e (find @rc-cache k)]
-                                   (val e)
-                                   (let [v (reduce (fn [m [as place done there by]]
-                                                     (assoc-in m [[as place done] there] by))
-                                                   {} (tied-by-of k))]
-                                     (vswap! rc-cache assoc k v)
-                                     v))))
-              reaches-at (when-not no-ties?
-                           (fn [k _afresh? g kind sig]
-                             (let [rm (reaches-map-of k)]
-                               (if (empty? rm)
-                                 {}
-                                 (or (get rm [kind [(:frame g) (:at g)] (topology/called (lies g) sig)]) {})))))
-              k-info-of (fn [k]
-                          (if-let [e (find @ki-cache k)]
-                            (val e)
-                            (let [g (nth guesses k)
-                                  u-uid (if usual-id-cache
-                                          (place/usual-uid usual-id-cache (:usual g))
-                                          (:usual g))
-                                  [asks-by-at does-by-at]
-                                  (if no-ties?
-                                    [nil nil]
-                                    (let [rm (reaches-map-of k)]
-                                      (if (empty? rm)
-                                        [nil nil]
-                                        (reduce-kv
-                                          (fn [[am dm] [kind pl done] m]
-                                            (cond (= :asks kind) [(assoc-in (or am {}) [pl done] m) dm]
-                                                  (= :does kind) [am (assoc-in (or dm {}) [pl done] m)]
-                                                  :else [am dm]))
-                                          [nil nil] rm))))
-                                  info {:base g :u-uid u-uid
-                                        :asks-by-at asks-by-at :does-by-at does-by-at
-                                        :met-c (volatile! {}) :glks-c (volatile! {})
-                                        :uh-c (volatile! {}) :told-c (volatile! {})}]
-                              (vswap! ki-cache assoc k info)
-                              info)))
               known-link-targets (fn [at]
-                                   (let [m @lk-cache]
-                                     (if-let [e (find m at)]
-                                       (val e)
-                                       (let [v (ahead-link-targets (when known-fn (known-fn at)))]
-                                         (vswap! lk-cache assoc at v)
-                                         v))))
-              effect-rules (fn [k at sig]
-                             (let [g (nth guesses k)
-                                   g-eff (if (:seen g) (merge g (:seen g)) g)
-                                   id (first at)
-                                   t (when together-fn (together-fn at))
-                                   rows (get-in g-eff [:rows at])
-                                   uk (when sev? (place/any-by-keys (:usual g-eff)))
-                                   does-t (when-not no-ties?
-                                            (let [rm (reaches-map-of k)
-                                                  rs (when (seq rm) (get rm [:does at sig]))]
-                                              (when (seq rs)
-                                                (reduce-kv (fn [v there by]
-                                                             (conj v [there by (get-in g-eff [:rows there])]))
-                                                           [] rs))))
-                                   ek [id (when t at) rows uk does-t sig]]
-                               (if-let [e (find @er-cache ek)]
-                                 (val e)
-                                 (let [v (effect-rules-given state g at sig)]
-                                   (when (> (count @er-cache) 4096) (vreset! er-cache {}))
-                                   (vswap! er-cache assoc ek v)
-                                   v))))
+                                   (if-let [e (find @lk-cache at)]
+                                     (val e)
+                                     (let [v (ahead-link-targets (when known-fn (known-fn at)))]
+                                       (vswap! lk-cache assoc at v)
+                                       v)))
               nb {:guesses guesses :sev? sev? :single-s0 single-s0
-                  :m (volatile! {}) :lk lk-cache :st st-cache :l0 l0-cache
+                  :m (volatile! {}) :lk lk-cache :st (volatile! {}) :l0 (volatile! {})
                   :wb (volatile! {}) :amb (volatile! {}) :er er-cache :bu (volatile! {})
-                  :rc rc-cache :nm nm-cache :nf (volatile! {}) :tb tb-cache
-                  :k-info-of k-info-of
+                  :rc rc :nm nm-cache :nf (volatile! {}) :tb tb
+                  :k-info-of (make-k-info-fn guesses usual-id-cache reaches-map-of)
                   :named-at named-at :tied-by-of tied-by-of :reaches-at reaches-at
-                  :known-link-targets known-link-targets :effect-rules effect-rules}]
+                  :known-link-targets known-link-targets
+                  :effect-rules (make-effect-rules-fn state guesses sev? reaches-map-of er-cache)}]
           (vreset! foretold-cache nb)
           nb)))))
 
@@ -646,134 +636,106 @@
                  (- c (Math/log all))))
              0.0 (:open guess)))
 
+(defn- foretold-said-rel [g-said p1 p2 more-ps]
+  (when (seq g-said)
+    (reduce-kv (fn [m k v]
+                 (let [fp (first k)]
+                   (if (or (= fp p1) (= fp p2) (and more-ps (contains? more-ps fp)))
+                     (assoc (or m {}) k v)
+                     m)))
+               nil g-said)))
+
+(defn- foretold-rel-usual [guess base-g k-info rules lie signal look at to-place track-to? g-rows-at to-rows]
+  (let [u (:usual guess)
+        base-rows (when base-g (:rows base-g))
+        uh-c (when (and k-info (identical? u (:usual base-g))) (:uh-c k-info))
+        rsig (topology/called lie signal)
+        cached-u (fn [pl rows]
+                   (when (seq rows)
+                     (if (and uh-c (identical? rows (get base-rows pl)))
+                       (if-let [e (find @uh-c pl)]
+                         (val e)
+                         (let [v (place/usual-of u rules rows)]
+                           (vswap! uh-c assoc pl v)
+                           v))
+                       (place/usual-of u rules rows))))]
+    [(get u rsig)
+     (get u (place/as-usual rules rsig (when (:with-looks rules) look)))
+     (cached-u at g-rows-at)
+     (when track-to? (get u nil))
+     (when track-to? (cached-u to-place to-rows))]))
+
+(defn- foretold-key-no-links
+  [{:keys [state guess k recalled at afresh? look g-rows-at u-key all signal tries sev? n-place-senses k-info]}
+   {:keys [frame rules lie to to-place to-last met-set in-met-to? base-g no-supp-rec? clean-g?]}]
+  (let [simple-u? (and (not sev?) (nil? all))
+        track-to? (and to-place (or in-met-to? (contains? met-set (second at)) (touches-met? state guess frame met-set to)))
+        to-rows (when track-to? (get-in guess [:rows to-place]))
+        rel-u (if simple-u?
+                (foretold-rel-usual guess base-g k-info rules lie signal look at to-place track-to? g-rows-at to-rows)
+                u-key)
+        to-coming (when (and track-to? sev? (map? to-last) (< (count to-last) (long n-place-senses)))
+                    (coming state guess to-place (senses/of-place state)))
+        said-r (when track-to? (foretold-said-rel (:said guess) at to-place nil))]
+    (cond
+      (not track-to?)
+      [::s0 lie at look g-rows-at rel-u all signal tries]
+
+      (and in-met-to? (nil? (get (:supposed guess) to-place)) (not (place/since to-last)) (nil? said-r))
+      [::s1 lie at look to to-last to-coming to-rows g-rows-at rel-u all signal tries]
+
+      (and simple-u? no-supp-rec? (not (:has-lying? state)) (not (place/since to-last)))
+      [::s2-o lie at look to to-last to-rows g-rows-at rel-u said-r
+       (if (empty? (:open guess)) 0.0 (unmet-cost-single state guess frame)) signal tries]
+
+      (and clean-g? (not (:has-lying? state)) (not (place/since to-last)))
+      [::s2-s lie at look to to-last to-coming to-rows g-rows-at rel-u (:places guess) said-r all signal tries]
+
+      :else
+      [::s2 k (:places recalled) at (boolean afresh?) look to-last g-rows-at u-key all signal tries])))
+
+(defn- foretold-key-links
+  [{:keys [state guess k recalled at afresh? look g-rows-at u-key all signal tries sev?]}
+   {:keys [lie to to-place to-last in-met-to? clean-g? k-lks g-lks]}]
+  (let [all-lks (cond (nil? k-lks) g-lks (nil? g-lks) k-lks :else (into k-lks g-lks))
+        lk-lasts (reduce (fn [m p] (assoc m p (get (:last guess) p))) {} all-lks)]
+    (if (and clean-g? (not sev?)
+             (not (place/since to-last))
+             (not-any? place/since (vals lk-lasts))
+             (or (not (:has-lying? state)) (nil? to-place) in-met-to?))
+      (let [lk-rows (reduce (fn [m p] (assoc m p (get (:rows guess) p))) {} all-lks)]
+        [::lk-s lie at look to to-last (when to-place (get-in guess [:rows to-place]))
+         lk-lasts lk-rows g-rows-at u-key (:sizes guess) (:places guess) (count (:pieces guess))
+         (foretold-said-rel (:said guess) at to-place all-lks) all signal tries])
+      [::lk k (:places recalled) at (boolean afresh?) look to-last lk-lasts g-rows-at u-key all signal tries])))
+
+(defn- cached-step-to [state guess frame at lie signal st-cache]
+  (if-not st-cache
+    (step-to state guess signal)
+    (let [sk (if (nil? lie) [frame (second at) signal] [frame (second at) lie (:own guess) signal])]
+      (if-let [e (find @st-cache sk)]
+        (val e)
+        (let [v (step-to state guess signal)]
+          (when (> (count @st-cache) 8192) (vreset! st-cache {}))
+          (vswap! st-cache assoc sk v)
+          v)))))
+
+(defn- cached-met-set [state guess frame k-info base-g]
+  (if (and k-info (identical? (:places guess) (:places base-g)))
+    (let [mc (:met-c k-info)]
+      (if-let [e (find @mc frame)]
+        (val e)
+        (let [v (met state guess frame)]
+          (vswap! mc assoc frame v)
+          v)))
+    (met state guess frame)))
+
 (defn- foretold-cached
   "Cached `foretold` lookup used by `ahead`."
-  [state guess k recalled at afresh? look g-rows-at u-key all lr signal tries sev? n-place-senses cache known-link-targets k-info st-cache]
+  [{:keys [state guess k recalled at afresh? g-rows-at u-key all lr signal tries cache known-link-targets k-info st-cache] :as req}]
   (let [frame (first at)
-        rules (rules-of state frame)
-        can-share? (and (empty? lr)
-                        (not (topology/guarded? rules)))]
-    (if can-share?
-      (let [base-g (when k-info (:base k-info))
-            base-rows (when base-g (:rows base-g))
-            k-lks (known-link-targets at)
-            g-lks (cond
-                    (and k-info (identical? g-rows-at (get base-rows at)))
-                    (let [gc (:glks-c k-info)]
-                      (if-let [e (find @gc at)]
-                        (val e)
-                        (let [v (ahead-link-targets g-rows-at)]
-                          (vswap! gc assoc at v)
-                          v)))
-                    (and (== 1 (count g-rows-at)) (contains? g-rows-at [nil ::place/first]))
-                    nil
-                    :else (ahead-link-targets g-rows-at))
-            has-links? (or (some? k-lks) (some? g-lks))
-            lie (lies guess)
-            [to :as step-res] (if st-cache
-                                (let [sk (if (nil? lie)
-                                           [frame (second at) signal]
-                                           [frame (second at) lie (:own guess) signal])]
-                                  (if-let [e (find @st-cache sk)]
-                                    (val e)
-                                    (let [v (step-to state guess signal)]
-                                      (when (> (count @st-cache) 8192) (vreset! st-cache {}))
-                                      (vswap! st-cache assoc sk v)
-                                      v)))
-                                (step-to state guess signal))
-            to-place (when (vector? to) [frame to])
-            to-last (when to-place (get (:last guess) to-place))
-            met-set (if (and k-info (identical? (:places guess) (:places base-g)))
-                      (let [mc (:met-c k-info)]
-                        (if-let [e (find @mc frame)]
-                          (val e)
-                          (let [v (met state guess frame)]
-                            (vswap! mc assoc frame v)
-                            v)))
-                      (met state guess frame))
-            in-met-to? (and to-place (contains? met-set to))
-            g-said (:said guess)
-            said-rel (fn [p1 p2 more-ps]
-                       (when (seq g-said)
-                         (reduce-kv (fn [m k v]
-                                      (let [fp (first k)]
-                                        (if (or (= fp p1) (= fp p2) (and more-ps (contains? more-ps fp)))
-                                          (assoc (or m {}) k v)
-                                          m)))
-                                    nil g-said)))
-            no-supp-rec? (and (empty? (:supposed guess)) (nil? (:places recalled)))
-            clean-g? (and (empty? (:open guess)) no-supp-rec?)
-            simple-u? (and (not has-links?) (not sev?) (nil? all))
-            ft-k (if-not has-links?
-                   (let [track-to? (and to-place (or in-met-to? (contains? met-set (second at)) (touches-met? state guess frame met-set to)))
-                         to-rows (when track-to? (get-in guess [:rows to-place]))
-                         rel-u (if simple-u?
-                                 (let [u (:usual guess)
-                                       same-u? (and k-info (identical? u (:usual base-g)))
-                                       uh-c (when same-u? (:uh-c k-info))
-                                       rsig (topology/called lie signal)
-                                       u-sig (get u rsig)
-                                       u-as (get u (place/as-usual rules rsig (when (:with-looks rules) look)))
-                                       u-here (when (seq g-rows-at)
-                                                (if (and uh-c (identical? g-rows-at (get base-rows at)))
-                                                  (if-let [e (find @uh-c at)]
-                                                    (val e)
-                                                    (let [v (place/usual-of u rules g-rows-at)]
-                                                      (vswap! uh-c assoc at v)
-                                                      v))
-                                                  (place/usual-of u rules g-rows-at)))
-                                       u-nil (when track-to? (get u nil))
-                                       u-to (when (and track-to? (seq to-rows))
-                                              (if (and uh-c (identical? to-rows (get base-rows to-place)))
-                                                (if-let [e (find @uh-c to-place)]
-                                                  (val e)
-                                                  (let [v (place/usual-of u rules to-rows)]
-                                                    (vswap! uh-c assoc to-place v)
-                                                    v))
-                                                (place/usual-of u rules to-rows)))]
-                                   [u-sig u-as u-here u-nil u-to])
-                                 u-key)
-                         to-coming (when (and track-to? sev? (map? to-last) (< (count to-last) (long n-place-senses)))
-                                     (coming state guess to-place (senses/of-place state)))]
-                     (cond
-                       (not track-to?)
-                       [::s0 lie at look g-rows-at rel-u all signal tries]
-
-                       (and in-met-to?
-                            (nil? (get (:supposed guess) to-place))
-                            (not (place/since to-last))
-                            (nil? (said-rel at to-place nil)))
-                       [::s1 lie at look to to-last to-coming to-rows g-rows-at rel-u all signal tries]
-
-                       (and simple-u? no-supp-rec? (not (:has-lying? state)) (not (place/since to-last)))
-                       (let [uc (if (empty? (:open guess)) 0.0 (unmet-cost-single state guess frame))]
-                         [::s2-o lie at look to to-last to-rows g-rows-at rel-u (said-rel at to-place nil) uc signal tries])
-
-                       (and clean-g? (not (:has-lying? state)) (not (place/since to-last)))
-                       [::s2-s lie at look to to-last to-coming to-rows g-rows-at rel-u (:places guess) (said-rel at to-place nil) all signal tries]
-
-                       :else
-                       [::s2 k (:places recalled) at (boolean afresh?) look to-last g-rows-at u-key all signal tries]))
-                   (let [all-lks (cond (nil? k-lks) g-lks
-                                       (nil? g-lks) k-lks
-                                       :else (into k-lks g-lks))
-                         lk-lasts (reduce (fn [m p] (assoc m p (get (:last guess) p))) {} all-lks)]
-                     (if (and clean-g? (not sev?)
-                              (not (place/since to-last))
-                              (not-any? place/since (vals lk-lasts))
-                              (or (not (:has-lying? state)) (nil? to-place) in-met-to?))
-                       (let [lk-rows (reduce (fn [m p] (assoc m p (get (:rows guess) p))) {} all-lks)]
-                         [::lk-s lie at look to to-last (when to-place (get-in guess [:rows to-place]))
-                          lk-lasts lk-rows g-rows-at u-key (:sizes guess) (:places guess) (count (:pieces guess)) (said-rel at to-place all-lks) all signal tries])
-                       [::lk k (:places recalled) at (boolean afresh?) look to-last lk-lasts g-rows-at u-key all signal tries])))]
-        (or (get @cache ft-k)
-            (let [st-f (cond-> state
-                         (not= all (:had state)) (assoc :had all)
-                         (not= tries (long (or (:tries state) -1))) (assoc :tries tries))
-                  v (foretold st-f guess signal lr step-res met-set)]
-              (when (> (count @cache) 16384) (vreset! cache {}))
-              (vswap! cache assoc ft-k v)
-              v)))
+        rules (rules-of state frame)]
+    (if-not (and (empty? lr) (not (topology/guarded? rules)))
       (let [ft-k [::gen k (:places recalled) at (boolean afresh?) (:last guess) (:supposed guess) (:rows guess) u-key all lr signal tries]]
         (or (get @cache ft-k)
             (let [st-f (cond-> state
@@ -782,7 +744,265 @@
                   v (foretold st-f guess signal lr)]
               (when (> (count @cache) 16384) (vreset! cache {}))
               (vswap! cache assoc ft-k v)
+              v)))
+      (let [base-g (when k-info (:base k-info))
+            base-rows (when base-g (:rows base-g))
+            k-lks (known-link-targets at)
+            g-lks (cond
+                    (and k-info (identical? g-rows-at (get base-rows at)))
+                    (let [gc (:glks-c k-info)]
+                      (or (when-let [e (find @gc at)] (val e))
+                          (let [v (ahead-link-targets g-rows-at)] (vswap! gc assoc at v) v)))
+                    (and (== 1 (count g-rows-at)) (contains? g-rows-at [nil ::place/first])) nil
+                    :else (ahead-link-targets g-rows-at))
+            lie (lies guess)
+            [to :as step-res] (cached-step-to state guess frame at lie signal st-cache)
+            to-place (when (vector? to) [frame to])
+            met-set (cached-met-set state guess frame k-info base-g)
+            no-supp-rec? (and (empty? (:supposed guess)) (nil? (:places recalled)))
+            info {:frame frame :rules rules :lie lie :to to :to-place to-place
+                  :to-last (when to-place (get (:last guess) to-place))
+                  :met-set met-set :in-met-to? (and to-place (contains? met-set to))
+                  :base-g base-g :no-supp-rec? no-supp-rec?
+                  :clean-g? (and (empty? (:open guess)) no-supp-rec?)
+                  :k-lks k-lks :g-lks g-lks}
+            ft-k (if (or (some? k-lks) (some? g-lks))
+                   (foretold-key-links req info)
+                   (foretold-key-no-links req info))]
+        (or (get @cache ft-k)
+            (let [st-f (cond-> state
+                         (not= all (:had state)) (assoc :had all)
+                         (not= tries (long (or (:tries state) -1))) (assoc :tries tries))
+                  v (foretold st-f guess signal lr step-res met-set)]
+              (when (> (count @cache) 16384) (vreset! cache {}))
+              (vswap! cache assoc ft-k v)
               v))))))
+
+(defn- resolve-u-key [usual-id-cache k-info base-u base-u-uid guess]
+  (if (and k-info (identical? (:usual guess) base-u))
+    base-u-uid
+    (if usual-id-cache (place/usual-uid usual-id-cache (:usual guess)) (:usual guess))))
+
+(defn- cached-will-bring [state st-out-t wb-cache k recalled at afresh? before u-key all signal tries]
+  (let [wk [k (:places recalled) at (boolean afresh?) (get (:last before) at) (get-in before [:rows at]) u-key all signal tries]]
+    (or (get @wb-cache wk)
+        (let [st-wb (if (= tries (long (or (:tries state) -1))) state (assoc state :tries tries))
+              v (will-bring st-wb before signal all)
+              pair [v (as-brought st-out-t 1.0 v)]]
+          (when (> (count @wb-cache) 4096) (vreset! wb-cache {}))
+          (vswap! wb-cache assoc wk pair)
+          pair))))
+
+(defn- ahead-single-emit!
+  [{:keys [state-had by out tries effect-rules no-does? k afresh? base at cell recalled told-c]}
+   {:keys [before guess get-img look ch-d un-reached brings ab ft-res w-base told-ok?]}]
+  (let [{:keys [ways teaches]} ft-res
+        tot-w (double (reduce (fn [^double acc w] (reduce-kv (fn [^double s _ v] (+ s (double v))) acc (nth w 1))) 0.0 ways))
+        whole (/ 1.0 (max 1.0e-9 tot-w))
+        holding-v (volatile! ::unset)
+        get-holding (fn [w-sig]
+                      (let [hv @holding-v]
+                        (if-not (identical? ::unset hv)
+                          hv
+                          (let [er (effect-rules k at w-sig)
+                                h (if (empty? er)
+                                    []
+                                    (let [l-map (:last (or before (get-img)))
+                                          there-fn (fn [pl] (some->> (get l-map pl) (senses/shown state-had)))]
+                                      (filterv #(true? (place/holds? (:guard %) {:at at :shows (senses/shown state-had look) :agent nil :there there-fn})) er)))]
+                            (vreset! holding-v h)
+                            h))))
+        base-teaches (when (pos? (long tries)) (mapv #(* whole (double %)) teaches))]
+    (doseq [[there looks link? w-sig then] ways]
+      (let [sum (double (reduce-kv (fn [^double s _ v] (+ s (double v))) 0.0 looks))]
+        (when (pos? sum)
+          (let [stays? (nil? link?)
+                af2 (boolean (or afresh? (and link? (topology/renames? (lies base)))))
+                ch2 (if stays? ch-d (left-behind state-had base ch-d at look told-c))
+                un2 (if (empty? un-reached) un-reached (disj un-reached there))
+                norm-looks (if (== 1.0 sum)
+                             looks
+                             (let [inv-s (/ 1.0 sum)] (reduce-kv (fn [m lk lv] (assoc m lk (* (double lv) inv-s))) {} looks)))
+                key-v (if recalled [by k af2 there ch2 un2 {} nil recalled] [by k af2 there ch2 un2 {} nil])
+                name-v (cond (not stays?) (if (vector? cell) (update cell 1 conj w-sig) [cell [w-sig]])
+                             (vector? cell) cell)
+                rules-v (if (and (not stays?) no-does?)
+                          ()
+                          (let [h (get-holding w-sig)]
+                            (if (empty? h)
+                              ()
+                              (applied h {} stays? (fn [pl] (some->> (get (:last (or guess (get-img))) pl) (senses/shown state-had)))))))
+                teaches-v (if (zero? (long tries)) [] (if then (mapv + base-teaches then) base-teaches))]
+            (vswap! out conj! [key-v (* (double w-base) sum) norm-looks told-ok? name-v rules-v brings teaches-v whole ab])))))))
+
+(defn- ahead-single-look!
+  [{:keys [state-had usual-id-cache no-outcomes? no-ties? signal tries cache l0-cache st-cache wb-cache
+           known-link-targets reaches-at st-out-t k k-info base base-u base-u-uid at afresh? changed0 empty-ch?
+           unseen0 weight-d rec-links asks-at does-at recalled] :as ic}
+   look ^double p-d]
+  (let [img-v (volatile! nil)
+        get-img (fn [] (or @img-v (let [v (imagined base at afresh? changed0 look)] (vreset! img-v v) v)))
+        asks-m (cond no-ties? nil
+                     k-info (when asks-at (get asks-at (topology/called (if afresh? nil (lies base)) signal)))
+                     :else (not-empty (reaches-at k afresh? (get-img) :asks signal)))
+        no-asks? (empty? asks-m)
+        run-before
+        (fn [before ch1 ^double o-d]
+          (let [all (if no-asks? nil (first (had-by state-had before signal)))
+                does-m (cond no-ties? nil
+                             k-info (when does-at (get does-at (topology/called (if afresh? nil (lies base)) signal)))
+                             :else (not-empty (reaches-at k afresh? before :does signal)))
+                no-does? (empty? does-m)
+                [brings ab] (if no-outcomes?
+                              [{} nil]
+                              (cached-will-bring state-had st-out-t wb-cache k recalled at afresh? before
+                                                 (resolve-u-key usual-id-cache k-info base-u base-u-uid before) all signal tries))
+                alone? (or no-does? (not-any? unseen0 (keys does-m)))
+                un-reached (if no-does? unseen0 (into unseen0 (keys does-m)))
+                run-guess
+                (fn [guess ch-d ^double r-d]
+                  (let [lookup-ft (fn [lr]
+                                    (let [g (or guess (get-img))]
+                                      (foretold-cached {:state state-had :guess g :k k :recalled (when (seq lr) recalled)
+                                                        :at at :afresh? afresh? :look look :g-rows-at (get (:rows g) at)
+                                                        :u-key (resolve-u-key usual-id-cache k-info base-u base-u-uid g)
+                                                        :all all :lr lr :signal signal :tries tries :sev? false
+                                                        :cache cache :known-link-targets known-link-targets
+                                                        :k-info k-info :st-cache st-cache})))
+                        ft-res (if (and l0-cache (nil? recalled) empty-ch? no-asks? no-does?)
+                                 (let [l0k [k at afresh? look signal tries]]
+                                   (or (get @l0-cache l0k)
+                                       (let [v (lookup-ft {})]
+                                         (when (> (count @l0-cache) 16384) (vreset! l0-cache {}))
+                                         (vswap! l0-cache assoc l0k v)
+                                         v)))
+                                 (lookup-ft (if rec-links (links-recalled state-had base rec-links at (senses/shown state-had look)) {})))]
+                    (ahead-single-emit! (assoc ic :no-does? no-does?)
+                                        {:before before :guess guess :get-img get-img :look look :ch-d ch-d
+                                         :un-reached un-reached :brings brings :ab ab :ft-res ft-res
+                                         :w-base (* (double weight-d) p-d o-d r-d) :told-ok? (and (:told? ft-res) alone?)})))]
+            (if no-does?
+              (run-guess before ch1 1.0)
+              (doseq [[guess ch-d r] (done-elsewhere state-had base before ch1 does-m)]
+                (run-guess guess ch-d (double r))))))]
+    (if no-asks?
+      (run-before (when-not (and l0-cache no-outcomes? (nil? recalled) empty-ch? (empty? does-at)) (get-img)) changed0 1.0)
+      (doseq [[before ch1 o] (asked-for state-had (get-img) changed0 signal)]
+        (run-before before ch1 (double o))))))
+
+(defn- ahead-single [{:keys [guesses outcomes ties] :as state} belief {:keys [ft-box k-info-of named-at now-idx tries] :as ac}]
+  (let [out (volatile! (transient []))
+        state-had (if (nil? (:had state)) state (assoc state :had nil))
+        base-ctx (assoc ac :state-had state-had :usual-id-cache (:usual-id-cache state)
+                        :no-outcomes? (empty? outcomes) :no-ties? (empty? ties) :out out
+                        :reaches-at (if ft-box (:reaches-at ft-box) (fn [_ _ g kind sig] (reaches state g kind sig)))
+                        :st-out-t (when (seq outcomes) {:outcomes outcomes :tries tries}))
+        nb (count belief)]
+    (loop [bi 0]
+      (when (< bi nb)
+        (let [{:keys [place weight reading features overlay recalled]} (nth belief bi)
+              [moment k _ afresh?] reading]
+          (when-not (== (long moment) (long now-idx))
+            (throw (ex-info "This belief is of another moment" {:reading reading :now now-idx})))
+          (let [k-info (when k-info-of (k-info-of k))
+                base0 (if k-info (:base k-info) (nth guesses k))
+                base (if recalled (with-recalled state-had base0 (:places recalled)) base0)
+                at (named-at k base place)]
+            (when at
+              (let [ov-places (:places overlay)
+                    changed0 (if (empty? ov-places) {}
+                                 (persistent! (reduce-kv (fn [m ref shown] (assoc! m (named-at k base ref) (val (first shown)))) (transient {}) ov-places)))
+                    ov-unseen (:unseen overlay)
+                    unseen0 (if (empty? ov-unseen) #{}
+                                (persistent! (reduce (fn [s ref] (conj! s (named-at k base ref))) (transient #{}) ov-unseen)))
+                    one-look? (and (map? features) (== 1 (count features))
+                                   (let [lm (val (first features))] (and (map? lm) (== 1 (count lm)) (== 1.0 (double (val (first lm)))))))
+                    ic (assoc base-ctx :k k :k-info k-info :base base :base-u (:usual base0) :base-u-uid (when k-info (:u-uid k-info))
+                              :at at :afresh? (boolean afresh?) :changed0 changed0 :empty-ch? (empty? ov-places)
+                              :unseen0 unseen0 :weight-d (double weight) :cell (peek place) :recalled recalled
+                              :rec-links (:links recalled) :asks-at (when k-info (get (:asks-by-at k-info) at))
+                              :does-at (when k-info (get (:does-by-at k-info) at))
+                              :told-c (when (and k-info (nil? recalled)) (:told-c k-info)))]
+                (if one-look?
+                  (ahead-single-look! ic (key (first (val (first features)))) 1.0)
+                  (doseq [[look p] (senses/looks-of state-had features) :let [p-d (double p)] :when (pos? p-d)]
+                    (ahead-single-look! ic look p-d)))))))
+        (recur (inc bi))))
+    (persistent! @out)))
+
+(defn- ahead-general [{:keys [guesses trail outcomes ties its-own usual-id-cache] :as state} belief {:keys [ft-box cache st-cache k-info-of wb-cache named-at known-link-targets effect-rules by now-idx signal tries sev?]}]
+  (let [no-outcomes? (empty? outcomes) no-ties? (empty? ties) no-own? (empty? its-own)
+        state-t (if (= tries (long (or (:tries state) -1))) state (assoc state :tries tries))
+        st-out-t (when-not no-outcomes? {:outcomes outcomes :tries tries})
+        now (when-not no-own? (told-last state-t trail))
+        n-place-senses (when sev? (count (senses/of-place state-t)))
+        empty-teaches (vec (repeat tries 0.0))
+        amb-cache (when-not no-own? (if ft-box (:amb ft-box) (volatile! {})))
+        reaches-at (if ft-box (:reaches-at ft-box) (fn [_ _ g kind sig] (reaches state-t g kind sig)))]
+    (for [{:keys [place weight reading features overlay recalled]} belief
+          :let [[moment k _ afresh?] reading
+                _ (when-not (= moment now-idx) (throw (ex-info "This belief is of another moment" {:reading reading :now now-idx})))
+                k-info (when k-info-of (k-info-of k))
+                base0 (if k-info (:base k-info) (nth guesses k))
+                base (if recalled (with-recalled state-t base0 (:places recalled)) base0)
+                at (named-at k base place)
+                had (if (seq (:agent overlay)) (merge now (:agent overlay)) now)
+                state (if (= had (:had state-t)) state-t (assoc state-t :had had))
+                ov-places (:places overlay)
+                changed (if (seq ov-places) (into {} (map (fn [[ref shown]] [(named-at k base ref) (senses/look-of state shown)])) ov-places) {})
+                ov-unseen (:unseen overlay)
+                unseen (if (seq ov-unseen) (into #{} (map #(named-at k base %)) ov-unseen) #{})]
+          :when at [look p] (senses/looks-of state features) :when (pos? (double p))
+          [guess changed o] (let [img (imagined base at afresh? changed look)]
+                              (if (or no-ties? (empty? (reaches-at k afresh? img :asks signal)))
+                                [[img changed 1.0]]
+                                (asked-for state img changed signal)))
+          :let [[all] (if (or no-ties? (empty? (reaches-at k afresh? guess :asks signal))) [had] (had-by state guess signal))
+                g-rows-at (get-in guess [:rows at])
+                u-key-pre (when (or (not no-outcomes?) (seq had))
+                            (resolve-u-key usual-id-cache k-info (:usual base0) (when k-info (:u-uid k-info)) guess))
+                [brings ab] (if no-outcomes? [{} nil]
+                                (cached-will-bring state st-out-t wb-cache k recalled at afresh? guess u-key-pre all signal tries))]
+          [before gets q more] (if (empty? had)
+                                 [[guess {} 1.0 empty-teaches]]
+                                 (let [ak (if no-ties?
+                                            [k (:places recalled) at (boolean afresh?) changed look had g-rows-at u-key-pre all signal tries]
+                                            [::t k (:places recalled) at (boolean afresh?) (:last guess) (:rows guess) changed look had u-key-pre all signal tries])]
+                                   (or (get @amb-cache ak)
+                                       (let [v (vec (as-may-be state guess signal all))]
+                                         (when (> (count @amb-cache) 4096) (vreset! amb-cache {}))
+                                         (vswap! amb-cache assoc ak v)
+                                         v))))
+          :let [reached (if no-ties? {} (reaches-at k afresh? before :does signal))]
+          [guess changed r] (if (empty? reached) [[before changed 1.0]] (done-elsewhere state base before changed reached))
+          :let [alone? (or (empty? reached) (not-any? unseen (keys reached)))
+                lr (if (:links recalled) (links-recalled state base (:links recalled) at (merge (senses/shown state look) had)) {})
+                g-rows-at (if (identical? guess before) g-rows-at (get-in guess [:rows at]))
+                u-key (if (and u-key-pre (identical? (:usual guess) (:usual before)))
+                        u-key-pre
+                        (resolve-u-key usual-id-cache k-info (:usual base0) (when k-info (:u-uid k-info)) guess))
+                {:keys [ways told? teaches]} (foretold-cached {:state state :guess guess :k k :recalled recalled
+                                                               :at at :afresh? afresh? :look look :g-rows-at g-rows-at
+                                                               :u-key u-key :all all :lr lr :signal signal :tries tries
+                                                               :sev? sev? :n-place-senses n-place-senses :cache cache
+                                                               :known-link-targets known-link-targets :k-info k-info :st-cache st-cache})
+                others (fn [{:keys [last]}] (fn [place] (some->> (last place) (senses/shown state))))
+                whole (/ 1.0 (max 1.0e-9 (double (reduce + 0.0 (mapcat (comp vals second) ways)))))
+                holding (delay (let [er (effect-rules k at (nth (first ways) 3))]
+                                 (if (empty? er) []
+                                     (filterv #(true? (place/holds? (:guard %) {:at at :shows (senses/shown state look) :agent had :there (others before)})) er))))]
+          [there looks link? signal then] ways
+          :let [stays? (nil? link?) afresh? (or afresh? (and link? (topology/renames? (lies base))))
+                changed (if stays? changed (left-behind state base changed at look))
+                unseen (if (empty? reached) (disj unseen there) (disj (into unseen (keys reached)) there))
+                cell (peek place)]
+          looks (apart state looks) :let [look (when sev? (key (first looks))) sum (double (reduce + (vals looks)))] :when (pos? sum)]
+      [(cond-> [by k (boolean afresh?) there changed unseen gets look] recalled (conj recalled))
+       (* (double weight) (double p) (double o) (double q) (double r) sum)
+       (update-vals looks #(/ (double %) sum)) (and told? alone?)
+       (cond (not stays?) (if (vector? cell) (update cell 1 conj signal) [cell [signal]]) (vector? cell) cell)
+       (if (and (not stays?) (empty? gets) (empty? reached)) () (applied @holding gets stays? (others guess)))
+       brings (if (zero? tries) [] (cond->> (mapv #(* whole (+ (double %1) (double %2))) teaches more) then (mapv + then))) whole ab])))
 
 (defn- ahead
   "What comes of a signal by what is believed, `belief`, by one way to explain what was sensed:
@@ -790,283 +1010,215 @@
   place that is `unseen` since something else was done to it may not be what the signal does alone, so then
   not all is `told?`. What the signal `brings` and what it `teaches` is so wherever it leads, also if nothing
   tells where that is. With that the weight is `whole` times as much."
-  [{:keys [guesses log trail outcomes ties its-own usual-id-cache] :as state} belief signal tries]
-  (let [no-outcomes? (empty? outcomes) no-ties? (empty? ties) no-own? (empty? its-own)
-        tries (long tries)
+  [{:keys [guesses log outcomes its-own] :as state} belief signal tries]
+  (let [tries (long tries)
         sev? (senses/several? state)
-        by (way state)
         ft-box (ahead-ft-box state sev?)
-        cache (if ft-box (:m ft-box) (volatile! {}))
-        st-cache (when ft-box (:st ft-box))
-        l0-cache (when ft-box (:l0 ft-box))
-        k-info-of (when ft-box (:k-info-of ft-box))
-        wb-cache (when-not no-outcomes? (if ft-box (:wb ft-box) (volatile! {})))
-        named-at (if ft-box (:named-at ft-box) (fn [_ base ref] (named state base ref)))
-        known-link-targets (if ft-box
-                             (:known-link-targets ft-box)
-                             (let [known-fn (:known state)]
-                               (fn [at] (ahead-link-targets (when known-fn (known-fn at))))))
-        effect-rules (if ft-box
-                       (:effect-rules ft-box)
-                       (memoize (fn [k at sig] (effect-rules-given state (nth guesses k) at sig))))
-        now-idx (dec (count log))]
-    (if (and no-own? (not sev?))
-      (let [out (volatile! (transient []))
-            reaches-at (if ft-box
-                         (:reaches-at ft-box)
-                         (fn [_ _ g kind sig] (reaches state g kind sig)))
-            state-had (if (nil? (:had state)) state (assoc state :had nil))
-            st-out-t (when-not no-outcomes? {:outcomes outcomes :tries tries})
-            nb (count belief)]
-        (loop [bi 0]
-          (when (< bi nb)
-            (let [{:keys [place weight reading features overlay recalled]} (nth belief bi)
-                  moment (nth reading 0)
-                  k (nth reading 1)
-                  afresh? (boolean (nth reading 3 nil))]
-              (when-not (== (long moment) now-idx)
-                (throw (ex-info "This belief is of another moment" {:reading reading :now now-idx})))
-              (let [k-info (when k-info-of (k-info-of k))
-                    base0 (if k-info (:base k-info) (nth guesses k))
-                    base (if recalled (with-recalled state-had base0 (:places recalled)) base0)
-                    at (named-at k base place)]
-                (when at
-                  (let [ov-places (:places overlay)
-                        empty-ch? (empty? ov-places)
-                        changed0 (if empty-ch?
-                                   {}
-                                   (persistent!
-                                     (reduce-kv (fn [m ref shown]
-                                                  (assoc! m (named-at k base ref) (val (first shown))))
-                                                (transient {}) ov-places)))
-                        ov-unseen (:unseen overlay)
-                        unseen0 (if (empty? ov-unseen)
-                                  #{}
-                                  (persistent!
-                                    (reduce (fn [s ref] (conj! s (named-at k base ref))) (transient #{}) ov-unseen)))
-                        one-look? (and (map? features) (== 1 (count features))
-                                       (let [lm (val (first features))]
-                                         (and (map? lm) (== 1 (count lm)) (== 1.0 (double (val (first lm)))))))
-                        look-pairs (if one-look?
-                                     nil
-                                     (senses/looks-of state-had features))
-                        weight-d (double weight)
-                        cell (peek place)
-                        rec-links (:links recalled)
-                        asks-by-at (when k-info (:asks-by-at k-info))
-                        does-by-at (when k-info (:does-by-at k-info))
-                        asks-at (when asks-by-at (get asks-by-at at))
-                        does-at (when does-by-at (get does-by-at at))
-                        told-c (when (and k-info (nil? recalled)) (:told-c k-info))
-                        base-u (:usual base0)
-                        base-u-uid (when k-info (:u-uid k-info))
-                        run-look
-                        (fn [look ^double p-d]
-                          (let [img-v (volatile! nil)
-                                get-img (fn []
-                                          (or @img-v
-                                              (let [v (imagined base at afresh? changed0 look)]
-                                                (vreset! img-v v)
-                                                v)))
-                                asks-m (cond
-                                         no-ties? nil
-                                         k-info (when asks-at (get asks-at (topology/called (if afresh? nil (lies base)) signal)))
-                                         :else (not-empty (reaches-at k afresh? (get-img) :asks signal)))
-                                no-asks? (empty? asks-m)
-                                run-before
-                                (fn [before ch1 ^double o-d]
-                                  (let [all (if no-asks? nil (first (had-by state-had before signal)))
-                                        does-m (cond
-                                                 no-ties? nil
-                                                 k-info (when does-at (get does-at (topology/called (if afresh? nil (lies base)) signal)))
-                                                 :else (not-empty (reaches-at k afresh? before :does signal)))
-                                        no-does? (empty? does-m)
-                                        [brings ab]
-                                        (if no-outcomes?
-                                          [{} nil]
-                                          (let [g-rows-at0 (get-in before [:rows at])
-                                                u-key-pre (if (and k-info (identical? (:usual before) base-u))
-                                                            base-u-uid
-                                                            (if usual-id-cache (place/usual-uid usual-id-cache (:usual before)) (:usual before)))
-                                                wk [k (:places recalled) at afresh? (get (:last before) at) g-rows-at0 u-key-pre all signal tries]]
-                                            (or (get @wb-cache wk)
-                                                (let [st-wb (if (= tries (long (or (:tries state-had) -1))) state-had (assoc state-had :tries tries))
-                                                      v (will-bring st-wb before signal all)
-                                                      pair [v (as-brought st-out-t 1.0 v)]]
-                                                  (when (> (count @wb-cache) 4096) (vreset! wb-cache {}))
-                                                  (vswap! wb-cache assoc wk pair)
-                                                  pair))))
-                                        alone? (or no-does? (not-any? unseen0 (keys does-m)))
-                                        un-reached (if no-does? unseen0 (into unseen0 (keys does-m)))
-                                        run-guess
-                                        (fn [guess ch-d ^double r-d]
-                                          (let [ft-res (if (and l0-cache (nil? recalled) empty-ch? no-asks? no-does?)
-                                                         (let [l0k [k at afresh? look signal tries]]
-                                                           (or (get @l0-cache l0k)
-                                                               (let [g (or guess (get-img))
-                                                                     g-rows-at (get (:rows g) at)
-                                                                     u-key (if (and k-info (identical? (:usual g) base-u))
-                                                                             base-u-uid
-                                                                             (if usual-id-cache (place/usual-uid usual-id-cache (:usual g)) (:usual g)))
-                                                                     v (foretold-cached state-had g k nil at afresh? look g-rows-at u-key nil {} signal tries false nil cache known-link-targets k-info st-cache)]
-                                                                 (when (> (count @l0-cache) 16384) (vreset! l0-cache {}))
-                                                                 (vswap! l0-cache assoc l0k v)
-                                                                 v)))
-                                                         (let [g (or guess (get-img))
-                                                               g-rows-at (get (:rows g) at)
-                                                               u-key (if (and k-info (identical? (:usual g) base-u))
-                                                                       base-u-uid
-                                                                       (if usual-id-cache (place/usual-uid usual-id-cache (:usual g)) (:usual g)))
-                                                               lr (if rec-links (links-recalled state-had base rec-links at (senses/shown state-had look)) {})]
-                                                           (foretold-cached state-had g k recalled at afresh? look g-rows-at u-key all lr signal tries false nil cache known-link-targets k-info st-cache)))
-                                                ways (:ways ft-res)
-                                                told? (:told? ft-res)
-                                                teaches (:teaches ft-res)
-                                                tot-w (double (reduce (fn [^double acc way]
-                                                                        (reduce-kv (fn [^double s _ v] (+ s (double v))) acc (nth way 1)))
-                                                                      0.0 ways))
-                                                whole (/ 1.0 (max 1.0e-9 tot-w))
-                                                holding-v (volatile! ::unset)
-                                                get-holding (fn [w-sig]
-                                                              (let [hv @holding-v]
-                                                                (if-not (identical? ::unset hv)
-                                                                  hv
-                                                                  (let [er (effect-rules k at w-sig)
-                                                                        h (if (empty? er)
-                                                                            []
-                                                                            (let [l-map (:last (or before (get-img)))
-                                                                                  there-fn (fn [pl] (some->> (get l-map pl) (senses/shown state-had)))]
-                                                                              (filterv #(true? (place/holds? (:guard %) {:at at :shows (senses/shown state-had look) :agent nil :there there-fn})) er)))]
-                                                                    (vreset! holding-v h)
-                                                                    h))))
-                                                w-base (* weight-d p-d o-d r-d)
-                                                base-teaches (when (pos? tries)
-                                                               (let [nt (count teaches)]
-                                                                 (loop [i 0 tv (transient [])]
-                                                                   (if (== i nt)
-                                                                     (persistent! tv)
-                                                                     (recur (inc i) (conj! tv (* whole (double (nth teaches i)))))))))
-                                                told-ok? (and told? alone?)]
-                                            (doseq [[there looks link? w-sig then] ways]
-                                              (let [sum (double (reduce-kv (fn [^double s _ v] (+ s (double v))) 0.0 looks))]
-                                                (when (pos? sum)
-                                                  (let [stays? (nil? link?)
-                                                        af2 (boolean (or afresh? (and link? (topology/renames? (lies base)))))
-                                                        ch2 (if stays? ch-d (left-behind state-had base ch-d at look told-c))
-                                                        un2 (if (empty? un-reached) un-reached (disj un-reached there))
-                                                        norm-looks (if (== 1.0 sum)
-                                                                     looks
-                                                                     (let [inv-s (/ 1.0 sum)]
-                                                                       (reduce-kv (fn [m lk lv] (assoc m lk (* (double lv) inv-s))) {} looks)))
-                                                        key-v (if recalled
-                                                                [by k af2 there ch2 un2 {} nil recalled]
-                                                                [by k af2 there ch2 un2 {} nil])
-                                                        name-v (cond (not stays?) (if (vector? cell) (update cell 1 conj w-sig) [cell [w-sig]])
-                                                                     (vector? cell) cell)
-                                                        rules-v (if (and (not stays?) no-does?)
-                                                                  ()
-                                                                  (let [h (get-holding w-sig)]
-                                                                    (if (empty? h)
-                                                                      ()
-                                                                      (applied h {} stays? (fn [pl] (some->> (get (:last (or guess (get-img))) pl) (senses/shown state-had)))))))
-                                                        teaches-v (if (zero? tries)
-                                                                    []
-                                                                    (if then
-                                                                      (mapv + base-teaches then)
-                                                                      base-teaches))]
-                                                    (vswap! out conj! [key-v (* w-base sum) norm-looks told-ok? name-v rules-v brings teaches-v whole ab])))))))]
-                                    (if no-does?
-                                      (run-guess before ch1 1.0)
-                                      (doseq [[guess ch-d r] (done-elsewhere state-had base before ch1 does-m)]
-                                        (run-guess guess ch-d (double r))))))]
-                            (if no-asks?
-                              (if (and l0-cache no-outcomes? (nil? recalled) empty-ch? (empty? does-at))
-                                (run-before nil changed0 1.0)
-                                (run-before (get-img) changed0 1.0))
-                              (doseq [[before ch1 o] (asked-for state-had (get-img) changed0 signal)]
-                                (run-before before ch1 (double o))))))]
-                    (if one-look?
-                      (run-look (key (first (val (first features)))) 1.0)
-                      (doseq [[look p] look-pairs]
-                        (let [p-d (double p)]
-                          (when (pos? p-d)
-                            (run-look look p-d)))))))))
-            (recur (inc bi))))
-        (persistent! @out))
-      (let [state-t (if (= tries (long (or (:tries state) -1))) state (assoc state :tries tries))
-            st-out-t (when-not no-outcomes? {:outcomes outcomes :tries tries})
-            now (when-not no-own? (told-last state-t trail))
-            n-place-senses (when sev? (count (senses/of-place state-t)))
-            empty-teaches (vec (repeat tries 0.0))
-            amb-cache (when-not no-own? (if ft-box (:amb ft-box) (volatile! {})))
-            reaches-at (if ft-box
-                         (:reaches-at ft-box)
-                         (fn [_ _ g kind sig] (reaches state-t g kind sig)))]
-        (for [{:keys [place weight reading features overlay recalled]} belief
-              :let [[moment k _ afresh?] reading _ (when-not (= moment now-idx) (throw (ex-info "This belief is of another moment" {:reading reading :now now-idx})))
-                    k-info (when k-info-of (k-info-of k))
-                    base0 (if k-info (:base k-info) (nth guesses k))
-                    base (if recalled (with-recalled state-t base0 (:places recalled)) base0)
-                    at (named-at k base place)
-                    had (if (seq (:agent overlay)) (merge now (:agent overlay)) now)
-                    state (if (= had (:had state-t)) state-t (assoc state-t :had had))
-                    ov-places (:places overlay)
-                    changed (if (seq ov-places) (into {} (map (fn [[ref shown]] [(named-at k base ref) (senses/look-of state shown)])) ov-places) {})
-                    ov-unseen (:unseen overlay)
-                    unseen (if (seq ov-unseen) (into #{} (map #(named-at k base %)) ov-unseen) #{})]
-              :when at [look p] (senses/looks-of state features) :when (pos? (double p))
-              [guess changed o] (let [img (imagined base at afresh? changed look)]
-                                  (if (or no-ties? (empty? (reaches-at k afresh? img :asks signal)))
-                                    [[img changed 1.0]]
-                                    (asked-for state img changed signal)))
-              :let [[all] (if (or no-ties? (empty? (reaches-at k afresh? guess :asks signal)))
-                            [had]
-                            (had-by state guess signal))
-                    g-rows-at (get-in guess [:rows at])
-                    u-key-pre (when (or (not no-outcomes?) (seq had))
-                                (if (and k-info (identical? (:usual guess) (:usual base0)))
-                                  (:u-uid k-info)
-                                  (if usual-id-cache (place/usual-uid usual-id-cache (:usual guess)) (:usual guess))))
-                    [brings ab] (if no-outcomes? [{} nil]
-                                    (let [wk [k (:places recalled) at (boolean afresh?) (get (:last guess) at) g-rows-at u-key-pre all signal tries]]
-                                      (or (get @wb-cache wk)
-                                          (let [v (will-bring state guess signal all)
-                                                pair [v (as-brought st-out-t 1.0 v)]]
-                                            (when (> (count @wb-cache) 4096) (vreset! wb-cache {}))
-                                            (vswap! wb-cache assoc wk pair)
-                                            pair))))]
-              [before gets q more] (if (empty? had)
-                                     [[guess {} 1.0 empty-teaches]]
-                                     (let [ak (if no-ties?
-                                                [k (:places recalled) at (boolean afresh?) changed look had g-rows-at u-key-pre all signal tries]
-                                                [::t k (:places recalled) at (boolean afresh?) (:last guess) (:rows guess) changed look had u-key-pre all signal tries])]
-                                       (or (get @amb-cache ak)
-                                           (let [v (vec (as-may-be state guess signal all))]
-                                             (when (> (count @amb-cache) 4096) (vreset! amb-cache {}))
-                                             (vswap! amb-cache assoc ak v)
-                                             v))))
-              :let [reached (if no-ties? {} (reaches-at k afresh? before :does signal))]
-              [guess changed r] (if (empty? reached) [[before changed 1.0]] (done-elsewhere state base before changed reached))
-              :let [alone? (or (empty? reached) (not-any? unseen (keys reached)))
-                    lr (if (:links recalled) (links-recalled state base (:links recalled) at (merge (senses/shown state look) had)) {})
-                    g-rows-at (if (identical? guess before) g-rows-at (get-in guess [:rows at]))
-                    u-key (if (and u-key-pre (identical? (:usual guess) (:usual before)))
-                            u-key-pre
-                            (if (and k-info (identical? (:usual guess) (:usual base0)))
-                              (:u-uid k-info)
-                              (if usual-id-cache (place/usual-uid usual-id-cache (:usual guess)) (:usual guess))))
-                    {:keys [ways told? teaches]} (foretold-cached state guess k recalled at afresh? look g-rows-at u-key all lr signal tries sev? n-place-senses cache known-link-targets k-info st-cache)
-                    others (fn [{:keys [last]}] (fn [place] (some->> (last place) (senses/shown state))))
-                    whole (/ 1.0 (max 1.0e-9 (double (reduce + 0.0 (mapcat (comp vals second) ways)))))
-                    holding (delay (let [er (effect-rules k at (nth (first ways) 3))]
-                                     (if (empty? er) []
-                                         (filterv #(true? (place/holds? (:guard %) {:at at :shows (senses/shown state look) :agent had :there (others before)})) er))))]
-              [there looks link? signal then] ways
-              :let [stays? (nil? link?) afresh? (or afresh? (and link? (topology/renames? (lies base)))) changed (if stays? changed (left-behind state base changed at look)) unseen (if (empty? reached) (disj unseen there) (disj (into unseen (keys reached)) there)) cell (peek place)]
-              looks (apart state looks) :let [look (when sev? (key (first looks))) sum (double (reduce + (vals looks)))] :when (pos? sum)]
-          [(cond-> [by k (boolean afresh?) there changed unseen gets look] recalled (conj recalled)) (* (double weight) (double p) (double o) (double q) (double r) sum) (update-vals looks #(/ (double %) sum)) (and told? alone?) (cond (not stays?) (if (vector? cell) (update cell 1 conj signal) [cell [signal]]) (vector? cell) cell)
-           (if (and (not stays?) (empty? gets) (empty? reached)) () (applied @holding gets stays? (others guess)))
-           brings (if (zero? tries) [] (cond->> (mapv #(* whole (+ (double %1) (double %2))) teaches more) then (mapv + then))) whole ab])))))
+        known-fn (:known state)
+        ac {:ft-box ft-box
+            :cache (if ft-box (:m ft-box) (volatile! {}))
+            :st-cache (when ft-box (:st ft-box))
+            :l0-cache (when ft-box (:l0 ft-box))
+            :k-info-of (when ft-box (:k-info-of ft-box))
+            :wb-cache (when (seq outcomes) (if ft-box (:wb ft-box) (volatile! {})))
+            :named-at (if ft-box (:named-at ft-box) (fn [_ base ref] (named state base ref)))
+            :known-link-targets (if ft-box (:known-link-targets ft-box)
+                                    (fn [at] (ahead-link-targets (when known-fn (known-fn at)))))
+            :effect-rules (if ft-box (:effect-rules ft-box)
+                              (memoize (fn [k at sig] (effect-rules-given state (nth guesses k) at sig))))
+            :by (way state) :now-idx (dec (count log)) :signal signal :tries tries :sev? sev?}]
+    (if (and (empty? its-own) (not sev?))
+      (ahead-single state belief ac)
+      (ahead-general state belief ac))))
+
+(defn- fast-ways-eligible? [ways hypotheses]
+  (let [nw (count ways)]
+    (and (pos? nw) (<= nw 4)
+         (or (nil? hypotheses) (>= (long hypotheses) nw))
+         (every? #(and (pos? (double (nth % 1))) (empty? (nth % 5))) ways)
+         (or (== 1 nw)
+             (loop [i 0]
+               (if (== i nw) true
+                   (let [ki (nth (nth ways i) 0)]
+                     (if (loop [j (inc i)] (if (== j nw) true (if (= ki (nth (nth ways j) 0)) false (recur (inc j)))))
+                       (recur (inc i))
+                       false))))))))
+
+(defn- cached-ref-of [st nf-cache names by k p]
+  (let [reached (when names (get names [by k p]))]
+    (if-not nf-cache
+      (name-of st (nth (:guesses st) k) ((:first-at st) k) p reached)
+      (let [nk [k p]
+            base-n (if-let [e (find @nf-cache nk)]
+                     (val e)
+                     (let [v (name-of st (nth (:guesses st) k) ((:first-at st) k) p nil)]
+                       (when (> (count @nf-cache) 8192) (vreset! nf-cache {}))
+                       (vswap! nf-cache assoc nk v)
+                       v))]
+        (if (or (some? (peek base-n)) (nil? reached)) base-n [(nth base-n 0) reached])))))
+
+(defn- cached-usual-pair [state asked signal tries with-ab?]
+  (let [bu-cache (when-let [fc (:foretold-cache (val (first asked)))] (:bu @fc))
+        bk (if with-ab? [signal tries] signal)
+        outcomes (:outcomes state)]
+    (if-not bu-cache
+      (let [st-t (assoc state :tries tries) u (by-usual st-t signal)]
+        (if with-ab? [u (as-brought st-t 1.0 u)] u))
+      (let [m @bu-cache
+            same-uo? (and (identical? (:usual state) (::bu-u m)) (identical? outcomes (::bu-o m)))
+            hit (when same-uo? (get m bk))]
+        (or hit
+            (let [st-t (assoc state :tries tries)
+                  u (by-usual st-t signal)
+                  val' (if with-ab? [u (as-brought st-t 1.0 u)] u)]
+              (vreset! bu-cache (if same-uo? (assoc m bk val') {::bu-u (:usual state) ::bu-o outcomes bk val'}))
+              val'))))))
+
+(defn- fast-open-ab [state asked ways signal tries ^double all-d ^double sum-kept ^double open]
+  (if (< open (* 1.0e-9 all-d))
+    (nth (cached-usual-pair state asked signal tries true) 1)
+    (let [nw (count ways)
+          b0 (nth (nth ways 0) 6)
+          [all-same-b? ^double sum-ww]
+          (loop [i 0 sb? true sww 0.0]
+            (if (== i nw)
+              [sb? sww]
+              (let [wi (nth ways i)]
+                (recur (inc i) (and sb? (identical? b0 (nth wi 6)))
+                       (+ sww (* (double (nth wi 1)) (double (nth wi 8))))))))
+          rem-u (- all-d sum-ww)]
+      (if (and all-same-b? (<= (Math/abs rem-u) (* 1.0e-14 open)))
+        (nth (nth ways 0) 9)
+        (let [[usual] (cached-usual-pair state asked signal tries true)
+              terms (if all-same-b?
+                      [[(- sum-ww sum-kept) b0] [rem-u usual]]
+                      (conj (mapv (fn [wi] [(* (double (nth wi 1)) (- (double (nth wi 8)) 1.0)) (nth wi 6)]) ways)
+                            [rem-u usual]))]
+          (as-brought (assoc state :tries tries) open (mixed terms)))))))
+
+(defn- fast-build-hyp [asked names log-idx no-outcomes? ^double all-d wi]
+  (let [[by k afresh? place changed unseen gets _ recalled] (nth wi 0)
+        weight (double (nth wi 1))
+        looks (nth wi 2)
+        ab (when-not no-outcomes? (nth wi 9))
+        {:keys [trail foretold-cache] :as st} (asked by)
+        fc (when foretold-cache @foretold-cache)
+        nf-cache (when fc (:nf fc))
+        single-s0 (if fc (:single-s0 fc)
+                      (when (and (not (senses/several? st)) (empty? (:its-own st)))
+                        (let [po (:place-order-all st)] (if (seq po) (nth po 0) (first (senses/of-place st))))))
+        gets-new (when (seq gets)
+                   (let [now (told-last st trail)]
+                     (not-empty (into {} (remove (fn [[sense look]] (= look (get now sense)))) gets))))
+        feats (if (and single-s0 (empty? gets) (seq looks))
+                {single-s0 looks}
+                (let [f (senses/features st looks)] (if (seq gets) (merge f (update-vals gets #(hash-map % 1.0))) f)))
+        ref #(cached-ref-of st nf-cache names by k %)
+        ov (cond-> {}
+             (seq changed) (assoc :places (persistent! (reduce-kv (fn [m pl lk] (assoc! m (ref pl) (if single-s0 {single-s0 lk} (senses/shown st lk)))) (transient {}) changed)))
+             (seq unseen) (assoc :unseen (persistent! (reduce (fn [s pl] (conj! s (ref pl))) (transient #{}) unseen)))
+             gets-new (assoc :agent gets-new))
+        base-h {:place (ref place) :weight (/ weight all-d)
+                :reading (cond-> [log-idx k by] afresh? (conj true))
+                :features feats :overlay ov :applied-rules #{}
+                :outcome-dist (if ab (:outcome-dist ab) {})
+                :parameter-novelty (if ab (:parameter-novelty ab) {})}]
+    (if recalled (assoc base-h :recalled recalled) base-h)))
+
+(defn- generative-step-fast [state asked ways signal ^long tries ^long log-idx ^double all-d]
+  (let [nw (count ways)
+        no-outcomes? (empty? (:outcomes state))
+        order (cond
+                (== 1 nw) [0]
+                (== 2 nw) (let [w0 (double (nth (nth ways 0) 1)) w1 (double (nth (nth ways 1) 1))]
+                            (if (or (>= w0 w1) (== (Math/round (* 1.0e9 (Math/log w0))) (Math/round (* 1.0e9 (Math/log w1)))))
+                              [0 1] [1 0]))
+                :else (sort-by (fn [i] (- (Math/round (* 1.0e9 (Math/log (double (nth (nth ways i) 1))))))) (range nw)))
+        names (reduce (fn [m wi]
+                        (if-let [nm (nth wi 4)]
+                          (let [kv (nth wi 0) nk [(nth kv 0) (nth kv 1) (nth kv 3)]]
+                            (if (and m (contains? m nk)) m (assoc (or m {}) nk nm)))
+                          m))
+                      nil ways)
+        [hs ^double sum-kept ^double untold]
+        (reduce (fn [[acc ^double sk ^double ut] oi]
+                  (let [wi (nth ways (long oi)) w (double (nth wi 1))]
+                    [(conj! acc (fast-build-hyp asked names log-idx no-outcomes? all-d wi))
+                     (+ sk w) (if (nth wi 3) ut (+ ut w))]))
+                [(transient []) 0.0 0.0] order)
+        open (- all-d sum-kept)
+        open-ab (when-not no-outcomes? (fast-open-ab state asked ways signal tries all-d sum-kept open))
+        tn (if (zero? tries)
+             []
+             (mapv (fn [n] (/ (double (reduce (fn [^double acc wi] (+ acc (* (double (nth wi 1)) (double (nth (nth wi 7) n))))) 0.0 ways)) all-d))
+                   (range tries)))]
+    {:hypotheses (persistent! (conj! hs {:place nil :applied-rules #{} :weight (max 0.0 (/ open all-d)) :features {} :overlay {}
+                                         :outcome-dist (if open-ab (:outcome-dist open-ab) {})
+                                         :parameter-novelty (if open-ab (:parameter-novelty open-ab) {})}))
+     :transition-novelty tn :untold (/ untold all-d) :complete? (zero? untold)}))
+
+(defn- merge-same-ways [asked ways no-outcomes?]
+  (let [by-name (delay (memoize (fn [by k place] (let [{:keys [first-at guesses] :as st} (asked by)] (name-of st (nth guesses k) (first-at k) place nil)))))
+        by-weight (fn [w likely] (update-vals likely #(* (double w) (double %))))]
+    (reduce (fn [m [[by k :as is] weight looks _ _ rules brings]]
+              (if-not (pos? (double weight))
+                m
+                (let [prev (get m is)
+                      rule-ids #(map (fn [r] (:rule-id (called-by r (partial @by-name by k)))) rules)]
+                  (if-not prev
+                    (assoc m is [(double weight) looks false (if (seq rules) (into #{} (rule-ids)) #{}) (if no-outcomes? {} brings)])
+                    (let [[w known scaled? applied brought] prev
+                          k-scaled (if scaled? known (by-weight w known))]
+                      (assoc m is [(+ (double w) (double weight))
+                                   (merge-with + k-scaled (by-weight weight looks)) true
+                                   (if (seq rules) (into applied (rule-ids)) applied)
+                                   (if no-outcomes? {} (mixed [[(if scaled? 1.0 w) brought] [weight brings]]))]))))))
+            {} ways)))
+
+(defn- general-build-hyp [asked names log-idx no-outcomes? st-t ^double all-d [[by k afresh? place changed unseen gets _ recalled] [weight looks scaled? rules brought]]]
+  (let [{:keys [trail foretold-cache] :as st} (asked by)
+        nf-cache (when foretold-cache (:nf @foretold-cache))
+        ref #(cached-ref-of st nf-cache names by k %)
+        gets-new (when (seq gets)
+                   (let [now (told-last st trail)]
+                     (not-empty (into {} (remove (fn [[sense look]] (= look (get now sense)))) gets))))
+        norm-looks (if scaled? (update-vals looks #(/ (double %) (double weight))) looks)
+        feats (let [f (senses/features st norm-looks)] (if (seq gets) (merge f (update-vals gets #(hash-map % 1.0))) f))
+        ov (cond-> {}
+             (seq changed) (assoc :places (into {} (map (fn [[pl lk]] [(ref pl) (senses/shown st lk)])) changed))
+             (seq unseen) (assoc :unseen (into #{} (map ref) unseen))
+             gets-new (assoc :agent gets-new))
+        base {:place (ref place) :weight (/ (double weight) all-d)
+              :reading (cond-> [log-idx k by] afresh? (conj true))
+              :features feats :overlay ov :applied-rules rules}
+        base-h (if no-outcomes?
+                 (assoc base :outcome-dist {} :parameter-novelty {})
+                 (merge base (as-brought st-t (if scaled? weight 1.0) brought)))]
+    (cond-> base-h recalled (assoc :recalled recalled))))
+
+(defn- generative-step-general [state asked ways signal hypotheses ^long tries ^long log-idx ^double all-d]
+  (let [no-outcomes? (empty? (:outcomes state))
+        names (reduce (fn [m [[by k _ there] _ _ _ nm]] (if (and nm (not (m [by k there]))) (assoc m [by k there] nm) m)) {} ways)
+        sum (fn [xs] (double (reduce + 0.0 xs)))
+        same (merge-same-ways asked ways no-outcomes?)
+        kept (if (and (nil? hypotheses) (<= (count same) 1))
+               (seq same)
+               (cond->> (sort-by (fn [[_ [w]]] (- (Math/round (* 1.0e9 (Math/log (double w)))))) same) hypotheses (take hypotheses)))
+        untold (sum (map second (remove #(nth % 3) ways)))
+        open (- all-d (sum (map (comp first val) kept)))
+        st-t (when-not no-outcomes? (assoc state :tries tries))
+        brings-then (when-not no-outcomes?
+                      (let [whole (map (fn [[_ w _ _ _ _ brings _ wh]] [(* (double w) (double wh)) brings]) ways)
+                            usual (cached-usual-pair state asked signal tries false)]
+                        (if (< open (* 1.0e-9 all-d)) [1.0 usual]
+                            [open (mixed (concat whole [[(- all-d (sum (map first whole))) usual]]
+                                                 (map (fn [[_ [w _ scaled? _ brought]]] [(if scaled? -1.0 (- (double w))) brought]) kept)))])))
+        open-h (cond-> {:place nil :applied-rules #{} :weight (max 0.0 (/ open all-d)) :features {} :overlay {}
+                        :outcome-dist {} :parameter-novelty {}}
+                 (not no-outcomes?) (merge (apply as-brought st-t brings-then)))]
+    {:hypotheses (conj (mapv #(general-build-hyp asked names log-idx no-outcomes? st-t all-d %) kept) open-h)
+     :transition-novelty (if (zero? tries) [] (mapv (fn [n] (/ (sum (map (fn [[_ w _ _ _ _ _ ts]] (* (double w) (double (nth ts n)))) ways)) all-d)) (range tries)))
+     :untold (/ untold all-d) :complete? (and (= (count kept) (count same)) (zero? untold))}))
 
 (defn generative-step
   "What comes of a signal by a `belief` where the agent is (`place-belief`), and what is
@@ -1098,279 +1250,21 @@
   what they teach, of the next one if that is not given. If none were left out, and
   nothing is `:untold`, it is `:complete?`. That is said of this step alone. It does not say that the
   `belief` has all that may be the case."
-  [{:keys [log outcomes] :as state} belief signal {:keys [hypotheses tries] :or {tries 1}}]
-  (let [tries (long tries) no-outcomes? (empty? outcomes) asked (as-asked state)
+  [{:keys [log] :as state} belief signal {:keys [hypotheses tries] :or {tries 1}}]
+  (let [tries (long tries)
+        asked (as-asked state)
         all-d (if (== 1 (count belief)) (double (:weight (first belief))) (double (reduce (fn [^double s h] (+ s (double (:weight h)))) 0.0 belief)))
+        get-asked (fn [by] (or (asked by) (throw (ex-info "This belief explains what was sensed in a way that is not followed any more" {:way by}))))
         ways (if (and (== 1 (count belief)) (:place (first belief)))
-               (let [h (first belief) by (nth (:reading h) 2)
-                     st-by (or (asked by) (throw (ex-info "This belief explains what was sensed in a way that is not followed any more" {:way by})))
-                     res (ahead st-by belief signal tries)]
+               (let [res (ahead (get-asked (nth (:reading (first belief)) 2)) belief signal tries)]
                  (if (vector? res) res (vec res)))
-               (vec (for [[by belief] (group-by (comp #(nth % 2) :reading) (filter :place belief))
-                          way (ahead (or (asked by) (throw (ex-info "This belief explains what was sensed in a way that is not followed any more" {:way by}))) belief signal tries)]
+               (vec (for [[by bel] (group-by (comp #(nth % 2) :reading) (filter :place belief))
+                          way (ahead (get-asked by) bel signal tries)]
                       way)))
-        log-idx (dec (count log))
-        nw (count ways)]
-    (if (and (pos? nw) (<= nw 4)
-             (or (nil? hypotheses) (>= (long hypotheses) nw))
-             (loop [i 0]
-               (if (== i nw)
-                 true
-                 (let [wi (nth ways i)]
-                   (if (and (pos? (double (nth wi 1))) (empty? (nth wi 5)))
-                     (recur (inc i))
-                     false))))
-             (or (== 1 nw)
-                 (loop [i 0]
-                   (if (== i nw)
-                     true
-                     (let [ki (nth (nth ways i) 0)]
-                       (if (loop [j (inc i)]
-                             (if (== j nw)
-                               true
-                               (if (= ki (nth (nth ways j) 0))
-                                 false
-                                 (recur (inc j)))))
-                         (recur (inc i))
-                         false))))))
-      (let [order (cond
-                    (== 1 nw) [0]
-                    (== 2 nw) (let [w0 (double (nth (nth ways 0) 1))
-                                    w1 (double (nth (nth ways 1) 1))]
-                                (if (or (>= w0 w1)
-                                        (== (Math/round (* 1.0e9 (Math/log w0)))
-                                            (Math/round (* 1.0e9 (Math/log w1)))))
-                                  [0 1]
-                                  [1 0]))
-                    :else (sort-by (fn [i] (- (Math/round (* 1.0e9 (Math/log (double (nth (nth ways i) 1))))))) (range nw)))
-            names (loop [i 0 m nil]
-                    (if (== i nw)
-                      m
-                      (let [wi (nth ways i)
-                            nm (nth wi 4)]
-                        (if (nil? nm)
-                          (recur (inc i) m)
-                          (let [kv (nth wi 0)
-                                nk [(nth kv 0) (nth kv 1) (nth kv 3)]]
-                            (if (and m (contains? m nk))
-                              (recur (inc i) m)
-                              (recur (inc i) (assoc (or m {}) nk nm))))))))
-            ref-of (fn [st nf-cache by k p]
-                     (let [reached (when names (get names [by k p]))]
-                       (if nf-cache
-                         (let [nk [k p]
-                               base-n (if-let [e (find @nf-cache nk)]
-                                        (val e)
-                                        (let [v (name-of st (nth (:guesses st) k) ((:first-at st) k) p nil)]
-                                          (when (> (count @nf-cache) 8192) (vreset! nf-cache {}))
-                                          (vswap! nf-cache assoc nk v)
-                                          v))]
-                           (if (or (some? (peek base-n)) (nil? reached))
-                             base-n
-                             [(nth base-n 0) reached]))
-                         (name-of st (nth (:guesses st) k) ((:first-at st) k) p reached))))
-            [hs ^double sum-kept ^double untold]
-            (loop [oi 0 hs (transient []) sk 0.0 ut 0.0]
-              (if (== oi nw)
-                [hs sk ut]
-                (let [wi (nth ways (long (nth order oi)))
-                      [by k afresh? place changed unseen gets _ recalled] (nth wi 0)
-                      weight (double (nth wi 1))
-                      looks (nth wi 2)
-                      told? (nth wi 3)
-                      ab (when-not no-outcomes? (nth wi 9))
-                      {:keys [trail foretold-cache] :as st} (asked by)
-                      fc (when foretold-cache @foretold-cache)
-                      nf-cache (when fc (:nf fc))
-                      single-s0 (if fc
-                                  (:single-s0 fc)
-                                  (when (and (not (senses/several? st)) (empty? (:its-own st)))
-                                    (let [po (:place-order-all st)]
-                                      (if (seq po) (nth po 0) (first (senses/of-place st))))))
-                      gets-new (when (seq gets)
-                                 (let [now (told-last st trail)]
-                                   (not-empty (into {} (remove (fn [[sense look]] (= look (get now sense)))) gets))))
-                      feats (if (and single-s0 (empty? gets) (seq looks))
-                              {single-s0 looks}
-                              (let [f (senses/features st looks)]
-                                (if (seq gets) (merge f (update-vals gets #(hash-map % 1.0))) f)))
-                      ov (cond-> {}
-                           (seq changed)
-                           (assoc :places
-                                  (persistent!
-                                    (reduce-kv (fn [m pl lk]
-                                                 (assoc! m (ref-of st nf-cache by k pl)
-                                                         (if single-s0 {single-s0 lk} (senses/shown st lk))))
-                                               (transient {}) changed)))
-                           (seq unseen)
-                           (assoc :unseen
-                                  (persistent!
-                                    (reduce (fn [s pl] (conj! s (ref-of st nf-cache by k pl)))
-                                            (transient #{}) unseen)))
-                           gets-new (assoc :agent gets-new))
-                      base-h {:place (ref-of st nf-cache by k place) :weight (/ weight all-d)
-                              :reading (cond-> [log-idx k by] afresh? (conj true))
-                              :features feats :overlay ov :applied-rules #{}
-                              :outcome-dist (if ab (:outcome-dist ab) {})
-                              :parameter-novelty (if ab (:parameter-novelty ab) {})}
-                      h (if recalled (assoc base-h :recalled recalled) base-h)]
-                  (recur (inc oi) (conj! hs h) (+ sk weight) (if told? ut (+ ut weight))))))
-            open (- all-d sum-kept)
-            open-ab (when-not no-outcomes?
-                      (let [get-usual-pair
-                            (fn []
-                              (let [bu-cache (when-let [fc (:foretold-cache (val (first asked)))]
-                                               (:bu @fc))
-                                    bk [signal tries]]
-                                (if bu-cache
-                                  (let [m @bu-cache
-                                        same-uo? (and (identical? (:usual state) (::bu-u m))
-                                                      (identical? outcomes (::bu-o m)))
-                                        hit (when same-uo? (get m bk))]
-                                    (or hit
-                                        (let [st-t (assoc state :tries tries)
-                                              u (by-usual st-t signal)
-                                              pair [u (as-brought st-t 1.0 u)]]
-                                          (vreset! bu-cache (if same-uo?
-                                                              (assoc m bk pair)
-                                                              {::bu-u (:usual state) ::bu-o outcomes bk pair}))
-                                          pair)))
-                                  (let [st-t (assoc state :tries tries)
-                                        u (by-usual st-t signal)]
-                                    [u (as-brought st-t 1.0 u)]))))]
-                        (if (< open (* 1.0e-9 all-d))
-                          (nth (get-usual-pair) 1)
-                          (let [b0 (nth (nth ways 0) 6)
-                                [all-same-b? ^double sum-ww]
-                                (loop [i 0 sb? true sww 0.0]
-                                  (if (== i nw)
-                                    [sb? sww]
-                                    (let [wi (nth ways i)]
-                                      (recur (inc i)
-                                             (and sb? (identical? b0 (nth wi 6)))
-                                             (+ sww (* (double (nth wi 1)) (double (nth wi 8))))))))
-                                rem-u (- all-d sum-ww)]
-                            (if (and all-same-b? (<= (Math/abs rem-u) (* 1.0e-14 open)))
-                              (nth (nth ways 0) 9)
-                              (let [[usual] (get-usual-pair)
-                                    st-t (assoc state :tries tries)
-                                    terms (if all-same-b?
-                                            [[(- sum-ww sum-kept) b0] [rem-u usual]]
-                                            (loop [i 0 tv (transient [])]
-                                              (if (== i nw)
-                                                (persistent! (conj! tv [rem-u usual]))
-                                                (let [wi (nth ways i)
-                                                      w (double (nth wi 1))
-                                                      wh (double (nth wi 8))]
-                                                  (recur (inc i) (conj! tv [(* w (- wh 1.0)) (nth wi 6)]))))))]
-                                (as-brought st-t open (mixed terms))))))))
-            hs-final (persistent! (conj! hs {:place nil :applied-rules #{} :weight (max 0.0 (/ open all-d)) :features {} :overlay {}
-                                             :outcome-dist (if open-ab (:outcome-dist open-ab) {})
-                                             :parameter-novelty (if open-ab (:parameter-novelty open-ab) {})}))
-            tn (if (zero? tries)
-                 []
-                 (loop [n 0 tv (transient [])]
-                   (if (== n tries)
-                     (persistent! tv)
-                     (let [s (loop [i 0 acc 0.0]
-                               (if (== i nw)
-                                 acc
-                                 (let [wi (nth ways i)]
-                                   (recur (inc i) (+ acc (* (double (nth wi 1)) (double (nth (nth wi 7) n))))))))]
-                       (recur (inc n) (conj! tv (/ s all-d)))))))]
-        {:hypotheses hs-final
-         :transition-novelty tn
-         :untold (/ untold all-d)
-         :complete? (zero? untold)})
-      (let [by-name (delay (memoize (fn [by k place] (let [{:keys [first-at guesses] :as st} (asked by)] (name-of st (nth guesses k) (first-at k) place nil)))))
-            names (reduce (fn [names [[by k _ there] _ _ _ name]] (if (and name (not (names [by k there]))) (assoc names [by k there] name) names)) {} ways)
-            by-weight (fn [weight likely] (update-vals likely #(* (double weight) (double %)))) sum (fn [some] (double (reduce + 0.0 some)))
-            same (reduce (fn [m [[by k :as is] weight looks _ _ rules brings]]
-                           (if-not (pos? (double weight))
-                             m
-                             (let [prev (get m is)]
-                               (if-not prev
-                                 (assoc m is [(double weight) looks false
-                                              (if (seq rules) (into #{} (map #(:rule-id (called-by % (partial @by-name by k)))) rules) #{})
-                                              (if no-outcomes? {} brings)])
-                                 (let [[w known scaled? applied brought] prev
-                                       k-scaled (if scaled? known (by-weight w known))]
-                                   (assoc m is [(+ (double w) (double weight))
-                                                (merge-with + k-scaled (by-weight weight looks))
-                                                true
-                                                (if (seq rules) (into applied (map #(:rule-id (called-by % (partial @by-name by k)))) rules) applied)
-                                                (if no-outcomes? {} (mixed [[(if scaled? 1.0 w) brought] [weight brings]]))]))))))
-                         {} ways)
-            kept (if (and (nil? hypotheses) (<= (count same) 1))
-                   (seq same)
-                   (cond->> (sort-by (fn [[_ [weight]]] (- (Math/round (* 1.0e9 (Math/log (double weight)))))) same) hypotheses (take hypotheses))) ; rounding is not to tell which of two alike comes first
-            untold (sum (map second (remove #(nth % 3) ways)))
-            open (- all-d (sum (map (comp first val) kept)))
-            st-t (when-not no-outcomes? (assoc state :tries tries))
-            ;; what nothing tells of where it leads is what is missing of all that the signal brings
-            brings-then (when-not no-outcomes?
-                          (let [whole (map (fn [[_ weight _ _ _ _ brings _ whole]] [(* (double weight) (double whole)) brings]) ways)
-                                bu-cache (when-let [fc (:foretold-cache (val (first asked)))]
-                                           (:bu @fc))
-                                usual (if bu-cache
-                                        (let [m @bu-cache
-                                              same-uo? (and (identical? (:usual state) (::bu-u m))
-                                                            (identical? outcomes (::bu-o m)))
-                                              hit (when same-uo? (get m signal))]
-                                          (or hit
-                                              (let [v (by-usual st-t signal)]
-                                                (vreset! bu-cache (if same-uo?
-                                                                    (assoc m signal v)
-                                                                    {::bu-u (:usual state) ::bu-o outcomes signal v}))
-                                                v)))
-                                        (by-usual st-t signal))]
-                            (if (< open (* 1.0e-9 all-d)) [1.0 usual]
-                                [open (mixed (concat whole [[(- all-d (sum (map first whole))) usual]] (map (fn [[_ [w _ scaled? _ brought]]] [(if scaled? -1.0 (- (double w))) brought]) kept)))])))
-            ]
-        {:hypotheses (conj (mapv (fn [[[by k afresh? place changed unseen gets _ recalled] [weight looks scaled? rules brought]]]
-                                   (let [{:keys [first-at trail foretold-cache guesses] :as st} (asked by)
-                                         nf-cache (when foretold-cache (:nf @foretold-cache))
-                                         ref (fn [p]
-                                               (let [reached (names [by k p])]
-                                                 (if nf-cache
-                                                   (let [nk [k p]
-                                                         base-n (if-let [e (find @nf-cache nk)]
-                                                                  (val e)
-                                                                  (let [v (name-of st (nth guesses k) (first-at k) p nil)]
-                                                                    (when (> (count @nf-cache) 8192) (vreset! nf-cache {}))
-                                                                    (vswap! nf-cache assoc nk v)
-                                                                    v))]
-                                                     (if (or (some? (peek base-n)) (nil? reached))
-                                                       base-n
-                                                       [(nth base-n 0) reached]))
-                                                   (name-of st (nth guesses k) (first-at k) p reached))))
-                                         gets-new (when (seq gets)
-                                                    (let [now (told-last st trail)]
-                                                      (not-empty (into {} (remove (fn [[sense look]] (= look (get now sense)))) gets))))
-                                         norm-looks (if scaled? (update-vals looks #(/ (double %) (double weight))) looks)
-                                         feats (let [f (senses/features st norm-looks)]
-                                                 (if (seq gets) (merge f (update-vals gets #(hash-map % 1.0))) f))
-                                         ov (cond-> {}
-                                              (seq changed) (assoc :places (into {} (map (fn [[place look]] [(ref place) (senses/shown st look)])) changed))
-                                              (seq unseen) (assoc :unseen (into #{} (map ref) unseen))
-                                              gets-new (assoc :agent gets-new))
-                                         base-h (if no-outcomes?
-                                                  {:place (ref place) :weight (/ (double weight) all-d)
-                                                   :reading (cond-> [log-idx k by] afresh? (conj true))
-                                                   :features feats :overlay ov :applied-rules rules
-                                                   :outcome-dist {} :parameter-novelty {}}
-                                                  (merge {:place (ref place) :weight (/ (double weight) all-d)
-                                                          :reading (cond-> [log-idx k by] afresh? (conj true))
-                                                          :features feats :overlay ov :applied-rules rules}
-                                                         (as-brought st-t (if scaled? weight 1.0) brought)))]
-                                     (cond-> base-h recalled (assoc :recalled recalled)))) kept)
-                           (if no-outcomes?
-                             {:place nil :applied-rules #{} :weight (max 0.0 (/ open all-d)) :features {} :overlay {}
-                              :outcome-dist {} :parameter-novelty {}}
-                             (merge {:place nil :applied-rules #{} :weight (max 0.0 (/ open all-d)) :features {} :overlay {}}
-                                    (apply as-brought st-t brings-then))))
-         :transition-novelty (if (zero? tries) [] (mapv (fn [n] (/ (sum (map (fn [[_ weight _ _ _ _ _ teaches]] (* (double weight) (double (nth teaches n)))) ways)) all-d)) (range tries)))
-         :untold (/ (double untold) all-d) :complete? (and (= (count kept) (count same)) (zero? (double untold)))}))))
+        log-idx (dec (count log))]
+    (if (fast-ways-eligible? ways hypotheses)
+      (generative-step-fast state asked ways signal tries log-idx all-d)
+      (generative-step-general state asked ways signal hypotheses tries log-idx all-d))))
 
 (defn available-links
   "Where signals lead from where a hypothesis has the agent, by what is shown there then and what

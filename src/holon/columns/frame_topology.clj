@@ -472,101 +472,73 @@
   [known at to places]
   (if-let [by (between known at to)] [by] (filterv #(= to (on known at %)) places)))
 
+(defn- shift-places-direct [{:keys [grid] :as known} te shifts q-keys table]
+  (let [step-fn (cond
+                  grid (let [no-mod? (empty? (:modulo grid))]
+                         (fn [shift at]
+                           (cond (nil? shift) at
+                                 (map? shift) (lies known shift at)
+                                 :else (let [to (case (count at)
+                                                  2 [(+ (long (nth at 0)) (long (nth shift 0))) (+ (long (nth at 1)) (long (nth shift 1)))]
+                                                  1 [(+ (long (nth at 0)) (long (nth shift 0)))]
+                                                  (mapv + at shift))]
+                                         (if no-mod? to (compiler/within grid to))))))
+                  (:fm? te) (let [mods (:mods te)]
+                              (fn [shift at]
+                                (cond (nil? shift) at
+                                      (map? shift) (lies known shift at)
+                                      :else (free-modules-append mods shift at))))
+                  :else (fn [shift at] (on known at shift)))]
+    (reduce (fn [acc shift]
+              (assoc acc shift (reduce (fn [m at]
+                                         (let [there (step-fn shift at)]
+                                           (if (contains? table there) (assoc m at there) m)))
+                                       {} q-keys)))
+            {} shifts)))
+
+(defn- shift-places-grid-inv [grid shifts q-keys table]
+  (let [s-set (set shifts)
+        t-keys (vec (keys table))
+        no-mod? (empty? (:modulo grid))]
+    (reduce (fn [acc at]
+              (let [d (count at)]
+                (reduce (fn [acc to]
+                          (let [raw (case d
+                                      2 [(- (long (nth to 0)) (long (nth at 0))) (- (long (nth to 1)) (long (nth at 1)))]
+                                      1 [(- (long (nth to 0)) (long (nth at 0)))]
+                                      (mapv - to at))
+                                sh (if no-mod? raw (compiler/within grid raw))]
+                            (if (contains? s-set sh) (assoc-in acc [sh at] to) acc)))
+                        acc t-keys)))
+            (zipmap shifts (repeat {})) q-keys)))
+
+(defn- shift-places-fm-inv [mods und shifts q-keys table]
+  (when-let [invs (loop [qs (seq q-keys) out (transient [])]
+                    (if (nil? qs)
+                      (persistent! out)
+                      (when-let [ia (free-modules-inv mods und (first qs))]
+                        (recur (next qs) (conj! out [(first qs) ia])))))]
+    (let [s-set (set shifts)
+          t-keys (vec (keys table))]
+      (reduce (fn [acc [at inv-at]]
+                (reduce (fn [acc to]
+                          (let [sh (free-modules-append mods to inv-at)]
+                            (if (contains? s-set sh) (assoc-in acc [sh at] to) acc)))
+                        acc t-keys))
+              (zipmap shifts (repeat {})) invs))))
+
 (defn shift-places
   "For each candidate shift in `shifts`, returns `{shift {at there}}` for all `at` in `q-keys`
   with `there = (on known at shift)` in `table`. When `known` is invertible and `shifts` outnumbers
   `table`, computes via `between` over `q-keys x table` in O(|Q|*|T|) instead of O(|S|*|Q|)."
   [{:keys [grid] :as known} shifts q-keys table]
-  (let [n-s (count shifts)
-        n-t (count table)
-        te (when-not grid (topo-entry known))
-        direct (fn []
-                 (cond
-                   grid
-                   (let [no-mod? (empty? (:modulo grid))]
-                     (reduce (fn [acc shift]
-                               (let [ps (reduce (fn [m at]
-                                                  (let [there (cond
-                                                                (nil? shift) at
-                                                                (map? shift) (lies known shift at)
-                                                                :else (let [to (case (count at)
-                                                                                 2 [(+ (long (nth at 0)) (long (nth shift 0))) (+ (long (nth at 1)) (long (nth shift 1)))]
-                                                                                 1 [(+ (long (nth at 0)) (long (nth shift 0)))]
-                                                                                 (mapv + at shift))]
-                                                                        (if no-mod? to (compiler/within grid to))))]
-                                                    (if (contains? table there) (assoc m at there) m)))
-                                                {} q-keys)]
-                                 (assoc acc shift ps)))
-                             {} shifts))
-
-                   (:fm? te)
-                   (let [mods (:mods te)]
-                     (reduce (fn [acc shift]
-                               (let [ps (reduce (fn [m at]
-                                                  (let [there (cond
-                                                                (nil? shift) at
-                                                                (map? shift) (lies known shift at)
-                                                                :else (free-modules-append mods shift at))]
-                                                    (if (contains? table there) (assoc m at there) m)))
-                                                {} q-keys)]
-                                 (assoc acc shift ps)))
-                             {} shifts))
-
-                   :else
-                   (reduce (fn [acc shift]
-                             (let [ps (reduce (fn [m at]
-                                                (let [there (on known at shift)]
-                                                  (if (contains? table there) (assoc m at there) m)))
-                                              {} q-keys)]
-                               (assoc acc shift ps)))
-                           {} shifts)))]
-    (if (<= n-s n-t)
-      (direct)
-      (cond
-        grid
-        (let [s-set (set shifts)
-              t-keys (vec (keys table))
-              no-mod? (empty? (:modulo grid))
-              init (zipmap shifts (repeat {}))]
-          (reduce (fn [acc at]
-                    (let [d (count at)]
-                      (reduce (fn [acc to]
-                                (let [raw (case d
-                                            2 [(- (long (nth to 0)) (long (nth at 0))) (- (long (nth to 1)) (long (nth at 1)))]
-                                            1 [(- (long (nth to 0)) (long (nth at 0)))]
-                                            (mapv - to at))
-                                      sh (if no-mod? raw (compiler/within grid raw))]
-                                  (if (contains? s-set sh)
-                                    (assoc-in acc [sh at] to)
-                                    acc)))
-                              acc t-keys)))
-                  init q-keys))
-
-        :else
-        (if-not (:fm? te)
-          (direct)
-          (let [mods (:mods te)
-                und (:und te)
-                invs (loop [qs (seq q-keys) out (transient [])]
-                       (if (nil? qs)
-                         (persistent! out)
-                         (let [at (first qs)]
-                           (if-let [ia (free-modules-inv mods und at)]
-                             (recur (next qs) (conj! out [at ia]))
-                             nil))))]
-            (if-not invs
-              (direct)
-              (let [s-set (set shifts)
-                    t-keys (vec (keys table))
-                    init (zipmap shifts (repeat {}))]
-                (reduce (fn [acc [at inv-at]]
-                          (reduce (fn [acc to]
-                                    (let [sh (free-modules-append mods to inv-at)]
-                                      (if (contains? s-set sh)
-                                        (assoc-in acc [sh at] to)
-                                        acc)))
-                                  acc t-keys))
-                        init invs)))))))))
+  (let [te (when-not grid (topo-entry known))]
+    (cond
+      (<= (count shifts) (count table)) (shift-places-direct known te shifts q-keys table)
+      grid (shift-places-grid-inv grid shifts q-keys table)
+      (:fm? te) (or (shift-places-fm-inv (:mods te) (:und te) shifts q-keys table)
+                    (shift-places-direct known te shifts q-keys table))
+      :else (shift-places-direct known te shifts q-keys table))))
 
 (defn single-origins-by-at
   "When `known` is invertible (`grid` or invertible `free-modules`), returns a function `(fn [at] (fn [to] shift))`

@@ -89,7 +89,7 @@
     @ok))
 
 (defn- bench-agent [seed]
-  (-> (#'learning/agent-opts {:actions 2} seed {:frames? false})
+  (-> (#'learning/agent-opts {:actions 2} seed {:frames? true})
       (update :config merge
               {:credit {}
                :curiosity {:uncertainty-weight 1.0}

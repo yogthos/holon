@@ -4,7 +4,6 @@
             [holon.agent.frame-plan :as fp]
             [holon.arrays :as arrays]
             [holon.bench.learning :as learning]
-            [holon.columns.frame-tracker :as ft]
             [holon.sensorimotor.runtime :as rt]))
 
 (def ^:private make-world (var-get (resolve 'holon.bench.learning/make-world)))
@@ -209,14 +208,17 @@
         before (state)
         {:keys [frame-tracker frame-outcomes]} agent
         model (or (get-in agent [:regions :action-model]) (get-in agent [:beliefs :action-model]))
-        actions (:actions frame-tracker)
+        actions (vec (sort (distinct (keep first (:log frame-tracker)))))
         opts (merge {:preferences (into {} (for [{:keys [id K]} (:modalities model)]
                                              [id (vec (repeat K (Math/log (/ 1.0 K))))]))}
                     efe-math/no-parameter-learning)
-        dreams (mapv #(ft/imagine frame-tracker (vec (take 10 (drop % (cycle actions))))) (range 100))]
+        dreams (mapv (fn [offset]
+                       (mapv #(rt/map-expected agent %)
+                             (take 10 (drop offset (cycle actions)))))
+                     (range 100))]
     (is (= 1000 (reduce + (map count dreams))))
     (is (some some? (apply concat dreams)))
-    (is (seq (:actions (fp/outlook frame-outcomes (ft/chart frame-tracker) model opts (zipmap actions (range))))))
+    (is (seq (:actions (fp/outlook frame-outcomes (rt/map-chart agent) model opts (zipmap actions (range))))))
     (is (= before (state)))
     (is (not= before (by-content (rt/snapshot (rt/step (rt/restore (rt/snapshot agent)))))) "a real step does")
     (testing "and it goes on as if nothing had been"

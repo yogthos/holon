@@ -216,69 +216,65 @@
           (swap! agreeing-of-cache (fn [v] (let [v (conj v [looks-of inactive res])] (if (> (count v) 32) (subvec v 1) v))))
           res))))
 
+(defn- inc-origins! [c rules at to ks]
+  (reduce (fn [acc sh] (assoc! acc sh (inc (long (get acc sh 0))))) c (topology/origins rules at to ks)))
+
+(defn- agreeing-single [rules looks-of looks]
+  (let [at-look (reduce-kv (fn [m at some-looks] (reduce (fn [m look] (update m look (fnil conj #{}) at)) m some-looks)) {} looks-of)
+        by-at (topology/single-origins-by-at rules)
+        ks (keys looks-of)]
+    (if-not by-at
+      (frequencies (for [[at some-looks] looks look some-looks to (get at-look look) shift (topology/origins rules at to ks)] shift))
+      (persistent!
+        (reduce-kv (fn [counts at some-looks]
+                     (let [to-sh (by-at at)]
+                       (reduce (fn [c look]
+                                 (if-let [tos (get at-look look)]
+                                   (if to-sh
+                                     (reduce (fn [c2 to] (let [sh (to-sh to)] (assoc! c2 sh (inc (long (get c2 sh 0)))))) c tos)
+                                     (reduce (fn [c2 to] (inc-origins! c2 rules at to ks)) c tos))
+                                   c))
+                               counts some-looks)))
+                   (transient {}) looks)))))
+
+(defn- agreeing-multi [rules looks-of looks goes-by]
+  (let [inactive (inactive-senses goes-by)
+        [proj-of at-look ks-of] (agreeing-of-index looks-of inactive)
+        by-at (topology/single-origins-by-at rules)
+        cands-for (fn [here]
+                    (reduce (fn [s l] (reduce (fn [s2 k] (if-let [ats (get at-look k)] (into s2 ats) s2)) s (senses/keys-of l)))
+                            #{} here))]
+    (if-not by-at
+      (frequencies (for [[at some-looks] looks
+                         :let [here (maximal-looks-with inactive some-looks)]
+                         to (cands-for here)
+                         :let [there (get proj-of to)]
+                         :when (some (fn [a] (some #(senses/agree? a %) there)) here)
+                         shift (topology/origins rules at to ks-of)]
+                     shift))
+      (persistent!
+        (reduce-kv (fn [counts at some-looks]
+                     (let [here (maximal-looks-with inactive some-looks)
+                           cands (cands-for here)
+                           to-sh (when (seq cands) (by-at at))]
+                       (reduce (fn [c to]
+                                 (let [there (get proj-of to)]
+                                   (if (some (fn [a] (some #(senses/agree? a %) there)) here)
+                                     (if to-sh
+                                       (let [sh (to-sh to)] (assoc! c sh (inc (long (get c sh 0)))))
+                                       (inc-origins! c rules at to ks-of))
+                                     c)))
+                               counts cands)))
+                   (transient {}) looks)))))
+
 (defn- agreeing
   "At how many places something that shows `looks`, {place looks}, is like a frame
   with the same `rules` for each way to lay it there, {shift places}."
   ([rules looks-of looks] (agreeing rules looks-of looks nil))
   ([rules looks-of looks goes-by]
    (if-not (or (some map? (mapcat val looks-of)) (some map? (mapcat val looks)))
-     (let [at-look (reduce-kv (fn [m at some-looks] (reduce (fn [m look] (update m look (fnil conj #{}) at)) m some-looks)) {} looks-of)
-           by-at (topology/single-origins-by-at rules)]
-       (if by-at
-         (persistent!
-           (reduce-kv (fn [counts at some-looks]
-                        (if-let [to-sh (by-at at)]
-                          (reduce (fn [c look]
-                                    (if-let [tos (get at-look look)]
-                                      (reduce (fn [c2 to]
-                                                (let [sh (to-sh to)]
-                                                  (assoc! c2 sh (inc (long (get c2 sh 0))))))
-                                              c tos)
-                                      c))
-                                  counts some-looks)
-                          (let [ks (keys looks-of)]
-                            (reduce (fn [c look]
-                                      (reduce (fn [c2 to]
-                                                (reduce (fn [c3 sh] (assoc! c3 sh (inc (long (get c3 sh 0)))))
-                                                        c2 (topology/origins rules at to ks)))
-                                              c (get at-look look)))
-                                    counts some-looks))))
-                      (transient {}) looks))
-         (frequencies (for [[at some-looks] looks look some-looks to (get at-look look) shift (topology/origins rules at to (keys looks-of))] shift))))
-     (let [inactive (inactive-senses goes-by)
-           [proj-of at-look ks-of] (agreeing-of-index looks-of inactive)
-           by-at (topology/single-origins-by-at rules)]
-       (if by-at
-         (persistent!
-           (reduce-kv (fn [counts at some-looks]
-                        (let [here (maximal-looks-with inactive some-looks)
-                              cands (reduce (fn [s l]
-                                              (reduce (fn [s2 k]
-                                                        (if-let [ats (get at-look k)] (into s2 ats) s2))
-                                                      s (senses/keys-of l)))
-                                            #{} here)]
-                          (if (empty? cands)
-                            counts
-                            (let [to-sh (by-at at)]
-                              (reduce (fn [c to]
-                                        (let [there (get proj-of to)]
-                                          (if (some (fn [a] (some #(senses/agree? a %) there)) here)
-                                            (if to-sh
-                                              (let [sh (to-sh to)]
-                                                (assoc! c sh (inc (long (get c sh 0)))))
-                                              (reduce (fn [c2 sh] (assoc! c2 sh (inc (long (get c2 sh 0)))))
-                                                      c (topology/origins rules at to ks-of)))
-                                            c)))
-                                      counts cands)))))
-                      (transient {}) looks))
-         (frequencies (for [[at some-looks] looks
-                            :let [here (maximal-looks-with inactive some-looks)
-                                  cands (into #{} (comp (mapcat senses/keys-of) (mapcat #(get at-look %))) here)]
-                            to cands
-                            :let [there (get proj-of to)]
-                            :when (some (fn [a] (some #(senses/agree? a %) there)) here)
-                            shift (topology/origins rules at to ks-of)]
-                        shift)))))))
+     (agreeing-single rules looks-of looks)
+     (agreeing-multi rules looks-of looks goes-by))))
 
 (defn lays
   "The ways to lay a piece on a frame, those that agree in most places first. A
@@ -300,7 +296,7 @@
                         (+ s2 (Math/log (+ 0.01 (* 0.99 m))))
                         (+ s3 (Math/log (+ 0.001 (* 0.999 m))))]))
                    [0.0 0.0 0.0 0.0] more)
-        mx (max (max a0 a1) (max a2 a3))
+        mx (max a0 a1 a2 a3)
         e0 (Math/exp (- a0 mx))
         e1 (Math/exp (- a1 mx))
         e2 (Math/exp (- a2 mx))
@@ -330,81 +326,86 @@
           (swap! known-first-cache (fn [v] (let [v (conj v [table ord own sk box])] (if (> (count v) 16) (subvec v 1) v))))
           box))))
 
+(defn- more-ratios-fast-single [table q-looks places ws ^double bn]
+  (let [w0 (double (nth ws 0)) w1 (double (nth ws 1))
+        w2 (double (nth ws 2)) w3 (double (nth ws 3))]
+    (reduce-kv
+      (fn [m at there]
+        (let [lk (get q-looks at)
+              known (get (get table there) [nil ::place/first])
+              ratio (if (empty? known)
+                      1.0
+                      (let [tot (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 known))
+                            had (double (get known lk 0))
+                            p (+ (* w0 (/ (+ had (* 0.001 bn)) (+ tot 0.001)))
+                                 (* w1 (/ (+ had (* 0.01 bn)) (+ tot 0.01)))
+                                 (* w2 (/ (+ had (* 0.1 bn)) (+ tot 0.1)))
+                                 (* w3 (/ (+ had bn) (+ tot 1.0))))]
+                        (/ p bn)))]
+          (assoc m at ratio)))
+      {} places)))
+
+(defn- multi-look-ratio [{:keys [state level table denom-of parts-of kf-box flp-cache]} there lk]
+  (let [t-first (get (get table there) [nil ::place/first])]
+    (if (empty? t-first)
+      1.0
+      (let [denom (double (if denom-of (get denom-of lk) (place/first-look state level nil lk)))
+            num (if-not (map? lk)
+                  (place/first-look state level (get table there) lk)
+                  (let [flp (or (get @flp-cache there)
+                                (let [kn (or (get @kf-box there)
+                                             (let [k0 (place/by-had (place/parted state {[nil ::place/first] t-first}))]
+                                               (swap! kf-box assoc there k0)
+                                               k0))
+                                      f (place/prep-first-look-parts state level kn)]
+                                  (vswap! flp-cache assoc there f)
+                                  f))
+                        parts (if parts-of (get parts-of lk) (place/in-parts state [nil ::place/first] lk))]
+                    (double (flp parts))))]
+        (/ (double num) denom)))))
+
+(defn- more-ratios-general [{:keys [state level table q-looks single? base-nil ratio-cache] :as ctx} places]
+  (let [bn (double base-nil)]
+    (reduce-kv
+      (fn [m at there]
+        (let [lk (get q-looks at)
+              rk [there lk]
+              ratio (if-let [c (when ratio-cache (get @ratio-cache rk))]
+                      (double c)
+                      (let [r (if single?
+                                (/ (double (place/first-look state level (get table there) lk)) bn)
+                                (multi-look-ratio ctx there lk))]
+                        (when ratio-cache (vswap! ratio-cache assoc rk r))
+                        r))]
+          (assoc m at ratio)))
+      {} places)))
+
 (defn- lying-of-other
   "All shifts of a single `frame` that explain at least one place in `looks`: [[shift places more base-al share] ..]."
-  ([state level rules frame q-looks looks' single? base-nil]
-   (lying-of-other state level rules frame q-looks looks' single? base-nil nil nil))
-  ([state level rules {:keys [table looks] :as _frame} q-looks looks' single? base-nil denom-of parts-of]
-   (let [goes-by (:goes-by level)
-         shifts (keys (agreeing rules looks looks' goes-by))]
-     (if (empty? shifts)
-       []
-       (let [q-keys (vec (keys q-looks))
-             by-shift (topology/shift-places rules shifts q-keys table)
-             ws (:doubts level)
-             fast-single? (and single? (== 4 (count ws)))
-             w0 (if fast-single? (double (nth ws 0)) 0.0)
-             w1 (if fast-single? (double (nth ws 1)) 0.0)
-             w2 (if fast-single? (double (nth ws 2)) 0.0)
-             w3 (if fast-single? (double (nth ws 3)) 0.0)
-             bn (double base-nil)
-             kf-box (when-not single? (known-first-map state level table))
-             flp-cache (when-not single? (volatile! {}))
-             ratio-cache (when-not single? (volatile! {}))]
-         (into []
-               (keep (fn [shift]
-                       (let [places (get by-shift shift)
-                             more (if fast-single?
-                                    (reduce-kv
-                                      (fn [m at there]
-                                        (let [lk (get q-looks at)
-                                              known (get (get table there) [nil ::place/first])
-                                              ratio (if (empty? known)
-                                                      1.0
-                                                      (let [tot (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 known))
-                                                            had (double (get known lk 0))
-                                                            p (+ (* w0 (/ (+ had (* 0.001 bn)) (+ tot 0.001)))
-                                                                 (* w1 (/ (+ had (* 0.01 bn)) (+ tot 0.01)))
-                                                                 (* w2 (/ (+ had (* 0.1 bn)) (+ tot 0.1)))
-                                                                 (* w3 (/ (+ had bn) (+ tot 1.0))))]
-                                                        (/ p bn)))]
-                                          (assoc m at ratio)))
-                                      {} places)
-                                    (reduce-kv
-                                      (fn [m at there]
-                                        (let [lk (get q-looks at)
-                                              rk [there lk]
-                                              ratio (if-let [c (when ratio-cache (get @ratio-cache rk))]
-                                                      (double c)
-                                                      (let [r (if single?
-                                                                (/ (double (place/first-look state level (get table there) lk)) bn)
-                                                                (let [t-first (get (get table there) [nil ::place/first])]
-                                                                  (if (empty? t-first)
-                                                                    1.0
-                                                                    (let [denom (double (if denom-of
-                                                                                          (get denom-of lk)
-                                                                                          (place/first-look state level nil lk)))
-                                                                          num (if (map? lk)
-                                                                                (let [flp (or (get @flp-cache there)
-                                                                                              (let [kn (or (get @kf-box there)
-                                                                                                           (let [k0 (place/by-had (place/parted state {[nil ::place/first] t-first}))]
-                                                                                                             (swap! kf-box assoc there k0)
-                                                                                                             k0))
-                                                                                                    f (place/prep-first-look-parts state level kn)]
-                                                                                                (vswap! flp-cache assoc there f)
-                                                                                                f))
-                                                                                      parts (if parts-of (get parts-of lk) (place/in-parts state [nil ::place/first] lk))]
-                                                                                  (double (flp parts)))
-                                                                                (place/first-look state level (get table there) lk))]
-                                                                      (/ (double num) denom)))))]
-                                                        (when ratio-cache (vswap! ratio-cache assoc rk r))
-                                                        r))]
-                                          (assoc m at ratio)))
-                                      {} places))]
-                         (when (some #(> (double %) 1.0) (vals more))
-                           (let [[base-al sh] (alone-base more)]
-                             [shift places more base-al sh])))))
-               shifts))))))
+  [{:keys [state level rules q-looks looks' single? base-nil denom-of parts-of]} {:keys [table looks]}]
+  (let [shifts (keys (agreeing rules looks looks' (:goes-by level)))]
+    (if (empty? shifts)
+      []
+      (let [by-shift (topology/shift-places rules shifts (vec (keys q-looks)) table)
+            ws (:doubts level)
+            fast-single? (and single? (== 4 (count ws)))
+            bn (double base-nil)
+            gen-ctx (when-not fast-single?
+                      {:state state :level level :table table :q-looks q-looks :single? single? :base-nil bn
+                       :denom-of denom-of :parts-of parts-of
+                       :kf-box (when-not single? (known-first-map state level table))
+                       :flp-cache (when-not single? (volatile! {}))
+                       :ratio-cache (when-not single? (volatile! {}))})]
+        (into []
+              (keep (fn [shift]
+                      (let [places (get by-shift shift)
+                            more (if fast-single?
+                                   (more-ratios-fast-single table q-looks places ws bn)
+                                   (more-ratios-general gen-ctx places))]
+                        (when (some #(> (double %) 1.0) (vals more))
+                          (let [[base-al sh] (alone-base more)]
+                            [shift places more base-al sh])))))
+              shifts)))))
 
 (defn lying
   "Which other frames may lie in one that shows `looks` at its places, {place
@@ -427,13 +428,14 @@
             alike (into #{} (mapcat (fn [look] (mapcat #(get with %) (place-keys-of goes-by look)))) (vals looks))
             all (reduce + 0 (map (comp :met :size val) others))
             begins (- (Math/log (/ (+ (double (count others)) 0.5) (+ (double (get size :stands 0)) 1.0))))
-            looks' (update-vals looks vector)]
+            lo-ctx {:state state :level level :rules rules :q-looks looks :looks' (update-vals looks vector)
+                    :single? single? :base-nil base-nil}]
         (sort-by (comp - first)
                  (for [[other {:keys [table size] :as frame}] others
                        :when (alike other)
                        :let [log-prior (- (- (+ begins (naming level :met all (:met size)))) (Math/log (double (count table))))
                              prior (Math/exp log-prior)]
-                       [shift places more base-al share] (lying-of-other state level rules frame looks looks' single? base-nil)
+                       [shift places more base-al share] (lying-of-other lo-ctx frame)
                        :let [one {:prior prior :more more}
                              odds (Math/exp (min 690.0 (+ log-prior (double base-al))))]]
                    [odds share other shift places one]))))))
@@ -463,134 +465,129 @@
           (swap! table-firsts-cache (fn [v] (let [v (conj v [table fs])] (if (> (count v) 32) (subvec v 1) v))))
           fs))))
 
+(defn- collect-other-frames [rules frames id but]
+  (let [os (persistent!
+             (reduce-kv (fn [acc other frame]
+                          (if (and (next (:looks frame)) (not= other id) (not= other but) (topology/same? rules (:rules frame)))
+                            (conj! acc [other frame])
+                            acc))
+                        (transient []) frames))
+        n (count os)
+        oids (mapv first os)
+        fvec (mapv second os)
+        all-met (loop [i 0 s 0]
+                  (if (== i n) s (recur (inc i) (+ s (long (get (:size (nth fvec i)) :met 0))))))]
+    [os oids all-met fvec]))
+
+(defn- lookup-other-frames [rules frames id but rkey others-cache]
+  (if-not others-cache
+    (collect-other-frames rules frames id but)
+    (let [oc @others-cache
+          ok [(:shape rules) rkey id but]]
+      (if (and oc (identical? frames (nth oc 0)))
+        (if-let [e (find (nth oc 1) ok)]
+          (val e)
+          (let [v (collect-other-frames rules frames id but)]
+            (vreset! others-cache [frames (assoc (nth oc 1) ok v)])
+            v))
+        (let [v (collect-other-frames rules frames id but)]
+          (vreset! others-cache [frames {ok v}])
+          v)))))
+
+(defn- res-cache-hit? [cached-res {:keys [with doubts by-chance goes-by by-sharp]} ^double base-nil ms-key fvec]
+  (and cached-res
+       (== base-nil (double (:base-nil cached-res)))
+       (same-or-eq? with (:with cached-res))
+       (same-or-eq? ms-key (:ms-key cached-res))
+       (same-or-eq? doubts (:doubts cached-res))
+       (same-or-eq? by-chance (:by-chance cached-res))
+       (same-or-eq? goes-by (:goes-by cached-res))
+       (same-or-eq? by-sharp (:by-sharp cached-res))
+       (let [fv (:frames-vec cached-res) n (count fvec)]
+         (loop [i 0]
+           (if (= i n) true (if (identical? (nth fvec i) (nth fv i)) (recur (inc i)) false))))))
+
+(defn- collect-alike-ids [with goes-by looks single?]
+  (persistent!
+    (reduce-kv (fn [s _ look]
+                 (if single?
+                   (if-let [ids (get with look)] (reduce conj! s ids) s)
+                   (reduce (fn [s2 k] (if-let [ids (get with k)] (reduce conj! s2 ids) s2))
+                           s (place-keys-of goes-by look))))
+               (transient #{}) looks)))
+
+(defn- pair-entries-for [{:keys [st level rules looks looks' single? base-nil ms-key rkey ms-prep pair-cache]} {:keys [table] :as frame}]
+  (let [{:keys [doubts by-chance goes-by by-sharp]} level
+        pk [single? (:shape rules) rkey (:looks frame) looks]
+        pe (get @pair-cache pk)]
+    (if (and pe
+             (== (double base-nil) (double (:base-nil pe)))
+             (same-or-eq? ms-key (:ms-key pe))
+             (or (identical? table (:table pe)) (= (firsts-of-table table) @(:firsts pe)))
+             (same-or-eq? doubts (:doubts pe))
+             (same-or-eq? by-chance (:by-chance pe))
+             (same-or-eq? goes-by (:goes-by pe))
+             (same-or-eq? by-sharp (:by-sharp pe)))
+      (:entries pe)
+      (let [[denom-of parts-of] (when ms-prep @ms-prep)
+            es (lying-of-other {:state st :level level :rules rules :q-looks looks :looks' @looks'
+                                :single? single? :base-nil base-nil :denom-of denom-of :parts-of parts-of}
+                               frame)
+            fs (delay (firsts-of-table table))]
+        (swap! pair-cache (fn [m]
+                            (assoc (if (> (count m) 4096) {} m)
+                                   pk {:base-nil base-nil :ms-key ms-key :table table :firsts fs :doubts doubts
+                                       :by-chance by-chance :goes-by goes-by :by-sharp by-sharp :entries es})))
+        es))))
+
 (defn- lying-cached-entry
   "Exact `lying` cache lookup returning `{:res ... :ones ... :arr-cache ...}` or nil when no other frames exist."
-  [state rules {:keys [frames size but with goes-by doubts by-chance by-sharp sense-order news] :as level} id looks single? base-nil pair-cache res-cache others-cache]
-  (let [shape (:shape rules)
+  [{:keys [state rules level single? base-nil pair-cache res-cache others-cache]} id looks]
+  (let [{:keys [frames size but with goes-by doubts by-chance by-sharp sense-order news]} level
         rkey (place/rules-key rules)
-        build-others (fn []
-                       (let [os (persistent!
-                                  (reduce-kv (fn [acc other frame]
-                                               (if (and (next (:looks frame)) (not= other id) (not= other but) (topology/same? rules (:rules frame)))
-                                                 (conj! acc [other frame])
-                                                 acc))
-                                             (transient []) frames))
-                             n (count os)
-                             oids (mapv first os)
-                             fvec (mapv second os)
-                             all-met (loop [i 0 s 0]
-                                       (if (== i n)
-                                         s
-                                         (recur (inc i) (+ s (long (get (:size (nth fvec i)) :met 0))))))]
-                         [os oids all-met fvec]))
-        [others other-ids all-met fvec]
-        (if others-cache
-          (let [oc @others-cache
-                ok [shape rkey id but]]
-            (if (and oc (identical? frames (nth oc 0)))
-              (if-let [e (find (nth oc 1) ok)]
-                (val e)
-                (let [v (build-others)]
-                  (vreset! others-cache [frames (assoc (nth oc 1) ok v)])
-                  v))
-              (let [v (build-others)]
-                (vreset! others-cache [frames {ok v}])
-                v)))
-          (build-others))]
+        [others other-ids all-met fvec] (lookup-other-frames rules frames id but rkey others-cache)]
     (when (seq others)
       (let [n-stands (long (get size :stands 0))
             ms-key (when-not single?
-                     [(:usual state)
-                      (:its-own state)
-                      sense-order
-                      (or (:known-looks state)
-                          (update-vals (:senses state) (comp count :looks)))])
-            rk [single? shape rkey looks n-stands news other-ids]
+                     [(:usual state) (:its-own state) sense-order
+                      (or (:known-looks state) (update-vals (:senses state) (comp count :looks)))])
+            rk [single? (:shape rules) rkey looks n-stands news other-ids]
             cached-res (get @res-cache rk)]
-        (if (and cached-res
-                 (== (double base-nil) (double (:base-nil cached-res)))
-                 (same-or-eq? with (:with cached-res))
-                 (same-or-eq? ms-key (:ms-key cached-res))
-                 (same-or-eq? doubts (:doubts cached-res))
-                 (same-or-eq? by-chance (:by-chance cached-res))
-                 (same-or-eq? goes-by (:goes-by cached-res))
-                 (same-or-eq? by-sharp (:by-sharp cached-res))
-                 (let [fv (:frames-vec cached-res)
-                       n (count fvec)]
-                   (loop [i 0]
-                     (if (= i n)
-                       true
-                       (if (identical? (nth fvec i) (nth fv i))
-                         (recur (inc i))
-                         false)))))
+        (if (res-cache-hit? cached-res level (double base-nil) ms-key fvec)
           cached-res
           (let [st (assoc state :rules rules)
-                alike (if single?
-                        (persistent!
-                          (reduce-kv (fn [s _ look]
-                                       (if-let [ids (get with look)]
-                                         (reduce conj! s ids)
-                                         s))
-                                     (transient #{}) looks))
-                        (persistent!
-                          (reduce-kv (fn [s _ look]
-                                       (reduce (fn [s2 k]
-                                                 (if-let [ids (get with k)]
-                                                   (reduce conj! s2 ids)
-                                                   s2))
-                                               s (place-keys-of goes-by look)))
-                                     (transient #{}) looks)))
+                alike (collect-alike-ids with goes-by looks single?)
                 begins (- (Math/log (/ (+ (double (count others)) 0.5) (+ (double n-stands) 1.0))))
-                looks' (delay (update-vals looks vector))
                 ms-prep (when-not single?
                           (delay
-                            (let [uniq (distinct (vals looks))
-                                  denom-of (reduce (fn [m lk] (assoc m lk (place/first-look st level nil lk))) {} uniq)
-                                  parts-of (reduce (fn [m lk] (if (map? lk) (assoc m lk (place/in-parts st [nil ::place/first] lk)) m)) {} uniq)]
-                              [denom-of parts-of])))
+                            (let [uniq (distinct (vals looks))]
+                              [(reduce (fn [m lk] (assoc m lk (place/first-look st level nil lk))) {} uniq)
+                               (reduce (fn [m lk] (if (map? lk) (assoc m lk (place/in-parts st [nil ::place/first] lk)) m)) {} uniq)])))
+                pctx {:st st :level level :rules rules :looks looks :looks' (delay (update-vals looks vector))
+                      :single? single? :base-nil base-nil :ms-key ms-key :rkey rkey :ms-prep ms-prep :pair-cache pair-cache}
                 raw-res (persistent!
                           (reduce (fn [acc [other {:keys [table size] :as frame}]]
                                     (if-not (contains? alike other)
                                       acc
                                       (let [log-prior (- (- (+ begins (naming level :met all-met (:met size)))) (Math/log (double (count table))))
-                                            prior (Math/exp log-prior)
-                                            pk [single? shape rkey (:looks frame) looks]
-                                            pe (get @pair-cache pk)
-                                            entries (if (and pe
-                                                             (== (double base-nil) (double (:base-nil pe)))
-                                                             (same-or-eq? ms-key (:ms-key pe))
-                                                             (or (identical? table (:table pe))
-                                                                 (= (firsts-of-table table) @(:firsts pe)))
-                                                             (same-or-eq? doubts (:doubts pe))
-                                                             (same-or-eq? by-chance (:by-chance pe))
-                                                             (same-or-eq? goes-by (:goes-by pe))
-                                                             (same-or-eq? by-sharp (:by-sharp pe)))
-                                                      (:entries pe)
-                                                      (let [[denom-of parts-of] (when ms-prep @ms-prep)
-                                                            es (lying-of-other st level rules frame looks @looks' single? base-nil denom-of parts-of)
-                                                            fs (delay (firsts-of-table table))]
-                                                        (swap! pair-cache (fn [m]
-                                                                            (assoc (if (> (count m) 4096) {} m)
-                                                                                   pk {:base-nil base-nil :ms-key ms-key :table table :firsts fs :doubts doubts :by-chance by-chance
-                                                                                       :goes-by goes-by :by-sharp by-sharp :entries es})))
-                                                        es))]
+                                            prior (Math/exp log-prior)]
                                         (reduce (fn [a [shift places more base-al share]]
-                                                  (let [one {:prior prior :more more}
-                                                        odds (Math/exp (min 690.0 (+ log-prior (double base-al))))]
-                                                    (conj! a [odds share other shift places one])))
-                                                acc entries))))
+                                                  (conj! a [(Math/exp (min 690.0 (+ log-prior (double base-al))))
+                                                            share other shift places {:prior prior :more more}]))
+                                                acc (pair-entries-for pctx frame)))))
                                   (transient []) others))
                 res (if (> (count raw-res) 1) (sort-by (comp - first) raw-res) raw-res)
-                entry {:base-nil base-nil :with with :ms-key ms-key :doubts doubts :by-chance by-chance :goes-by goes-by :by-sharp by-sharp
-                       :frames-vec fvec :res res :ones (delay (mapv peek res)) :arr-cache (volatile! {})}]
+                entry {:base-nil base-nil :with with :ms-key ms-key :doubts doubts :by-chance by-chance
+                       :goes-by goes-by :by-sharp by-sharp :frames-vec fvec
+                       :res res :ones (delay (mapv peek res)) :arr-cache (volatile! {})}]
             (swap! res-cache (fn [m] (assoc (if (> (count m) 4096) {} m) rk entry)))
             entry))))))
 
 (defn- lying-cached
   "Exact `lying` with bounded per-`other` shift/more caching and full-result caching keyed only by
   relevant multi-place same-shape frames (avoiding hashing full `:frames` or `:rules` maps)."
-  [state rules level id looks single? base-nil pair-cache res-cache others-cache]
-  (if-let [entry (lying-cached-entry state rules level id looks single? base-nil pair-cache res-cache others-cache)]
+  [ctx id looks]
+  (if-let [entry (lying-cached-entry ctx id looks)]
     (:res entry)
     ()))
 
@@ -600,17 +597,17 @@
   [state]
   (let [single? (not (senses/several? state))
         others-cache (volatile! nil)
-        saved-cache (volatile! {})]
+        saved-cache (volatile! {})
+        mk-ctx (fn [{:keys [rules] :as st} level]
+                 {:state st :rules rules :level level :single? single?
+                  :base-nil (if single? (/ 1.0 (inc (double (senses/how-many st)))) 0.0)
+                  :pair-cache lying-pair-cache :res-cache lying-res-cache :others-cache others-cache})]
     (assoc state
            :saved composition/saved
            :tells composition/tells
            :lying (with-meta
-                    (fn [{:keys [rules] :as st} level id looks]
-                      (let [base-nil (if single? (/ 1.0 (inc (double (senses/how-many st)))) 0.0)]
-                        (lying-cached st rules level id looks single? base-nil lying-pair-cache lying-res-cache others-cache)))
-                    {::fast-lying (fn [{:keys [rules] :as st} level id looks]
-                                    (let [base-nil (if single? (/ 1.0 (inc (double (senses/how-many st)))) 0.0)]
-                                      (lying-cached-entry st rules level id looks single? base-nil lying-pair-cache lying-res-cache others-cache)))
+                    (fn [st level id looks] (lying-cached (mk-ctx st level) id looks))
+                    {::fast-lying (fn [st level id looks] (lying-cached-entry (mk-ctx st level) id looks))
                      ::saved-cache saved-cache}))))
 
 (defn- arranged
@@ -793,6 +790,175 @@
         (let [costs (map first (standing state level key rows)) best (double (reduce min costs))]
           (- best (Math/log (double (reduce + 0.0 (map #(Math/exp (- best (double %))) costs))))))))
 
+(defn- same-odds-fields? [level cached]
+  (and (= (:doubts level) (:doubts cached))
+       (= (:by-chance level) (:by-chance cached))
+       (= (:goes-by level) (:goes-by cached))
+       (= (:by-sharp level) (:by-sharp cached))
+       (= (:guarded level) (:guarded cached))))
+
+(defn- eval-cached-stands-rows ^double [state level se-cache ^double s ^double a-val rows-v]
+  (reduce (fn [^double acc [rkey at-set row outs ek other-c]]
+            (let [ak [::as-row rkey a-val at-set row outs]
+                  c (if-let [cv (get @se-cache ak)]
+                      (double cv)
+                      (let [cv (double (place/as-stands state level row ek outs other-c))]
+                        (vswap! se-cache assoc ak cv)
+                        cv))]
+              (+ acc c)))
+          s rows-v))
+
+(defn- in-frame-stands-hit ^double [state level se-cache sc]
+  (let [along-map (:along level)
+        s0 (double (:base-sum sc))
+        s1 (if (seq (:true-rows sc)) (eval-cached-stands-rows state level se-cache s0 (double (get along-map true)) (:true-rows sc)) s0)]
+    (if (seq (:false-rows sc)) (eval-cached-stands-rows state level se-cache s1 (double (get along-map false)) (:false-rows sc)) s1)))
+
+(defn- stands-piece-sum-cached ^double [{:keys [state level se-cache each rkey at-set base-sum true-rows false-rows]} tog]
+  (let [along-map (:along level)
+        rules-st (:rules state)]
+    (double
+      (reduce-kv
+        (fn [^double s row outs]
+          (let [ek (get each row)
+                nil-k [::as-nil rkey row outs]
+                other-c (double (or (get @se-cache nil-k)
+                                    (let [c (double (place/as-stands state level row nil outs))]
+                                      (vswap! se-cache assoc nil-k c)
+                                      c)))]
+            (+ s
+               (if (or (empty? ek) (= ::place/first (second row)))
+                 (do (vreset! base-sum (+ (double @base-sum) other-c)) other-c)
+                 (let [named? (and (not (vector? (first row))) (topology/names? rules-st (second row) (first row)))
+                       ak [::as-row rkey (double (get along-map named?)) at-set row outs]
+                       _ (vswap! (if named? true-rows false-rows) conj [rkey at-set row outs ek other-c])]
+                   (if-let [c (get @se-cache ak)]
+                     (double c)
+                     (let [c (double (place/as-stands state level row ek outs other-c))]
+                       (vswap! se-cache assoc ak c)
+                       c)))))))
+        0.0 tog))))
+
+(defn- in-frame-stands-miss ^double [state level id piece shift se-cache stands-cache]
+  (let [at-set (when (and se-cache (not= :new id)) (get-in level [:frames id :at]))
+        by-id (:standing-each level)
+        each (or (when by-id (by-id id))
+                 (when (and se-cache at-set)
+                   (or (get @se-cache [::se at-set])
+                       (let [e (place/by-place (map #(place/together state %) (at-each level id)))]
+                         (vswap! se-cache assoc [::se at-set] e)
+                         e)))
+                 (place/by-place (map #(place/together state %) (at-each level id))))
+        base-sum (volatile! 0.0)
+        true-rows (when se-cache (volatile! []))
+        false-rows (when se-cache (volatile! []))
+        sctx (when se-cache
+               {:state state :level level :se-cache se-cache :each each
+                :rkey (place/rules-key (:rules state)) :at-set at-set
+                :base-sum base-sum :true-rows true-rows :false-rows false-rows})
+        total (double
+                (reduce-kv
+                  (fn [^double sum _ rows]
+                    (let [tog (if se-cache
+                                (let [tk [::tog-st shift rows]]
+                                  (or (get @se-cache tk)
+                                      (let [t (place/together state (as-there rows shift))]
+                                        (vswap! se-cache assoc tk t)
+                                        t)))
+                                (place/together state (as-there rows shift)))]
+                      (+ sum (if se-cache
+                               (stands-piece-sum-cached sctx tog)
+                               (place/of-all #(place/as-stands state level %1 (get each %1) %2 nil id) tog)))))
+                  0.0 piece))]
+    (when se-cache
+      (vreset! stands-cache {:frames (:frames level) :id id :piece piece :shift shift
+                             :doubts (:doubts level) :by-chance (:by-chance level)
+                             :goes-by (:goes-by level) :by-sharp (:by-sharp level) :guarded (:guarded level)
+                             :base-sum @base-sum :true-rows @true-rows :false-rows @false-rows}))
+    total))
+
+(defn- in-frame-met-hit ^double [state level id rules cached]
+  (let [alike (double (:alike level))
+        told (double (reduce (fn [^double s [known-c else-c]]
+                               (+ s (if (some? known-c) (place/either alike (double known-c) (double else-c)) (double else-c))))
+                             0.0 (:parts cached)))
+        arr (if (= (:news level) (:news cached))
+              (double (:arr cached))
+              (let [new-m (:new cached)]
+                (if (empty? new-m)
+                  0.0
+                  (arranged (if rules (assoc state :rules rules) state) level id (:af-before cached) new-m))))]
+    (- told arr)))
+
+(defn- in-frame-met-row [{:keys [state level other to alike rkey met-cache else-cache table rules shift]} [^double sum ps hl?] at rows]
+  (let [known (get table (topology/on rules at shift))
+        rows (as-there rows shift)
+        row-hl? (or (has-vec-out? rows) (has-vec-out? known))
+        res-rows (if row-hl? (resolved level rows) rows)
+        res-known (when known (if row-hl? (resolved level known) known))]
+    (if (and met-cache (not row-hl?))
+      (let [ek [rkey at res-rows]
+            else-c (double (or (get @else-cache ek)
+                               (let [[_ led] (place/row-costs state level to nil)
+                                     c (+ (double (other (topology/naming (:rules state)) at (place/plain res-rows)))
+                                          (place/of-all led (place/together state res-rows)))]
+                                 (vswap! else-cache assoc ek c)
+                                 c)))
+            known-c (when res-known
+                      (let [kk [::known rkey res-known res-rows]]
+                        (or (get @met-cache kk)
+                            (let [c (double ((place/as-it-is state level to nil (place/together state res-known)) res-rows))]
+                              (vswap! met-cache assoc kk c)
+                              c))))]
+        [(+ sum (if known-c (place/either (double alike) (double known-c) else-c) else-c))
+         (conj! ps [known-c else-c]) hl?])
+      (let [known-t (some->> res-known (place/together state))
+            [_ led] (place/row-costs state level to known-t)
+            else-c (+ (double (other (topology/naming (:rules state)) at (place/plain res-rows)))
+                      (place/of-all led (place/together state res-rows)))
+            known-c (when known-t (double ((place/as-it-is state level to nil known-t) res-rows)))]
+        [(+ sum (if known-c (place/either (double alike) known-c else-c) else-c))
+         (conj! ps [known-c else-c]) (or hl? row-hl?)]))))
+
+(defn- in-frame-met-miss ^double [{:keys [state other met-cache else-cache alike-cache]} {:keys [whole] :as level} {:keys [id piece shift most rules ak]}]
+  (let [table (get-in level [:frames id :table])
+        st (if rules (assoc state :rules rules) state)
+        to (memoize (fn [_ [_ id]] (into-filed level id)))
+        rctx {:state st :level level :other other :to to :alike (double (:alike level))
+              :rkey (when met-cache (place/rules-key (:rules st))) :met-cache met-cache
+              :else-cache else-cache :table table :rules rules :shift shift}
+        [told parts has-links?] (reduce-kv #(in-frame-met-row rctx %1 %2 %3) [0.0 (transient []) false] piece)
+        told (double told)
+        new-m (place/all-found (reduce-kv (fn [m at rows] (let [at (topology/on rules at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece))
+        put-ac! (fn [arr af-b nm]
+                  (let [cm @alike-cache]
+                    (vreset! alike-cache
+                             (assoc (if (>= (count cm) 64) {} cm)
+                                    ak {:frames (:frames level) :where (:where level) :size (:size level) :with (:with level)
+                                        :whole-frames (:frames whole) :whole-where (:where whole)
+                                        :piece piece :rules rules :news (:news level) :has-links? has-links?
+                                        :doubts (:doubts level) :by-chance (:by-chance level) :goes-by (:goes-by level)
+                                        :by-sharp (:by-sharp level) :guarded (:guarded level)
+                                        :parts (persistent! parts) :arr arr :af-before af-b :new nm}))))
+        max-save (when (and most (seq new-m))
+                   (* (count new-m)
+                      (if (senses/several? st)
+                        (reduce + 0.0 (map #(Math/log (inc (double (senses/how-many st %)))) (senses/of-place st)))
+                        (Math/log (inc (double (senses/how-many st)))))))]
+    (cond
+      (empty? new-m) (do (put-ac! 0.0 nil {}) told)
+      (and max-save (<= (double most) (- told (double max-save)))) told
+      :else
+      (let [af-before (if (and met-cache table)
+                        (let [e (get @met-cache [::af id])]
+                          (if (and e (identical? table (nth e 0)))
+                            (nth e 1)
+                            (let [af (place/all-found table)] (vswap! met-cache assoc [::af id] [table af]) af)))
+                        (place/all-found table))
+            arr (arranged st level id af-before new-m)]
+        (put-ac! arr af-before new-m)
+        (- told arr)))))
+
 (defn in-frame
   "How surprising a piece is in a frame. Each part of it is as the frame has it,
   or something else is there. The parts of what was met on a way are its places,
@@ -810,200 +976,32 @@
         stands-cache (volatile! nil)
         se-cache (:se-cache state)
         met-cache (:met-place-cache state)
-        else-cache (when (and other met-cache) (volatile! {}))]
+        else-cache (when (and other met-cache) (volatile! {}))
+        mctx {:state state :other other :met-cache met-cache :else-cache else-cache :alike-cache alike-cache}]
     (fn [{:keys [whole] :as level} id piece shift & [most]]
       (if-not other
-        (let [sc @stands-cache
-              sc-hit? (and sc se-cache
-                           (identical? (:frames level) (:frames sc))
-                           (= id (:id sc))
-                           (identical? piece (:piece sc))
-                           (= shift (:shift sc))
-                           (= (:doubts level) (:doubts sc))
-                           (= (:by-chance level) (:by-chance sc))
-                           (= (:goes-by level) (:goes-by sc))
-                           (= (:by-sharp level) (:by-sharp sc))
-                           (= (:guarded level) (:guarded sc)))]
-          (if sc-hit?
-            (let [along-map (:along level)
-                  eval-rows (fn [^double s ^double a-val rows-v]
-                              (reduce (fn [^double acc [rkey at-set row outs ek other-c]]
-                                        (let [ak [::as-row rkey a-val at-set row outs]
-                                              c (if-let [cv (get @se-cache ak)]
-                                                  (double cv)
-                                                  (let [cv (double (place/as-stands state level row ek outs other-c))]
-                                                    (vswap! se-cache assoc ak cv)
-                                                    cv))]
-                                          (+ acc c)))
-                                      s rows-v))
-                  s0 (double (:base-sum sc))
-                  s1 (if (seq (:true-rows sc)) (eval-rows s0 (double (get along-map true)) (:true-rows sc)) s0)]
-              (if (seq (:false-rows sc)) (eval-rows s1 (double (get along-map false)) (:false-rows sc)) s1))
-            (let [at-set (when (and se-cache (not= :new id)) (get-in level [:frames id :at]))
-                  by-id (:standing-each level)
-                  each (or (when by-id (by-id id))
-                           (when (and se-cache at-set)
-                             (or (get @se-cache [::se at-set])
-                                 (let [e (place/by-place (map #(place/together state %) (at-each level id)))]
-                                   (vswap! se-cache assoc [::se at-set] e)
-                                   e)))
-                           (place/by-place (map #(place/together state %) (at-each level id))))
-                  rkey (when se-cache (place/rules-key (:rules state)))
-                  along-map (:along level)
-                  rules-st (:rules state)
-                  base-sum (volatile! 0.0)
-                  true-rows (when se-cache (volatile! []))
-                  false-rows (when se-cache (volatile! []))
-                  total
-                  (double
-                    (reduce-kv
-                      (fn [^double sum _ rows]
-                        (let [tog (if se-cache
-                                    (let [tk [::tog-st shift rows]]
-                                      (or (get @se-cache tk)
-                                          (let [t (place/together state (as-there rows shift))]
-                                            (vswap! se-cache assoc tk t)
-                                            t)))
-                                    (place/together state (as-there rows shift)))]
-                          (+ sum
-                             (if se-cache
-                               (double
-                                 (reduce-kv
-                                   (fn [^double s row outs]
-                                     (let [ek (get each row)
-                                           nil-k [::as-nil rkey row outs]
-                                           other-c (double
-                                                     (or (get @se-cache nil-k)
-                                                         (let [c (double (place/as-stands state level row nil outs))]
-                                                           (vswap! se-cache assoc nil-k c)
-                                                           c)))]
-                                       (+ s
-                                          (if (or (empty? ek) (= ::place/first (second row)))
-                                            (do (vreset! base-sum (+ (double @base-sum) other-c))
-                                                other-c)
-                                            (let [named? (and (not (vector? (first row)))
-                                                              (topology/names? rules-st (second row) (first row)))
-                                                  a-val (double (get along-map named?))
-                                                  ak [::as-row rkey a-val at-set row outs]
-                                                  _ (if named?
-                                                      (vswap! true-rows conj [rkey at-set row outs ek other-c])
-                                                      (vswap! false-rows conj [rkey at-set row outs ek other-c]))]
-                                              (if-let [c (get @se-cache ak)]
-                                                (double c)
-                                                (let [c (double (place/as-stands state level row ek outs other-c))]
-                                                  (vswap! se-cache assoc ak c)
-                                                  c)))))))
-                                   0.0 tog))
-                               (place/of-all #(place/as-stands state level %1 (get each %1) %2 nil id) tog)))))
-                      0.0 piece))]
-              (when se-cache
-                (vreset! stands-cache {:frames (:frames level) :id id :piece piece :shift shift
-                                       :doubts (:doubts level) :by-chance (:by-chance level)
-                                       :goes-by (:goes-by level) :by-sharp (:by-sharp level) :guarded (:guarded level)
-                                       :base-sum @base-sum :true-rows @true-rows :false-rows @false-rows}))
-              total)))
+        (let [sc @stands-cache]
+          (if (and sc se-cache (identical? (:frames level) (:frames sc)) (= id (:id sc))
+                   (identical? piece (:piece sc)) (= shift (:shift sc)) (same-odds-fields? level sc))
+            (in-frame-stands-hit state level se-cache sc)
+            (in-frame-stands-miss state level id piece shift se-cache stands-cache)))
         (let [rules (some #(get-in % [:frames id :rules]) [level whole])
               ak [id shift (:but level)]
-              cached (get @alike-cache ak)
-              hit? (and cached
-                        (identical? (:frames level) (:frames cached))
-                        (identical? (:where level) (:where cached))
-                        (identical? (:size level) (:size cached))
-                        (identical? (:with level) (:with cached))
-                        (identical? piece (:piece cached))
-                        (same-or-eq? rules (:rules cached))
-                        (or (not (:has-links? cached))
-                            (and (= (:news level) (:news cached))
-                                 (identical? (:frames whole) (:whole-frames cached))
-                                 (identical? (:where whole) (:whole-where cached))))
-                        (= (:doubts level) (:doubts cached))
-                        (= (:by-chance level) (:by-chance cached))
-                        (= (:goes-by level) (:goes-by cached))
-                        (= (:by-sharp level) (:by-sharp cached))
-                        (= (:guarded level) (:guarded cached)))]
-          (if hit?
-            (let [alike (double (:alike level))
-                  told (double (reduce (fn [^double s [known-c else-c]]
-                                         (+ s (if (some? known-c) (place/either alike (double known-c) (double else-c)) (double else-c))))
-                                       0.0 (:parts cached)))
-                  arr (if (= (:news level) (:news cached))
-                        (double (:arr cached))
-                        (let [new-m (:new cached)]
-                          (if (empty? new-m)
-                            0.0
-                            (let [st-r (if rules (assoc state :rules rules) state)]
-                              (arranged st-r level id (:af-before cached) new-m)))))]
-              (- told arr))
-            (let [table (get-in level [:frames id :table]) state (if rules (assoc state :rules rules) state) to (memoize (fn [_ [_ id]] (into-filed level id)))
-                  alike (double (:alike level))
-                  rkey (when met-cache (place/rules-key (:rules state)))
-                  [told parts has-links?]
-                  (reduce-kv (fn [[^double sum ps hl?] at rows]
-                               (let [known (get table (topology/on rules at shift))
-                                     rows (as-there rows shift)
-                                     row-hl? (or (has-vec-out? rows) (has-vec-out? known))
-                                     res-rows (if row-hl? (resolved level rows) rows)
-                                     res-known (when known (if row-hl? (resolved level known) known))]
-                                 (if (and met-cache (not row-hl?))
-                                   (let [ek [rkey at res-rows]
-                                         else-c (double
-                                                  (or (get @else-cache ek)
-                                                      (let [[_ led] (place/row-costs state level to nil)
-                                                            c (+ (double (other (topology/naming (:rules state)) at (place/plain res-rows)))
-                                                                 (place/of-all led (place/together state res-rows)))]
-                                                        (vswap! else-cache assoc ek c)
-                                                        c)))
-                                         known-c (when res-known
-                                                   (let [kk [::known rkey res-known res-rows]]
-                                                     (or (get @met-cache kk)
-                                                         (let [c (double ((place/as-it-is state level to nil (place/together state res-known)) res-rows))]
-                                                           (vswap! met-cache assoc kk c)
-                                                           c))))]
-                                     [(+ sum (if known-c (place/either alike (double known-c) else-c) else-c))
-                                      (conj! ps [known-c else-c])
-                                      hl?])
-                                   (let [known-t (some->> res-known (place/together state))
-                                         [_ led] (place/row-costs state level to known-t)
-                                         else-c (+ (double (other (topology/naming (:rules state)) at (place/plain res-rows)))
-                                                   (place/of-all led (place/together state res-rows)))
-                                         known-c (when known-t (double ((place/as-it-is state level to nil known-t) res-rows)))]
-                                     [(+ sum (if known-c (place/either alike known-c else-c) else-c))
-                                      (conj! ps [known-c else-c])
-                                      (or hl? row-hl?)]))))
-                             [0.0 (transient []) false] piece)
-                  told (double told)
-                  new (place/all-found (reduce-kv (fn [m at rows] (let [at (topology/on rules at shift)] (if (contains? table at) m (assoc m at rows)))) {} piece))
-                  put-ac! (fn [arr af-b new-m]
-                            (let [cm @alike-cache]
-                              (vreset! alike-cache
-                                       (assoc (if (>= (count cm) 64) {} cm)
-                                              ak {:frames (:frames level) :where (:where level) :size (:size level) :with (:with level)
-                                                  :whole-frames (:frames whole) :whole-where (:where whole)
-                                                  :piece piece :rules rules :news (:news level) :has-links? has-links?
-                                                  :doubts (:doubts level) :by-chance (:by-chance level) :goes-by (:goes-by level)
-                                                  :by-sharp (:by-sharp level) :guarded (:guarded level)
-                                                  :parts (persistent! parts) :arr arr :af-before af-b :new new-m}))))]
-              (cond
-                (empty? new)
-                (do (put-ac! 0.0 nil {}) told)
-
-                (and most (<= (double most) (- told (* (count new) (if (senses/several? state)
-                                                                     (reduce + 0.0 (map #(Math/log (inc (double (senses/how-many state %)))) (senses/of-place state)))
-                                                                     (Math/log (inc (double (senses/how-many state)))))))))
-                told
-
-                :else
-                (let [af-before (if (and met-cache table)
-                                  (let [e (get @met-cache [::af id])]
-                                    (if (and e (identical? table (nth e 0)))
-                                      (nth e 1)
-                                      (let [af (place/all-found table)]
-                                        (vswap! met-cache assoc [::af id] [table af])
-                                        af)))
-                                  (place/all-found table))
-                      arr (arranged state level id af-before new)]
-                  (put-ac! arr af-before new)
-                  (- told arr))))))))))
+              cached (get @alike-cache ak)]
+          (if (and cached
+                   (identical? (:frames level) (:frames cached))
+                   (identical? (:where level) (:where cached))
+                   (identical? (:size level) (:size cached))
+                   (identical? (:with level) (:with cached))
+                   (identical? piece (:piece cached))
+                   (same-or-eq? rules (:rules cached))
+                   (or (not (:has-links? cached))
+                       (and (= (:news level) (:news cached))
+                            (identical? (:frames whole) (:whole-frames cached))
+                            (identical? (:where whole) (:whole-where cached))))
+                   (same-odds-fields? level cached))
+            (in-frame-met-hit state level id rules cached)
+            (in-frame-met-miss mctx level {:id id :piece piece :shift shift :most most :rules rules :ak ak})))))))
 
 (defn- indexed
   "The memory with which frames have a look, `:with` {key #{id}}."
@@ -1139,54 +1137,61 @@
 (defn- in-order "Filed pieces, those met on the way as they came." [filed]
   (let [{:keys [met stands]} (group-by (comp role key) filed)] (concat (sort-by key met) (sort-by (comp str key) stands))))
 
+(defn- obo-piece-n [cur level from key id shift piece rules size]
+  (cond
+    (nil? from) (reduce + 0 (vals (cond-> (alikes cur (role key) piece) size (assoc id size))))
+    (< 1 (long (get (let [[row rows] (way-in (if (:whole cur) cur (assoc cur :whole level)) from)]
+                      (if (map? (first row))
+                        (reduce-kv (fn [m [l s] outs] (if (and (map? l) (= s (second row))) (merge-with + m outs) m)) {} rows)
+                        (place/came rows row)))
+                    [:to id (topology/on rules (nth from 3) shift)] 0))) 0
+    :else (get-in cur [:size (role key)] 0)))
+
+(defn- one-by-one-skel-plain [entry mine? {:keys [where frames goes-by] :as level}]
+  (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where))
+         cur (assoc (none) :goes-by goes-by :whole level)
+         out []]
+    (if (nil? key)
+      out
+      (let [size (get-in cur [:frames id :size (role key)])
+            rules (get-in frames [id :rules])
+            n (obo-piece-n cur level (get entry key) key id shift piece rules size)]
+        (recur more (put-in cur key id shift piece rules) (conj out [key cur id (counted cur key id shift piece) shift n size]))))))
+
+(defn- one-by-one-skel-prefix [entry mine? obo-prefix {:keys [where frames goes-by] :as level}]
+  (loop [items (seq (in-order (filter (comp mine? key) where)))
+         cur (assoc (none) :goes-by goes-by)
+         cid 0
+         out (transient [])]
+    (if (nil? items)
+      (persistent! out)
+      (let [[key [id shift piece]] (first items)
+            rules (get-in frames [id :rules])
+            from (get entry key)
+            pm @obo-prefix
+            sk [cid key id shift]
+            hit (get (:steps pm) sk)
+            hit-ok? (and hit (identical? piece (nth hit 3)) (same-or-eq? rules (nth hit 4)))]
+        (if (and hit-ok? (nil? from))
+          (recur (next items) (nth hit 0) (long (nth hit 1)) (conj! out (nth hit 2)))
+          (let [size (get-in cur [:frames id :size (role key)])
+                n (obo-piece-n cur level from key id shift piece rules size)]
+            (if hit-ok?
+              (recur (next items) (nth hit 0) (long (nth hit 1)) (conj! out [key cur id (nth (nth hit 2) 3) shift n size]))
+              (let [step-entry [key cur id (counted cur key id shift piece) shift n size]
+                    next-cur (put-in cur key id shift piece rules)
+                    nid (long (:next-id pm))
+                    steps' (if (>= (count (:steps pm)) 4096) {} (:steps pm))]
+                (vreset! obo-prefix {:next-id (inc nid) :steps (assoc steps' sk [next-cur nid step-entry piece rules])})
+                (recur (next items) next-cur nid (conj! out step-entry))))))))))
+
 (defn- one-by-one-skel
   "Structural skeleton of `one-by-one` independent of odds (`:alike`, `:along`, `:news`, `:doubts`, `:by-chance`, `:guarded`).
   Reuses prefix `put-in` states via `:obo-prefix` when present."
-  [{:keys [entry mine? obo-prefix]} {:keys [where frames goes-by] :as level}]
-  (if-not obo-prefix
-    (loop [[[key [id shift piece]] & more] (in-order (filter (comp mine? key) where))
-           cur (assoc (none) :goes-by goes-by :whole level)
-           out []]
-      (if (nil? key) out
-          (let [size (get-in cur [:frames id :size (role key)])
-                rules (get-in frames [id :rules])
-                [_ _ _ to :as from] (get entry key)
-                n (cond (nil? from) (reduce + 0 (vals (cond-> (alikes cur (role key) piece) size (assoc id size))))
-                        (< 1 (long (get (let [[row rows] (way-in cur from)] (if (map? (first row)) (reduce-kv (fn [m [l s] outs] (if (and (map? l) (= s (second row))) (merge-with + m outs) m)) {} rows) (place/came rows row))) [:to id (topology/on rules to shift)] 0))) 0
-                        :else (get-in cur [:size (role key)] 0))]
-            (recur more (put-in cur key id shift piece rules) (conj out [key cur id (counted cur key id shift piece) shift n size])))))
-    (let [base-cur (assoc (none) :goes-by goes-by)]
-      (loop [items (seq (in-order (filter (comp mine? key) where)))
-             cur base-cur
-             cid 0
-             out (transient [])]
-        (if (nil? items)
-          (persistent! out)
-          (let [[key [id shift piece]] (first items)
-                rules (get-in frames [id :rules])
-                [_ _ _ to :as from] (get entry key)
-                pm @obo-prefix
-                sk [cid key id shift]
-                hit (get (:steps pm) sk)
-                hit-ok? (and hit
-                             (identical? piece (nth hit 3))
-                             (same-or-eq? rules (nth hit 4)))]
-            (if (and hit-ok? (nil? from))
-              (recur (next items) (nth hit 0) (long (nth hit 1)) (conj! out (nth hit 2)))
-              (let [size (get-in cur [:frames id :size (role key)])
-                    n (cond (nil? from) (reduce + 0 (vals (cond-> (alikes cur (role key) piece) size (assoc id size))))
-                            (< 1 (long (get (let [[row rows] (way-in (assoc cur :whole level) from)] (if (map? (first row)) (reduce-kv (fn [m [l s] outs] (if (and (map? l) (= s (second row))) (merge-with + m outs) m)) {} rows) (place/came rows row))) [:to id (topology/on rules to shift)] 0))) 0
-                            :else (get-in cur [:size (role key)] 0))]
-                (if hit-ok?
-                  (let [e0 (nth hit 2)
-                        step-entry [key cur id (nth e0 3) shift n size]]
-                    (recur (next items) (nth hit 0) (long (nth hit 1)) (conj! out step-entry)))
-                  (let [step-entry [key cur id (counted cur key id shift piece) shift n size]
-                        next-cur (put-in cur key id shift piece rules)
-                        nid (long (:next-id pm))
-                        steps' (if (>= (count (:steps pm)) 4096) {} (:steps pm))]
-                    (vreset! obo-prefix {:next-id (inc nid) :steps (assoc steps' sk [next-cur nid step-entry piece rules])})
-                    (recur (next items) next-cur nid (conj! out step-entry))))))))))))
+  [{:keys [entry mine? obo-prefix]} level]
+  (if obo-prefix
+    (one-by-one-skel-prefix entry mine? obo-prefix level)
+    (one-by-one-skel-plain entry mine? level)))
 
 (defn- one-by-one
   "What each piece found when it was filed where it is, one after the other as
@@ -1340,6 +1345,29 @@
             [ak2 ai2]
             (recur ak2 ai2 (into seen-looks new-looks))))))))
 
+(defn- settle-candidates [asks level pieces learn-odds]
+  (let [rules (:rules asks)
+        pass (fn [lvl] (joined asks (told-again asks (reduce (fn [l [key piece]] (filed asks l key piece)) lvl pieces))))
+        same (fn [lvl] (into #{} (map set) (vals (group-by #(first (get-in lvl [:where %])) (map first pieces)))))
+        from (fn [lvl] (loop [l lvl n 0] (let [now (learn-odds (pass l))] (if (or (= n 5) (= (same now) (same l))) now (recur now (inc n))))))
+        as-it-is (learn-odds level)
+        empty-lvl (reduce taken-out level (map first pieces))
+        apart (joined asks (learn-odds (reduce (fn [l [key piece]] (put-in l key :new nil piece (rules key))) empty-lvl pieces)))
+        k-of (fn [l] [(:where l) (:alike l) (:along l) (:news l)])
+        starts (second (reduce (fn [[seen acc] l]
+                                 (let [k (k-of l)] (if (contains? seen k) [seen acc] [(conj seen k) (conj acc l)])))
+                               [#{} []] [as-it-is (learn-odds empty-lvl) (learn-odds apart)]))]
+    [as-it-is (mapv from starts)]))
+
+(defn- pick-cheapest-settled [asks as-it-is cands]
+  (second (reduce (fn [[best _ :as a] cand]
+                    (if (= (:where cand) (:where as-it-is))
+                      a
+                      (let [cost (double (all-surprise asks cand))]
+                        (if (< cost (- (double best) 1.0e-9)) [cost cand] a))))
+                  [(all-surprise asks as-it-is) as-it-is]
+                  cands)))
+
 (defn settled
   "Asks for each of some pieces, those that are `:mine?`, where it belongs, as if
   it had not been filed, for their frames whether they are one, and how much what
@@ -1349,81 +1377,38 @@
   that is dearer, all stays where it was. How much holds is told by where all is then, every time.
   When `:dirty` is provided, restricts re-filing and merging strictly to the provenance-reachable
   connected component so unrelated frames stay bitwise `identical?`."
-  [{:keys [mine? stays? rules entry dirty] :or {stays? #{}} :as asks} level]
-  (let [obo-cache (volatile! {})
-        lays-cache (volatile! {})
-        obo-prefix (volatile! {:next-id 1 :steps {}})
-        asks (-> asks (update :cost memoize) (assoc :obo-cache obo-cache :lays-cache lays-cache :obo-prefix obo-prefix :mine-tag :all))
+  [{:keys [mine? stays? entry dirty] :or {stays? #{}} :as asks} level]
+  (let [asks (-> asks (update :cost memoize)
+                 (assoc :obo-cache (volatile! {}) :lays-cache (volatile! {})
+                        :obo-prefix (volatile! {:next-id 1 :steps {}}) :mine-tag :all))
         all-mine-cnt (if dirty (count (filter mine? (keys (:where level)))) 0)
-        [active-keys _active-ids] (when dirty (affected-component level entry mine? dirty))]
+        [active-keys] (when dirty (affected-component level entry mine? dirty))
+        pieces-for (fn [pred] (map (fn [[key [_ _ piece]]] [key piece])
+                                   (in-order (filter (fn [[key]] (and (pred key) (not (stays? key)))) (:where level)))))]
     (cond
       (and dirty (empty? active-keys))
       (if (and (empty? (:ids dirty)) (empty? (:looks dirty)) (not (:relearn? dirty)))
         level
-        (let [others (telling (assoc asks :mine? (complement mine?) :mine-tag :other) level)]
-          (learned level [others (telling asks level)])))
+        (learned level [(telling (assoc asks :mine? (complement mine?) :mine-tag :other) level) (telling asks level)]))
 
       (and dirty (< (count active-keys) all-mine-cnt))
       (let [active-mine? (fn [k] (and (mine? k) (contains? active-keys k)))
-            clean-mine? (fn [k] (and (mine? k) (not (contains? active-keys k))))
             active-asks (assoc asks :mine? active-mine? :mine-tag :active)
             others (telling (assoc asks :mine? (complement mine?) :mine-tag :other) level)
-            clean-tells (telling (assoc asks :mine? clean-mine? :mine-tag :clean) level)
+            clean-tells (telling (assoc asks :mine? #(and (mine? %) (not (contains? active-keys %))) :mine-tag :clean) level)
             learn-odds (fn [lvl] (learned lvl [others clean-tells (telling active-asks lvl)]))
-            pieces (map (fn [[key [_ _ piece]]] [key piece])
-                        (in-order (filter (fn [[key]] (and (active-mine? key) (not (stays? key)))) (:where level))))
-            as-it-is (learn-odds level)]
+            pieces (pieces-for active-mine?)]
         (if (empty? pieces)
-          as-it-is
-          (let [pass (fn [lvl] (joined active-asks (told-again active-asks (reduce (fn [lvl [key piece]] (filed active-asks lvl key piece)) lvl pieces))))
-                same (fn [lvl] (into #{} (map set) (vals (group-by #(first (get-in lvl [:where %])) (map first pieces)))))
-                from (fn [lvl] (loop [lvl lvl n 0] (let [now (learn-odds (pass lvl))] (if (or (= n 5) (= (same now) (same lvl))) now (recur now (inc n))))))
-                empty-lvl (reduce taken-out level (map first pieces))
-                apart (joined active-asks (learn-odds (reduce (fn [lvl [key piece]] (put-in lvl key :new nil piece (rules key))) empty-lvl pieces)))
-                starts (let [s1 as-it-is
-                             s2 (learn-odds empty-lvl)
-                             s3 (learn-odds apart)
-                             k-of (fn [l] [(:where l) (:alike l) (:along l) (:news l)])]
-                         (reduce (fn [[seen acc] l]
-                                   (let [k (k-of l)]
-                                     (if (contains? seen k) [seen acc] [(conj seen k) (conj acc l)])))
-                                 [#{} []] [s1 s2 s3]))
-                cands (mapv from (second starts))
+          (learn-odds level)
+          (let [[as-it-is cands] (settle-candidates active-asks level pieces learn-odds)
                 base-active (double (all-surprise active-asks as-it-is))
-                better-cands (filterv (fn [cand]
-                                        (and (not= (:where cand) (:where as-it-is))
-                                             (< (double (all-surprise active-asks cand)) (- base-active 1.0e-9))))
-                                      cands)]
-            (if (empty? better-cands)
-              as-it-is
-              (second (reduce (fn [[best _ :as a] cand]
-                                (let [cost (double (all-surprise asks cand))]
-                                  (if (< cost (- (double best) 1.0e-9)) [cost cand] a)))
-                              [(all-surprise asks as-it-is) as-it-is]
-                              better-cands))))))
+                better (filterv #(and (not= (:where %) (:where as-it-is))
+                                      (< (double (all-surprise active-asks %)) (- base-active 1.0e-9)))
+                                cands)]
+            (if (empty? better) as-it-is (pick-cheapest-settled asks as-it-is better)))))
 
       :else
       (let [others (telling (assoc asks :mine? (complement mine?) :mine-tag :other) level)
             learn-odds (fn [lvl] (learned lvl [others (telling asks lvl)]))
-            pieces (map (fn [[key [_ _ piece]]] [key piece]) (in-order (filter (fn [[key]] (and (mine? key) (not (stays? key)))) (:where level))))
-            pass (fn [lvl] (joined asks (told-again asks (reduce (fn [lvl [key piece]] (filed asks lvl key piece)) lvl pieces))))
-            same (fn [lvl] (into #{} (map set) (vals (group-by #(first (get-in lvl [:where %])) (map first pieces)))))
-            from (fn [lvl] (loop [lvl lvl n 0] (let [now (learn-odds (pass lvl))] (if (or (= n 5) (= (same now) (same lvl))) now (recur now (inc n))))))
-            as-it-is (learn-odds level)
-            empty-lvl (reduce taken-out level (map first pieces))
-            apart (joined asks (learn-odds (reduce (fn [lvl [key piece]] (put-in lvl key :new nil piece (rules key))) empty-lvl pieces)))
-            starts (let [s1 as-it-is
-                         s2 (learn-odds empty-lvl)
-                         s3 (learn-odds apart)
-                         k-of (fn [l] [(:where l) (:alike l) (:along l) (:news l)])]
-                     (second (reduce (fn [[seen acc] l]
-                                       (let [k (k-of l)]
-                                         (if (contains? seen k) [seen acc] [(conj seen k) (conj acc l)])))
-                                     [#{} []] [s1 s2 s3])))]
-        (second (reduce (fn [[best _ :as a] lvl]
-                          (if (= (:where lvl) (:where as-it-is))
-                            a
-                            (let [cost (double (all-surprise asks lvl))]
-                              (if (< cost (- (double best) 1.0e-9)) [cost lvl] a))))
-                        [(all-surprise asks as-it-is) as-it-is]
-                        (map from starts)))))))
+            [as-it-is cands] (settle-candidates asks level (pieces-for mine?) learn-odds)]
+        (pick-cheapest-settled asks as-it-is cands)))))

@@ -272,7 +272,7 @@
             l1 (+ (aget lps 1) (* fails (aget lrs 1)) (* holds (aget l1rs 1)))
             l2 (+ (aget lps 2) (* fails (aget lrs 2)) (* holds (aget l1rs 2)))
             l3 (+ (aget lps 3) (* fails (aget lrs 3)) (* holds (aget l1rs 3)))
-            mx (max (max l0 l1) (max l2 l3))
+            mx (max l0 l1 l2 l3)
             w0 (Math/exp (- l0 mx))
             w1 (Math/exp (- l1 mx))
             w2 (Math/exp (- l2 mx))
@@ -396,6 +396,39 @@
                 (aset fls (inc i) flj))
               (recur (inc i) (+ sok (* w okj)) (+ sf (* w flj))))))))))
 
+(defn- believed-prev-step [now more [sense look prevs told wrongly fails?] ^doubles oks ^doubles fls]
+  (let [m (count prevs)
+        now (update now [::wrong-ev sense :self] (fnil + 0.0)
+                    (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))]
+    (loop [k 0 u now]
+      (if (= k m)
+        u
+        (let [j (nth prevs k)
+              fj (contains? wrongly j)
+              u (cond-> (more u [::wrong-by sense j fj] fails?)
+                  (and fails? fj) (more [::instead-by sense j (get told j)] look))
+              u (update u [::wrong-ev sense j] (fnil + 0.0)
+                        (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
+          (recur (inc k) u))))))
+
+(defn- believed-delta-prev-step [delta usual more [sense look prevs told wrongly fails?] ^doubles oks ^doubles fls]
+  (let [m (count prevs)
+        k0 [::wrong-ev sense :self]
+        v0 (+ (double (if (contains? delta k0) (get delta k0) (get usual k0 0.0)))
+              (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))
+        delta (assoc delta k0 v0)]
+    (loop [k 0 d delta]
+      (if (= k m)
+        d
+        (let [j (nth prevs k)
+              fj (contains? wrongly j)
+              d (cond-> (more d [::wrong-by sense j fj] fails?)
+                  (and fails? fj) (more [::instead-by sense j (get told j)] look))
+              kj [::wrong-ev sense j]
+              vj (+ (double (if (contains? d kj) (get d kj) (get usual kj 0.0)))
+                    (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
+          (recur (inc k) (assoc d kj vj)))))))
+
 (defn believed-of
   "What it takes that of what is `told` of a place, {sense look}, this is so but for what those senses tell that are `wrongly`
   in it, and what is `usual` then: [nats usual]."
@@ -421,22 +454,8 @@
                 prob (max 1.0e-300 (if fails? p-fail p-ok))
                 now (-> now
                         (more [::wrong sense] fails?)
-                        (cond-> fails? (more [::instead sense] look)))
-                now (if (empty? prevs)
-                      now
-                      (let [m (count prevs)
-                            now (update now [::wrong-ev sense :self] (fnil + 0.0)
-                                        (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))]
-                        (loop [k 0 u now]
-                          (if (= k m)
-                            u
-                            (let [j (nth prevs k)
-                                  fj (contains? wrongly j)
-                                  u (cond-> (more u [::wrong-by sense j fj] fails?)
-                                      (and fails? fj) (more [::instead-by sense j (get told j)] look))
-                                  u (update u [::wrong-ev sense j] (fnil + 0.0)
-                                            (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
-                              (recur (inc k) u))))))]
+                        (cond-> fails? (more [::instead sense] look))
+                        (cond-> (seq prevs) (believed-prev-step more [sense look prevs told wrongly fails?] oks fls)))]
             (recur (inc i) (conj prevs sense) (- nats (Math/log prob)) now)))))))
 
 (defn believed-of-delta
@@ -452,8 +471,7 @@
           c1 (get usual k1 {})
           d1 {k1 (assoc c1 fails? (inc (long (get c1 fails? 0))))}
           delta (if fails?
-                  (let [k2 [::instead sense]
-                        c2 (get usual k2 {})]
+                  (let [k2 [::instead sense] c2 (get usual k2 {})]
                     (assoc d1 k2 (assoc c2 look (inc (long (get c2 look 0))))))
                   d1)]
       [(- (Math/log prob)) delta])
@@ -475,22 +493,7 @@
                           (cond-> fails? (more [::instead sense] look)))
                 delta (if (empty? prevs)
                         delta
-                        (let [m (count prevs)
-                              k0 [::wrong-ev sense :self]
-                              v0 (+ (double (if (contains? delta k0) (get delta k0) (get usual k0 0.0)))
-                                    (Math/log (max 1.0e-300 (if fails? (aget fls 0) (aget oks 0)))))
-                              delta (assoc delta k0 v0)]
-                          (loop [k 0 d delta]
-                            (if (= k m)
-                              d
-                              (let [j (nth prevs k)
-                                    fj (contains? wrongly j)
-                                    d (cond-> (more d [::wrong-by sense j fj] fails?)
-                                        (and fails? fj) (more [::instead-by sense j (get told j)] look))
-                                    kj [::wrong-ev sense j]
-                                    vj (+ (double (if (contains? d kj) (get d kj) (get usual kj 0.0)))
-                                          (Math/log (max 1.0e-300 (if fails? (aget fls (inc k)) (aget oks (inc k))))))]
-                                (recur (inc k) (assoc d kj vj)))))))]
+                        (believed-delta-prev-step delta usual more [sense look prevs told wrongly fails?] oks fls))]
             (recur (inc i) (conj prevs sense) (- nats (Math/log prob)) delta)))))))
 
 (def ^:private wrong-tag? #{::wrong ::instead ::wrong-by ::instead-by ::wrong-ev})
@@ -539,9 +542,9 @@
                     i1 (instead-by state usual sense j (get told j) look)
                     idx (+ off k)]
                 (aset ^doubles wok0 idx (* w (- 1.0 p0)))
-                (aset ^doubles wfl0 idx (* w (* p0 i-self)))
+                (aset ^doubles wfl0 idx (* w p0 i-self))
                 (aset ^doubles wok1 idx (* w (- 1.0 p1)))
-                (aset ^doubles wfl1 idx (* w (* p1 i1)))))))))
+                (aset ^doubles wfl1 idx (* w p1 i1))))))))
     {:state state :usual usual :told told :ordered ordered :m m
      :ok0 ok0 :fl0 fl0 :w0 w0 :wok0 wok0 :wfl0 wfl0 :wok1 wok1 :wfl1 wfl1}))
 
@@ -583,6 +586,99 @@
                                                      (aget wok0 (+ off k))))))))))]
             (recur (inc i) (- nats (Math/log (max 1.0e-300 prob))))))))))
 
+(defn- suffix-lower-bounds ^doubles [^doubles lb ^long m]
+  (let [suffix-lb (double-array (inc m))]
+    (loop [i (dec m) acc 0.0]
+      (when (>= i 0)
+        (let [acc (+ acc (aget lb i))]
+          (aset suffix-lb i acc)
+          (recur (dec i) acc))))
+    suffix-lb))
+
+(defn- prepped-step-probs [{:keys [^doubles ok0 ^doubles fl0 ^doubles w0 ^doubles wok0 ^doubles wfl0 ^doubles wok1 ^doubles wfl1]} ^long m ^long i ^long wmask]
+  (if (zero? i)
+    [(aget ok0 0) (aget fl0 0)]
+    (let [off (* i m) w0i (aget w0 i)]
+      (loop [k 0 sok (* w0i (aget ok0 i)) sfl (* w0i (aget fl0 i))]
+        (if (= k i)
+          [sok sfl]
+          (let [idx (+ off k)]
+            (if (bit-test wmask k)
+              (recur (inc k) (+ sok (aget wok1 idx)) (+ sfl (aget wfl1 idx)))
+              (recur (inc k) (+ sok (aget wok0 idx)) (+ sfl (aget wfl0 idx))))))))))
+
+(defn- may-be-wrong-prepped [{:keys [ordered ^doubles ok0 ^doubles fl0 ^doubles w0 ^doubles wok0 ^doubles wfl0 ^doubles wok1 ^doubles wfl1] :as p} ^long m ^double most]
+  (let [lb (double-array m)]
+    (dotimes [i m]
+      (if (zero? i)
+        (aset lb 0 (min (- (Math/log (max 1.0e-300 (aget ok0 0)))) (- (Math/log (max 1.0e-300 (aget fl0 0))))))
+        (let [off (* i m) w0i (aget w0 i)]
+          (loop [k 0 sok (* w0i (aget ok0 i)) sfl (* w0i (aget fl0 i))]
+            (if (= k i)
+              (aset lb i (min (- (Math/log (max 1.0e-300 sok))) (- (Math/log (max 1.0e-300 sfl)))))
+              (let [idx (+ off k)]
+                (recur (inc k) (+ sok (max (aget wok0 idx) (aget wok1 idx))) (+ sfl (max (aget wfl0 idx) (aget wfl1 idx))))))))))
+    (let [suffix-lb (suffix-lower-bounds lb m)
+          lim (+ most 1.0e-12)]
+      (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 0]) out [] expanded 0]
+        (if (or (empty? open) (>= expanded 512))
+          out
+          (let [[^double f ^double g ^long i ^long wmask :as cur] (first open)
+                open (disj open cur)]
+            (cond
+              (> f lim) out
+              (= i m) (recur open (if (pos? wmask)
+                                    (conj out [g (into #{} (keep #(when (bit-test wmask %) (nth ordered %))) (range m))])
+                                    out)
+                             expanded)
+              :else (let [[^double p-ok ^double p-fl] (prepped-step-probs p m i wmask)
+                          rem-lb (aget suffix-lb (inc i))
+                          g-ok (+ g (- (Math/log (max 1.0e-300 p-ok))))
+                          g-fl (+ g (- (Math/log (max 1.0e-300 p-fl))))
+                          open (cond-> open
+                                 (<= (+ g-ok rem-lb) lim) (conj [(+ g-ok rem-lb) g-ok (inc i) wmask])
+                                 (<= (+ g-fl rem-lb) lim) (conj [(+ g-fl rem-lb) g-fl (inc i) (bit-set wmask i)]))]
+                      (recur open out (inc expanded))))))))))
+
+(defn- may-be-wrong-general [state usual told ^long m ^double most]
+  (let [ordered (vec (in-order (keys told)))
+        lb (double-array m)]
+    (dotimes [i m]
+      (let [sense (nth ordered i) look (get told sense) p-self (wrong usual sense) i-self (instead state usual sense look)]
+        (if (zero? i)
+          (aset lb 0 (min (- (Math/log (max 1.0e-300 (- 1.0 p-self)))) (- (Math/log (max 1.0e-300 (* p-self i-self))))))
+          (let [prevs (subvec ordered 0 i) ^doubles ws (wrong-weights-arr usual sense prevs) w0 (aget ws 0)
+                [^double max-ok ^double max-fl]
+                (loop [k 0 sok (* w0 (- 1.0 p-self)) sfl (* w0 p-self i-self)]
+                  (if (= k i)
+                    [sok sfl]
+                    (let [j (nth prevs k) w (aget ws (inc k))
+                          p0 (wrong-co (get usual [::wrong-by sense j false]) false)
+                          p1 (wrong-co (get usual [::wrong-by sense j true]) true)
+                          i1 (instead-by state usual sense j (get told j) look)]
+                      (recur (inc k) (+ sok (* w (- 1.0 (min p0 p1)))) (+ sfl (* w (max (* p0 i-self) (* p1 i1))))))))]
+            (aset lb i (min (- (Math/log (max 1.0e-300 max-ok))) (- (Math/log (max 1.0e-300 max-fl)))))))))
+    (let [suffix-lb (suffix-lower-bounds lb m)
+          lim (+ most 1.0e-12)]
+      (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 []]) out [] expanded 0]
+        (if (or (empty? open) (>= expanded 512))
+          out
+          (let [[^double f ^double g ^long i widxs :as cur] (first open)
+                open (disj open cur)]
+            (cond
+              (> f lim) out
+              (= i m) (recur open (if (seq widxs) (conj out [g (into #{} (map #(nth ordered %)) widxs)]) out) expanded)
+              :else (let [sense (nth ordered i)
+                          wset (into #{} (map #(nth ordered %)) widxs)
+                          [^double p-ok ^double p-fl] (sense-fail-step state usual sense (get told sense) (subvec ordered 0 i) told wset false)
+                          rem-lb (aget suffix-lb (inc i))
+                          g-ok (+ g (- (Math/log (max 1.0e-300 p-ok))))
+                          g-fl (+ g (- (Math/log (max 1.0e-300 p-fl))))
+                          open (cond-> open
+                                 (<= (+ g-ok rem-lb) lim) (conj [(+ g-ok rem-lb) g-ok (inc i) widxs])
+                                 (<= (+ g-fl rem-lb) lim) (conj [(+ g-fl rem-lb) g-fl (inc i) (conj widxs i)]))]
+                      (recur open out (inc expanded))))))))))
+
 (defn may-be-wrong
   "Which senses may tell what is not so of what is `told`, and what that takes, [[nats #{sense ..}] ..], the likeliest first, but for those that take more than `most`."
   ([state usual told most]
@@ -598,134 +694,8 @@
                     (- (Math/log (max 1.0e-300 (aget ^doubles (:fl0 prep) 0))))
                     (- (Math/log (max 1.0e-300 (* (wrong usual sense) (instead state usual sense look))))))]
          (if (<= nats most) (list [nats #{sense}]) ()))
-       (<= m 60)
-       (let [{:keys [ordered ^doubles ok0 ^doubles fl0 ^doubles w0
-                     ^doubles wok0 ^doubles wfl0 ^doubles wok1 ^doubles wfl1]} (or prep (prep-told state usual told))
-             lb (double-array m)
-             _ (dotimes [i m]
-                 (if (zero? i)
-                   (aset lb 0 (min (- (Math/log (max 1.0e-300 (aget ok0 0))))
-                                   (- (Math/log (max 1.0e-300 (aget fl0 0))))))
-                   (let [off (* i m)
-                         w0i (aget w0 i)]
-                     (loop [k 0 sok (* w0i (aget ok0 i)) sfl (* w0i (aget fl0 i))]
-                       (if (= k i)
-                         (aset lb i (min (- (Math/log (max 1.0e-300 sok)))
-                                         (- (Math/log (max 1.0e-300 sfl)))))
-                         (let [idx (+ off k)
-                               ok-a (aget wok0 idx) ok-b (aget wok1 idx)
-                               fl-a (aget wfl0 idx) fl-b (aget wfl1 idx)]
-                           (recur (inc k)
-                                  (+ sok (if (>= ok-a ok-b) ok-a ok-b))
-                                  (+ sfl (if (>= fl-a fl-b) fl-a fl-b)))))))))
-             suffix-lb (double-array (inc m))
-             _ (loop [i (dec m) acc 0.0]
-                 (when (>= i 0)
-                   (let [acc (+ acc (aget lb i))]
-                     (aset suffix-lb i acc)
-                     (recur (dec i) acc))))
-             max-expansions 512
-             lim (+ most 1.0e-12)]
-         (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 0])
-                out []
-                expanded 0]
-           (if (or (empty? open) (>= expanded max-expansions))
-             out
-             (let [[^double f ^double g ^long i ^long wmask :as cur] (first open)
-                   open (disj open cur)]
-               (if (> f lim)
-                 out
-                 (if (= i m)
-                   (recur open
-                          (if (pos? wmask)
-                            (let [ws (loop [k 0 s (transient #{})]
-                                       (if (= k m)
-                                         (persistent! s)
-                                         (recur (inc k) (if (bit-test wmask k) (conj! s (nth ordered k)) s))))]
-                              (conj out [g ws]))
-                            out)
-                          expanded)
-                   (let [[p-ok p-fl]
-                         (if (zero? i)
-                           [(aget ok0 0) (aget fl0 0)]
-                           (let [off (* i m)
-                                 w0i (aget w0 i)]
-                             (loop [k 0 sok (* w0i (aget ok0 i)) sfl (* w0i (aget fl0 i))]
-                               (if (= k i)
-                                 [sok sfl]
-                                 (let [idx (+ off k)]
-                                   (if (bit-test wmask k)
-                                     (recur (inc k) (+ sok (aget wok1 idx)) (+ sfl (aget wfl1 idx)))
-                                     (recur (inc k) (+ sok (aget wok0 idx)) (+ sfl (aget wfl0 idx)))))))))
-                         c-ok (- (Math/log (max 1.0e-300 (double p-ok))))
-                         c-fl (- (Math/log (max 1.0e-300 (double p-fl))))
-                         rem-lb (aget suffix-lb (inc i))
-                         g-ok (+ g c-ok) f-ok (+ g-ok rem-lb)
-                         g-fl (+ g c-fl) f-fl (+ g-fl rem-lb)
-                         open (cond-> open
-                                (<= f-ok lim) (conj [f-ok g-ok (inc i) wmask])
-                                (<= f-fl lim) (conj [f-fl g-fl (inc i) (bit-set wmask i)]))]
-                     (recur open out (inc expanded)))))))))
-       :else
-       (let [ordered (vec (in-order (keys told)))
-             lb (double-array m)
-             _ (dotimes [i m]
-                 (let [sense (nth ordered i)
-                       look (get told sense)
-                       p-self (wrong usual sense)
-                       i-self (instead state usual sense look)]
-                   (if (zero? i)
-                     (aset lb i (min (- (Math/log (max 1.0e-300 (- 1.0 p-self))))
-                                     (- (Math/log (max 1.0e-300 (* p-self i-self))))))
-                     (let [prevs (subvec ordered 0 i)
-                           ^doubles ws (wrong-weights-arr usual sense prevs)
-                           w0 (aget ws 0)
-                           [max-ok max-fl]
-                           (loop [k 0 sok (* w0 (- 1.0 p-self)) sfl (* w0 (* p-self i-self))]
-                             (if (= k i)
-                               [sok sfl]
-                               (let [j (nth prevs k)
-                                     w (aget ws (inc k))
-                                     p0 (wrong-co (get usual [::wrong-by sense j false]) false)
-                                     p1 (wrong-co (get usual [::wrong-by sense j true]) true)
-                                     i1 (instead-by state usual sense j (get told j) look)]
-                                 (recur (inc k)
-                                        (+ sok (* w (- 1.0 (min p0 p1))))
-                                        (+ sfl (* w (max (* p0 i-self) (* p1 i1))))))))]
-                       (aset lb i (min (- (Math/log (max 1.0e-300 (double max-ok))))
-                                       (- (Math/log (max 1.0e-300 (double max-fl))))))))))
-             suffix-lb (double-array (inc m))
-             _ (loop [i (dec m) acc 0.0]
-                 (when (>= i 0)
-                   (let [acc (+ acc (aget lb i))]
-                     (aset suffix-lb i acc)
-                     (recur (dec i) acc))))
-             max-expansions 512]
-         (loop [open (sorted-set [(aget suffix-lb 0) 0.0 0 []])
-                out []
-                expanded 0]
-           (if (or (empty? open) (>= expanded max-expansions))
-             out
-             (let [[^double f ^double g ^long i widxs :as cur] (first open)
-                   open (disj open cur)]
-               (if (> f (+ most 1.0e-12))
-                 out
-                 (if (= i m)
-                   (recur open (if (seq widxs) (conj out [g (into #{} (map #(nth ordered %)) widxs)]) out) expanded)
-                   (let [sense (nth ordered i)
-                         look (get told sense)
-                         prevs (subvec ordered 0 i)
-                         wset (into #{} (map #(nth ordered %)) widxs)
-                         [^double p-ok ^double p-fl] (sense-fail-step state usual sense look prevs told wset false)
-                         c-ok (- (Math/log (max 1.0e-300 p-ok)))
-                         c-fl (- (Math/log (max 1.0e-300 p-fl)))
-                         rem-lb (aget suffix-lb (inc i))
-                         g-ok (+ g c-ok) f-ok (+ g-ok rem-lb)
-                         g-fl (+ g c-fl) f-fl (+ g-fl rem-lb)
-                         open (cond-> open
-                                (<= f-ok (+ most 1.0e-12)) (conj [f-ok g-ok (inc i) widxs])
-                                (<= f-fl (+ most 1.0e-12)) (conj [f-fl g-fl (inc i) (conj widxs i)]))]
-                     (recur open out (inc expanded)))))))))))))
+       (<= m 60) (may-be-wrong-prepped (or prep (prep-told state usual told)) m most)
+       :else (may-be-wrong-general state usual told m most)))))
 
 ;; What a place shows, by sense and back. What was never met is `:other`.
 

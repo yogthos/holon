@@ -181,8 +181,8 @@
                                        (mapv (fn [o base]
                                                (+ (double base)
                                                   (if (= :count (:type m))
-                                                    (* (double (or (:count o 0))) eu)
-                                                    (if (zero? (long (or (:value o 0)))) 0.0 eu))))
+                                                    (* (double (:count o 0)) eu)
+                                                    (if (zero? (long (:value o 0))) 0.0 eu))))
                                              (:outcomes m) u))
                               (mapv double u))]]
             [mid (log-softmax utils beta)]))))

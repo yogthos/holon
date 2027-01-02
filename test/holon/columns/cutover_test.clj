@@ -118,7 +118,8 @@
   "Who of those does not use it any more, in the same form. Nobody comes back
   from here."
   '{holon.region.belief #{holon.agent.efe-math}
-    holon.columns.models #{holon.columns.things-test}})
+    holon.columns.models #{holon.columns.things-test}
+    holon.columns.frame-tracker #{holon.bench.learning-test}})
 
 (def legacy-dependents
   "Who may use what of the old models, {namespace #{who ..}}. What nobody is left

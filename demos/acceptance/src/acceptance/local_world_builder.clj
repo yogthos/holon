@@ -22,11 +22,11 @@
 (defn- noisy-pat
   "Flips `k` indices of `pat` in `[0, 150)` deterministically using `r`."
   [r pat k]
-  (let [gone (set (rng/sample-indices r (count pat) k))]
-    (loop [out (set (keep-indexed #(when-not (gone %1) %2) pat))]
-      (if (= (count pat) (count out))
-        (vec (sort out))
-        (recur (conj out (rng/next-int! r 150)))))))
+  (let [dropped (map pat (rng/sample-indices r (count pat) k))]
+    (loop [bits (apply disj (set pat) dropped)]
+      (if (== (count pat) (count bits))
+        (vec (sort bits))
+        (recur (conj bits (rng/next-int! r 150)))))))
 
 ;; ---------------------------------------------------------- paired worlds
 

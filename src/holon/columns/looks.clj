@@ -119,25 +119,32 @@
             (recur (inc ni))))))
     out))
 
-(defn- base-missing-for-n ^double [^double own ^doubles rate-arr ^long nl]
+(defn- base-sum-for-n ^double [^double own ^doubles rate-arr ^long nl ^boolean came?]
   (let [nr (alength rate-arr)]
     (if (zero? nr)
       0.0
-      (native ^:hold-gc [^double own ^doubles rate-arr ^long nr ^long nl]
-        (loop [i 0 acc 0.0]
-          (if (< i nr)
-            (recur (inc i) (+ acc (nat-missing own (aget rate-arr i) 0 nl)))
-            acc))))))
+      (native ^:hold-gc [^double own ^doubles rate-arr ^long nr ^long nl ^boolean came?]
+        (if came?
+          (loop [i 0 acc 0.0]
+            (if (< i nr)
+              (recur (inc i) (+ acc (nat-came own (aget rate-arr i) 0 nl)))
+              acc))
+          (loop [i 0 acc 0.0]
+            (if (< i nr)
+              (recur (inc i) (+ acc (nat-missing own (aget rate-arr i) 0 nl)))
+              acc)))))))
 
-(defn- base-came-for-n ^double [^double own ^doubles rate-arr ^long nl]
-  (let [nr (alength rate-arr)]
-    (if (zero? nr)
-      0.0
-      (native ^:hold-gc [^double own ^doubles rate-arr ^long nr ^long nl]
-        (loop [i 0 acc 0.0]
-          (if (< i nr)
-            (recur (inc i) (+ acc (nat-came own (aget rate-arr i) 0 nl)))
-            acc))))))
+(defn- base-sum-cached ^double [^double own rates ^doubles rate-arr cache ^long nl ^boolean came?]
+  (if (and rate-arr cache)
+    (if-let [v (get @cache nl)]
+      (double v)
+      (let [v (base-sum-for-n own rate-arr nl came?)]
+        (vswap! cache assoc nl v)
+        v))
+    (let [nr (count rates) arr (double-array nr)]
+      (loop [s (seq rates) i 0]
+        (when s (aset arr i (double (val (first s)))) (recur (next s) (inc i))))
+      (base-sum-for-n own arr nl came?))))
 
 (defn- weights
   "What each input says for a look, as a log ratio to chance: `:none` if none
@@ -146,16 +153,7 @@
   [{:keys [own rates rate-arr base-miss-cache]} {:keys [n inputs]}]
   (let [own (double own)
         nl (long n)
-        bn (if (and rate-arr base-miss-cache)
-             (if-let [v (get @base-miss-cache nl)]
-               (double v)
-               (let [v (base-missing-for-n own rate-arr nl)]
-                 (vswap! base-miss-cache assoc nl v)
-                 v))
-             (let [nr (count rates) arr (double-array nr)]
-               (loop [s (seq rates) i 0]
-                 (when s (aset arr i (double (val (first s)))) (recur (next s) (inc i))))
-               (base-missing-for-n own arr nl)))
+        bn (base-sum-cached own rates rate-arr base-miss-cache nl false)
         none (reduce-kv
                (fn [^double acc input c]
                  (if-let [r (get rates input)]
@@ -257,6 +255,43 @@
         (swap! summary-cache (fn [c] (let [c (conj c {:n n :inputs inputs :looks looks :val v})] (if (> (count c) 8) (subvec c 1) c))))
         v)))
 
+(defn- base-sensed-by-n
+  "Baseline log-ratio contribution of `known-s` and `n-unseen` inputs for each distinct look count."
+  [^double own known-s ^long n-unseen ^double u0 ns-vec ^longs ns-arr]
+  (let [n-ks (count known-s)
+        ks-rates (double-array n-ks)
+        nn (count ns-vec)
+        bs-arr (double-array nn)]
+    (dotimes [i n-ks] (aset ks-rates i (double (nth (nth known-s i) 1))))
+    (when (or (pos? n-ks) (pos? n-unseen))
+      (native ^:hold-gc [^double own ^doubles ks-rates ^long n-ks ^long n-unseen ^double u0 ^longs ns-arr ^long nn ^doubles bs-arr]
+        (loop [ni 0]
+          (when (< ni nn)
+            (let [nl (aget ns-arr ni)
+                  s0 (loop [i 0 acc 0.0]
+                       (if (< i n-ks)
+                         (recur (inc i) (+ acc (nat-on-delta own (aget ks-rates i) 0 nl)))
+                         acc))
+                  su (if (pos? n-unseen)
+                       (* (double n-unseen) (Math/log (/ (nat-coming own u0 0 nl) u0)))
+                       0.0)]
+              (aset bs-arr ni (+ s0 su)))
+            (recur (inc ni))))))
+    (loop [i 0 m (transient {})]
+      (if (= i nn)
+        (persistent! m)
+        (recur (inc i) (assoc! m (nth ns-vec i) (aget bs-arr i)))))))
+
+(defn- look-on-delta-adj ^double [^double own known-s inputs ^long nl]
+  (let [n-ks (count known-s)]
+    (loop [i 0 acc 0.0]
+      (if (= i n-ks)
+        acc
+        (let [pair (nth known-s i)]
+          (if-let [c (get inputs (nth pair 0))]
+            (recur (inc i) (+ acc (on-delta-diff own (double (nth pair 1)) (long c) nl)))
+            (recur (inc i) acc)))))))
+
 (defn surprises
   "How surprising the sensation is if it is each of the known looks, or a
   `:new` one: {look -log p}, up to what all have in common. A look that was met
@@ -268,47 +303,13 @@
       (let [{:keys [own rates ns-vec ns-arr look-nones]} (known-summary known)
             own (double own)
             sensed-set (if (set? sensed) sensed (set sensed))
-            u0 (/ 0.5 (+ 1.0 (double n)))
             known-s (persistent! (reduce (fn [v i] (if-let [r (get rates i)] (conj! v [i (double r)]) v)) (transient []) sensed-set))
-            n-ks (count known-s)
-            n-unseen (- (count sensed-set) n-ks)
-            ks-rates (double-array n-ks)
-            _ (dotimes [i n-ks] (aset ks-rates i (double (nth (nth known-s i) 1))))
-            nn (count ns-vec)
-            bs-arr (double-array nn)
-            _ (when (or (pos? n-ks) (pos? n-unseen))
-                (native ^:hold-gc [^double own ^doubles ks-rates ^long n-ks ^long n-unseen ^double u0 ^longs ns-arr ^long nn ^doubles bs-arr]
-                  (loop [ni 0]
-                    (when (< ni nn)
-                      (let [nl (aget ns-arr ni)
-                            s0 (loop [i 0 acc 0.0]
-                                 (if (< i n-ks)
-                                   (recur (inc i) (+ acc (nat-on-delta own (aget ks-rates i) 0 nl)))
-                                   acc))
-                            su (if (pos? n-unseen)
-                                 (* (double n-unseen) (Math/log (/ (nat-coming own u0 0 nl) u0)))
-                                 0.0)]
-                        (aset bs-arr ni (+ s0 su)))
-                      (recur (inc ni))))))
-            bs-by-n (loop [i 0 m (transient {})]
-                      (if (= i nn)
-                        (persistent! m)
-                        (recur (inc i) (assoc! m (nth ns-vec i) (aget bs-arr i)))))]
+            bs-by-n (base-sensed-by-n own known-s (- (count sensed-set) (count known-s)) (/ 0.5 (+ 1.0 (double n))) ns-vec ns-arr)]
         (persistent!
           (reduce-kv
             (fn [m id {:keys [n inputs]}]
               (let [nl (long n)
-                    none (double (get look-nones id))
-                    bs (double (get bs-by-n nl))
-                    adj (loop [i 0 acc 0.0]
-                          (if (= i n-ks)
-                            acc
-                            (let [pair (nth known-s i)
-                                  inp (nth pair 0)]
-                              (if-let [c (get inputs inp)]
-                                (recur (inc i) (+ acc (on-delta-diff own (double (nth pair 1)) (long c) nl)))
-                                (recur (inc i) acc)))))
-                    exp-v (+ none bs adj)]
+                    exp-v (+ (double (get look-nones id)) (double (get bs-by-n nl)) (look-on-delta-adj own known-s inputs nl))]
                 (assoc! m id (- (+ (Math/log (double nl)) exp-v)))))
             (transient {:new new-c}) looks))))))
 
@@ -417,16 +418,7 @@
   ^double [{:keys [own rates rate-arr base-came-cache]} [all new] {:keys [n inputs]} at]
   (let [own (double own)
         nl (long n)
-        bc (if (and rate-arr base-came-cache)
-             (if-let [v (get @base-came-cache nl)]
-               (double v)
-               (let [v (base-came-for-n own rate-arr nl)]
-                 (vswap! base-came-cache assoc nl v)
-                 v))
-             (let [nr (count rates) arr (double-array nr)]
-               (loop [s (seq rates) i 0]
-                 (when s (aset arr i (double (val (first s)))) (recur (next s) (inc i))))
-               (base-came-for-n own arr nl)))
+        bc (base-sum-cached own rates rate-arr base-came-cache nl true)
         sum-came (reduce-kv
                    (fn [^double sum input c]
                      (if-let [r (get rates input)]

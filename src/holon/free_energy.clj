@@ -78,13 +78,16 @@
                 (if (< i few) (recur (inc i) (+ acc (Math/log (+ a i)))) acc))]
     (if (< few whole) (+ start (- (log-gamma (+ a whole)) (log-gamma (+ a few)))) start)))
 
+(defn- sum-doubles ^double [xs]
+  (reduce (fn [^double a x] (+ a (double x))) 0.0 xs))
+
 (defn log-evidence
   "Log probability of having seen these `counts`, to who did not know the rates
   but held a Dirichlet prior, `alphas`. Two explanations are compared by the
   difference, and one that is too detailed loses by itself."
   ^double [counts alphas]
-  (- (double (reduce + 0.0 (map #(rising (double %1) (double %2)) alphas counts)))
-     (rising (double (reduce + 0.0 alphas)) (double (reduce + 0.0 counts)))))
+  (- (sum-doubles (map #(rising (double %1) (double %2)) alphas counts))
+     (rising (sum-doubles alphas) (sum-doubles counts))))
 
 (defn log-evidence-of
   "`log-evidence` of what came `c` of `n` times, to who had seen it come `a`
@@ -96,8 +99,8 @@
   "`log-evidence` if all `kinds` of results have the same `alpha`. Those that
   never happened need not be given."
   ^double [counts ^double alpha ^long kinds]
-  (- (double (reduce + 0.0 (map #(rising alpha (double %)) counts)))
-     (rising (* alpha (double kinds)) (double (reduce + 0.0 counts)))))
+  (- (sum-doubles (map #(rising alpha (double %)) counts))
+     (rising (* alpha (double kinds)) (sum-doubles counts))))
 
 (defn- digamma ^double [^double x]
   (loop [v x acc 0.0]

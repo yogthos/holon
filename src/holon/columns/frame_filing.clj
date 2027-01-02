@@ -3,7 +3,7 @@
   followed, and which rules, ties and senses of the agent's own explain all that was sensed at the least cost.
   `observe-transition` is all that learns."
   (:require [holon.columns.frame-inference :refer [as-of-now as-shown asking asking-cells at-moment both dearer elsewhere elsewhere-costs evidence far few first-moments found-at-costs found-at-prepared from-the-dark goes-on
-                      had-by in-the-dark? known-at led-to lies likeliest met name-of numbers once-gone-on onward onward-costs paid piece-at place-of prepare-found-at prepare-step
+                      had-by in-the-dark? known-at led-to lies likeliest met met-signature name-of numbers once-gone-on onward onward-costs paid piece-at place-of prepare-found-at prepare-step
                       reaching shows-now told was-at weighed what-counts]]
             [holon.columns.frame-memory :refer [at-each counts-as entries filed in-frame links-only none nothing odds put-in remembering resolved role row-there
                       rules-had rules-of settled spot standing-cost taken-out within]]
@@ -126,6 +126,55 @@
   [state trail [_ _ brought gets]]
   (let [[_ look _ had] (peek trail)] (assoc state :seen [look had] :had (told-last state trail) :gets gets :brought brought)))
 
+(defn- finish-asked-entry [st guess signal seen-val [all-had ways missing?]]
+  (let [{:keys [frame at]} guess
+        here [frame at]
+        shows-here (shows-now guess here)
+        lie (lies guess)
+        seen-own (place/row shows-here signal seen-val)
+        seen-row (row-there seen-own lie)
+        by (fn [h] (if (identical? h seen-val)
+                     (dearer st guess here seen-row)
+                     (dearer st guess here (row-there (place/row shows-here signal h) lie))))
+        by-seen (when (or ways (not= all-had seen-val)) (dearer st guess here seen-row))
+        [nats may-have] (if ways (once-gone-on ways by missing?) [(by all-had)])
+        st' (cond-> (assoc st :had seen-val) by-seen (assoc :by-seen by-seen) ways (assoc :may-have may-have))]
+    [st' guess nats (prepare-step st' guess nats signal seen-own seen-row)]))
+
+(defn- prepare-asked-simple [{:keys [had] :as state} guesses signal saw-look? seen-val]
+  (let [st-base (assoc state :saw? (boolean saw-look?) :had seen-val)
+        out (transient [])]
+    (reduce
+      (fn [_ guess]
+        (if (and (not (in-the-dark? guess)) (nil? (:mine guess)))
+          (let [{:keys [frame at]} guess
+                here [frame at]
+                seen-own (place/row (shows-now guess here) signal seen-val)
+                seen-row (row-there seen-own (lies guess))
+                nats (dearer st-base guess here seen-row)]
+            (conj! out [st-base guess nats (prepare-step st-base guess nats signal seen-own seen-row)]))
+          (let [saw? (not (in-the-dark? guess))
+                st0 (cond-> (assoc state :saw? (and saw? saw-look?)) (not saw?) (assoc-in [:seen 0] nil))]
+            (doseq [g (if saw? [guess] (from-the-dark st0 guess))
+                    :let [[on ways] (when (:mine g) (on-with st0 g signal seen-val))
+                          g' (if ways on g)]]
+              (conj! out (finish-asked-entry st0 g' signal seen-val [had ways nil])))))
+        nil)
+      nil guesses)
+    (persistent! out)))
+
+(defn- prepare-asked-general [{:keys [had gets] [was] :seen :as state} guesses signal saw-look?]
+  (vec (for [guess guesses
+             :let [saw? (and was (not (in-the-dark? guess)))
+                   st (cond-> (assoc state :saw? (and saw? saw-look?)) (not saw?) (assoc-in [:seen 0] nil))]
+             guess (if saw? [guess] (from-the-dark st guess))
+             guess (as-of-now st guess signal)
+             :let [[all seen] (had-by st guess signal)
+                   missing? (some #(not (contains? gets %)) (keys had))
+                   [on ways] (when (or missing? (:mine guess)) (on-with st guess signal seen))
+                   g' (reaching st (if ways on (bringing st (on-the-agent st guess signal all seen) signal all seen)) signal)]]
+         (finish-asked-entry st g' signal seen [all ways missing?]))))
+
 (defn- prepare-asked
   "Prepares guesses and per-guess `dearer` transitions and look-independent step invariants for
   `followed`, reusable across `look`, `nil` (in the dark), and partial `misled` looks."
@@ -134,58 +183,8 @@
         simple? (and (empty? had) (empty? gets) (empty? (:brought state)) (empty? (:ties state)))
         seen-val (if (:seen state) (peek (:seen state)) had)]
     (if (and simple? was)
-      (let [st-base (assoc state :saw? (boolean saw-look?) :had seen-val)
-            out (transient [])]
-        (reduce
-          (fn [_ guess]
-            (if (and (not (in-the-dark? guess)) (nil? (:mine guess)))
-              (let [{:keys [frame at]} guess
-                    here [frame at]
-                    shows-here (shows-now guess here)
-                    lie (lies guess)
-                    seen-own (place/row shows-here signal seen-val)
-                    seen-row (row-there seen-own lie)
-                    nats (dearer st-base guess here seen-row)
-                    prep (prepare-step st-base guess nats signal seen-own seen-row)]
-                (conj! out [st-base guess nats prep]))
-              (let [saw? (not (in-the-dark? guess))
-                    st0 (cond-> (assoc state :saw? (and saw? saw-look?)) (not saw?) (assoc-in [:seen 0] nil))]
-                (doseq [guess (if saw? [guess] (from-the-dark st0 guess))
-                        :let [[on ways] (when (:mine guess) (on-with st0 guess signal seen-val))
-                              {:keys [frame at] :as guess} (if ways on guess)
-                              here [frame at]
-                              shows-here (shows-now guess here)
-                              lie (lies guess)
-                              seen-own (place/row shows-here signal seen-val)
-                              seen-row (row-there seen-own lie)
-                              by (fn [h] (if (identical? h seen-val)
-                                           (dearer st0 guess here seen-row)
-                                           (dearer st0 guess here (row-there (place/row shows-here signal h) lie))))
-                              by-seen (when (or ways (not= had seen-val)) (dearer st0 guess here seen-row))
-                              [nats may-have] (if ways (once-gone-on ways by nil) [(by had)])
-                              st (cond-> (assoc st0 :had seen-val) by-seen (assoc :by-seen by-seen) ways (assoc :may-have may-have))
-                              prep (prepare-step st guess nats signal seen-own seen-row)]]
-                  (conj! out [st guess nats prep]))))
-            nil)
-          nil guesses)
-        (persistent! out))
-      (vec (for [guess guesses :let [saw? (and was (not (in-the-dark? guess))) state (cond-> (assoc state :saw? (and saw? saw-look?)) (not saw?) (assoc-in [:seen 0] nil))]
-                 guess (if saw? [guess] (from-the-dark state guess)) guess (as-of-now state guess signal)
-                 :let [[all seen] (had-by state guess signal) missing? (some #(not (contains? gets %)) (keys had)) [on ways] (when (or missing? (:mine guess)) (on-with state guess signal seen))
-                       {:keys [frame at] :as guess} (reaching state (if ways on (bringing state (on-the-agent state guess signal all seen) signal all seen)) signal)
-                       here [frame at]
-                       shows-here (shows-now guess here)
-                       lie (lies guess)
-                       seen-own (place/row shows-here signal seen)
-                       seen-row (row-there seen-own lie)
-                       by (fn [h] (if (identical? h seen)
-                                    (dearer state guess here seen-row)
-                                    (dearer state guess here (row-there (place/row shows-here signal h) lie))))
-                       by-seen (when (or ways (not= all seen)) (dearer state guess here seen-row))
-                       [nats may-have] (if ways (once-gone-on ways by missing?) [(by all)])
-                       st (cond-> (assoc state :had seen) by-seen (assoc :by-seen by-seen) ways (assoc :may-have may-have))
-                       prep (prepare-step st guess nats signal seen-own seen-row)]]
-             [st guess nats prep])))))
+      (prepare-asked-simple state guesses signal saw-look? seen-val)
+      (prepare-asked-general state guesses signal saw-look?))))
 
 (defn- any-place [_ _] true)
 
@@ -387,24 +386,65 @@
 (defn- together-as "The guesses as likely together as so many `nats`." [guesses nats]
   (let [more (- (double nats) (evidence guesses))] (if (zero? more) guesses (mapv #(paid % more) guesses))))
 
+(defn- wrong-usual-groups [guesses usual wu]
+  (let [by-wu (reduce (fn [m g]
+                        (let [u (:usual g)
+                              w (if (identical? u usual) wu (senses/wrong-usual u))]
+                          (update m w (fnil conj []) (double (:cost g)))))
+                      {} guesses)]
+    (mapv (fn [[w cs]] [w (cost-evidence cs)]) by-wu)))
+
+(defn- make-prep-for [state told]
+  (let [prep-cache (volatile! {})]
+    (fn [w]
+      (or (get @prep-cache w)
+          (let [p (senses/prep-told state w told)]
+            (vswap! prep-cache assoc w p)
+            p)))))
+
+(defn- raw-misled-ways [state usual told ^double all prev-ev main-prep]
+  (if prev-ev
+    (let [lim-all (+ all (double far))
+          most-part (min lim-all (+ (- all (double prev-ev)) 9.0))
+          rw (senses/may-be-wrong state usual told most-part main-prep)
+          all-wrong (set (keys told))]
+      (if (some #(= all-wrong (second %)) rw)
+        rw
+        (let [rough-all (senses/believed-of-nats-prepped main-prep all-wrong)]
+          (if (<= rough-all lim-all) (conj (vec rw) [rough-all all-wrong]) rw))))
+    (senses/may-be-wrong state usual told (+ all (double far)) main-prep)))
+
+(defn- misled-eval-raw [{:keys [state told on near? prev-ev wu]} [wrong part nats cap] [nats-for bf-for]]
+  (let [raw (on part cap)]
+    (cond
+      (empty? raw) (when nats [nats nil])
+      prev-ev
+      (let [add-nats (double (nats-for wu))
+            ev (or nats (+ (evidence raw) add-nats))]
+        (if (and (nil? nats) (not (near? ev)))
+          [ev nil]
+          (let [[_ delta] (bf-for wu)
+                guesses (mapv #(assoc (paid % add-nats) :usual (merge (:usual %) delta)) raw)]
+            (if nats [nats (together-as guesses nats)] [ev guesses]))))
+      :else
+      (let [guesses (but-for state raw told wrong)]
+        (if nats
+          [nats (together-as guesses nats)]
+          (let [nats (evidence guesses)] [nats (when (near? nats) guesses)]))))))
+
 (defn- misled
   "What it takes that these senses were `wrong` in what was `told`, `rough` so many nats by that alone, and the guesses then, if
   that is near enough to be followed: [nats guesses], nil if it cannot be. If nothing else was told it is the guesses before that tell, `unseen`."
-  [state told unseen on on-fast near? all [rough wrong] prev-ev wu wu-ev prep-for]
+  [{:keys [state told unseen on-fast near? all prev-ev wu-ev prep-for] :as mctx} [rough wrong]]
   (let [part (not-empty (reduce dissoc told wrong))
         nats-cache (volatile! {})
         nats-for (fn ^double [w]
-                   (if-let [c (get @nats-cache w)]
-                     (double c)
-                     (let [c (senses/believed-of-nats-prepped (prep-for w) wrong)]
-                       (vswap! nats-cache assoc w c)
-                       c)))
+                   (if-let [c (get @nats-cache w)] (double c)
+                       (let [c (senses/believed-of-nats-prepped (prep-for w) wrong)] (vswap! nats-cache assoc w c) c)))
         bf-cache (volatile! {})
         bf-for (fn [w]
                  (or (get @bf-cache w)
-                     (let [r (senses/believed-of-delta state w told wrong)]
-                       (vswap! bf-cache assoc w r)
-                       r)))
+                     (let [r (senses/believed-of-delta state w told wrong)] (vswap! bf-cache assoc w r) r)))
         lb (when unseen
              (cond
                prev-ev (+ (double prev-ev) (double rough))
@@ -422,22 +462,7 @@
             cap (when (and min-add part) (+ (double all) 18.0 (- (double min-add))))]
         (if (and on-fast part)
           (on-fast part cap near? nats-for bf-for)
-          (let [raw (on part cap)]
-            (cond
-              (empty? raw) (when nats [nats nil])
-              prev-ev
-              (let [add-nats (nats-for wu)
-                    ev (or nats (+ (evidence raw) add-nats))]
-                (if (and (nil? nats) (not (near? ev)))
-                  [ev nil]
-                  (let [[_ delta] (bf-for wu)
-                        guesses (mapv #(assoc (paid % add-nats) :usual (merge (:usual %) delta)) raw)]
-                    (if nats [nats (together-as guesses nats)] [ev guesses]))))
-              :else
-              (let [guesses (but-for state raw told wrong)]
-                (if nats
-                  [nats (together-as guesses nats)]
-                  (let [nats (evidence guesses)] [nats (when (near? nats) guesses)]))))))))))
+          (misled-eval-raw mctx [wrong part nats cap] [nats-for bf-for]))))))
 
 (defn- soft-alts
   "Candidate `{sense look}` maps from `shown` and `soft` (`{sense {look p}}`), pruned to `limit` nats:
@@ -470,35 +495,13 @@
         (let [unseen (if (delay? unseen) @unseen unseen)
               all (evidence so) near? (fn [nats] (< (- (double nats) all) (double hardly)))
               wu (when (seq unseen) (senses/wrong-usual usual))
-              wu-groups (when (seq unseen)
-                          (let [by-wu (reduce (fn [m g]
-                                                (let [u (:usual g)
-                                                      w (if (identical? u usual) wu (senses/wrong-usual u))]
-                                                  (update m w (fnil conj []) (double (:cost g)))))
-                                              {} unseen)]
-                            (mapv (fn [[w cs]] [w (cost-evidence cs)]) by-wu)))
-              same-u? (and wu-groups (= 1 (count wu-groups)) (= wu (ffirst wu-groups)))
-              prev-ev (when same-u? (second (first wu-groups)))
-              prep-cache (volatile! {})
-              prep-for (fn [w]
-                         (or (get @prep-cache w)
-                             (let [p (senses/prep-told state w told)]
-                               (vswap! prep-cache assoc w p)
-                               p)))
-              main-prep (prep-for (or wu usual))
-              raw-ways (if prev-ev
-                         (let [lim-all (+ all (double far))
-                               most-part (min lim-all (+ (- all (double prev-ev)) 9.0))
-                               rw (senses/may-be-wrong state usual told most-part main-prep)
-                               all-wrong (set (keys told))]
-                           (if (some #(= all-wrong (second %)) rw)
-                             rw
-                             (let [rough-all (senses/believed-of-nats-prepped main-prep all-wrong)]
-                               (if (<= rough-all lim-all)
-                                 (conj (vec rw) [rough-all all-wrong])
-                                 rw))))
-                         (senses/may-be-wrong state usual told (+ all (double far)) main-prep))
-              ways (keep #(misled state told unseen on on-fast near? all % prev-ev wu wu-groups prep-for) raw-ways)]
+              wu-groups (when (seq unseen) (wrong-usual-groups unseen usual wu))
+              prev-ev (when (and wu-groups (= 1 (count wu-groups)) (= wu (ffirst wu-groups))) (second (first wu-groups)))
+              prep-for (make-prep-for state told)
+              raw-ways (raw-misled-ways state usual told all prev-ev (prep-for (or wu usual)))
+              mctx {:state state :told told :unseen unseen :on on :on-fast on-fast :near? near?
+                    :all all :prev-ev prev-ev :wu wu :wu-ev wu-groups :prep-for prep-for}
+              ways (keep #(misled mctx %) raw-ways)]
           (into (together-as so (reduce both all (for [[nats guesses] ways :when (nil? guesses)] nats))) (mapcat second) ways)))))
 
 (defn- so-or-not
@@ -520,35 +523,53 @@
                                  (so-or-not-one state alt-look usual unseen on on-fast)))))
              (soft-alts told place-soft far))))))
 
+(defn- find-prep-asked-cache [prep-asked-cache guesses signal {:keys [seen had gets brought]}]
+  (let [entries @prep-asked-cache
+        n (count entries)]
+    (loop [i (dec n)]
+      (when (>= i 0)
+        (let [c (nth entries i)]
+          (if (and (identical? guesses (nth c 0)) (= signal (nth c 1))
+                   (= seen (nth c 2)) (= had (nth c 3))
+                   (= gets (nth c 4)) (= brought (nth c 5)))
+            (nth c 6)
+            (recur (dec i))))))))
+
+(defn- store-prep-asked-cache! [{:keys [prep-asked-cache seen had gets brought prep-asked-cap]} guesses signal v wus]
+  (let [entry [guesses signal seen had gets brought [(delay v) (delay wus)]]
+        entries @prep-asked-cache
+        cap (long (or prep-asked-cap 8))
+        entries' (conj (if (>= (count entries) cap) (subvec entries 1) entries) entry)]
+    (vreset! prep-asked-cache entries')))
+
+(defn- led-on-fast-fn [state asked-seen asked-wus signal may?]
+  (fn [part cap near? nats-for bf-for]
+    (let [asked @asked-seen
+          wus @asked-wus
+          n (count asked)
+          add-arr (double-array n)]
+      (dotimes [i n] (aset add-arr i (double (nats-for (nth wus i)))))
+      (when-let [ev (follow-evidence state asked signal part may? cap add-arr)]
+        (if-not (near? ev)
+          [ev nil]
+          (let [delta-vec (loop [i 0 dv (transient [])]
+                            (if (= i n)
+                              (persistent! dv)
+                              (recur (inc i) (conj! dv (second (bf-for (nth wus i)))))))]
+            [ev (follow-prepared-but-for state asked signal part may? cap add-arr delta-vec)]))))))
+
 (defn- led-on
   "What the guesses may become by a signal (`followed`), if this look was told of what is there (`so-or-not`)."
-  [{:keys [had gets brought ties now-soft prep-asked-cache memory l1-m0 seen] :as state} guesses signal look may?]
+  [{:keys [gets brought ties now-soft prep-asked-cache memory l1-m0 seen] :as state} guesses signal look may?]
   (let [can-cache? (and prep-asked-cache (identical? memory l1-m0)
                         (first seen) (empty? ties) (empty? now-soft))
-        cached (when can-cache?
-                 (let [entries @prep-asked-cache
-                       n (count entries)]
-                   (loop [i (dec n)]
-                     (when (>= i 0)
-                       (let [c (nth entries i)]
-                         (if (and (identical? guesses (nth c 0))
-                                  (= signal (nth c 1))
-                                  (= seen (nth c 2))
-                                  (= had (nth c 3))
-                                  (= gets (nth c 4))
-                                  (= brought (nth c 5)))
-                           (nth c 6)
-                           (recur (dec i))))))))
+        cached (when can-cache? (find-prep-asked-cache prep-asked-cache guesses signal state))
         asked-seen (if cached
                      (nth cached 0)
                      (delay (let [v (prepare-asked state guesses signal true)]
                               (when can-cache?
-                                (let [wus (mapv (fn [[_ g]] (senses/wrong-usual (:usual g))) v)
-                                      entry [guesses signal seen had gets brought [(delay v) (delay wus)]]
-                                      entries @prep-asked-cache
-                                      cap (long (or (:prep-asked-cap state) 8))
-                                      entries' (conj (if (>= (count entries) cap) (subvec entries 1) entries) entry)]
-                                  (vreset! prep-asked-cache entries')))
+                                (store-prep-asked-cache! state guesses signal v
+                                                         (mapv (fn [[_ g]] (senses/wrong-usual (:usual g))) v)))
                               v)))
         asked-wus (if cached
                     (nth cached 1)
@@ -561,21 +582,7 @@
                    (if (realized? asked-seen)
                      (follow-prepared state (mapv (fn [[st g n prep]] [(assoc st :saw? false) g n prep]) @asked-seen) signal nil may? nil)
                      (followed state guesses signal nil may?))))
-               (fn [part cap near? nats-for bf-for]
-                 (let [asked @asked-seen
-                       wus @asked-wus
-                       n (count asked)
-                       add-arr (double-array n)
-                       _ (dotimes [i n]
-                           (aset add-arr i (double (nats-for (nth wus i)))))]
-                   (when-let [ev (follow-evidence state asked signal part may? cap add-arr)]
-                     (if-not (near? ev)
-                       [ev nil]
-                       (let [delta-vec (loop [i 0 dv (transient [])]
-                                         (if (= i n)
-                                           (persistent! dv)
-                                           (recur (inc i) (conj! dv (second (bf-for (nth wus i)))))))]
-                         [ev (follow-prepared-but-for state asked signal part may? cap add-arr delta-vec)]))))))))
+               (led-on-fast-fn state asked-seen asked-wus signal may?))))
 
 (defn- begun-with [state look so-long]
   (let [prep (delay (prepare-found-at state so-long))
@@ -633,158 +640,102 @@
 
 (defn- told? "Whether anything was told at a moment, as the trail has it, of the place or of the agent." [[_ look _ had]] (or (some? look) (some? had)))
 
+(defn- final-cost-eligible? [{:keys [had gets brought ties now-soft seen its-own]} guesses look step-1?]
+  (and (some? look) (some? (first seen))
+       (empty? ties) (empty? its-own) (empty? brought) (empty? gets) (empty? had) (empty? now-soft)
+       (let [n (count guesses)]
+         (and (pos? n)
+              (loop [i 0 n-open 0]
+                (if (== i n)
+                  (or (not step-1?) (<= n-open 1))
+                  (let [g (nth guesses i)]
+                    (if (or (in-the-dark? g) (some? (:mine g)) (seq (:supposed g)))
+                      false
+                      (recur (inc i) (if (seq (:open g)) (inc n-open) n-open))))))))))
+
+(defn- final-cost-misled-ways [state asked signal may? {:keys [told wus wu-groups prev-ev ^double all near? prep-for]} raw-ways]
+  (let [n (count asked)
+        part-adds (double-array n)]
+    (loop [ws (seq raw-ways) unfollowed [] followed []]
+      (if (nil? ws)
+        [unfollowed followed]
+        (let [[rough wrong] (first ws)
+              part (not-empty (reduce dissoc told wrong))
+              nats-cache (volatile! {})
+              nats-for (fn ^double [w]
+                         (if-let [c (get @nats-cache w)] (double c)
+                             (let [c (senses/believed-of-nats-prepped (prep-for w) wrong)] (vswap! nats-cache assoc w c) c)))
+              lb (if prev-ev (+ (double prev-ev) (double rough))
+                     (cost-evidence (mapv (fn [[w ev]] (+ (double ev) (nats-for w))) wu-groups)))]
+          (cond
+            (nil? part) (if-not (near? lb) (recur (next ws) (conj unfollowed lb) followed) ::fallback)
+            (<= (+ all 9.0) (double lb)) (recur (next ws) unfollowed followed)
+            :else
+            (let [min-add (if prev-ev (double rough) (double (reduce (fn [^double mn [w]] (min mn (nats-for w))) ##Inf wu-groups)))
+                  cap (+ all 18.0 (- min-add))]
+              (dotimes [i n] (aset part-adds i (nats-for (nth wus i))))
+              (let [pcs (follow-ev-costs state asked signal part may? cap part-adds)]
+                (if (empty? pcs)
+                  (recur (next ws) unfollowed followed)
+                  (let [ev (cost-evidence pcs)]
+                    (if (near? ev)
+                      (recur (next ws) unfollowed (into followed pcs))
+                      (recur (next ws) (conj unfollowed ev) followed))))))))))))
+
+(defn- final-cost-finish [so-costs unfollowed followed ^double all ^double prev-off step-1?]
+  (let [target-all (reduce both all unfollowed)
+        shift (- (double target-all) all)
+        all-costs (if (and (zero? shift) (empty? followed))
+                    so-costs
+                    (persistent!
+                      (reduce (fn [acc c] (conj! acc (double c)))
+                              (reduce (fn [acc c] (conj! acc (+ (double c) shift))) (transient []) so-costs)
+                              followed)))]
+    (if-not (or step-1? (<= (count all-costs) (long few)))
+      ::fallback
+      (let [best (double (reduce (fn [^double mn c] (let [cd (double c)] (if (< cd mn) cd mn))) ##Inf all-costs))]
+        (if-not (== 0.0 (- best best))
+          ::fallback
+          (let [kept (filterv #(< (- (double %) best) (double far)) all-costs)
+                top (if (<= (count kept) (long few)) kept (take few (sort kept)))]
+            (+ prev-off (cost-evidence top))))))))
+
 (defn- led-on-final-cost
   "Exact final-step hindsight cost for `gone-through` when only `:cost` is needed (no child guesses
   materialized), returning a double or `::fallback` when full materialization is required."
-  [{:keys [had gets brought ties now-soft prep-asked-cache memory l1-m0 seen] :as state} guesses signal look may? ^double prev-off step-1?]
-  (if-not (and (some? look)
-               (some? (first seen))
-               (empty? ties)
-               (empty? (:its-own state))
-               (empty? brought)
-               (empty? gets)
-               (empty? had)
-               (empty? now-soft)
-               (let [n (count guesses)]
-                 (and (pos? n)
-                      (loop [i 0 n-open 0]
-                        (if (== i n)
-                          (or (not step-1?) (<= n-open 1))
-                          (let [g (nth guesses i)]
-                            (if (or (in-the-dark? g) (some? (:mine g)) (seq (:supposed g)))
-                              false
-                              (recur (inc i) (if (seq (:open g)) (inc n-open) n-open)))))))))
+  [{:keys [prep-asked-cache memory l1-m0] :as state} guesses signal look may? [^double prev-off step-1?]]
+  (if-not (final-cost-eligible? state guesses look step-1?)
     ::fallback
     (let [told (senses/shown state look)]
       (if (empty? told)
         ::fallback
         (let [can-cache? (and prep-asked-cache (identical? memory l1-m0))
-              cached (when can-cache?
-                       (let [entries @prep-asked-cache
-                             n (count entries)]
-                         (loop [i (dec n)]
-                           (when (>= i 0)
-                             (let [c (nth entries i)]
-                               (if (and (identical? guesses (nth c 0))
-                                        (= signal (nth c 1))
-                                        (= seen (nth c 2))
-                                        (= had (nth c 3))
-                                        (= gets (nth c 4))
-                                        (= brought (nth c 5)))
-                                 (nth c 6)
-                                 (recur (dec i))))))))
-              asked (if cached
-                      @(nth cached 0)
-                      (let [v (prepare-asked state guesses signal true)]
-                        (when can-cache?
-                          (let [wus (mapv (fn [[_ g]] (senses/wrong-usual (:usual g))) v)
-                                entry [guesses signal seen had gets brought [(delay v) (delay wus)]]
-                                entries @prep-asked-cache
-                                cap (long (or (:prep-asked-cap state) 8))
-                                entries' (conj (if (>= (count entries) cap) (subvec entries 1) entries) entry)]
-                            (vreset! prep-asked-cache entries')))
-                        v))
-              wus (if cached
-                    @(nth cached 1)
-                    (mapv (fn [[_ g]] (senses/wrong-usual (:usual g))) asked))
+              cached (when can-cache? (find-prep-asked-cache prep-asked-cache guesses signal state))
+              [asked wus] (if cached
+                            [@(nth cached 0) @(nth cached 1)]
+                            (let [v (prepare-asked state guesses signal true)
+                                  ws (mapv (fn [[_ g]] (senses/wrong-usual (:usual g))) v)]
+                              (when can-cache? (store-prep-asked-cache! state guesses signal v ws))
+                              [v ws]))
               n (count asked)
               usual (:usual (first guesses))
               wu (senses/wrong-usual usual)
-              wu-groups (let [by-wu (reduce (fn [m g]
-                                              (let [u (:usual g)
-                                                    w (if (identical? u usual) wu (senses/wrong-usual u))]
-                                                (update m w (fnil conj []) (double (:cost g)))))
-                                            {} guesses)]
-                          (mapv (fn [[w cs]] [w (cost-evidence cs)]) by-wu))
-              same-u? (and (= 1 (count wu-groups)) (= wu (ffirst wu-groups)))
-              prev-ev (when same-u? (second (first wu-groups)))
-              prep-cache (volatile! {})
-              prep-for (fn [w]
-                         (or (get @prep-cache w)
-                             (let [p (senses/prep-told state w told)]
-                               (vswap! prep-cache assoc w p)
-                               p)))
-              main-prep (prep-for wu)
+              wu-groups (wrong-usual-groups guesses usual wu)
+              prev-ev (when (and (= 1 (count wu-groups)) (= wu (ffirst wu-groups))) (second (first wu-groups)))
+              prep-for (make-prep-for state told)
               zero-adds (double-array n)
-              _ (dotimes [i n]
-                  (aset zero-adds i (senses/believed-of-nats-prepped (prep-for (nth wus i)) #{})))
+              _ (dotimes [i n] (aset zero-adds i (senses/believed-of-nats-prepped (prep-for (nth wus i)) #{})))
               so-costs (follow-ev-costs state asked signal look may? nil zero-adds)]
           (if (empty? so-costs)
             ::fallback
             (let [all (cost-evidence so-costs)
                   near? (fn [nats] (< (- (double nats) all) (double hardly)))
-                  raw-ways (if prev-ev
-                             (let [lim-all (+ all (double far))
-                                   most-part (min lim-all (+ (- all (double prev-ev)) 9.0))
-                                   rw (senses/may-be-wrong state usual told most-part main-prep)
-                                   all-wrong (set (keys told))]
-                               (if (some #(= all-wrong (second %)) rw)
-                                 rw
-                                 (let [rough-all (senses/believed-of-nats-prepped main-prep all-wrong)]
-                                   (if (<= rough-all lim-all)
-                                     (conj (vec rw) [rough-all all-wrong])
-                                     rw))))
-                             (senses/may-be-wrong state usual told (+ all (double far)) main-prep))
-                  part-adds (double-array n)
-                  res (loop [ws (seq raw-ways) unfollowed [] followed []]
-                        (if (nil? ws)
-                          [unfollowed followed]
-                          (let [[rough wrong] (first ws)
-                                part (not-empty (reduce dissoc told wrong))
-                                nats-cache (volatile! {})
-                                nats-for (fn ^double [w]
-                                           (if-let [c (get @nats-cache w)]
-                                             (double c)
-                                             (let [c (senses/believed-of-nats-prepped (prep-for w) wrong)]
-                                               (vswap! nats-cache assoc w c)
-                                               c)))
-                                lb (if prev-ev
-                                     (+ (double prev-ev) (double rough))
-                                     (cost-evidence (mapv (fn [[w ev]] (+ (double ev) (nats-for w))) wu-groups)))]
-                            (cond
-                              (nil? part)
-                              (if (not (near? lb))
-                                (recur (next ws) (conj unfollowed lb) followed)
-                                ::fallback)
-
-                              (<= (+ all 9.0) (double lb))
-                              (recur (next ws) unfollowed followed)
-
-                              :else
-                              (let [min-add (if prev-ev
-                                              (double rough)
-                                              (double (reduce (fn [^double mn [w]] (min mn (nats-for w))) ##Inf wu-groups)))
-                                    cap (+ all 18.0 (- min-add))
-                                    _ (dotimes [i n]
-                                        (aset part-adds i (nats-for (nth wus i))))
-                                    pcs (follow-ev-costs state asked signal part may? cap part-adds)]
-                                (if (empty? pcs)
-                                  (recur (next ws) unfollowed followed)
-                                  (let [ev (cost-evidence pcs)]
-                                    (if (near? ev)
-                                      (recur (next ws) unfollowed (into followed pcs))
-                                      (recur (next ws) (conj unfollowed ev) followed)))))))))]
+                  raw-ways (raw-misled-ways state usual told all prev-ev (prep-for wu))
+                  fctx {:told told :wus wus :wu-groups wu-groups :prev-ev prev-ev :all all :near? near? :prep-for prep-for}
+                  res (final-cost-misled-ways state asked signal may? fctx raw-ways)]
               (if (= ::fallback res)
                 ::fallback
-                (let [[unfollowed followed] res
-                      target-all (reduce both all unfollowed)
-                      shift (- (double target-all) all)
-                      all-costs (if (and (zero? shift) (empty? followed))
-                                  so-costs
-                                  (let [v (transient [])
-                                        v (reduce (fn [acc c] (conj! acc (+ (double c) shift))) v so-costs)
-                                        v (reduce (fn [acc c] (conj! acc (double c))) v followed)]
-                                    (persistent! v)))]
-                  (if (or step-1? (<= (count all-costs) (long few)))
-                    (let [best (double (reduce (fn [^double mn c] (let [cd (double c)] (if (< cd mn) cd mn))) ##Inf all-costs))]
-                      (if-not (== 0.0 (- best best))
-                        ::fallback
-                        (let [kept (filterv #(< (- (double %) best) (double far)) all-costs)
-                              top (if (<= (count kept) (long few))
-                                    kept
-                                    (take few (sort kept)))]
-                          (+ prev-off (cost-evidence top)))))
-                    ::fallback))))))))))
+                (final-cost-finish so-costs (nth res 0) (nth res 1) all prev-off step-1?)))))))))
 
 (defn- gone-through
   "The guesses that are left of the visit if they have the agent only where it
@@ -816,7 +767,7 @@
                                                                                       mk (assoc :may-key mk))))
                                              st-now (with-soft (as-it-came state (subvec trail 0 now) entry) now)
                                              fc (when (and only-costs? (== (long now) last-idx))
-                                                  (led-on-final-cost st-now guesses signal look step-may? (double off) (== (long now) (inc so-long))))]
+                                                  (led-on-final-cost st-now guesses signal look step-may? [(double off) (== (long now) (inc so-long))]))]
                                          (if (and fc (not= ::fallback fc))
                                            [true off (conj costs fc)]
                                            (let [on (led-on st-now guesses signal look step-may?)]
@@ -873,11 +824,6 @@
 
 (defonce ^:private doubted-filed-cache (atom []))
 
-(defn- met-sig-of [{:keys [frames where size]}]
-  (let [mf (reduce-kv (fn [v id f] (if (get-in f [:size :met]) (conj v [id f]) v)) [] frames)
-        mw (reduce-kv (fn [v k e] (if (= :met (role k)) (conj v [k e]) v)) [] where)]
-    [(get size :met 0) mf mw]))
-
 (defn- met-sig-hit? [e memory]
   (and (= (:met-size e) (get-in memory [:size :met] 0))
        (let [frames (:frames memory)]
@@ -889,34 +835,78 @@
                  (reduce-kv (fn [^long c k _] (if (= :met (role k)) (inc c) c)) 0 where))
               (every? (fn [[k v]] (identical? v (get where k))) (:met-where e))))))
 
+(defn- doubted-filed-entry [memory]
+  (or (some #(when (met-sig-hit? % memory) %) @doubted-filed-cache)
+      (let [[ms mf mw] (met-signature memory)
+            f (into {} (for [[id {:keys [table]}] mf [at rows] table] [[id at] (resolved memory rows)]))
+            e {:met-size ms :met-frames mf :met-where mw :filed f
+               :filed-tog (atom {}) :ord-cache (atom {}) :gb-bs (atom {}) :ac (atom {}) :mem-cache (atom {})}]
+        (swap! doubted-filed-cache (fn [v] (let [v (conj v e)] (if (> (count v) 8) (subvec v 1) v))))
+        e)))
+
+(defn- doubted-load-ac! [st-priced ac-atom]
+  (let [acm @ac-atom pm @st-priced
+        pm (if (and (empty? pm) (seq acm)) acm (if (seq acm) (merge acm pm) pm))]
+    (when-not (identical? @st-priced pm) (vreset! st-priced pm))))
+
+(def ^:private doubted-ac-tags #{::place/ac ::place/pgc ::place/all-known ::place/ls ::place/gb-pl ::place/gb-cr ::place/db-runs})
+
+(defn- doubted-save-ac! [st-priced ac-atom]
+  (let [pm @st-priced acm @ac-atom]
+    (when (< (count acm) 2048)
+      (when-let [added (reduce-kv (fn [m k v]
+                                    (if (and (vector? k) (contains? doubted-ac-tags (nth k 0 nil)) (not (contains? acm k)))
+                                      (assoc m k v) m))
+                                  nil pm)]
+        (swap! ac-atom (fn [m] (if (> (+ (count m) (count added)) 2048) m (merge m added))))))))
+
+(defn- doubted-all-togs [st-dg memory all-entries filed filed-tog-atom tog-out]
+  (or @tog-out
+      (let [sev? (senses/several? st-dg)
+            tk [sev? (when sev? (:sense-order memory)) false]
+            ft-map (or (get @filed-tog-atom tk)
+                       (let [m (reduce-kv (fn [acc place rows] (assoc acc place (place/together st-dg rows))) {} filed)]
+                         (swap! filed-tog-atom (fn [cm] (assoc (if (>= (count cm) 4) {} cm) tk m)))
+                         m))]
+        (mapv (fn [[place _ _ rows unch?]] (if unch? (get ft-map place) (place/together st-dg rows))) all-entries))))
+
+(def ^:private doubted-odds-keys [:doubts :by-chance :goes-by :by-sharp :sense-order :guarded :news])
+
+(defn- doubted-relearn-memory [st memory {:keys [filed filed-tog ord-cache gb-bs ac]} best-rows]
+  (let [not-alone? (not (place/alone? st))
+        st-priced (:priced st)
+        _ (when (and st-priced not-alone?) (doubted-load-ac! st-priced ac))
+        all-entries (vec (for [[[id :as place] rows] (reduce-kv (fn [all place rows] (update all place #(place/plus (or % {}) rows 1))) filed best-rows)]
+                           [place (rules-of st id) (led-to st (:said (:best st)) place) rows (not (contains? best-rows place))]))
+        all (mapv (fn [[_ rules to rows]] [rules to rows]) all-entries)
+        tog-out (volatile! nil)
+        memory (if (or (senses/several? st) (senses/several-own? st))
+                 (place/going-by st memory all [all-entries filed-tog ord-cache filed tog-out gb-bs])
+                 memory)
+        st-dg (assoc st :memory memory :l1-m0 memory :indep-cache (volatile! {})
+                     :usual-id-cache (volatile! {:last-in nil :last-id nil :refs [] :by-u {} :next-id 0}))
+        all-togs (when (and (empty? (:ties st)) not-alone?)
+                   (doubted-all-togs st-dg memory all-entries filed filed-tog tog-out))
+        runs (for [[idx [rules to rows]] (map-indexed vector all)
+                   :let [st' (assoc st-dg :rules rules)
+                         bh (if all-togs (nth all-togs idx) (place/by-had (place/parted st' rows)))]
+                   [row came] bh
+                   :when (not (or (place/several? row) (= ::place/first (second row))))]
+               [st' row came #(place/usually st' to row %)])
+        memory (cond-> (place/doubting memory runs)
+                 not-alone? (as-> m (place/guarding st-dg m all all-togs)))]
+    (when (and st-priced not-alone? (seq filed)) (doubted-save-ac! st-priced ac))
+    memory))
+
 (defn- doubted
   "The state with how much doubt is due by now. The guesses are weighed again by
   that, and so is what the visit looks like by what followed (`cheaper`)."
   [{:keys [best memory most priced] :as state}]
-  (if-not best state ; nothing was sensed yet
-    (let [;; the rows of all places, [rules to rows], as they were filed and as they went on in this visit. What stands at several of them has what came at all as one, and if one does something else that is not by chance.
-          ;; Nor is it if something else stands at a place when the agent comes again. How often that is so is learned for itself (`learned`), so what is shown then tells nothing here
-          st (assoc (if priced state (assoc state :priced (volatile! {}))) :tog-refs (volatile! []))
-          fc-entry (or (some (fn [e] (when (met-sig-hit? e memory) e))
-                             @doubted-filed-cache)
-                       (let [[ms mf mw] (met-sig-of memory)
-                             f (into {} (for [[id {:keys [table]}] mf [at rows] table] [[id at] (resolved memory rows)]))
-                             e {:met-size ms :met-frames mf :met-where mw :filed f :filed-tog (atom {}) :ord-cache (atom {}) :gb-bs (atom {}) :ac (atom {}) :mem-cache (atom {})}]
-                         (swap! doubted-filed-cache (fn [v] (let [v (conj v e)] (if (> (count v) 8) (subvec v 1) v))))
-                         e))
-          filed (:filed fc-entry)
-          filed-tog-atom (:filed-tog fc-entry)
-          ord-cache-atom (:ord-cache fc-entry)
-          gb-bs-atom (:gb-bs fc-entry)
-          ac-atom (:ac fc-entry)
+  (if-not best state
+    (let [st (assoc (if priced state (assoc state :priced (volatile! {}))) :tog-refs (volatile! []))
+          fc-entry (doubted-filed-entry memory)
           mem-atom (:mem-cache fc-entry)
-          st-priced (:priced st)
           best-rows (:rows best)
-          no-ties? (empty? (:ties st))
-          has-ties? (not no-ties?)
-          sev? (senses/several? st)
-          sev-own? (senses/several-own? st)
-          not-alone? (not (place/alone? st))
           u-raw (:usual st)
           u-clean (let [wks (reduce-kv (fn [v k _] (if (senses/wrong-key? k) (conj (or v []) k) v)) nil u-raw)]
                     (if wks (reduce dissoc u-raw wks) u-raw))
@@ -924,78 +914,27 @@
                      [(update-vals (:senses st) (comp count :looks))
                       (count (:looks (:looks st)))
                       (update-vals (:outcomes st) (comp count :values))])
-          mk [sev? sev-own? has-ties? (:its-own st) (:rulesets st) (:said best) best-rows u-clean
+          mk [(senses/several? st) (senses/several-own? st) (boolean (seq (:ties st)))
+              (:its-own st) (:rulesets st) (:said best) best-rows u-clean
               (select-keys memory [:alike :along :doubts :by-chance :guarded :news :goes-by :by-sharp :sense-order])
               lc-key]
-          mem-hit (get @mem-atom mk)
-          memory (if mem-hit
+          memory (if-let [mem-hit (get @mem-atom mk)]
                    (merge memory mem-hit)
-                   (do
-                     (when (and st-priced not-alone?)
-                       (let [acm @ac-atom
-                             pm @st-priced
-                             pm (if (and (empty? pm) (seq acm)) acm (if (seq acm) (merge acm pm) pm))]
-                         (when-not (identical? @st-priced pm) (vreset! st-priced pm))))
-                     (let [all-entries (vec (for [[[id :as place] rows] (reduce-kv (fn [all place rows] (update all place #(place/plus (or % {}) rows 1))) filed best-rows)]
-                                              [place (rules-of st id) (led-to st (:said best) place) rows (not (contains? best-rows place))]))
-                           all (mapv (fn [[_ rules to rows]] [rules to rows]) all-entries)
-                           tog-out (volatile! nil)
-                           memory (if (or sev? sev-own?)
-                                    (place/going-by st memory all [all-entries filed-tog-atom ord-cache-atom filed tog-out gb-bs-atom])
-                                    memory)
-                           st-dg (assoc st :memory memory :l1-m0 memory :indep-cache (volatile! {})
-                                        :usual-id-cache (volatile! {:last-in nil :last-id nil :refs [] :by-u {} :next-id 0}))
-                           all-togs (when (and no-ties? not-alone?)
-                                      (or @tog-out
-                                          (let [ord (when sev? (:sense-order memory))
-                                                tk [sev? ord false]
-                                                ft-map (or (get @filed-tog-atom tk)
-                                                           (let [m (reduce-kv (fn [acc place rows]
-                                                                                (assoc acc place (place/together st-dg rows)))
-                                                                              {} filed)]
-                                                             (swap! filed-tog-atom (fn [cm] (assoc (if (>= (count cm) 4) {} cm) tk m)))
-                                                             m))]
-                                            (mapv (fn [[place _ _ rows unch?]]
-                                                    (if unch? (get ft-map place) (place/together st-dg rows)))
-                                                  all-entries))))
-                           runs (for [[idx [rules to rows]] (map-indexed vector all)
-                                      :let [st (assoc st-dg :rules rules)
-                                            bh (if all-togs (nth all-togs idx) (place/by-had (place/parted st rows)))]
-                                      [row came] bh
-                                      :when (not (or (place/several? row) (= ::place/first (second row))))]
-                                  [st row came #(place/usually st to row %)])
-                           memory (cond-> (place/doubting memory runs)
-                                    not-alone? (as-> m (place/guarding st-dg m all all-togs)))
-                           odds-only (select-keys memory [:doubts :by-chance :goes-by :by-sharp :sense-order :guarded :news])]
-                       (when (and st-priced not-alone? (seq filed))
-                         (let [pm @st-priced
-                               acm @ac-atom]
-                           (when (< (count acm) 2048)
-                             (let [added (reduce-kv (fn [m k v]
-                                                      (if (and (vector? k)
-                                                               (let [t (nth k 0 nil)]
-                                                                 (or (= ::place/ac t) (= ::place/pgc t) (= ::place/all-known t) (= ::place/ls t) (= ::place/gb-pl t) (= ::place/gb-cr t) (= ::place/db-runs t)))
-                                                               (not (contains? acm k)))
-                                                        (assoc m k v)
-                                                        m))
-                                                    nil pm)]
-                               (when added
-                                 (swap! ac-atom (fn [m] (if (> (+ (count m) (count added)) 2048) m (merge m added)))))))))
-                       (swap! mem-atom (fn [m] (assoc (if (>= (count m) 64) {} m) mk odds-only)))
-                       memory)))
-          new-odds (select-keys memory [:doubts :by-chance :goes-by :by-sharp :sense-order :guarded :news])
+                   (let [m (doubted-relearn-memory st memory fc-entry best-rows)]
+                     (swap! mem-atom (fn [cm] (assoc (if (>= (count cm) 64) {} cm) mk (select-keys m doubted-odds-keys))))
+                     m))
+          new-odds (select-keys memory doubted-odds-keys)
           bm (:memory (:before st))
-          same-bm? (and (some? bm)
-                        (= (select-keys bm [:doubts :by-chance :goes-by :by-sharp :sense-order :guarded :news]) new-odds))
           st (cond-> (assoc st :memory memory)
-               (not same-bm?) (update-in [:before :memory] merge new-odds))
+               (not (and (some? bm) (= (select-keys bm doubted-odds-keys) new-odds)))
+               (update-in [:before :memory] merge new-odds))
           st-ask (asking (assoc st :ephemeral-ask? true))
           [others costs] (read-again st st-ask)
           gc-cache (or (:guess-cost-cache st-ask) (volatile! {}))
           guesses (weighed st-ask (:guesses st) gc-cache)
           more (weighed st-ask others gc-cache)
-          ;; one that was there already is none more
-          all (vals (reduce (fn [all guess] (update all (what-counts guess) (fn [is] (if (and is (<= (double (:cost is)) (double (:cost guess)))) is guess)))) (into {} (map (juxt what-counts identity)) guesses) more))
+          all (vals (reduce (fn [all guess] (update all (what-counts guess) (fn [is] (if (and is (<= (double (:cost is)) (double (:cost guess)))) is guess))))
+                            (into {} (map (juxt what-counts identity)) guesses) more))
           out (noted (cond-> (assoc st :guesses (likeliest all most) :again (* 2 (count (:trail st))))
                        costs (cheaper costs)))]
       (cond-> (dissoc out :tog-refs) (not priced) (dissoc :priced)))))
@@ -1203,6 +1142,175 @@
                 lk (if (senses/several? state) [[s v]] [v])]
             lk))))
 
+(defn- sparse-visit-info [state base log spans closed-n rulesets changed]
+  (let [base-mem (:memory base)
+        base-where (:where base-mem)
+        base-frames (:frames base-mem)
+        r-shapes (into #{} (map :shape) rulesets)]
+    (vec (for [v (range closed-n)
+               :let [[_ start end] (nth spans v)
+                     ks (into #{} (filter #(and (= :met (role %)) (= v (first %)))) (keys base-where))
+                     fids (into #{} (map #(first (get base-where %))) ks)
+                     sigs (into #{} (keep first) (subvec log start end))
+                     frame-lks (into #{} (for [id fids ls (vals (get-in base-frames [id :looks])) l ls lk (senses/keys-of l)] lk))
+                     lks (into frame-lks (log-look-keys state log start end))
+                     disputed? (or (contains? (:filed state) v) (contains? (:against state) v)
+                                   (contains? (:filed base) v) (contains? (:against base) v)
+                                   (contains? (:gone base) v))
+                     dirty0? (or disputed?
+                                 (some #(contains? changed %) (range start end))
+                                 (some (fn [id]
+                                         (let [sh (:shape (:rules (get base-frames id)))]
+                                           (or (not (contains? r-shapes sh))
+                                               (some #(and (not= (:shape %) sh) (some (:names %) sigs)) rulesets))))
+                                       fids))]]
+           {:v v :start start :end end :keys ks :fids fids :sigs sigs :lks lks :dirty0? (boolean dirty0?)}))))
+
+(defn- sparse-clean-dirty [state v-info base-where log closed-n [has-open? open-start]]
+  (let [base-entry (entries base-where)
+        open-sigs (if has-open? (into #{} (keep first) (subvec log open-start (count log))) #{})
+        open-lks (if has-open? (log-look-keys state log open-start (count log)) #{})
+        v-links (reduce-kv (fn [m to-k [from-k]]
+                             (if (and (= :met (role to-k)) (= :met (role from-k)) (not= (first to-k) (first from-k)))
+                               (-> m (update (first to-k) (fnil conj #{}) (first from-k)) (update (first from-k) (fnil conj #{}) (first to-k)))
+                               m))
+                           {} base-entry)
+        dirty-vs (loop [dvs (into #{} (keep #(when (:dirty0? %) (:v %))) v-info)
+                        dfids (into #{} (mapcat :fids) (filter :dirty0? v-info))
+                        dsigs (into open-sigs (mapcat :sigs) (filter :dirty0? v-info))
+                        dlks (into open-lks (mapcat :lks) (filter :dirty0? v-info))]
+                   (let [added (filterv (fn [{:keys [v fids sigs lks]}]
+                                          (and (not (contains? dvs v))
+                                               (or (some dfids fids) (some dvs (get v-links v)) (some dsigs sigs) (some dlks lks))))
+                                        v-info)]
+                     (if (empty? added) dvs
+                         (recur (into dvs (map :v) added) (into dfids (mapcat :fids) added)
+                                (into dsigs (mapcat :sigs) added) (into dlks (mapcat :lks) added)))))
+        clean-vs-0 (into #{} (remove dirty-vs) (range closed-n))
+        clean-met-fids (into #{} (mapcat :fids) (filter #(contains? clean-vs-0 (:v %)) v-info))
+        clean-stands-fids (into #{} (keep (fn [[k [sid]]] (when (and (= :stands (role k)) (contains? clean-met-fids (first k))) sid))) base-where)
+        leaky (into #{} (for [[k [sid]] base-where
+                              :when (and (= :stands (role k)) (contains? clean-stands-fids sid) (not (contains? clean-met-fids (first k))))
+                              [k2 [sid2]] base-where
+                              :when (and (= :stands (role k2)) (= sid2 sid) (contains? clean-met-fids (first k2)))]
+                          (first k2)))
+        clean-vs (if (empty? leaky) clean-vs-0
+                     (into #{} (remove #(some leaky (:fids (nth v-info %)))) clean-vs-0))]
+    [clean-vs dirty-vs]))
+
+(defn- sparse-nil-usual [v-where]
+  (reduce-kv
+    (fn [u k [_ _ piece]]
+      (if-not (= :met (role k)) u
+          (reduce-kv
+            (fn [u _ rows]
+              (reduce-kv
+                (fn [u [look sig] outs]
+                  (if (or (some? sig) (nil? look)) u
+                      (reduce-kv
+                        (fn [u out cnt]
+                          (let [cnt (long cnt)
+                                u (update-in u [nil (if (= look out) :same :other)] (fnil + 0) cnt)]
+                            (if (and (map? look) (map? out))
+                              (reduce-kv (fn [u2 s pv]
+                                           (if (contains? look s)
+                                             (update-in u2 [[s nil] (if (= (get look s) pv) :same :other)] (fnil + 0) cnt) u2))
+                                         u out)
+                              u)))
+                        u outs)))
+                u rows))
+            u piece)))
+    {} v-where))
+
+(defn- sparse-visit-usual [base-usual v-where sigs new-lks]
+  (merge-with (partial merge-with +)
+    (sparse-nil-usual v-where)
+    (reduce-kv
+      (fn [m k val]
+        (cond
+          (contains? sigs k) (assoc m k val)
+          (and (vector? k) (or (and (= 2 (count k)) (contains? sigs (second k)))
+                               (and (= 3 (count k)) (contains? sigs (nth k 2)))))
+          (assoc m k val)
+          (and (vector? k) (= 2 (count k)) (= ::place/any (nth k 0)))
+          (let [sense (nth k 1)
+                sub (reduce-kv (fn [sm lv cnt] (if (contains? new-lks [sense lv]) (assoc sm lv cnt) sm)) {} val)]
+            (if (seq sub) (assoc m k sub) m))
+          (and (vector? k) (= 4 (count k)) (= ::place/by (nth k 0)))
+          (if (contains? new-lks [(nth k 2) (nth k 3)]) (assoc m k val) m)
+          :else m))
+      {} base-usual)))
+
+(defn- sparse-clean-splices [v-info base clean-vs]
+  (let [base-mem (:memory base)
+        base-where (:where base-mem)
+        base-frames (:frames base-mem)]
+    (nth
+      (reduce
+        (fn [[seen seen-lks acc] v]
+          (let [{:keys [fids sigs lks]} (nth v-info v)
+                v-stands (into #{} (keep (fn [[k [sid]]] (when (and (= :stands (role k)) (contains? fids (first k))) sid))) base-where)
+                new-fids (into #{} (remove seen) (into fids v-stands))
+                new-lks (into #{} (remove seen-lks) lks)
+                v-where (into {} (filter (fn [[k [id]]]
+                                           (or (and (= :met (role k)) (= v (first k)) (contains? fids id))
+                                               (and (= :stands (role k)) (contains? new-fids (first k))))))
+                              base-where)
+                v-with (into {} (keep (fn [[lk ids]] (let [ids' (into #{} (filter new-fids) ids)] (when (seq ids') [lk ids'])))) (:with base-mem))]
+            [(into seen new-fids) (into seen-lks new-lks)
+             (assoc acc v {:frames (select-keys base-frames new-fids) :where v-where :with v-with
+                           :size (frequencies (map (comp role key) v-where))
+                           :usual (sparse-visit-usual (:usual base) v-where sigs new-lks)})]))
+        [#{} #{} {}] (sort clean-vs))
+      2)))
+
+(defn- sparse-apply-clean [cur base {:keys [frames where with size usual]} [v start end]]
+  (let [mem' (-> (:memory cur)
+                 (update :frames merge frames)
+                 (update :where merge where)
+                 (update :with (fn [wm] (reduce-kv (fn [m lk ids] (update m lk (fnil into #{}) ids)) wm with)))
+                 (update :size (partial merge-with +) size))
+        usual' (reduce-kv (fn [u k val]
+                            (if (or (nil? k)
+                                    (and (vector? k) (or (= ::place/any (nth k 0 nil)) (and (= 2 (count k)) (nil? (nth k 1))))))
+                              (update u k #(merge-with + (or % {}) val))
+                              (assoc u k val)))
+                          (:usual cur) usual)
+        log-slice (subvec (:log base) start end)
+        v-cost (double (reduce + 0.0 (map peek log-slice)))]
+    (-> cur
+        (assoc :memory mem' :usual usual' :visit (inc v) :here (:here base))
+        (update :log into log-slice)
+        (update :moments into (subvec (:moments base) start end))
+        (assoc-in [:shares v] (nth (:shares base) v))
+        (update :surprise + v-cost)
+        (assoc-in [:before :cost] (+ (double (:cost (:before cur))) v-cost))
+        (assoc-in [:before :memory] mem')
+        (assoc-in [:before :usual] usual'))))
+
+(defn- sparse-replay [state base {:keys [log spans closed-n rulesets leads? most clean-vs clean-next splices]}]
+  (let [init-mem (assoc (merge (none) (odds (:memory state)) (select-keys (:memory state) [:sense-order])) :next clean-next)
+        init-usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
+        init (merge nothing
+                    (select-keys state [:senses :looks :outcomes :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone :soft])
+                    {:rulesets rulesets :usual init-usual :memory init-mem
+                     :before {:memory init-mem :usual init-usual :cost 0.0} :priced (volatile! {})})
+        res (loop [idx 0 cur init]
+              (if (= idx (count spans))
+                cur
+                (let [[v start end :as sp] (nth spans idx)
+                      closed? (< v closed-n)]
+                  (cond
+                    (and closed? (contains? clean-vs v))
+                    (let [cur' (sparse-apply-clean cur base (get splices v) sp)]
+                      (if (and most (< (double most) (double (:cost (:before cur'))))) cur' (recur (inc idx) cur')))
+                    closed?
+                    (let [cur2 (ended (reduce logged (assoc cur :visit v :trail [] :guesses [] :best nil) (subvec log start end)))]
+                      (if (and most (< (double most) (double (:cost (:before cur2))))) cur2 (recur (inc idx) cur2)))
+                    :else
+                    (recur (inc idx) (reduce logged (assoc cur :visit v :trail [] :guesses [] :best nil) (subvec log start end)))))))]
+    (dissoc (if (< (count (:log res)) (count log)) res (doubted res)) :priced)))
+
 (defn- lived-sparse
   "Sparse provenance-dependent multi-visit replay. When closed visits in a matching `base`
   incumbent are strictly provenance-disjoint from all changed moments, retracted/added rules,
@@ -1210,261 +1318,25 @@
   frames bitwise `identical?` and replays only the dirty visits. Returns nil when full/checkpointed
   replay is required."
   [{:keys [log incumbents changed-moments] :as state} rulesets leads? most]
-  (when (and leads?
-             (empty? (:ties state))
-             (seq incumbents))
+  (when (and leads? (empty? (:ties state)) (seq incumbents))
     (when-let [base (get incumbents [[(:its-own state) (:ties state)] (:filed state) (:against state)])]
       (when (and (= (:its-own base) (:its-own state))
                  (= (set (keys (:senses base))) (set (keys (:senses state))))
-                 (empty? (:ties base))
-                 (= (count (:log base)) (count log))
-                 (pos? (long (:visit base))))
+                 (empty? (:ties base)) (= (count (:log base)) (count log)) (pos? (long (:visit base))))
         (let [spans (log-visit-spans log)
               closed-n (long (:visit base))
-              base-mem (:memory base)
-              base-where (:where base-mem)
-              base-frames (:frames base-mem)
-              base-entry (entries base-where)
               has-open? (< closed-n (count spans))
               open-start (if has-open? (long (second (nth spans closed-n))) (count log))]
-          (when (and (<= closed-n (count spans))
-                     (= closed-n (count (:shares base)))
-                     (= open-start (count (:moments base))))
-            (let [r-shapes (into #{} (map :shape) rulesets)
-                  changed (or changed-moments #{})
-                  ;; Per-closed-visit metadata
-                  v-info
-                  (vec (for [v (range closed-n)
-                             :let [[_ start end] (nth spans v)
-                                   ks (into #{} (filter #(and (= :met (role %)) (= v (first %)))) (keys base-where))
-                                   fids (into #{} (map #(first (get base-where %))) ks)
-                                   sigs (into #{} (keep first) (subvec log start end))
-                                   frame-lks (into #{} (for [id fids
-                                                             ls (vals (get-in base-frames [id :looks]))
-                                                             l ls
-                                                             lk (senses/keys-of l)]
-                                                         lk))
-                                   lks (into frame-lks (log-look-keys state log start end))
-                                   disputed? (or (contains? (:filed state) v)
-                                                 (contains? (:against state) v)
-                                                 (contains? (:filed base) v)
-                                                 (contains? (:against base) v)
-                                                 (contains? (:gone base) v))
-                                   dirty0? (or disputed?
-                                               (some #(contains? changed %) (range start end))
-                                               (some (fn [id]
-                                                       (let [r (:rules (get base-frames id))
-                                                             sh (:shape r)]
-                                                         (or (not (contains? r-shapes sh))
-                                                             (some (fn [cand-r]
-                                                                     (and (not= (:shape cand-r) sh)
-                                                                          (some (:names cand-r) sigs)))
-                                                                   rulesets))))
-                                                     fids))]]
-                         {:v v :start start :end end :keys ks :fids fids :sigs sigs :lks lks :dirty0? (boolean dirty0?)}))
-                  ;; Seed dirty visits from initial dirty closed visits + open visit
-                  open-sigs (if has-open? (into #{} (keep first) (subvec log open-start (count log))) #{})
-                  open-lks (if has-open? (log-look-keys state log open-start (count log)) #{})
-                  ;; Link adjacency between closed visits
-                  v-links (reduce-kv (fn [m to-k [from-k]]
-                                       (if (and (= :met (role to-k)) (= :met (role from-k)) (not= (first to-k) (first from-k)))
-                                         (-> m
-                                             (update (first to-k) (fnil conj #{}) (first from-k))
-                                             (update (first from-k) (fnil conj #{}) (first to-k)))
-                                         m))
-                                     {} base-entry)
-                  ;; Expand dirty closed visits by shared frame, link, look-key, or signal
-                  dirty-vs
-                  (loop [dvs (into #{} (keep #(when (:dirty0? %) (:v %))) v-info)
-                         dfids (into #{} (mapcat :fids) (filter :dirty0? v-info))
-                         dsigs (into open-sigs (mapcat :sigs) (filter :dirty0? v-info))
-                         dlks (into open-lks (mapcat :lks) (filter :dirty0? v-info))]
-                    (let [added (filterv (fn [{:keys [v fids sigs lks]}]
-                                           (and (not (contains? dvs v))
-                                                (or (some dfids fids)
-                                                    (some dvs (get v-links v))
-                                                    (some dsigs sigs)
-                                                    (some dlks lks))))
-                                         v-info)]
-                      (if (empty? added)
-                        dvs
-                        (recur (into dvs (map :v) added)
-                               (into dfids (mapcat :fids) added)
-                               (into dsigs (mapcat :sigs) added)
-                               (into dlks (mapcat :lks) added)))))
-                  ;; Also check any :stands frame shared between a clean frame and a dirty/non-clean frame
-                  clean-vs-0 (into #{} (remove dirty-vs) (range closed-n))
-                  clean-met-fids (into #{} (mapcat :fids) (filter #(contains? clean-vs-0 (:v %)) v-info))
-                  clean-stands-fids (into #{}
-                                          (keep (fn [[k [sid]]]
-                                                  (when (and (= :stands (role k)) (contains? clean-met-fids (first k)))
-                                                    sid)))
-                                          base-where)
-                  leaky-clean-fids (into #{}
-                                         (for [[k [sid]] base-where
-                                               :when (and (= :stands (role k))
-                                                          (contains? clean-stands-fids sid)
-                                                          (not (contains? clean-met-fids (first k))))
-                                               [k2 [sid2]] base-where
-                                               :when (and (= :stands (role k2)) (= sid2 sid) (contains? clean-met-fids (first k2)))]
-                                           (first k2)))
-                  clean-vs (if (empty? leaky-clean-fids)
-                             clean-vs-0
-                             (into #{} (remove (fn [v] (some leaky-clean-fids (:fids (nth v-info v))))) clean-vs-0))]
+          (when (and (<= closed-n (count spans)) (= closed-n (count (:shares base))) (= open-start (count (:moments base))))
+            (let [v-info (sparse-visit-info state base log spans closed-n rulesets (or changed-moments #{}))
+                  base-where (:where (:memory base))
+                  [clean-vs dirty-vs] (sparse-clean-dirty state v-info base-where log closed-n [has-open? open-start])]
               (when (and (seq clean-vs) (or (seq dirty-vs) has-open?))
                 (let [clean-met-fids (into #{} (mapcat :fids) (filter #(contains? clean-vs (:v %)) v-info))
-                      clean-stands-fids (into #{}
-                                              (keep (fn [[k [sid]]]
-                                                      (when (and (= :stands (role k)) (contains? clean-met-fids (first k)))
-                                                        sid)))
-                                              base-where)
-                      clean-all-fids (into clean-met-fids clean-stands-fids)
-                      clean-next (inc (long (reduce max -1 clean-all-fids)))
-                      ;; Precompute per-clean-visit chronological splices so earlier dirty visits
-                      ;; never see future clean frames or piece counts in :memory/:size/:usual.
-                      [_ _ splices]
-                      (reduce
-                        (fn [[seen seen-lks acc] v]
-                          (let [{:keys [fids sigs lks]} (nth v-info v)
-                                v-stands (into #{}
-                                               (keep (fn [[k [sid]]]
-                                                       (when (and (= :stands (role k)) (contains? fids (first k)))
-                                                         sid)))
-                                               base-where)
-                                new-fids (into #{} (remove seen) (into fids v-stands))
-                                new-lks (into #{} (remove seen-lks) lks)
-                                v-frames (select-keys base-frames new-fids)
-                                v-where (into {}
-                                              (filter (fn [[k [id]]]
-                                                        (or (and (= :met (role k)) (= v (first k)) (contains? fids id))
-                                                            (and (= :stands (role k)) (contains? new-fids (first k))))))
-                                              base-where)
-                                v-with (into {}
-                                             (keep (fn [[lk ids]]
-                                                     (let [ids' (into #{} (filter new-fids) ids)]
-                                                       (when (seq ids') [lk ids']))))
-                                             (:with base-mem))
-                                v-size (frequencies (map (comp role key) v-where))
-                                nil-usual (reduce-kv
-                                            (fn [u k [_ _ piece]]
-                                              (if-not (= :met (role k))
-                                                u
-                                                (reduce-kv
-                                                  (fn [u _ rows]
-                                                    (reduce-kv
-                                                      (fn [u [look sig] outs]
-                                                        (if (or (some? sig) (nil? look))
-                                                          u
-                                                          (reduce-kv
-                                                            (fn [u out cnt]
-                                                              (let [cnt (long cnt)
-                                                                    u (update-in u [nil (if (= look out) :same :other)] (fnil + 0) cnt)]
-                                                                (if (and (map? look) (map? out))
-                                                                  (reduce-kv (fn [u2 s pv]
-                                                                               (if (contains? look s)
-                                                                                 (update-in u2 [[s nil] (if (= (get look s) pv) :same :other)] (fnil + 0) cnt)
-                                                                                 u2))
-                                                                             u out)
-                                                                  u)))
-                                                            u outs)))
-                                                      u rows))
-                                                  u piece)))
-                                            {} v-where)
-                                v-usual (merge-with (partial merge-with +)
-                                          nil-usual
-                                          (reduce-kv
-                                            (fn [m k val]
-                                              (cond
-                                                (contains? sigs k) (assoc m k val)
-                                                (and (vector? k)
-                                                     (or (and (= 2 (count k)) (contains? sigs (second k)))
-                                                         (and (= 3 (count k)) (contains? sigs (nth k 2)))))
-                                                (assoc m k val)
-                                                (and (vector? k) (= 2 (count k)) (= ::place/any (nth k 0)))
-                                                (let [sense (nth k 1)
-                                                      sub (reduce-kv (fn [sm lv cnt]
-                                                                       (if (contains? new-lks [sense lv])
-                                                                         (assoc sm lv cnt)
-                                                                         sm))
-                                                                     {} val)]
-                                                  (if (seq sub) (assoc m k sub) m))
-                                                (and (vector? k) (= 4 (count k)) (= ::place/by (nth k 0)))
-                                                (if (contains? new-lks [(nth k 2) (nth k 3)])
-                                                  (assoc m k val)
-                                                  m)
-                                                :else m))
-                                            {}
-                                            (:usual base)))]
-                            [(into seen new-fids)
-                             (into seen-lks new-lks)
-                             (assoc acc v {:frames v-frames :where v-where :with v-with :size v-size :usual v-usual})]))
-                        [#{} #{} {}]
-                        (sort clean-vs))
-                      init-mem (assoc (merge (none) (odds (:memory state)) (select-keys (:memory state) [:sense-order])) :next clean-next)
-                      init-usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
-                      init (merge nothing
-                                  (select-keys state [:senses :looks :outcomes :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone :soft])
-                                  {:rulesets rulesets
-                                   :usual init-usual
-                                   :memory init-mem
-                                   :before {:memory init-mem :usual init-usual :cost 0.0}
-                                   :priced (volatile! {})})
-                      res (loop [idx 0 cur init]
-                            (if (= idx (count spans))
-                              cur
-                              (let [[v start end] (nth spans idx)
-                                    closed? (< v closed-n)]
-                                (cond
-                                  (and closed? (contains? clean-vs v))
-                                  (let [{:keys [frames where with size usual]} (get splices v)
-                                        cur-mem (:memory cur)
-                                        mem' (-> cur-mem
-                                                 (update :frames merge frames)
-                                                 (update :where merge where)
-                                                 (update :with (fn [wm]
-                                                                 (reduce-kv (fn [m lk ids] (update m lk (fnil into #{}) ids))
-                                                                            wm with)))
-                                                 (update :size (partial merge-with +) size))
-                                        usual' (reduce-kv (fn [u k val]
-                                                            (if (or (nil? k)
-                                                                    (and (vector? k)
-                                                                         (or (= ::place/any (nth k 0 nil))
-                                                                             (and (= 2 (count k)) (nil? (nth k 1))))))
-                                                              (update u k (fn [m] (merge-with + (or m {}) val)))
-                                                              (assoc u k val)))
-                                                          (:usual cur) usual)
-                                        log-slice (subvec (:log base) start end)
-                                        v-cost (double (reduce + 0.0 (map peek log-slice)))
-                                        mom-slice (subvec (:moments base) start end)
-                                        sh (nth (:shares base) v)
-                                        cur' (-> cur
-                                                 (assoc :memory mem' :usual usual')
-                                                 (update :log into log-slice)
-                                                 (update :moments into mom-slice)
-                                                 (assoc-in [:shares v] sh)
-                                                 (assoc :visit (inc v)
-                                                        :here (:here base))
-                                                 (update :surprise + v-cost)
-                                                 (assoc-in [:before :cost] (+ (double (:cost (:before cur))) v-cost))
-                                                 (assoc-in [:before :memory] mem')
-                                                 (assoc-in [:before :usual] usual'))]
-                                    (if (and most (< (double most) (double (:cost (:before cur')))))
-                                      cur'
-                                      (recur (inc idx) cur')))
-
-                                  closed?
-                                  (let [cur0 (assoc cur :visit v :trail [] :guesses [] :best nil)
-                                        cur1 (reduce logged cur0 (subvec log start end))
-                                        cur2 (ended cur1)]
-                                    (if (and most (< (double most) (double (:cost (:before cur2)))))
-                                      cur2
-                                      (recur (inc idx) cur2)))
-
-                                  :else
-                                  (let [cur0 (assoc cur :visit v :trail [] :guesses [] :best nil)
-                                        cur1 (reduce logged cur0 (subvec log start end))]
-                                    (recur (inc idx) cur1))))))]
-                  (dissoc (if (< (count (:log res)) (count log)) res (doubted res)) :priced))))))))))
+                      clean-stands-fids (into #{} (keep (fn [[k [sid]]] (when (and (= :stands (role k)) (contains? clean-met-fids (first k))) sid))) base-where)
+                      clean-next (inc (long (reduce max -1 (into clean-met-fids clean-stands-fids))))]
+                  (sparse-replay state base {:log log :spans spans :closed-n closed-n :rulesets rulesets :leads? leads? :most most
+                                             :clean-vs clean-vs :clean-next clean-next :splices (sparse-clean-splices v-info base clean-vs)}))))))))))
 
 (defn- lived-key
   "Exact cache signature for a `lived` replay on `state` with `rulesets` and `leads?`."
@@ -1494,6 +1366,53 @@
   [res state]
   (merge res (select-keys state [:given-up :hints :told :next-fit :enough :asked :left-out :ways :gone :replay-cache :changed-moments :incumbents])))
 
+(defn- lived-init-state [state rulesets leads?]
+  (let [memory (merge (none) (odds (:memory state)) (select-keys (:memory state) [:sense-order]))
+        usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})]
+    (merge nothing
+           (select-keys state [:senses :looks :outcomes :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone :soft])
+           {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0} :priced (volatile! {})})))
+
+(defn- lived-checkpoint-start [{:keys [log replay-cache] :as state} rulesets leads? most]
+  (if-not replay-cache
+    [0 (lived-init-state state rulesets leads?)]
+    (let [n (count log)
+          cps (:cp @replay-cache)
+          boundaries (loop [i 1 v 1 acc []]
+                       (if (= i n) acc
+                           (if (nil? (first (nth log i)))
+                             (recur (inc i) (inc v) (conj acc [(inc i) v]))
+                             (recur (inc i) v acc))))
+          hit (loop [bs (rseq boundaries)]
+                (when (seq bs)
+                  (let [[next-i vn] (first bs)
+                        cp (get cps (lived-cp-key state rulesets leads? next-i vn))]
+                    (if (and cp (or (nil? most) (<= (double (:cost (:before cp))) (double most))))
+                      [next-i cp]
+                      (recur (rest bs))))))]
+      (if hit
+        [(first hit) (assoc (merge (with-pass-through (second hit) state) (select-keys state [:filed :against :ties :gone])) :priced (volatile! {}))]
+        [0 (lived-init-state state rulesets leads?)]))))
+
+(defn- lived-run-log [{:keys [log replay-cache] :as state} rulesets leads? most ^long start-idx start-state]
+  (let [n (count log)]
+    (loop [i start-idx cur start-state cutoffs []]
+      (if (= i n)
+        [cur cutoffs]
+        (let [[signal :as entry] (nth log i)
+              nxt (logged cur entry)
+              boundary? (and (pos? i) (nil? signal))
+              b-cost (when boundary? (double (:cost (:before nxt))))
+              cutoffs (if boundary?
+                        (let [broken (strip-one (update nxt :log pop))]
+                          (when replay-cache
+                            (vswap! replay-cache assoc-in [:cp (lived-cp-key state rulesets leads? (inc i) (long (:visit nxt)))] (strip-one nxt)))
+                          (conj cutoffs [b-cost broken]))
+                        cutoffs)]
+          (if (and most boundary? (< (double most) (double b-cost)))
+            [(update nxt :log pop) cutoffs]
+            (recur (inc i) nxt cutoffs)))))))
+
 (defn- lived
   "All that was sensed gone through again, had new frames begun with these rulesets
   from the start. Which looks there are, and how much is alike, new and in doubt, is known by now. As long as
@@ -1509,78 +1428,25 @@
         exact-k (when replay-cache (lived-key state rulesets leads?))
         cached (when exact-k (get-in @replay-cache [:exact exact-k]))]
     (cond
-      ;; 1. Exact full cache hit (either unlimited or cost-limit does not cut off any visit)
       (and cached (:full? cached)
            (or (nil? most) (<= (double (:cost (:before (:result cached)))) (double most))))
       (with-pass-through (:result cached) state)
 
-      ;; 2. Exact cached break-off at a looser or equal limit (or check saved cutoffs on full hit)
       (and cached most (seq (:cutoffs cached))
            (some (fn [[c]] (< (double most) (double c))) (:cutoffs cached)))
-      (let [[_ broken] (first (filter (fn [[c]] (< (double most) (double c))) (:cutoffs cached)))]
-        (with-pass-through broken state))
+      (with-pass-through (second (first (filter (fn [[c]] (< (double most) (double c))) (:cutoffs cached)))) state)
 
       :else
       (or (when-let [sparse (lived-sparse state rulesets leads? most)]
-            (let [out (merge sparse passthrough)
-                  full? (= (count (:log sparse)) (count log))]
-              (when exact-k
-                (vswap! replay-cache assoc-in [:exact exact-k]
-                        (if full?
-                          {:full? true :result (strip-one sparse) :cutoffs []}
-                          {:full? false :cutoffs [[(double (:cost (:before sparse))) (strip-one sparse)]]})))
-              out))
-          (let [memory (merge (none) (odds (:memory state)) (select-keys (:memory state) [:sense-order]))
-                usual (if leads? (zipmap (mapcat :names rulesets) (repeat {:step 1 :same 1})) {})
+            (when exact-k
+              (vswap! replay-cache assoc-in [:exact exact-k]
+                      (if (= (count (:log sparse)) (count log))
+                        {:full? true :result (strip-one sparse) :cutoffs []}
+                        {:full? false :cutoffs [[(double (:cost (:before sparse))) (strip-one sparse)]]})))
+            (merge sparse passthrough))
+          (let [[start-idx start-state] (lived-checkpoint-start state rulesets leads? most)
+                [now cutoffs] (lived-run-log state rulesets leads? most start-idx start-state)
                 n (count log)
-                ;; Look for deepest valid visit-boundary prefix checkpoint
-                [start-idx start-state cutoffs0]
-                (if-not replay-cache
-                  [0 (merge nothing
-                            (select-keys state [:senses :looks :outcomes :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone :soft])
-                            {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0} :priced (volatile! {})})
-                   []]
-                  (let [cps (:cp @replay-cache)
-                        boundaries (loop [i 1 v 1 acc []]
-                                     (if (= i n)
-                                       acc
-                                       (if (nil? (first (nth log i)))
-                                         (recur (inc i) (inc v) (conj acc [(inc i) v]))
-                                         (recur (inc i) v acc))))
-                        hit (loop [bs (rseq boundaries)]
-                              (when (seq bs)
-                                (let [[next-i vn] (first bs)
-                                      ck (lived-cp-key state rulesets leads? next-i vn)
-                                      cp (get cps ck)]
-                                  (if (and cp (or (nil? most) (<= (double (:cost (:before cp))) (double most))))
-                                    [next-i cp]
-                                    (recur (rest bs))))))]
-                    (if hit
-                      [(first hit) (assoc (merge (with-pass-through (second hit) state)
-                                                 (select-keys state [:filed :against :ties :gone]))
-                                          :priced (volatile! {})) []]
-                      [0 (merge nothing
-                                (select-keys state [:senses :looks :outcomes :its-own :given-up :hints :told :ties :next-fit :most :enough :asked :left-out :ways :filed :against :gone :soft])
-                                {:rulesets rulesets :usual usual :memory memory :before {:memory memory :usual usual :cost 0.0} :priced (volatile! {})})
-                       []])))
-                [now cutoffs]
-                (loop [i (long start-idx) cur start-state cutoffs cutoffs0]
-                  (if (= i n)
-                    [cur cutoffs]
-                    (let [[signal :as entry] (nth log i)
-                          nxt (logged cur entry)
-                          boundary? (and (pos? i) (nil? signal))
-                          b-cost (when boundary? (double (:cost (:before nxt))))
-                          cutoffs (if boundary?
-                                    (let [broken (strip-one (update nxt :log pop))]
-                                      (when replay-cache
-                                        (let [ck (lived-cp-key state rulesets leads? (inc i) (long (:visit nxt)))]
-                                          (vswap! replay-cache assoc-in [:cp ck] (strip-one nxt))))
-                                      (conj cutoffs [b-cost broken]))
-                                    cutoffs)]
-                      (if (and most boundary? (< (double most) (double b-cost)))
-                        [(update nxt :log pop) cutoffs]
-                        (recur (inc i) nxt cutoffs)))))
                 done (dissoc (if (< (count (:log now)) n) now (doubted now)) :priced)
                 full? (= (count (:log done)) n)]
             (when exact-k

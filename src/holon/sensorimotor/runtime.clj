@@ -630,12 +630,26 @@
     (assoc combine :log-extra-weights
            (assoc (or (:log-extra-weights combine) {}) :tm-motor w))))
 
+(defn- map-habit-certainty
+  "Gate habitual weight when `chart` is present so habits act only once
+  localization on the map is sure (`max_p >= 0.9`); while uncertain,
+  deliberative planning disambiguates or routes around changes while
+  `habit-features` stays unchanged."
+  [chart combine]
+  (if-let [here (seq (:here chart))]
+    (let [max-p (double (reduce (fn [^double mx [_ p]] (max mx (double p))) 0.0 here))]
+      (if (< max-p 0.9)
+        (assoc (or combine {}) :log-habitual-weight 0.0)
+        combine))
+    combine))
+
 (defn- decision-call-opts
-  [{:keys [ctx config model opts phi extra-proposals]}]
+  [{:keys [ctx config model opts phi chart extra-proposals]}]
   (let [combine0 (hierarchy-runtime/decision-combine-config config ctx)
-        combine (if (contains? (or extra-proposals {}) :tm-motor)
-                  (tm-combine-config config combine0)
-                  combine0)]
+        combine1 (if (contains? (or extra-proposals {}) :tm-motor)
+                   (tm-combine-config config combine0)
+                   combine0)
+        combine (map-habit-certainty chart combine1)]
     (cond-> {:head (get-in ctx [:decision :head])
              :action-model model
              :efe-opts opts
@@ -679,10 +693,38 @@
            (assoc beliefs :action-model synced)]))
       [regions beliefs])))
 
+(defn- uniform-place-transitions?
+  "True when every action at `k` in `places` is tried, mapped, leaves `k`, and
+  either reaches the exact same `[dest perhaps]` or (when at most one moving
+  action is known and no action has `:perhaps`) reaches the same destination
+  look across frame models."
+  [single-move? places k]
+  (let [{:keys [next perhaps untried]} (get places k)
+        ks (keys next)]
+    (and (> (count ks) 1)
+         (empty? untried)
+         (let [tos (map #(get next %) ks)]
+           (and (every? #(and (not= :unmapped %) (not= k %)) tos)
+                (or (= 1 (count (set (map (fn [a] [(get next a) (get perhaps a)]) ks))))
+                    (and single-move?
+                         (empty? perhaps)
+                         (every? vector? tos)
+                         (= 1 (count (set (map peek tos)))))))))))
+
+(defn- uniform-map-transitions?
+  "True when every action at every place in `here` leads to an indistinguishable
+  destination on the map, so the map cannot distinguish actions by where they
+  lead and the action model should decide."
+  [tracker {:keys [here places]}]
+  (let [moves (:moves tracker)
+        single-move? (and (map? moves) (<= (count moves) 1))]
+    (and (seq here)
+         (every? #(uniform-place-transitions? single-move? places (key %)) here))))
+
 (defn- frame-outlook
   "What `chart`, the map of the current frame, says about each action, or nil."
   [ctx chart model opts action-space]
-  (when chart
+  (when (and chart (not (uniform-map-transitions? (:frame-tracker ctx) chart)))
     (let [index (into {} (for [a (range (long (:actions model)))]
                            [(vec (sm/decode-joint-action action-space (long a))) a]))]
       (frame-plan/outlook (:frame-outcomes ctx) chart model opts (comp index vec)))))
@@ -711,6 +753,17 @@
   "The features the habit proposed by in this step. It learns by the same."
   [ctx]
   (vec (or (get-in ctx [:habitual-proposal :phi]) (:phi ctx) [])))
+
+(defn map-chart
+  "Returns the current chart for `runtime`'s `:frame-tracker`, or nil if none."
+  [runtime]
+  (some-> (:frame-tracker runtime) atlas/chart))
+
+(defn map-expected
+  "Returns the expected sensation for `action` on `runtime`'s `:frame-tracker`, without mutating state."
+  [runtime action]
+  (when-let [tracker (:frame-tracker runtime)]
+    (models/expected tracker action)))
 
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model0 (or (:action-model (:regions ctx))
@@ -763,6 +816,7 @@
           call-opts (merge (decision-call-opts
                             {:ctx ctx :config config :model model :opts opts
                              :phi (habit-features chart ctx phi)
+                             :chart chart
                              :extra-proposals extra-proposals})
                            (:options aux-res))
           res (decision/decide call-opts)]

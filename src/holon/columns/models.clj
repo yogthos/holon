@@ -91,191 +91,149 @@
   [{:keys [looks]} sensed]
   (into {} (map (fn [[id c]] [id (if (= :new id) 1.0 (Math/exp (- (+ (double c) (Math/log (double (get-in looks [:looks id :n])))))))])) (looks/surprises looks sensed)))
 
-(defn- make-reader
-  "Precomputes look probabilities and priors for a single step so `reading` is O(1)
-  for the common cases (unseen place, or known place without `told`/`came`)."
-  [{:keys [looks]} {:keys [doubt change changes]} likely]
-  (let [doubt (double doubt)
-        change (double change)
-        changes (double changes)
-        all (inc (double (:n looks)))
+(defn- build-reader-tables [looks likely]
+  (let [all (inc (double (:n looks)))
         lmap (:looks looks)
-        next-look (:next looks)
         n-ent (count likely)
         ls (object-array n-ent)
         ps (double-array n-ent)
         prs (double-array n-ent)
         p-of (volatile! (transient {}))
         pr-of (volatile! (transient {}))
-        _ (let [idx (volatile! 0)]
-            (reduce-kv
-              (fn [_ look p]
-                (let [i (long @idx)
-                      pd (double p)
-                      pr (/ (double (if (= :new look) 1 (:n (get lmap look)))) all)]
-                  (aset ls i look)
-                  (aset ps i pd)
-                  (aset prs i pr)
-                  (vswap! p-of assoc! look pd)
-                  (vswap! pr-of assoc! look pr)
-                  (vreset! idx (inc i))))
-              nil likely))
-        p-map (persistent! @p-of)
-        pr-map (persistent! @pr-of)
-        [base-sum base-max-l base-max-v max-p]
-        (loop [i 0 sum 0.0 bl nil bv -1.0 mp 0.0]
-          (if (= i n-ent)
-            [sum bl bv mp]
-            (let [pi (aget ps i)
-                  v (* pi (aget prs i))
-                  mp' (if (> pi mp) pi mp)]
-              (if (>= v bv)
-                (recur (inc i) (+ sum v) (aget ls i) v mp')
-                (recur (inc i) (+ sum v) bl bv mp')))))
-        base-sum (double base-sum)
-        base-max-v (double base-max-v)
-        min-cost (if (pos? (double max-p)) (- (Math/log (double max-p))) Double/POSITIVE_INFINITY)
-        empty-res [(- (Math/log base-sum)) (if (= :new base-max-l) next-look base-max-l)]
-        cache (volatile! {})
+        idx (volatile! 0)]
+    (reduce-kv
+      (fn [_ look p]
+        (let [i (long @idx)
+              pd (double p)
+              pr (/ (double (if (= :new look) 1 (:n (get lmap look)))) all)]
+          (aset ls i look) (aset ps i pd) (aset prs i pr)
+          (vswap! p-of assoc! look pd) (vswap! pr-of assoc! look pr)
+          (vreset! idx (inc i))))
+      nil likely)
+    (let [[base-sum base-max-l base-max-v max-p]
+          (loop [i 0 sum 0.0 bl nil bv -1.0 mp 0.0]
+            (if (= i n-ent)
+              [sum bl bv mp]
+              (let [pi (aget ps i) v (* pi (aget prs i)) mp' (if (> pi mp) pi mp)]
+                (if (>= v bv)
+                  (recur (inc i) (+ sum v) (aget ls i) v mp')
+                  (recur (inc i) (+ sum v) bl bv mp')))))]
+      {:n-ent n-ent :ls ls :ps ps :prs prs :p-map (persistent! @p-of) :pr-map (persistent! @pr-of)
+       :base-sum (double base-sum) :base-max-l base-max-l :base-max-v (double base-max-v)
+       :min-cost (if (pos? (double max-p)) (- (Math/log (double max-p))) Double/POSITIVE_INFINITY)
+       :next-look (:next looks)})))
+
+(defn- read-no-last [{:keys [p-map pr-map ^double base-sum base-max-l ^double base-max-v next-look empty-res cache]} ^double doubt names]
+  (cond
+    (empty? names) empty-res
+    (get @cache names) (get @cache names)
+    (== 1 (count names))
+    (let [e (first names) l (key e) cd (double (val e))
+          p (double (get p-map l 0.0)) pr (double (get pr-map l 0.0))
+          v (* p (+ cd (* doubt pr)))
+          tot (/ (+ (* p cd) (* doubt base-sum)) (+ cd doubt))
+          best-l (if (>= v (* doubt base-max-v)) l base-max-l)
+          res [(- (Math/log tot)) (if (= :new best-l) next-look best-l)]]
+      (vswap! cache assoc names res)
+      res)
+    :else
+    (let [acc (double-array 2) bl (volatile! base-max-l) bv (volatile! (* doubt base-max-v))]
+      (reduce-kv
+        (fn [_ l cnt]
+          (let [cd (double cnt) p (double (get p-map l 0.0)) pr (double (get pr-map l 0.0))
+                v (* p (+ cd (* doubt pr)))]
+            (aset acc 0 (+ (aget acc 0) cd))
+            (aset acc 1 (+ (aget acc 1) (* p cd)))
+            (when (>= v (double @bv)) (vreset! bl l) (vreset! bv v))))
+        nil names)
+      (let [tot (/ (+ (aget acc 1) (* doubt base-sum)) (+ (aget acc 0) doubt))
+            l @bl
+            res [(- (Math/log tot)) (if (= :new l) next-look l)]]
+        (vswap! cache assoc names res)
+        res))))
+
+(defn- read-with-last-single [{:keys [p-map pr-map ^double base-sum base-max-l ^double base-max-v next-look]} ^double change names last]
+  (let [one-minus-c (- 1.0 change)
+        p-last (double (get p-map last 0.0))
+        e (first names) l0 (key e) cd (double (val e))
+        p0 (double (get p-map l0 0.0)) inv (/ 1.0 (+ cd 1.0))
+        tot (+ (* change (+ (* p0 cd) base-sum) inv) (* one-minus-c p-last))
+        bv0 (* change base-max-v inv)
+        pr0 (double (get pr-map l0 0.0))
+        v0 (* p0 (+ (* change (+ cd pr0) inv) (if (= l0 last) one-minus-c 0.0)))
+        [bl bv] (if (>= v0 bv0) [l0 v0] [base-max-l bv0])
+        best-l (if (= l0 last)
+                 bl
+                 (let [vl (* p-last (+ (* change (double (get pr-map last 0.0)) inv) one-minus-c))]
+                   (if (>= vl (double bv)) last bl)))]
+    [(- (Math/log tot)) (if (= :new best-l) next-look best-l)]))
+
+(defn- read-with-last-multi [{:keys [p-map pr-map ^double base-sum base-max-l ^double base-max-v next-look]} ^double change names last]
+  (let [one-minus-c (- 1.0 change)
+        p-last (double (get p-map last 0.0))
+        acc (double-array 2)]
+    (when (seq names)
+      (reduce-kv (fn [_ l cnt]
+                   (let [cd (double cnt)]
+                     (aset acc 0 (+ (aget acc 0) cd))
+                     (aset acc 1 (+ (aget acc 1) (* (double (get p-map l 0.0)) cd)))))
+                 nil names))
+    (let [inv (/ 1.0 (+ (aget acc 0) 1.0))
+          tot (+ (* change (+ (aget acc 1) base-sum) inv) (* one-minus-c p-last))
+          bl (volatile! base-max-l)
+          bv (volatile! (* change base-max-v inv))
+          check-l (fn [l]
+                    (let [p (double (get p-map l 0.0))
+                          ever (* (+ (double (get names l 0)) (double (get pr-map l 0.0))) inv)
+                          v (* p (+ (* change ever) (if (= l last) one-minus-c 0.0)))]
+                      (when (>= v (double @bv)) (vreset! bl l) (vreset! bv v))))]
+      (when (seq names) (reduce-kv (fn [_ l _] (check-l l)) nil names))
+      (check-l last)
+      (let [l @bl] [(- (Math/log tot)) (if (= :new l) next-look l)]))))
+
+(defn- read-general [{:keys [^long n-ent ^objects ls ^doubles ps ^doubles prs next-look cache]} [^double doubt ^double change ^double changes] [names last came told :as shown]]
+  (if-let [c (get @cache shown)]
+    c
+    (let [rest-p (if (empty? told) 1.0 (- 1.0 (double (reduce-kv (fn [^double s _ v] (+ s (double v))) 0.0 told))))
+          n (if (empty? names) 0.0 (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 names)))
+          times (if (empty? came) 0.0 (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 came)))
+          d (if last 1.0 doubt) inv-nd (/ 1.0 (+ n d))
+          inv-tc (when last (/ 1.0 (+ times changes))) one-minus-c (- 1.0 change)
+          res (loop [i 0 sum 0.0 bl nil bv -1.0]
+                (if (= i n-ent)
+                  [(- (Math/log sum)) (if (= :new bl) next-look bl)]
+                  (let [look (aget ls i) p (aget ps i) pr (aget prs i)
+                        ever (* (+ (double (get names look 0)) (* d (+ (double (get told look 0.0)) (* rest-p pr)))) inv-nd)
+                        v (* p (if last (* (+ (double (get came look 0)) (* changes (+ (* change ever) (if (= look last) one-minus-c 0.0)))) (double inv-tc)) ever))]
+                    (if (>= v bv) (recur (inc i) (+ sum v) look v) (recur (inc i) (+ sum v) bl bv)))))]
+      (vswap! cache assoc shown res)
+      res)))
+
+(defn- make-reader
+  "Precomputes look probabilities and priors for a single step so `reading` is O(1)
+  for the common cases (unseen place, or known place without `told`/`came`)."
+  [{:keys [looks]} {:keys [doubt change changes]} likely]
+  (let [doubt (double doubt) change (double change) changes (double changes)
+        tbl0 (build-reader-tables looks likely)
+        empty-res [(- (Math/log (double (:base-sum tbl0))))
+                   (if (= :new (:base-max-l tbl0)) (:next-look tbl0) (:base-max-l tbl0))]
         last-cache (volatile! {})
-        read4
-        (fn [names last came told]
-          (cond
-            (and (nil? names) (nil? last) (nil? came) (nil? told))
-            empty-res
-
-            (and (nil? last) (nil? told))
-            (cond
-              (empty? names) empty-res
-              (== 1 (count names))
-              (if-let [c (get @cache names)]
-                c
-                (let [e (first names)
-                      l (key e)
-                      cd (double (val e))
-                      p (double (get p-map l 0.0))
-                      pr (double (get pr-map l 0.0))
-                      v (* p (+ cd (* doubt pr)))
-                      tot (/ (+ (* p cd) (* doubt base-sum)) (+ cd doubt))
-                      best-l (if (>= v (* doubt base-max-v)) l base-max-l)
-                      res [(- (Math/log tot)) (if (= :new best-l) next-look best-l)]]
-                  (vswap! cache assoc names res)
-                  res))
-              :else
-              (if-let [c (get @cache names)]
-                c
-                (let [acc (double-array 2)
-                      bl (volatile! base-max-l)
-                      bv (volatile! (* doubt base-max-v))]
-                  (reduce-kv
-                    (fn [_ l cnt]
-                      (let [cd (double cnt)
-                            p (double (get p-map l 0.0))
-                            pr (double (get pr-map l 0.0))
-                            v (* p (+ cd (* doubt pr)))]
-                        (aset acc 0 (+ (aget acc 0) cd))
-                        (aset acc 1 (+ (aget acc 1) (* p cd)))
-                        (when (>= v (double @bv))
-                          (vreset! bl l)
-                          (vreset! bv v))))
-                    nil names)
-                  (let [tot (/ (+ (aget acc 1) (* doubt base-sum)) (+ (aget acc 0) doubt))
-                        l @bl
-                        res [(- (Math/log tot)) (if (= :new l) next-look l)]]
-                    (vswap! cache assoc names res)
-                    res))))
-
-            (and (some? last) (nil? came) (nil? told))
-            (if (and (some? names) (== 1 (count names)))
-              (let [lk [names last]]
-                (if-let [c (get @last-cache lk)]
-                  c
-                  (let [one-minus-c (- 1.0 change)
-                        p-last (double (get p-map last 0.0))
-                        e (first names)
-                        l0 (key e)
-                        cd (double (val e))
-                        p0 (double (get p-map l0 0.0))
-                        inv (/ 1.0 (+ cd 1.0))
-                        tot (+ (* change (* (+ (* p0 cd) base-sum) inv)) (* one-minus-c p-last))
-                        bv0 (* change (* base-max-v inv))
-                        pr0 (double (get pr-map l0 0.0))
-                        v0 (* p0 (+ (* change (* (+ cd pr0) inv)) (if (= l0 last) one-minus-c 0.0)))
-                        [bl bv] (if (>= v0 bv0) [l0 v0] [base-max-l bv0])
-                        best-l (if (= l0 last)
-                                 bl
-                                 (let [pr-l (double (get pr-map last 0.0))
-                                       vl (* p-last (+ (* change (* pr-l inv)) one-minus-c))]
-                                   (if (>= vl (double bv)) last bl)))
-                        res [(- (Math/log tot)) (if (= :new best-l) next-look best-l)]]
-                    (vswap! last-cache assoc lk res)
-                    res)))
-              (let [lk [names last]]
-                (if-let [c (get @last-cache lk)]
-                  c
-                  (let [one-minus-c (- 1.0 change)
-                        p-last (double (get p-map last 0.0))
-                        acc (double-array 2)]
-                    (when (seq names)
-                      (reduce-kv
-                        (fn [_ l cnt]
-                          (let [cd (double cnt)
-                                p (double (get p-map l 0.0))]
-                            (aset acc 0 (+ (aget acc 0) cd))
-                            (aset acc 1 (+ (aget acc 1) (* p cd)))))
-                        nil names))
-                    (let [inv (/ 1.0 (+ (aget acc 0) 1.0))
-                          tot (+ (* change (* (+ (aget acc 1) base-sum) inv)) (* one-minus-c p-last))
-                          bl (volatile! base-max-l)
-                          bv (volatile! (* change (* base-max-v inv)))
-                          check-l (fn [l]
-                                    (let [p (double (get p-map l 0.0))
-                                          pr (double (get pr-map l 0.0))
-                                          nm (double (get names l 0))
-                                          ever (* (+ nm pr) inv)
-                                          v (* p (+ (* change ever) (if (= l last) one-minus-c 0.0)))]
-                                      (when (>= v (double @bv))
-                                        (vreset! bl l)
-                                        (vreset! bv v))))]
-                      (when (seq names)
-                        (reduce-kv (fn [_ l _] (check-l l)) nil names))
-                      (check-l last)
-                      (let [l @bl
-                            res [(- (Math/log tot)) (if (= :new l) next-look l)]]
-                        (vswap! last-cache assoc lk res)
-                        res))))))
-
-            :else
-            (let [shown [names last came told]]
-              (if-let [c (get @cache shown)]
-                c
-                (let [rest-p (if (empty? told) 1.0 (- 1.0 (double (reduce-kv (fn [^double s _ v] (+ s (double v))) 0.0 told))))
-                      n (if (empty? names) 0.0 (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 names)))
-                      times (if (empty? came) 0.0 (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 came)))
-                      d (if last 1.0 doubt)
-                      inv-nd (/ 1.0 (+ n d))
-                      inv-tc (when last (/ 1.0 (+ times changes)))
-                      one-minus-c (- 1.0 change)
-                      res
-                      (loop [i 0 sum 0.0 bl nil bv -1.0]
-                        (if (= i n-ent)
-                          [(- (Math/log sum)) (if (= :new bl) next-look bl)]
-                          (let [look (aget ls i)
-                                p (aget ps i)
-                                pr (aget prs i)
-                                ever (* (+ (double (get names look 0))
-                                           (* d (+ (double (get told look 0.0)) (* rest-p pr))))
-                                        inv-nd)
-                                v (* p (if last
-                                         (* (+ (double (get came look 0))
-                                               (* changes (+ (* change ever) (if (= look last) one-minus-c 0.0))))
-                                            (double inv-tc))
-                                         ever))]
-                            (if (>= v bv)
-                              (recur (inc i) (+ sum v) look v)
-                              (recur (inc i) (+ sum v) bl bv)))))]
-                  (vswap! cache assoc shown res)
-                  res)))))]
+        tbl (assoc tbl0 :empty-res empty-res :cache (volatile! {}))
+        params [doubt change changes]
+        min-cost (:min-cost tbl0)
+        read4 (fn [names last came told]
+                (cond
+                  (and (nil? names) (nil? last) (nil? came) (nil? told)) empty-res
+                  (and (nil? last) (nil? told)) (read-no-last tbl doubt names)
+                  (and (some? last) (nil? came) (nil? told))
+                  (let [lk [names last]]
+                    (or (get @last-cache lk)
+                        (let [res (if (and (some? names) (== 1 (count names)))
+                                    (read-with-last-single tbl change names last)
+                                    (read-with-last-multi tbl change names last))]
+                          (vswap! last-cache assoc lk res)
+                          res)))
+                  :else (read-general tbl params [names last came told])))]
     (fn
       ([] min-cost)
       ([[names last came told]] (read4 names last came told))
@@ -289,8 +247,7 @@
 ;; following are views of it, nothing of them is kept.
 
 (defn- linked-to [counts [from to]]
-  (let [m (get counts from)]
-    (assoc counts from (assoc (or m {}) to (inc (long (get m to 0)))))))
+  (assoc counts from (update (get counts from {}) to (fnil inc 0))))
 
 (defn- led-packed
   "Returns `(bit-or (bit-shift-left stayed 32) went)` for `[at look signal]` without allocating."
@@ -354,6 +311,97 @@
 
 (defonce ^:private agreeing-struct-cache (atom nil))
 
+(defn- frame-blocks-for-model [moves id {:keys [places links]} am]
+  (if (empty? links)
+    am
+    (let [seen (volatile! {})]
+      (reduce-kv
+        (fn [_ [at _ a] _]
+          (when (and (contains? moves a) (contains? places at))
+            (let [k [at a]]
+              (when-not (contains? @seen k)
+                (let [ahead (add-pos at (moves a))
+                      pt (reduce-kv (fn [^long acc lk _] (+ acc (led-packed links at ahead lk a))) 0 (get places at))
+                      b (unsigned-bit-shift-right pt 32)
+                      fr (bit-and pt 0xffffffff)]
+                  (vswap! seen assoc k (when (or (pos? b) (pos? fr)) [id b fr])))))))
+        nil links)
+      (reduce-kv (fn [am2 k v] (if v (assoc am2 k (conj (get am2 k []) v)) am2)) am @seen))))
+
+(defn- build-agreeing-struct [models moves]
+  (let [rows (group-by (comp :frame val) models)
+        ids-by-frame (update-vals rows #(mapv key %))
+        single-id (reduce-kv (fn [m f fids] (if (== 1 (count fids)) (assoc m f (nth fids 0)) m)) {} ids-by-frame)
+        shows-by-id (reduce-kv (fn [m id {:keys [places]}]
+                                 (assoc m id (reduce-kv (fn [pm at names] (assoc pm at (key (apply max-key val names)))) {} places)))
+                               {} models)
+        frame-shows-at (reduce-kv (fn [fm f fids]
+                                    (assoc fm f (reduce (fn [am id]
+                                                          (reduce-kv (fn [am2 at _] (assoc am2 at (conj (get am2 at []) id)))
+                                                                     am (get shows-by-id id)))
+                                                        {} fids)))
+                                  {} ids-by-frame)
+        frame-blocks-at (reduce-kv (fn [fm f fids]
+                                     (assoc fm f (reduce (fn [am id] (frame-blocks-for-model moves id (get models id) am))
+                                                         {} fids)))
+                                   {} ids-by-frame)]
+    [rows ids-by-frame single-id shows-by-id frame-shows-at frame-blocks-at]))
+
+(defn- agreeing-shows [shows-by-id frame-shows-at told-for id frame places at]
+  (when-let [sids (get-in frame-shows-at [frame at])]
+    (when (some #(not= id %) sids)
+      (let [told (told-for id frame places)
+            of (double (reduce (fn [^double s e] (if (contains? (get shows-by-id (nth e 0)) at) (+ s (double (nth e 1))) s))
+                               1.0 told))]
+        (reduce (fn [m [oid w same]]
+                  (if-let [lk (get (get shows-by-id oid) at)]
+                    (assoc m lk (+ (double (get m lk 0.0)) (* (double same) (/ (double w) of))))
+                    m))
+                {} told)))))
+
+(defn- agreeing-blocks [single-id frame-blocks-at told-for id frame places at a]
+  (when-not (= id (get single-id frame))
+    (when-let [entries (get-in frame-blocks-at [frame [at a]])]
+      (when (some #(not= id (nth % 0)) entries)
+        (let [told (told-for id frame places)
+              bf-by-id (reduce (fn [m e] (assoc m (nth e 0) e)) {} entries)
+              of (double (reduce (fn [^double s e] (if (contains? bf-by-id (nth e 0)) (+ s (double (nth e 1))) s))
+                                 1.0 told))]
+          (reduce (fn [[p often] [oid w same]]
+                    (if-let [e (get bf-by-id oid)]
+                      (let [sw (* (double same) (/ (double w) of))]
+                        [(+ (double p) sw) (+ (double often) (if (< (long (nth e 2)) (long (nth e 1))) sw 0.0))])
+                      [p often]))
+                  [0.0 0.0] told))))))
+
+(defn- agreeing-met-tally [rows shows-by-id]
+  (reduce (fn [tally [a b]]
+            (reduce-kv (fn [[same other] at look]
+                         (let [there (get b at)]
+                           (cond (nil? there) [same other]
+                                 (= look there) [(inc (double same)) other]
+                                 :else [same (inc (double other))])))
+                       tally a))
+          [0.5 0.5]
+          (for [[_ alike] rows :let [ids (vec (sort (map key alike)))]
+                i (range (count ids)) j (range i)]
+            [(get shows-by-id (ids i)) (get shows-by-id (ids j))])))
+
+(defn- agreeing-weights-fn [rows shows-by-id usual met]
+  (memoize
+    (fn [id frame here]
+      (vec (for [[other _] (get rows frame) :when (not= other id)
+                 :let [there (get shows-by-id other)
+                       [w same differ] (reduce-kv (fn [[w same differ :as so-far] at look]
+                                                    (if-let [is (get there at)]
+                                                      (let [odds (/ (double differ) (+ (double same) (double differ)))]
+                                                        (if (= is look)
+                                                          [(+ (double w) (Math/log (+ odds (/ (- 1.0 odds) (double (usual look)))))) (inc (double same)) differ]
+                                                          [(+ (double w) (Math/log odds)) same (inc (double differ))]))
+                                                      so-far))
+                                                  (into [0.0] @met) here)]]
+             [other (Math/exp (double w)) (/ (double same) (+ (double same) (double differ)))])))))
+
 (defn- agreeing
   "What is known of a place from the others in the same frame: `:shows` {look p},
   and `:blocks` {action [p how often others are blocked there]}, each up to what is
@@ -367,220 +415,146 @@
           [rows ids-by-frame single-id shows-by-id frame-shows-at frame-blocks-at]
           (if (and sc (identical? models (:models sc)) (identical? moves (:moves sc)))
             (:val sc)
-            (let [rows (group-by (comp :frame val) models)
-                  ids-by-frame (update-vals rows #(mapv key %))
-                  single-id (reduce-kv (fn [m f fids] (if (== 1 (count fids)) (assoc m f (nth fids 0)) m)) {} ids-by-frame)
-                  shows-by-id (reduce-kv (fn [m id {:keys [places]}]
-                                           (assoc m id (reduce-kv (fn [pm at names] (assoc pm at (key (apply max-key val names)))) {} places)))
-                                         {} models)
-                  frame-shows-at (reduce-kv
-                                   (fn [fm f fids]
-                                     (assoc fm f
-                                            (reduce (fn [am id]
-                                                      (reduce-kv (fn [am2 at _] (assoc am2 at (conj (get am2 at []) id)))
-                                                                 am (get shows-by-id id)))
-                                                    {} fids)))
-                                   {} ids-by-frame)
-                  frame-blocks-at (reduce-kv
-                                    (fn [fm f fids]
-                                      (assoc fm f
-                                             (reduce (fn [am id]
-                                                       (let [{:keys [places links]} (get models id)]
-                                                         (if (empty? links)
-                                                           am
-                                                           (let [seen (volatile! {})]
-                                                             (reduce-kv
-                                                               (fn [_ [at _ a] _]
-                                                                 (when (and (contains? moves a) (contains? places at))
-                                                                   (let [k [at a]]
-                                                                     (when-not (contains? @seen k)
-                                                                       (let [ahead (add-pos at (moves a))
-                                                                             at-looks (get places at)
-                                                                             pt (reduce-kv (fn [^long acc lk _] (+ acc (led-packed links at ahead lk a))) 0 at-looks)
-                                                                             b (unsigned-bit-shift-right pt 32)
-                                                                             fr (bit-and pt 0xffffffff)]
-                                                                         (vswap! seen assoc k (when (or (pos? b) (pos? fr)) [id b fr])))))))
-                                                               nil links)
-                                                             (reduce-kv (fn [am2 k v] (if v (assoc am2 k (conj (get am2 k []) v)) am2)) am @seen)))))
-                                                     {} fids)))
-                                    {} ids-by-frame)
-                  v [rows ids-by-frame single-id shows-by-id frame-shows-at frame-blocks-at]]
-              (reset! agreeing-struct-cache {:models models :moves moves :val v})
-              v))
-          all (inc (double (:n looks)))
-          lmap (:looks looks)
+            (let [v (build-agreeing-struct models moves)]
+              (reset! agreeing-struct-cache {:models models :moves moves :val v}) v))
+          all (inc (double (:n looks))) lmap (:looks looks)
           usual (fn ^double [look] (/ (inc (double (long (:n (get lmap look) 0)))) all))
-          met (delay (reduce (fn [tally [a b]] (reduce-kv (fn [[same other] at look] (let [there (get b at)] (cond (nil? there) [same other] (= look there) [(inc (double same)) other] :else [same (inc (double other))]))) tally a))
-                             [0.5 0.5] (for [[_ alike] rows :let [ids (vec (sort (map key alike)))] i (range (count ids)) j (range i)] [(get shows-by-id (ids i)) (get shows-by-id (ids j))])))
-          weights (memoize (fn [id frame here]
-                             (vec (for [[other _] (get rows frame) :when (not= other id) :let [there (get shows-by-id other)]]
-                                    (let [[w same differ] (reduce-kv (fn [[w same differ :as so-far] at look]
-                                                                       (if-let [is (get there at)]
-                                                                         (let [all (+ (double same) (double differ)) odds (/ (double differ) all)]
-                                                                           (if (= is look)
-                                                                             [(+ (double w) (Math/log (+ odds (/ (- 1.0 odds) (usual look))))) (inc (double same)) differ]
-                                                                             [(+ (double w) (Math/log odds)) same (inc (double differ))]))
-                                                                         so-far))
-                                                                     (into [0.0] @met) here)]
-                                      [other (Math/exp (double w)) (/ (double same) (+ (double same) (double differ)))])))))
+          weights (agreeing-weights-fn rows shows-by-id usual (delay (agreeing-met-tally rows shows-by-id)))
           h-shows-cache (volatile! {})
           told-for (fn [id frame places]
                      (let [k [id frame places]]
                        (or (get @h-shows-cache k)
                            (let [hs (reduce-kv (fn [pm at names] (assoc pm at (key (apply max-key val names)))) {} places)
                                  t (weights id frame hs)]
-                             (vswap! h-shows-cache assoc k t)
-                             t))))
-          blocks-at (fn [id frame places at a]
-                      (when-not (= id (get single-id frame))
-                        (when-let [entries (get-in frame-blocks-at [frame [at a]])]
-                          (let [has-other? (some #(not= id (nth % 0)) entries)]
-                            (when has-other?
-                              (let [told (told-for id frame places)
-                                    bf-by-id (reduce (fn [m e] (assoc m (nth e 0) e)) {} entries)
-                                    of (double (reduce (fn [^double s e]
-                                                         (if (contains? bf-by-id (nth e 0))
-                                                           (+ s (double (nth e 1)))
-                                                           s))
-                                                       1.0 told))]
-                                (reduce (fn [[p often] [oid w same]]
-                                          (if-let [e (get bf-by-id oid)]
-                                            (let [sw (* (double same) (/ (double w) of))
-                                                  b (long (nth e 1))
-                                                  f (long (nth e 2))]
-                                              [(+ (double p) sw) (+ (double often) (if (< f b) sw 0.0))])
-                                            [p often]))
-                                        [0.0 0.0] told)))))))]
+                             (vswap! h-shows-cache assoc k t) t))))]
       (with-meta
         (fn
           ([{:keys [id model]} at]
            (when-let [frame (:frame model)]
-             (when-not (= id (get single-id frame))
-               (when (get ids-by-frame frame)
-                 (let [places (:places model)]
-                   {:shows (when-let [sids (get-in frame-shows-at [frame at])]
-                             (when (some #(not= id %) sids)
-                               (let [told (told-for id frame places)
-                                     of (double (reduce (fn [^double s e]
-                                                          (if (contains? (get shows-by-id (nth e 0)) at)
-                                                            (+ s (double (nth e 1)))
-                                                            s))
-                                                        1.0 told))]
-                                 (reduce (fn [m [oid w same]]
-                                           (if-let [lk (get (get shows-by-id oid) at)]
-                                             (let [sw (* (double same) (/ (double w) of))]
-                                               (assoc m lk (+ (double (get m lk 0.0)) sw)))
-                                             m))
-                                         {} told))))
-                    :blocks (fn [a] (or (blocks-at id frame places at a) [0.0 0.0]))})))))
+             (when (and (not= id (get single-id frame)) (get ids-by-frame frame))
+               (let [places (:places model)]
+                 {:shows (agreeing-shows shows-by-id frame-shows-at told-for id frame places at)
+                  :blocks (fn [a] (or (agreeing-blocks single-id frame-blocks-at told-for id frame places at a) [0.0 0.0]))}))))
           ([{:keys [id model]} at mode]
            (when-let [frame (:frame model)]
              (when-not (= id (get single-id frame))
                (if (= :shows mode)
-                 (when-let [sids (get-in frame-shows-at [frame at])]
-                   (when (some #(not= id %) sids)
-                     (let [places (:places model)
-                           told (told-for id frame places)
-                           of (double (reduce (fn [^double s e]
-                                                (if (contains? (get shows-by-id (nth e 0)) at)
-                                                  (+ s (double (nth e 1)))
-                                                  s))
-                                              1.0 told))]
-                       (reduce (fn [m [oid w same]]
-                                 (if-let [lk (get (get shows-by-id oid) at)]
-                                   (let [sw (* (double same) (/ (double w) of))]
-                                     (assoc m lk (+ (double (get m lk 0.0)) sw)))
-                                   m))
-                               {} told))))
+                 (agreeing-shows shows-by-id frame-shows-at told-for id frame (:places model) at)
                  (when (get frame-blocks-at frame)
                    (let [places (:places model)]
-                     (fn [a] (blocks-at id frame places at a))))))))
+                     (fn [a] (agreeing-blocks single-id frame-blocks-at told-for id frame places at a))))))))
           ([{:keys [id model]} at _mode a]
            (when-let [frame (:frame model)]
-             (blocks-at id frame (:places model) at a))))
+             (agreeing-blocks single-id frame-blocks-at told-for id frame (:places model) at a))))
         {:single-id single-id :frame-blocks-at frame-blocks-at :frame-shows-at frame-shows-at}))))
 
 (defonce ^:private model-stats-cache (atom {:moves nil :models nil :models-tot nil :by-id {}}))
 
+(defn- tally-link-entry! [moves ^longs acc ^longs buf ways-map [at was signal] ends]
+  (let [move (moves signal) ahead (when move (add-pos at move))]
+    (dotimes [i 5] (aset buf i 0))
+    (reduce-kv
+      (fn [_ [to look] n]
+        (let [nl (long n)]
+          (if (= to at)
+            (do (aset buf 0 (+ (aget buf 0) nl))
+                (aset buf 2 (+ (aget buf 2) nl))
+                (when (> nl (aget buf 3)) (aset buf 3 nl))
+                (when (= look was) (aset buf 4 (+ (aget buf 4) nl))))
+            (when move
+              (if (= to ahead)
+                (aset buf 1 (+ (aget buf 1) nl))
+                (aset acc 4 (+ (aget acc 4) nl)))))))
+      nil ends)
+    (when move
+      (let [k [at signal]] (vswap! ways-map assoc k (conj (get @ways-map k []) [(aget buf 0) (aget buf 1)]))))
+    (let [ct (aget buf 2)]
+      (when (pos? ct)
+        (aset acc 7 (+ (aget acc 7) (aget buf 4)))
+        (aset acc 8 (+ (aget acc 8) (- ct (aget buf 4))))
+        (aset acc 9 (+ (aget acc 9) (dec ct)))
+        (aset acc 10 (+ (aget acc 10) (- ct (aget buf 3))))))))
+
+(defn- tally-way-counts! [^longs acc looks]
+  (let [cnt (count looks)]
+    (loop [i 0 sb 0 sf 0 nt 0 shut 0]
+      (if (= i cnt)
+        (let [n (+ sb sf)]
+          (when (pos? n)
+            (aset acc 1 (inc (aget acc 1)))
+            (when (< sf sb) (aset acc 0 (inc (aget acc 0))))
+            (aset acc 2 (+ (aget acc 2) (dec n)))
+            (aset acc 3 (+ (aget acc 3) (min sb sf))))
+          (when (pos? nt)
+            (let [op (- nt shut)]
+              (aset acc 11 (+ (aget acc 11) (dec (max shut op))))
+              (aset acc 12 (+ (aget acc 12) (min shut op))))))
+        (let [[b f] (nth looks i) bl (long b) fl (long f)]
+          (if (or (pos? bl) (pos? fl))
+            (recur (inc i) (+ sb bl) (+ sf fl) (inc nt) (if (< fl bl) (inc shut) shut))
+            (recur (inc i) sb sf nt shut)))))))
+
+(defn- tally-place-counts! [^longs acc places]
+  (let [pbuf (long-array 2)]
+    (reduce-kv
+      (fn [_ _ names]
+        (if (== 1 (count names))
+          (let [t (long (val (first names)))]
+            (when (pos? t) (aset acc 5 (+ (aget acc 5) (dec t)))))
+          (do (aset pbuf 0 0) (aset pbuf 1 0)
+              (reduce-kv (fn [_ _ v]
+                           (let [vl (long v)]
+                             (aset pbuf 0 (+ (aget pbuf 0) vl))
+                             (when (> vl (aget pbuf 1)) (aset pbuf 1 vl))))
+                         nil names)
+              (let [t (aget pbuf 0)]
+                (when (pos? t)
+                  (aset acc 5 (+ (aget acc 5) (dec t)))
+                  (aset acc 6 (+ (aget acc 6) (- t (aget pbuf 1)))))))))
+      nil places)))
+
 (defn- compute-model-habit-stats [moves {:keys [places links]}]
   (let [acc (long-array 13)]
-    ;; acc: 0=shut-ways 1=n-ways 2=again 3=other 4=astray 5=shown-again 6=shown-other
-    ;;      7=stays 8=goes 9=came-again 10=came-other 11=same 12=differ
     (when (seq links)
-      (let [ways-map (volatile! {})
-            buf (long-array 5)]
-        (reduce-kv
-          (fn [_ [at was signal] ends]
-            (let [move (moves signal)
-                  ahead (when move (add-pos at move))]
-              (aset buf 0 0) (aset buf 1 0) (aset buf 2 0) (aset buf 3 0) (aset buf 4 0)
-              (reduce-kv
-                (fn [_ [to look] n]
-                  (let [nl (long n)]
-                    (if (= to at)
-                      (do (aset buf 0 (+ (aget buf 0) nl))
-                          (aset buf 2 (+ (aget buf 2) nl))
-                          (when (> nl (aget buf 3)) (aset buf 3 nl))
-                          (when (= look was) (aset buf 4 (+ (aget buf 4) nl))))
-                      (when move
-                        (if (= to ahead)
-                          (aset buf 1 (+ (aget buf 1) nl))
-                          (aset acc 4 (+ (aget acc 4) nl)))))))
-                nil ends)
-              (when move
-                (let [k [at signal]
-                      pair [(aget buf 0) (aget buf 1)]]
-                  (vswap! ways-map assoc k (conj (get @ways-map k []) pair))))
-              (let [ct (aget buf 2)]
-                (when (pos? ct)
-                  (let [cs (aget buf 4)
-                        cm (aget buf 3)]
-                    (aset acc 7 (+ (aget acc 7) cs))
-                    (aset acc 8 (+ (aget acc 8) (- ct cs)))
-                    (aset acc 9 (+ (aget acc 9) (dec ct)))
-                    (aset acc 10 (+ (aget acc 10) (- ct cm))))))))
-          nil links)
-        (reduce-kv
-          (fn [_ _ looks]
-            (let [cnt (count looks)]
-              (loop [i 0 sb 0 sf 0 nt 0 shut 0]
-                (if (= i cnt)
-                  (let [n (+ sb sf)]
-                    (when (pos? n)
-                      (aset acc 1 (inc (aget acc 1)))
-                      (when (< sf sb) (aset acc 0 (inc (aget acc 0))))
-                      (aset acc 2 (+ (aget acc 2) (dec n)))
-                      (aset acc 3 (+ (aget acc 3) (if (< sb sf) sb sf))))
-                    (when (pos? nt)
-                      (let [op (- nt shut)]
-                        (aset acc 11 (+ (aget acc 11) (dec (if (> shut op) shut op))))
-                        (aset acc 12 (+ (aget acc 12) (if (< shut op) shut op))))))
-                  (let [[b f] (nth looks i)
-                        bl (long b) fl (long f)]
-                    (if (or (pos? bl) (pos? fl))
-                      (recur (inc i) (+ sb bl) (+ sf fl) (inc nt) (if (< fl bl) (inc shut) shut))
-                      (recur (inc i) sb sf nt shut)))))))
-          nil @ways-map)))
-    (when (seq places)
-      (let [pbuf (long-array 2)]
-        (reduce-kv
-          (fn [_ _ names]
-            (if (== 1 (count names))
-              (let [t (long (val (first names)))]
-                (when (pos? t)
-                  (aset acc 5 (+ (aget acc 5) (dec t)))))
-              (do (aset pbuf 0 0) (aset pbuf 1 0)
-                  (reduce-kv (fn [_ _ v]
-                               (let [vl (long v)]
-                                 (aset pbuf 0 (+ (aget pbuf 0) vl))
-                                 (when (> vl (aget pbuf 1)) (aset pbuf 1 vl))))
-                             nil names)
-                  (let [t (aget pbuf 0)]
-                    (when (pos? t)
-                      (aset acc 5 (+ (aget acc 5) (dec t)))
-                      (aset acc 6 (+ (aget acc 6) (- t (aget pbuf 1)))))))))
-          nil places)))
+      (let [ways-map (volatile! {}) buf (long-array 5)]
+        (reduce-kv (fn [_ k ends] (tally-link-entry! moves acc buf ways-map k ends)) nil links)
+        (reduce-kv (fn [_ _ looks] (tally-way-counts! acc looks)) nil @ways-map)))
+    (when (seq places) (tally-place-counts! acc places))
     acc))
+
+(defn- add-stats! [^longs dst ^longs src ^long sign]
+  (dotimes [i 13] (aset dst i (+ (aget dst i) (* sign (aget src i))))))
+
+(defn- total-model-stats [moves models h]
+  (let [h-id (when h (:id h)) h-model (when h (:model h))
+        c @model-stats-cache
+        same-moves? (identical? moves (:moves c))
+        by-id-cache (if same-moves? (:by-id c) {})
+        tot (long-array 13)]
+    (if (and same-moves? (identical? models (:models c)) (some? (:models-tot c)))
+      (let [^longs mt (:models-tot c)]
+        (dotimes [i 13] (aset tot i (aget mt i)))
+        (when h
+          (when-let [e (when (contains? models h-id) (get by-id-cache h-id))] (add-stats! tot (nth e 1) -1))
+          (let [e (get by-id-cache h-id)]
+            (add-stats! tot (if (and e (identical? h-model (nth e 0))) (nth e 1) (compute-model-habit-stats moves h-model)) 1))))
+      (let [updates (volatile! nil)
+            models-tot (long-array 13)
+            get-stats! (fn [id model]
+                         (let [entry (get by-id-cache id)]
+                           (if (and entry (identical? model (nth entry 0)))
+                             (nth entry 1)
+                             (let [st (compute-model-habit-stats moves model)] (vswap! updates assoc id [model st]) st))))]
+        (reduce-kv (fn [_ id model] (add-stats! models-tot (get-stats! id model) 1)) nil models)
+        (dotimes [i 13] (aset tot i (aget models-tot i)))
+        (when h
+          (when (contains? models h-id) (add-stats! tot (get-stats! h-id (get models h-id)) -1))
+          (let [e (get by-id-cache h-id)]
+            (add-stats! tot (if (and e (identical? h-model (nth e 0))) (nth e 1) (compute-model-habit-stats moves h-model)) 1)))
+        (let [u @updates
+              by-id' (if u (let [m (merge by-id-cache u)] (if (> (count m) 256) u m)) by-id-cache)]
+          (reset! model-stats-cache {:moves moves :models models :models-tot models-tot :by-id by-id'}))))
+    tot))
 
 (defn- habits
   "How ways behave, by all ways gone so far: [how often one is blocked, how much
@@ -590,106 +564,53 @@
   `:firm` is how many times places are taken to have been as they were before
   anything was seen: [in another visit, in the same one]."
   [{:keys [models hypotheses steps moves] [across within] :firm :as state}]
-  (let [h (first hypotheses)
-        h-id (when h (:id h))
-        h-model (when h (:model h))
-        c @model-stats-cache
-        same-moves? (identical? moves (:moves c))
-        by-id-cache (if same-moves? (:by-id c) {})
-        same-models? (and same-moves? (identical? models (:models c)) (some? (:models-tot c)))
-        tot (long-array 13)]
-    (if same-models?
-      (let [^longs mt (:models-tot c)]
-        (dotimes [i 13] (aset tot i (aget mt i)))
-        (when h
-          (when-let [e (when (contains? models h-id) (get by-id-cache h-id))]
-            (let [^longs s (nth e 1)]
-              (dotimes [i 13] (aset tot i (- (aget tot i) (aget s i))))))
-          (let [e (get by-id-cache h-id)
-                ^longs s (if (and e (identical? h-model (nth e 0)))
-                           (nth e 1)
-                           (compute-model-habit-stats moves h-model))]
-            (dotimes [i 13] (aset tot i (+ (aget tot i) (aget s i)))))))
-      (let [updates (volatile! nil)
-            models-tot (long-array 13)
-            get-stats! (fn [id model]
-                         (let [entry (get by-id-cache id)]
-                           (if (and entry (identical? model (nth entry 0)))
-                             (nth entry 1)
-                             (let [st (compute-model-habit-stats moves model)]
-                               (vswap! updates assoc id [model st])
-                               st))))]
-        (reduce-kv (fn [_ id model]
-                     (let [^longs s (get-stats! id model)]
-                       (dotimes [i 13] (aset models-tot i (+ (aget models-tot i) (aget s i))))))
-                   nil models)
-        (dotimes [i 13] (aset tot i (aget models-tot i)))
-        (when h
-          (when (contains? models h-id)
-            (let [^longs s (get-stats! h-id (get models h-id))]
-              (dotimes [i 13] (aset tot i (- (aget tot i) (aget s i))))))
-          (let [e (get by-id-cache h-id)
-                ^longs s (if (and e (identical? h-model (nth e 0)))
-                           (nth e 1)
-                           (compute-model-habit-stats moves h-model))]
-            (dotimes [i 13] (aset tot i (+ (aget tot i) (aget s i))))))
-        (let [u @updates
-              by-id' (if u
-                       (let [m (merge by-id-cache u)] (if (> (count m) 256) u m))
-                       by-id-cache)]
-          (reset! model-stats-cache {:moves moves :models models :models-tot models-tot :by-id by-id'}))))
-    (let [shut-ways (aget tot 0) n-ways (aget tot 1) again (aget tot 2) other (aget tot 3)
-          astray (aget tot 4) shown-again (aget tot 5) shown-other (aget tot 6)
-          stays (aget tot 7) goes (aget tot 8) came-again (aget tot 9) came-other (aget tot 10)
-          same (aget tot 11) differ (aget tot 12)
-          doubt (fn [ag ot taken] (* 2.0 (/ (+ 0.5 (double ot)) (+ 1.0 (double taken) (double ag)))))
-          change (/ (+ 0.5 (double goes)) (+ 1.0 (double within) (double stays) (double goes)))
-          changes (doubt came-again came-other 0)]
-      [(/ (+ 0.5 (double shut-ways)) (inc (double n-ways))) (doubt again other 0)
-       (/ (+ 0.5 (double astray)) (inc (double steps)))
-       (let [tells (agreeing state)
-             tm (meta tells)]
-         {:tells tells :single-id (:single-id tm) :frame-blocks-at (:frame-blocks-at tm) :frame-shows-at (:frame-shows-at tm)
-          :moves moves :others-map (others-for-moves moves)
-          :holds (/ (+ 0.5 (double same)) (+ 1.0 (double same) (double differ)))
-          :doubt (doubt shown-again shown-other across)
-          :change change :changes changes})])))
+  (let [^longs tot (total-model-stats moves models (first hypotheses))
+        doubt (fn [ag ot taken] (* 2.0 (/ (+ 0.5 (double ot)) (+ 1.0 (double taken) (double ag)))))
+        tells (agreeing state)
+        tm (meta tells)]
+    [(/ (+ 0.5 (double (aget tot 0))) (inc (double (aget tot 1))))
+     (doubt (aget tot 2) (aget tot 3) 0)
+     (/ (+ 0.5 (double (aget tot 4))) (inc (double steps)))
+     {:tells tells :single-id (:single-id tm) :frame-blocks-at (:frame-blocks-at tm) :frame-shows-at (:frame-shows-at tm)
+      :moves moves :others-map (others-for-moves moves)
+      :holds (/ (+ 0.5 (double (aget tot 11))) (+ 1.0 (double (aget tot 11)) (double (aget tot 12))))
+      :doubt (doubt (aget tot 5) (aget tot 6) across)
+      :change (/ (+ 0.5 (double (aget tot 8))) (+ 1.0 (double within) (double (aget tot 7)) (double (aget tot 8))))
+      :changes (doubt (aget tot 9) (aget tot 10) 0)}]))
+
+(defn- make-wall-ctx [^double often ^double worth ^double holds tells model at look]
+  (let [links (:links model)
+        has-links? (boolean (seq links))
+        at-looks (when has-links? (get (:places model) at))
+        single? (and at-looks (== 1 (count at-looks)) (= look (key (first at-looks))))]
+    {:often often :worth worth :holds holds :tells tells :links links
+     :has-links? has-links? :at at :at-looks at-looks :single? single? :look look}))
+
+(defn- wall-tells-fallback ^double [tells h at a ^double often]
+  (if-let [[p others] (when tells (tells h at :blocks a))]
+    (+ (double (or others 0.0)) (* (- 1.0 (double (or p 0.0))) often))
+    often))
 
 (defn- wall-fast
-  "Allocation-free `wall` with hoisted `links`, `has-links?`, `at-looks`, `single?`, `tells`.
+  "Allocation-free `wall` with prebuilt wall context `wctx`.
   When `ebef-out` (`^longs` len 2) is non-nil, stores `[eb ef]` into it for `goes-new?`."
-  ^double [^double often ^double worth ^double holds tells h links has-links? at at-looks single? look a ahead ^longs ebef-out]
+  ^double [{:keys [^double often ^double worth ^double holds tells links has-links? at at-looks single? look]} h a ahead ^longs ebef-out]
   (if-not has-links?
-    (do
-      (when ebef-out (aset ebef-out 0 0) (aset ebef-out 1 0))
-      (if tells
-        (if-let [[p others] (tells h at :blocks a)]
-          (+ (double (or others 0.0)) (* (- 1.0 (double (or p 0.0))) often))
-          often)
-        often))
+    (do (when ebef-out (aset ebef-out 0 0) (aset ebef-out 1 0))
+        (wall-tells-fallback tells h at a often))
     (let [p0 (led-packed links at ahead look a)
           hb (unsigned-bit-shift-right p0 32)
           hf (bit-and p0 0xffffffff)
           p-tot (if (or single? (nil? at-looks))
                   p0
-                  (reduce-kv (fn [^long acc lk _]
-                               (if (= lk look)
-                                 acc
-                                 (+ acc (led-packed links at ahead lk a))))
-                             p0 at-looks))
+                  (reduce-kv (fn [^long acc lk _] (if (= lk look) acc (+ acc (led-packed links at ahead lk a)))) p0 at-looks))
           eb (unsigned-bit-shift-right p-tot 32)
           ef (bit-and p-tot 0xffffffff)
           _ (when ebef-out (aset ebef-out 0 eb) (aset ebef-out 1 ef))]
       (if (and (zero? eb) (zero? ef))
-        (if tells
-          (if-let [[p others] (tells h at :blocks a)]
-            (+ (double (or others 0.0)) (* (- 1.0 (double (or p 0.0))) often))
-            often)
-          often)
+        (wall-tells-fallback tells h at a often)
         (let [usual (/ (+ (* worth often) (double eb)) (+ worth (double eb) (double ef)))
-              of (if (and (== eb hb) (== ef hf))
-                   usual
-                   (+ (* holds usual) (* (- 1.0 holds) often)))]
+              of (if (and (== eb hb) (== ef hf)) usual (+ (* holds usual) (* (- 1.0 holds) often)))]
           (if (and (zero? hb) (zero? hf))
             of
             (/ (+ (* worth of) (double hb)) (+ worth (double hb) (double hf)))))))))
@@ -701,15 +622,10 @@
   opens a door changes how it looks, and what else leads from there stays.
   Where nothing was tried yet, things in the same frame tell."
   (^double [habits h at look a]
-   (let [moves (:moves (nth habits 3))
-         move (moves a)]
+   (let [move ((:moves (nth habits 3)) a)]
      (wall habits h at look a (when move (add-pos at move)))))
   (^double [[often worth _ {:keys [holds tells]}] {:keys [model] :as h} at look a ahead]
-   (let [links (:links model)
-         has-links? (boolean (seq links))
-         at-looks (when has-links? (get (:places model) at))
-         single? (and at-looks (== 1 (count at-looks)) (= look (key (first at-looks))))]
-     (wall-fast (double often) (double worth) (double holds) tells h links has-links? at at-looks single? look a ahead nil))))
+   (wall-fast (make-wall-ctx (double often) (double worth) (double holds) tells model at look) h a ahead nil)))
 
 (defn- shown
   "Takes note of what `:then` tells: the place shows the look, and `signal` led
@@ -934,8 +850,10 @@
                   @links-cache)]
     (or hit
         (let [into-it (fn [{:keys [id path]}] [id (:at (first path))])
-              ways (fn [visits] (map (fn [[a b]] [(way a (:came b)) (conj (into-it b) (between (:turn a) (:turn b)))]) (partition 2 1 visits)))
-              res {:ways (counted (concat (ways past) (ways after))) :entered (counted (map into-it (concat past after)))}]
+              ways (fn [visits] (keep (fn [[a b]] (when (:came b) [(way a (:came b)) (conj (into-it b) (between (:turn a) (:turn b)))])) (partition 2 1 visits)))
+              entered (fn [visits] (keep (fn [v] (when (:came v) (into-it v))) visits))
+              res {:ways (counted (concat (ways past) (ways after)))
+                   :entered (counted (concat (entered past) (entered after)))}]
           (swap! links-cache (fn [v] (let [v (conj v {:past past :after after :np np :p-init p-init :l-sig l-sig :res res})] (if (> (count v) 8) (subvec v 1) v))))
           res))))
 
@@ -991,6 +909,41 @@
        (if ok? (double other) (inc (double other)))
        (linked state links a b)])))
 
+(defn- consistent-match [entries {:keys [models moves past after]} np p-init l-sig fmap]
+  (some (fn [e]
+          (when (and (identical? moves (:moves e))
+                     (identical? after (:after e))
+                     (or (identical? past (:past e))
+                         (and (= np (:np e))
+                              (or (zero? np) (and (= l-sig (:l-sig e)) (or (identical? p-init (:p-init e)) (= p-init (:p-init e)))))))
+                     (or (identical? models (:models e)) (= (:fmap e) @fmap)))
+            e))
+        entries))
+
+(defn- consistent-prefix [entries {:keys [models moves after]} np p-init]
+  (when (> (long np) 1)
+    (some (fn [e]
+            (when (and (identical? moves (:moves e))
+                       (identical? after (:after e))
+                       (= (dec (long np)) (:np e))
+                       (or (identical? p-init (:past e)) (= p-init (:past e)))
+                       (reduce-kv (fn [_ id f] (if (= f (get-in models [id :frame])) true (reduced false))) true (:fmap e)))
+              e))
+          entries)))
+
+(defn- run-consistent-steps [state past after]
+  (let [[f o l] (loop [xs (seq after) f 0.5 o 0.5 l {}]
+                  (if-let [nx (next xs)]
+                    (let [[f' o' l'] (consistent-step state f o l (first xs) (first nx))]
+                      (recur nx (double f') (double o') l'))
+                    [f o l]))
+        np (count past)]
+    (loop [i 1 f (double f) o (double o) l l]
+      (if (>= i np)
+        [f o l]
+        (let [[f' o' l'] (consistent-step state f o l (nth past (dec i)) (nth past i))]
+          (recur (inc i) (double f') (double o') l'))))))
+
 (defn- consistent
   "The `:links` between frames by all ways so far, and how likely a way ends
   where they or the coordinates say, `:fits`. One that nothing was known of
@@ -1000,55 +953,49 @@
     (if (and (<= np 1) (empty? after))
       {:links {} :fits 0.5}
       (let [p-init (when (pos? np) (pop past))
-        l-sig (when (pos? np) (last-visit-sig (peek past)))
-        fmap (delay (frame-map models))
-        same-fm? (fn [e] (or (identical? models (:models e)) (= (:fmap e) @fmap)))
-        hit (some (fn [e]
-                    (when (and (identical? moves (:moves e))
-                               (identical? after (:after e))
-                               (or (identical? past (:past e))
-                                   (and (= np (:np e))
-                                        (or (zero? np)
-                                            (and (= l-sig (:l-sig e))
-                                                 (or (identical? p-init (:p-init e)) (= p-init (:p-init e)))))))
-                               (same-fm? e))
-                      e))
-                  @consistent-cache)]
-    (if hit
-      (:res hit)
-      (let [prefix (when (> np 1)
-                     (some (fn [e]
-                             (when (and (identical? moves (:moves e))
-                                        (identical? after (:after e))
-                                        (= (dec np) (:np e))
-                                        (or (identical? p-init (:past e)) (= p-init (:past e)))
-                                        (let [fm (:fmap e)]
-                                          (reduce-kv (fn [_ id f] (if (= f (get-in models [id :frame])) true (reduced false))) true fm)))
-                               e))
-                           @consistent-cache))
-            [fits other links]
-            (if prefix
-              (consistent-step state (:fits prefix) (:other prefix) (:links prefix) (nth past (- np 2)) (nth past (dec np)))
-              (let [[f o l] (if (seq after)
-                              (loop [xs (seq after) f 0.5 o 0.5 l {}]
-                                (let [nx (next xs)]
-                                  (if-not nx
-                                    [f o l]
-                                    (let [[f' o' l'] (consistent-step state f o l (first xs) (first nx))]
-                                      (recur nx f' o' l')))))
-                              [0.5 0.5 {}])]
-                (if (> np 1)
-                  (loop [i 1 f (double f) o (double o) l l]
-                    (if (= i np)
-                      [f o l]
-                      (let [[f' o' l'] (consistent-step state f o l (nth past (dec i)) (nth past i))]
-                        (recur (inc i) (double f') (double o') l'))))
-                  [f o l])))
-            res {:links links :fits (/ (double fits) (+ (double fits) (double other)))}
-            entry {:moves moves :past past :after after :np np :p-init p-init :l-sig l-sig
-                   :models models :fmap @fmap :fits fits :other other :links links :res res}]
-        (swap! consistent-cache (fn [v] (let [v (conj v entry)] (if (> (count v) 8) (subvec v 1) v))))
-        res))))))
+            l-sig (when (pos? np) (last-visit-sig (peek past)))
+            fmap (delay (frame-map models))
+            entries @consistent-cache]
+        (if-let [hit (consistent-match entries state np p-init l-sig fmap)]
+          (:res hit)
+          (let [prefix (consistent-prefix entries state np p-init)
+                [fits other links]
+                (if prefix
+                  (consistent-step state (:fits prefix) (:other prefix) (:links prefix) (nth past (- np 2)) (nth past (dec np)))
+                  (run-consistent-steps state past after))
+                res {:links links :fits (/ (double fits) (+ (double fits) (double other)))}
+                entry {:moves moves :past past :after after :np np :p-init p-init :l-sig l-sig
+                       :models models :fmap @fmap :fits fits :other other :links links :res res}]
+            (swap! consistent-cache (fn [v] (let [v (conj v entry)] (if (> (count v) 8) (subvec v 1) v))))
+            res))))))
+
+(defn- begun-model-places!
+  [{:keys [state read action likely entered from links ^double fits ^double one-minus-fits out-came prior turn-shares ^double min-tc cap out-v]} id model]
+  (let [there (double (likely id))
+        places (:places model)
+        inv-size (/ 1.0 (double (count places)))
+        target (when (and from action) (arrives state links from action id))
+        simple-prior? (and (nil? out-came) (nil? target))
+        n-ts (count turn-shares)]
+    (reduce-kv
+      (fn [_ at names]
+        (let [[c look] (read names nil nil nil) cd (double c)]
+          (when (or (nil? cap) (< cd (double cap)))
+            (let [here (* there (double (share entered id at inv-size)))]
+              (if simple-prior?
+                (let [base-c (+ cd (- (Math/log here)))]
+                  (when (or (nil? cap) (< (+ base-c min-tc) (double cap)))
+                    (dotimes [i n-ts]
+                      (let [ts-e (nth turn-shares i) tot (+ base-c (double (nth ts-e 2)))]
+                        (when (or (nil? cap) (< tot (double cap)))
+                          (vswap! out-v conj! {:id id :turn (nth ts-e 0) :model model :came action :then [at look nil] :cost tot}))))))
+                (dotimes [i n-ts]
+                  (let [ts-e (nth turn-shares i) turn (nth ts-e 0) u0 (* here (double (nth ts-e 1)))
+                        usual (cond (nil? target) u0 (= target [turn at]) (+ (* fits there) (* one-minus-fits u0)) :else (* one-minus-fits u0))
+                        tot (+ cd (double (prior id at turn usual)))]
+                    (when (or (nil? cap) (< tot (double cap)))
+                      (vswap! out-v conj! {:id id :turn turn :model model :came action :then [at look nil] :cost tot})))))))))
+      nil places)))
 
 (defn- begun
   "The hypotheses at the first look at something. `action` led there."
@@ -1058,77 +1005,29 @@
       [{:id next :turn (first turns) :model blank :came action :cost (double c0)
         :then [(vec (repeat (count (val (first moves))) 0.0)) l0 nil]}])
     (let [likely (following state) n (count (val (first moves))) all (double (reduce + 0 (vals turned)))
-        {:keys [ways entered]} (links state) from (peek past) out (when from (way from action))
-        {:keys [fits links]} (consistent state)
-        fits (double fits)
-        one-minus-fits (- 1.0 fits)
-        out-came (when from (get-in ways [:came out]))
-        turn-betweens (when (and from out-came)
-                        (let [ft (:turn from)]
-                          (reduce (fn [m t] (assoc m t (between ft t))) {} turns)))
-        ways-doubt (double (:doubt ways))
-        out-n (if out-came (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 out-came)) 0.0)
-        out-denom (+ out-n ways-doubt)
-        prior (fn ^double [id at turn ^double usual]
-                (- (Math/log (if from
-                               (if out-came
+          {:keys [ways entered]} (links state) from (peek past) out (when from (way from action))
+          {:keys [fits links]} (consistent state)
+          fits (double fits)
+          out-came (when from (get-in ways [:came out]))
+          turn-betweens (when (and from out-came)
+                          (let [ft (:turn from)] (reduce (fn [m t] (assoc m t (between ft t))) {} turns)))
+          ways-doubt (double (:doubt ways))
+          out-denom (+ (if out-came (double (reduce-kv (fn [^long s _ v] (+ s (long v))) 0 out-came)) 0.0) ways-doubt)
+          prior (fn ^double [id at turn ^double usual]
+                  (- (Math/log (if (and from out-came)
                                  (/ (+ (double (get out-came [id at (get turn-betweens turn)] 0)) (* ways-doubt usual)) out-denom)
-                                 usual)
-                               usual))))
-        [c0 l0] (read nil nil nil nil)
-        t0 (first turns)
-        fresh {:id next :turn t0 :model blank :came action :cost (+ (prior next nil t0 (double (likely next))) (double c0))
-               :then [(vec (repeat n 0.0)) l0 nil]}
-        nturns (double (count turns))
-        turn-shares (mapv (fn [t]
-                            (let [ts (/ (+ (double (get turned t 0)) (/ 1.0 nturns)) (inc all))]
-                              [t ts (- (Math/log ts))]))
-                          turns)
-        n-ts (count turn-shares)
-        min-tc (double (reduce (fn [^double mn e] (min mn (double (nth e 2)))) Double/POSITIVE_INFINITY turn-shares))
-        cap (when cost-cap (double cost-cap))
-        out-v (volatile! (transient [fresh]))]
-    (reduce-kv
-      (fn [_ id model]
-        (let [there (double (likely id))
-              places (:places model)
-              inv-size (/ 1.0 (double (count places)))
-              target (when (and from action) (arrives state links from action id))
-              simple-prior? (and (nil? out-came) (nil? target))]
-          (reduce-kv
-            (fn [_ at names]
-              (let [[c look] (read names nil nil nil)
-                    cd (double c)]
-                (when (or (nil? cap) (< cd (double cap)))
-                  (let [here (* there (double (share entered id at inv-size)))]
-                    (if simple-prior?
-                      (let [base-c (+ cd (- (Math/log here)))]
-                        (when (or (nil? cap) (< (+ base-c min-tc) (double cap)))
-                          (loop [i 0]
-                            (when (< i n-ts)
-                              (let [ts-e (nth turn-shares i)
-                                    tot (+ base-c (double (nth ts-e 2)))]
-                                (when (or (nil? cap) (< tot (double cap)))
-                                  (vswap! out-v conj! {:id id :turn (nth ts-e 0) :model model :came action :then [at look nil]
-                                                       :cost tot})))
-                              (recur (inc i))))))
-                      (loop [i 0]
-                        (when (< i n-ts)
-                          (let [ts-e (nth turn-shares i)
-                                turn (nth ts-e 0)
-                                tshare (double (nth ts-e 1))
-                                u0 (* here tshare)
-                                usual (cond (nil? target) u0
-                                            (= target [turn at]) (+ (* fits there) (* one-minus-fits u0))
-                                            :else (* one-minus-fits u0))
-                                tot (+ cd (prior id at turn usual))]
-                            (when (or (nil? cap) (< tot (double cap)))
-                              (vswap! out-v conj! {:id id :turn turn :model model :came action :then [at look nil]
-                                                   :cost tot})))
-                          (recur (inc i)))))))))
-            nil places)))
-      nil models)
-    (persistent! @out-v))))
+                                 usual))))
+          [c0 l0] (read nil nil nil nil) t0 (first turns)
+          fresh {:id next :turn t0 :model blank :came action :cost (+ (prior next nil t0 (double (likely next))) (double c0))
+                 :then [(vec (repeat n 0.0)) l0 nil]}
+          nturns (double (count turns))
+          turn-shares (mapv (fn [t] (let [ts (/ (+ (double (get turned t 0)) (/ 1.0 nturns)) (inc all))] [t ts (- (Math/log ts))])) turns)
+          bctx {:state state :read read :action action :likely likely :entered entered :from from :links links
+                :fits fits :one-minus-fits (- 1.0 fits) :out-came out-came :prior prior :turn-shares turn-shares
+                :min-tc (double (reduce (fn [^double mn e] (min mn (double (nth e 2)))) Double/POSITIVE_INFINITY turn-shares))
+                :cap (when cost-cap (double cost-cap)) :out-v (volatile! (transient [fresh]))}]
+      (reduce-kv (fn [_ id model] (begun-model-places! bctx id model)) nil models)
+      (persistent! @(:out-v bctx)))))
 
 (defn- left
   "Remembers what the agent was at."
@@ -1217,167 +1116,147 @@
       state)))
 
 (defn- another-build
-  "Constructs the new-thing hypothesis for `mh` once `looks-new?` or `goes-new?` is already confirmed,
+  "Constructs the new-thing hypothesis for `h` once `looks-new?` or `goes-new?` is already confirmed,
   reusing lazily computed `[like-id like-model ft]` in `like-box`."
-  [{:keys [moves next] :as state} [often worth slip {:keys [holds tells frame-blocks-at] :as sure}] read ^double price
-   {[at _ signal :as then] :then from :at was :look :as h}
-   like-box ^double known-cost stayed? meant? ahead]
-  (let [[like-id like-model ^double ft]
+  [{:keys [state habits read price]} {[at _ signal :as then] :then from :at was :look :as h}
+   {:keys [like-box ^double known-cost stayed? meant? ahead]}]
+  (let [{:keys [moves next]} state
+        [often worth slip {:keys [holds tells frame-blocks-at] :as sure}] habits
+        [like-id like-model ^double ft]
         (or @like-box
             (let [ended (:ended h)
                   lid (if (empty? ended) next (reduce max next (map (comp inc :id) ended)))
                   frame (:frame (:model h))
-                  lm (drawn-path (assoc blank :frame frame) (:path h))
-                  f (double (foretold state sure (:id h) frame (:path h)))
-                  v [lid lm f]]
+                  v [lid (drawn-path (assoc blank :frame frame) (:path h))
+                     (double (foretold state sure (:id h) frame (:path h)))]]
               (vreset! like-box v)
               v))
-        action (when stayed? signal)
         like (assoc h :id like-id :model like-model)
-        [c look] (read-there read sure like at action)
-        c (if meant?
+        [c look] (read-there read sure like at (when stayed? signal))
+        c (if-not meant?
+            (double c)
             (let [slip (double slip)
-                  often (double often)
-                  worth (double worth)
-                  holds (double holds)
-                  links (:links like-model)
-                  has-links? (boolean (seq links))
-                  at-looks (when has-links? (get (:places like-model) from))
-                  single? (and at-looks (== 1 (count at-looks)) (= was (key (first at-looks))))
                   tells-b (when (and (:frame like-model) (get frame-blocks-at (:frame like-model))) tells)
-                  p (wall-fast often worth holds tells-b like links has-links? from at-looks single? was signal ahead nil)
+                  wctx (make-wall-ctx (double often) (double worth) (double holds) tells-b like-model from was)
+                  p (wall-fast wctx like signal ahead nil)
                   sp (if stayed?
                        (let [others ((or (:others-map sure) (others-for-moves moves)) signal)
-                             no (count others)
-                             each (/ slip (double (inc no)))
-                             ss (loop [i 0 s 1.0]
-                                  (if (= i no)
-                                    s
-                                    (let [o (nth others i)
-                                          m (moves o)]
-                                      (recur (inc i)
-                                             (+ s (wall-fast often worth holds tells-b like links has-links? from at-looks single? was o (when m (add-pos from m)) nil))))))]
+                             each (/ slip (double (inc (count others))))
+                             ss (reduce (fn [^double s o]
+                                          (let [m (moves o)] (+ s (wall-fast wctx like o (when m (add-pos from m)) nil))))
+                                        1.0 others)]
                          (+ (* (- 1.0 slip) p) (* each ss)))
                        (* (- 1.0 slip) (- 1.0 p)))]
-              (+ (double c) (- (Math/log sp))))
-            (double c))]
-    (assoc like :cost (+ (double (:cost h)) (- c known-cost) price ft)
+              (+ (double c) (- (Math/log sp)))))]
+    (assoc like :cost (+ (double (:cost h)) (- c known-cost) (double (price (:id h))) ft)
            :then (assoc then 1 look))))
+
+(defn- maybe-emit-another! [out step-ctx mh a-opts]
+  (let [ah (another-build step-ctx mh a-opts)
+        ^doubles best-c (:best-c step-ctx)
+        ac (double (:cost ah))]
+    (when (< ac (aget best-c 0)) (aset best-c 0 ac))
+    (conj! out ah)))
+
+(defn- looks-new-at? [last places at look]
+  (and (nil? (when last (get last at)))
+       (when-let [nm (get places at)] (not (get nm look)))))
+
+(defn- no-link-at? [path at act]
+  (not-any? (fn [step] (some (fn [[[p _ s] _]] (and (= p at) (= s act))) (:links step))) path))
+
+(defn- emit-nil-action! [out {:keys [read ^doubles best-c] :as step-ctx} {:keys [at last model] :as h} act ^double base-cost tells-s in-models? like-box]
+  (let [[hc hl] (read-there read tells-s h at act true)
+        hcd (double hc) tot (+ base-cost hcd)
+        _ (when (< tot (aget best-c 0)) (aset best-c 0 tot))
+        mh (assoc h :cost tot :then [at hl act])
+        out (conj! out mh)]
+    (if (and in-models? (looks-new-at? last (:places model) at hl))
+      (maybe-emit-another! out step-ctx mh {:like-box like-box :known-cost hcd :stayed? true :meant? false :ahead nil})
+      out)))
+
+(defn- emit-slip-steps!
+  [out {:keys [state read ^double min-read-c ^double drop-gap ^doubles best-c] :as step-ctx}
+   {:keys [at last model] :as h} wctx {:keys [act ^double base-cost ^double each ^double neg-log-each others to-a tells-s in-models? like-box]}]
+  (let [moves (:moves state) places (:places model)
+        n-other (count others) slip-min (+ base-cost neg-log-each min-read-c)]
+    (loop [i 0 s 1.0 out out]
+      (if (= i n-other)
+        [s out]
+        (let [o (nth others i) to (add-pos at (moves o))
+              bo (wall-fast wctx h o to nil)
+              skip-o? (and (> slip-min (+ (aget best-c 0) drop-gap))
+                           (or (not in-models?) (some? (when last (get last to))) (nil? (get places to))))]
+          (if skip-o?
+            (recur (inc i) (+ s bo) out)
+            (let [[co lo] (read-there read tells-s h to nil true)
+                  tot-o (+ base-cost (- (Math/log (* each (- 1.0 bo)))) (double co))
+                  _ (when (< tot-o (aget best-c 0)) (aset best-c 0 tot-o))
+                  mh-o (assoc h :cost tot-o :then [to lo act])
+                  out (conj! out mh-o)
+                  out (if (and in-models? (looks-new-at? last places to lo))
+                        (maybe-emit-another! out step-ctx mh-o {:like-box like-box :known-cost (double co) :stayed? false :meant? false :ahead to-a})
+                        out)]
+              (recur (inc i) (+ s bo) out))))))))
+
+(defn- emit-stay-step!
+  [out {:keys [read ^double min-read-c ^double drop-gap ^doubles best-c] :as step-ctx}
+   {:keys [at last model path] :as h} {:keys [act ^double base-cost ^double step-stay-c ^long eb ^long ef to-a tells-s in-models? like-box]}]
+  (if (and (> (+ base-cost step-stay-c min-read-c) (+ (aget best-c 0) drop-gap)) (not in-models?))
+    out
+    (let [[hc hl] (read-there read tells-s h at act true)
+          hcd (double hc) tot-s (+ base-cost step-stay-c hcd)
+          _ (when (< tot-s (aget best-c 0)) (aset best-c 0 tot-s))
+          mh-stay (assoc h :cost tot-s :then [at hl act])
+          out (conj! out mh-stay)]
+      (if-not in-models?
+        out
+        (let [looks-new? (looks-new-at? last (:places model) at hl)
+              goes-new? (and (not looks-new?) (zero? eb) (pos? ef) (no-link-at? path at act))]
+          (if (or looks-new? goes-new?)
+            (maybe-emit-another! out step-ctx mh-stay {:like-box like-box :known-cost (+ hcd step-stay-c) :stayed? true :meant? true :ahead to-a})
+            out))))))
 
 (defn- moved-into!
   "Fast fused `moved` + `another` emitting directly into transient `out` with `stays` already folded in."
-  [out {:keys [moves models] :as state} [often worth slip {:keys [holds tells single-id frame-blocks-at frame-shows-at] :as sure} :as habits]
-   read ^double min-read-c ^double drop-gap ^doubles best-c
-   price ^longs ebef-buf {:keys [id turn at look cost model last path] :as h} action ^double stays]
+  [out {:keys [state habits read ^double min-read-c ^double drop-gap ^doubles best-c ^longs ebef-buf action] :as step-ctx}
+   {:keys [id turn at look cost model last path] :as h} ^double stays]
   (let [base-cost (+ (double cost) stays)
-        in-models? (contains? models id)]
+        in-models? (contains? (:models state) id)]
     (if (and (not in-models?) (> (+ base-cost min-read-c) (+ (aget best-c 0) drop-gap)))
       out
-      (let [a (get turn action)
-            act (or a action)
-            places (:places model)
+      (let [[often worth slip {:keys [holds tells single-id frame-blocks-at frame-shows-at] :as sure}] habits
+            a (get turn action) act (or a action)
             frame (:frame model)
             has-tells? (boolean (and frame (not= id (get single-id frame))))
             tells-s (when (and has-tells? (get frame-shows-at frame)) tells)
-            tells-b (when (and has-tells? (get frame-blocks-at frame)) tells)
             like-box (when in-models? (volatile! nil))]
         (if (nil? a)
-          (let [[hc hl] (read-there read tells-s h at act true)
-                hcd (double hc)
-                tot (+ base-cost hcd)
-                _ (when (< tot (aget best-c 0)) (aset best-c 0 tot))
-                mh (assoc h :cost tot :then [at hl act])
-                out (conj! out mh)]
-            (if (and in-models? (nil? (when last (get last at))) (when-let [nm (get places at)] (not (get nm hl))))
-              (let [ah (another-build state habits read (double (price id)) mh like-box hcd true false nil)
-                    ac (double (:cost ah))]
-                (when (< ac (aget best-c 0)) (aset best-c 0 ac))
-                (conj! out ah))
-              out))
-          (let [often (double often)
-                worth (double worth)
-                holds (double holds)
-                slip (double slip)
-                one-minus-slip (- 1.0 slip)
-                links (:links model)
-                has-links? (boolean (seq links))
-                at-looks (when has-links? (get places at))
-                single? (and at-looks (== 1 (count at-looks)) (= look (key (first at-looks))))
+          (emit-nil-action! out step-ctx h act base-cost tells-s in-models? like-box)
+          (let [moves (:moves state) slip (double slip) one-minus-slip (- 1.0 slip)
+                tells-b (when (and has-tells? (get frame-blocks-at frame)) tells)
+                wctx (make-wall-ctx (double often) (double worth) (double holds) tells-b model at look)
                 others ((or (:others-map sure) (others-for-moves moves)) a)
-                n-other (count others)
-                each (/ slip (double (inc n-other)))
-                neg-log-each (- (Math/log each))
+                each (/ slip (double (inc (count others))))
                 to-a (add-pos at (moves a))
-                ba (wall-fast often worth holds tells-b h links has-links? at at-looks single? look a to-a ebef-buf)
-                eb (aget ebef-buf 0)
-                ef (aget ebef-buf 1)
+                ba (wall-fast wctx h a to-a ebef-buf)
+                eb (aget ebef-buf 0) ef (aget ebef-buf 1)
                 [ca la] (read-there read tells-s h to-a nil true)
                 step-a-c (- (Math/log (* one-minus-slip (- 1.0 ba))))
                 tot-a (+ base-cost step-a-c (double ca))
                 _ (when (< tot-a (aget best-c 0)) (aset best-c 0 tot-a))
                 mh-a (assoc h :cost tot-a :then [to-a la act])
                 out (conj! out mh-a)
-                out (if in-models?
-                      (let [looks-new? (and (nil? (when last (get last to-a))) (when-let [nm (get places to-a)] (not (get nm la))))
-                            goes-new? (and (not looks-new?) (zero? ef) (pos? eb)
-                                           (not-any? (fn [step] (some (fn [[[p _ s] _]] (and (= p at) (= s act))) (:links step))) path))]
-                        (if (or looks-new? goes-new?)
-                          (let [ah (another-build state habits read (double (price id)) mh-a like-box (+ (double ca) step-a-c) false true to-a)
-                                ac (double (:cost ah))]
-                            (when (< ac (aget best-c 0)) (aset best-c 0 ac))
-                            (conj! out ah))
-                          out))
+                out (if (and in-models?
+                             (or (looks-new-at? last (:places model) to-a la)
+                                 (and (zero? ef) (pos? eb) (no-link-at? path at act))))
+                      (maybe-emit-another! out step-ctx mh-a {:like-box like-box :known-cost (+ (double ca) step-a-c) :stayed? false :meant? true :ahead to-a})
                       out)
-                slip-min (+ base-cost neg-log-each min-read-c)
-                [stay-sum out]
-                (loop [i 0 s 1.0 out out]
-                  (if (= i n-other)
-                    [s out]
-                    (let [o (nth others i)
-                          to (add-pos at (moves o))
-                          bo (wall-fast often worth holds tells-b h links has-links? at at-looks single? look o to nil)
-                          skip-o? (and (> slip-min (+ (aget best-c 0) drop-gap))
-                                       (or (not in-models?)
-                                           (some? (when last (get last to)))
-                                           (nil? (get places to))))]
-                      (if skip-o?
-                        (recur (inc i) (+ s bo) out)
-                        (let [[co lo] (read-there read tells-s h to nil true)
-                              tot-o (+ base-cost (- (Math/log (* each (- 1.0 bo)))) (double co))
-                              _ (when (< tot-o (aget best-c 0)) (aset best-c 0 tot-o))
-                              mh-o (assoc h :cost tot-o :then [to lo act])
-                              out (conj! out mh-o)
-                              out (if (and in-models?
-                                           (nil? (when last (get last to)))
-                                           (when-let [nm (get places to)] (not (get nm lo))))
-                                    (let [ah (another-build state habits read (double (price id)) mh-o like-box (double co) false false to-a)
-                                          ac (double (:cost ah))]
-                                      (when (< ac (aget best-c 0)) (aset best-c 0 ac))
-                                      (conj! out ah))
-                                    out)]
-                          (recur (inc i) (+ s bo) out))))))
-                step-stay-c (- (Math/log (+ (* one-minus-slip ba) (* each (double stay-sum)))))
-                skip-stay? (and (> (+ base-cost step-stay-c min-read-c) (+ (aget best-c 0) drop-gap))
-                                (not in-models?))]
-            (if skip-stay?
-              out
-              (let [[hc hl] (read-there read tells-s h at act true)
-                    hcd (double hc)
-                    tot-s (+ base-cost step-stay-c hcd)
-                    _ (when (< tot-s (aget best-c 0)) (aset best-c 0 tot-s))
-                    mh-stay (assoc h :cost tot-s :then [at hl act])
-                    out (conj! out mh-stay)]
-                (if in-models?
-                  (let [looks-new? (and (nil? (when last (get last at))) (when-let [nm (get places at)] (not (get nm hl))))
-                        goes-new? (and (not looks-new?) (zero? eb) (pos? ef)
-                                       (not-any? (fn [step] (some (fn [[[p _ s] _]] (and (= p at) (= s act))) (:links step))) path))]
-                    (if (or looks-new? goes-new?)
-                      (let [ah (another-build state habits read (double (price id)) mh-stay like-box (+ hcd step-stay-c) true true to-a)
-                            ac (double (:cost ah))]
-                        (when (< ac (aget best-c 0)) (aset best-c 0 ac))
-                        (conj! out ah))
-                      out))
-                  out)))))))))
+                mopts {:act act :base-cost base-cost :each each :neg-log-each (- (Math/log each))
+                       :others others :to-a to-a :tells-s tells-s :in-models? in-models? :like-box like-box}
+                [^double stay-sum out] (emit-slip-steps! out step-ctx h wctx mopts)
+                step-stay-c (- (Math/log (+ (* one-minus-slip ba) (* each stay-sum))))]
+            (emit-stay-step! out step-ctx h (assoc mopts :step-stay-c step-stay-c :eb eb :ef ef))))))))
 
 (defn- follow
   "One step of the hypotheses. The action moved the agent, or it is somewhere
@@ -1386,23 +1265,22 @@
   (let [likely ((:likely state #(likelihoods state %)) sensed)
         habits (habits state)
         read (make-reader state (peek habits) likely)
-        min-read-c (double (read))
-        drop-gap (max 45.0 (+ (- (Math/log (never (:steps state)))) 20.0))
         best (first hypotheses)
         leaves (leaving (if (seq (:ended best)) (update state :past into (:ended best)) state))
         likely-next (following state)
         new (double (likely-next (:next state)))
-        price (memoize (fn [id] (- (cost new) (cost (likely-next id)))))
         best-c (double-array 1 Double/POSITIVE_INFINITY)
+        step-ctx {:state state :habits habits :read read :min-read-c (double (read))
+                  :drop-gap (max 45.0 (+ (- (Math/log (never (:steps state)))) 20.0))
+                  :best-c best-c :price (memoize (fn [id] (- (cost new) (cost (likely-next id)))))
+                  :ebef-buf (long-array 2) :action action}
         here (when action
-               (let [ebef-buf (long-array 2)
-                     nh (count hypotheses)]
+               (let [nh (count hypotheses)]
                  (loop [i 0 out (transient [])]
                    (if (= i nh)
                      (persistent! out)
-                     (let [h (nth hypotheses i)
-                           stays (cost (- 1.0 (double (leaves h action))))]
-                       (recur (inc i) (moved-into! out state habits read min-read-c drop-gap best-c price ebef-buf h action stays)))))))
+                     (let [h (nth hypotheses i)]
+                       (recur (inc i) (moved-into! out step-ctx h (cost (- 1.0 (double (leaves h action)))))))))))
         best-here (when (seq here) (aget best-c 0))
         there (elsewhere state read best (if (seq here) (cost (leaves best action)) 0.0) action best-here)
         hs (best-first (if (seq here) (into here there) there) (:steps state) (when (seq here) (:room config)))
